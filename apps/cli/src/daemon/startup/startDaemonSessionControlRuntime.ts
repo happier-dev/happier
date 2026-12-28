@@ -15916,11 +15916,19 @@ export async function startDaemonSessionControlRuntime(
                       && teamBinding.deliveryMode === 'brokered'
                       && operation.expectedResourceRevision < teamBinding.expectedResourceRevision;
                     if (teamBinding.expectedResourceRevision !== operation.expectedResourceRevision && !canRefreshRevision) return null;
-                    const launched = tracked.spawnOptions?.teamCredentialBindings?.find(candidate =>
-                      candidate.slot.kind === 'provider_model' && candidate.resourceId === operation.resourceId);
-                    const selection = teamBinding.providerModelSelection ?? tracked.spawnOptions?.modelSelection?.ref
-                      ?? (launched?.resourceId ? launched.providerModelSelection : undefined);
                     const teamId = teamBinding.teamId ?? tracked.spawnOptions?.primaryTeamId;
+                    const launched = tracked.spawnOptions?.teamCredentialBindings?.find(candidate =>
+                      candidate.slot.kind === 'provider_model' && candidate.resourceId === operation.resourceId
+                      && (teamBinding.deliveryMode !== 'direct'
+                        || (candidate.deliveryMode === 'direct' && (candidate.teamId ?? teamId) === teamId)));
+                    const launchRef = tracked.spawnOptions?.modelSelection?.ref;
+                    // Older Home records omit the model. A launch ref only supplies it for that same Direct resource.
+                    const retainedModel = teamBinding.deliveryMode !== 'direct' ? launchRef
+                      : launchRef && 'source' in launchRef && launchRef.source === 'team_resource'
+                        && launchRef.deliveryMode === 'direct' && launchRef.resourceId === teamBinding.resourceId
+                        && launchRef.teamId === teamId ? launchRef : undefined;
+                    const selection = teamBinding.providerModelSelection ?? retainedModel
+                      ?? (launched?.resourceId ? launched.providerModelSelection : undefined);
                     if (typeof teamId !== 'string'
                       || selection?.agentTargetKey !== operation.agentTargetKey
                       || (teamBinding.deliveryMode !== 'brokered' && selection.modelId !== operation.modelId)) return null;

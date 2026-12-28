@@ -445,11 +445,71 @@ it('reopens a guest Session with the restored broker revision when the runner re
   expect(h.tracked.spawnOptions.teamCredentialBindings?.[0]?.expectedResourceRevision).toBe(0);
 });
 
+it.each(['direct', 'brokered'] as const)('opens A, B and A again for the same requester of a %s Team model', async deliveryMode => {
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const opened: string[] = [];
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
+    openTeamCredentialProviderBinding: async input => {
+      expect(input.providerSettingsOperationContext?.credentials.token).toBe(h.requester.bootstrap.credentials.token);
+      expect(input.providerSettingsOperationContext?.credentials.token).not.toBe('custodian-token');
+      opened.push(input.modelId);
+      return { providerBinding: {
+        source: { kind: 'team_resource', resourceId: input.resourceId, resourceRevision: input.expectedResourceRevision },
+        upstream: { protocol: 'openai-responses', normalizedUrl: 'https://provider.test/v1', credential: 'apiKey' },
+        model: { id: input.modelId, name: input.modelId }, materialization: { v: 1, kind: 'spawnEnv' },
+      }, environmentOverlay: [], additionalRedactionValues: [], cleanup: () => undefined };
+    },
+  });
+  const launched = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'original-resource',
+    teamId: 'team', deliveryMode, expectedResourceRevision: 3 };
+  h.tracked.spawnOptions = { ...h.tracked.spawnOptions, teamCredentialBindings: [launched],
+    modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', resourceId: launched.resourceId,
+      teamId: launched.teamId, deliveryMode: launched.deliveryMode, expectedResourceRevision: launched.expectedResourceRevision,
+      agentTargetKey, modelId: 'original-model' } } };
+  let accepted: typeof launched & { providerModelSelection?: { agentTargetKey: string; modelId: string } } = launched;
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith(`/v2/sessions/${h.sessionId}`)) return get(url, options);
+    expect(options?.headers?.Authorization).toBe(`Bearer ${h.requester.bootstrap.credentials.token}`);
+    return { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain',
+      acceptedTeamCredentialBinding: accepted }) } };
+  });
+  const open = (resourceId: string, modelId: string, expectedResourceRevision: number) =>
+    h.dispatch({ kind: 'provider_broker.binding.open', requestId: `open-${resourceId}-${modelId}`,
+      resourceId, expectedResourceRevision, agentTargetKey, modelId });
+
+  expect(await open(launched.resourceId, 'original-model', launched.expectedResourceRevision)).toMatchObject({
+    ok: true, result: { kind: 'provider_broker.binding', providerBinding: { model: { id: 'original-model' } } },
+  });
+  accepted = { ...launched, resourceId: 'replacement-resource', expectedResourceRevision: 5 };
+  await expect(open(launched.resourceId, 'original-model', launched.expectedResourceRevision))
+    .rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+  if (deliveryMode === 'direct') {
+    await expect(open(accepted.resourceId, 'original-model', accepted.expectedResourceRevision))
+      .rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+  }
+  accepted = { ...accepted, providerModelSelection: { agentTargetKey, modelId: 'replacement-model' } };
+  if (deliveryMode === 'direct') {
+    await expect(open(accepted.resourceId, 'original-model', accepted.expectedResourceRevision))
+      .rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+  }
+  await expect(open(accepted.resourceId, 'replacement-model', accepted.expectedResourceRevision)).resolves.toMatchObject({
+    ok: true, result: { kind: 'provider_broker.binding', providerBinding: { model: { id: 'replacement-model' } } },
+  });
+  accepted = { ...launched, providerModelSelection: { agentTargetKey, modelId: 'original-model' } };
+  await expect(open(accepted.resourceId, 'original-model', accepted.expectedResourceRevision)).resolves.toMatchObject({
+    ok: true, result: { kind: 'provider_broker.binding', providerBinding: { model: { id: 'original-model' } } },
+  });
+  expect(opened).toEqual(['original-model', 'replacement-model', 'original-model']);
+});
+
 it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with Restricted access from the retained start", async deliveryMode => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   const lent = deliveryMode === 'direct' ? { teamId: 'team', resourceId: 'resource' } as never : undefined;
   const opened: Record<string, unknown>[] = [];
-  const offered = { resources: [{ id: 'resource', providerModels: [{ selection: { modelId: 'team-model' } }] }], nextCursor: null };
+  const offer = (resourceId: string, modelId: string) => ({
+    resources: [{ id: resourceId, providerModels: [{ selection: { modelId } }] }], nextCursor: null,
+  });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
     reattachedFromDiskMarker: true,
     additionalPluginIds: ['happier.provider.cliproxyapi'],
@@ -466,7 +526,7 @@ it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with R
         })).toEqual({ ok: false, reasonCode: 'broker_unavailable' });
       }
       const ask = (question: unknown) => input.homeDomainAction?.({ actionId: 'teams.credentials.entitled.list', input: question, context: { surface: 'cli' } });
-      expect(await ask({ teamId: 'team', resourceId: 'resource', executionMachineId: 'machine' })).toEqual(offered);
+      expect(await ask({ teamId: 'team', resourceId: input.resourceId, executionMachineId: 'machine' })).toEqual(offer(input.resourceId, input.modelId));
       // The list of every Team model has no place on this start.
       expect(await ask({ teamIds: ['team'], resourceIds: ['resource'] })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
       return { providerBinding: {
@@ -517,22 +577,32 @@ it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with R
     if (String(url).endsWith(PROVIDER_BROKER_OPEN_HTTP_PATH_V1)) {
       expect(deliveryMode).toBe('brokered');
       expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
-      expect(body).toMatchObject({ resourceId: 'resource', initiatorMachineId: 'machine', consumer: { kind: 'session', sessionId: h.sessionId } });
+      expect(body).toMatchObject({ resourceId: recorded?.resourceId, initiatorMachineId: 'machine', consumer: { kind: 'session', sessionId: h.sessionId } });
       return { status: 200, data: { ok: false, reasonCode: 'broker_unavailable' } };
     }
     if (!String(url).endsWith('/v1/teams/credential-resources/entitled/list')) return post(url, body, options);
     expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
-    expect(body).toMatchObject({ sessionId: h.sessionId, teamId: 'team', resourceId: 'resource', executionMachineId: 'machine' });
-    return { status: 200, data: offered };
+    expect(body).toMatchObject({ sessionId: h.sessionId, teamId: 'team', resourceId: recorded?.resourceId, executionMachineId: 'machine' });
+    if (!recorded) throw new Error('Unaccepted resource was sent to the catalog');
+    return { status: 200, data: offer(recorded.resourceId, recorded.resourceId === binding.resourceId ? 'team-model' : 'replacement-model') };
   });
-  const open = (resourceId = 'resource') => h.dispatch({ kind: 'provider_broker.binding.open', requestId: `open-${resourceId}`,
-    resourceId, expectedResourceRevision: 3, agentTargetKey, modelId: 'team-model' });
+  const open = (resourceId = 'resource', modelId = 'team-model') => h.dispatch({ kind: 'provider_broker.binding.open',
+    requestId: `open-${resourceId}`, resourceId, expectedResourceRevision: 3, agentTargetKey, modelId });
   expect(await open()).toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
   expect(opened).toEqual([{ lent, signIn: undefined, accountId: attribution.accountId }]);
   await expect(open('another-resource')).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+  if (deliveryMode === 'brokered') {
+    recorded = { ...binding, resourceId: 'replacement-resource' };
+    await expect(open('resource')).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+    await expect(open('replacement-resource', 'replacement-model')).resolves.toMatchObject({
+      ok: true, result: { providerBinding: { model: { id: 'replacement-model' } } },
+    });
+    recorded = binding;
+    await expect(open()).resolves.toMatchObject({ ok: true, result: { providerBinding: { model: { id: 'team-model' } } } });
+  }
   recorded = null;
   await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
-  expect(opened).toHaveLength(1);
+  expect(opened).toHaveLength(deliveryMode === 'brokered' ? 3 : 1);
 });
 
 it.each(['gateway', 'pool'] as const)('lets a surviving runner reopen the shared account behind its %s after a daemon restart', async choice => {

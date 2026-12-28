@@ -447,6 +447,69 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
+    it('delivers the blocked input once and before later input after the owner explicitly retries it', async () => {
+        const { owner, session, controller, guest, managed } = await createManagedPendingFixture();
+        const localId = 'input-from-rejected-start';
+        const followingId = 'input-after-resume';
+        await expect(enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: controller.id,
+            targetMachineId: guest.id, sessionId: session.id, localId,
+            content: { t: 'encrypted', c: 'original-protected-input' }, requestedAction: { v: 1, kind: 'send_now' } }))
+            .resolves.toMatchObject({ status: 'accepted' });
+        const waiting = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        const activation = mapPendingActivationAuthorization(waiting);
+        if (!activation || activation.status !== 'waiting') throw new Error('Pending input did not request a start');
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            observation: { observedAt: Date.now(), availability: 'present', power: 'running' },
+        } });
+        const details = encodeURIComponent(JSON.stringify({ reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED' }));
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const result = await app.inject({ method: 'POST',
+                url: `/v2/sessions/${session.id}/pending/activation/fail?failureDetails=${details}`,
+                headers: { 'x-test-user-id': owner.id },
+                payload: { requestId: localId, requestedAt: activation.requestedAt, failureCode: 'runtime_start_failed' } });
+            expect(result.json()).toEqual({ ok: true, didFail: true });
+        });
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id }))
+            .toMatchObject({ ok: true, pending: [{ localId, deliveryState: 'blocked', deliveryBlockedReason: 'runtime_config_blocked' }] });
+
+        const viewer = await createAccount('retry-viewer');
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: viewer.id, accessLevel: 'view' });
+        expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: followingId,
+            ciphertext: 'following-protected-input' })).toMatchObject({ ok: true });
+
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const retry = (accountId: string) => app.inject({ method: 'PATCH',
+                url: `/v2/sessions/${session.id}/pending/${localId}/action`,
+                headers: { 'x-test-user-id': accountId },
+                payload: { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true } });
+            expect((await retry(viewer.id)).json()).toEqual({ error: 'session-not-found' });
+            expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id }))
+                .toMatchObject({ ok: true, pending: expect.arrayContaining([expect.objectContaining({ localId, deliveryState: 'blocked',
+                    deliveryBlockedReason: 'runtime_config_blocked' })]) });
+            expect((await retry(owner.id)).json()).toMatchObject({ ok: true, didUpdate: true });
+        });
+
+        expect(mapPendingActivationAuthorization(await db.session.findUniqueOrThrow({ where: { id: session.id } })))
+            .toMatchObject({ status: 'waiting', requestId: localId });
+
+        const presence = createSessionPublisherPresence();
+        const binding = { accountId: owner.id, machineId: guest.id, sessionId: session.id };
+        const resumed = await presence.registerPublisher({ socket: {}, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (resumed.status !== 'registered') throw new Error('Expected the replacement publisher');
+        const consumer = { actorUserId: owner.id, sessionId: session.id,
+            publisherAuthority: { ...binding, committedFence: resumed.committedFence } };
+        for (const id of [localId, followingId]) {
+            await expect(materializeNextPendingMessage(consumer))
+                .resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId: id } });
+            await expect(resolveAcceptedPendingDelivery({ ...consumer, localId: id }))
+                .resolves.toMatchObject({ ok: true, didResolve: true });
+        }
+        await expect(materializeNextPendingMessage(consumer)).resolves.toMatchObject({ ok: true, didMaterialize: false });
+        expect(await db.sessionMessage.findMany({ where: { sessionId: session.id, localId: { in: [localId, followingId] } },
+            orderBy: { seq: 'asc' }, select: { localId: true } })).toEqual([{ localId }, { localId: followingId }]);
+    });
+
     it('clears retained activation only when the exact pending input is claimed by its current publisher', async () => {
         const { owner, session, controller, guest } = await createManagedPendingFixture();
         const localId = `activation-consumed-${randomUUID()}`;

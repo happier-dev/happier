@@ -8,7 +8,7 @@ import { SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionResultV1Schema, proje
 import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { leavesConversationWithProvider, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { CallerInputConstraintsV1, ProviderConnectionId, ProviderBoundModelRef, SessionModelSelectionV2, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
@@ -336,22 +336,21 @@ export async function setSessionModel(params: Readonly<{
       throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
     }
     const observedActive = sessionTarget.rawSession.active === true;
-    const candidate = createModelIntentV2MetadataCasCandidate({
-      selection: SessionModelSelectionV2Schema.parse({
-        v: 2,
-        updatedAt: 0,
-        ref: {
-          source: 'team_resource',
-          resourceId: requested.resourceId,
-          teamId: requested.teamId,
-          expectedResourceRevision: requested.expectedResourceRevision,
-          deliveryMode: requested.deliveryMode,
-          agentTargetKey: requested.agentTargetKey,
-          modelId: requested.modelId,
-          ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
-        },
-      }),
+    const selection = SessionModelSelectionV2Schema.parse({
+      v: 2,
+      updatedAt: 0,
+      ref: {
+        source: 'team_resource',
+        resourceId: requested.resourceId,
+        teamId: requested.teamId,
+        expectedResourceRevision: requested.expectedResourceRevision,
+        deliveryMode: requested.deliveryMode,
+        agentTargetKey: requested.agentTargetKey,
+        modelId: requested.modelId,
+        ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
+      },
     });
+    const candidate = createModelIntentV2MetadataCasCandidate({ selection });
     try {
       const result = await updateSessionMetadataWithRetry({
         token: params.credentials.token,
@@ -362,7 +361,7 @@ export async function setSessionModel(params: Readonly<{
         accountEncryptionCurrentness: sessionTarget.accountEncryptionCurrentness,
         updater: candidate.update,
         sessionExpectation: observedActive ? undefined : { kind: 'inactive_model_intent' },
-        teamCredentialBindings: [{
+        teamCredentialBindings: [requested.deliveryMode === 'direct' ? sessionModelSelectionV2TeamBindingIntent(selection) : {
           v: 1,
           slot: { kind: 'provider_model' },
           resourceId: requested.resourceId,

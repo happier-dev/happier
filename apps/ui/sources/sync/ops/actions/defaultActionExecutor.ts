@@ -306,7 +306,7 @@ import {
   isInactiveModelIntentSessionActiveError,
   runModelIntentAtAuthoritativeDisposition,
 } from '@happier-dev/agents/session/state/metadataWriters';
-import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, SessionModelSelectionV2Schema, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { ApiTokenDeploymentAuthoringHost } from '@happier-dev/protocol/actions/executor/workflowRunActions';
@@ -6197,9 +6197,11 @@ function deferActionPort<T>(create: () => T): () => T {
             ...(observedActive ? {} : { sessionExpectation: { kind: 'inactive_model_intent' } }),
             teamCredentialBinding: {
               operation: 'session.model.set',
-              teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: requested.resourceId,
-                expectedResourceRevision: requested.expectedResourceRevision, deliveryMode: requested.deliveryMode, teamId: requested.teamId,
-                ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}) }],
+              teamCredentialBindings: [requested.deliveryMode === 'direct'
+                ? sessionModelSelectionV2TeamBindingIntent(selection)
+                : { v: 1, slot: { kind: 'provider_model' }, resourceId: requested.resourceId,
+                    expectedResourceRevision: requested.expectedResourceRevision, deliveryMode: requested.deliveryMode, teamId: requested.teamId,
+                    ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}) }],
               ...(args.teamVisibilityGrantConsent ? { teamVisibilityGrantConsent: args.teamVisibilityGrantConsent } : {}),
             },
           });

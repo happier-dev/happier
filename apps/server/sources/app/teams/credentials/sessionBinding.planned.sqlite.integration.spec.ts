@@ -438,6 +438,34 @@ describe("planned Session Team credential selection (SQLite)", () => {
         expect(await readNativeOffer(f, f.creator.id)).toEqual([]);
     });
 
+    it('records a Direct replacement for a Team member and refuses a resource outside that member’s grants', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        const resource = await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: {
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ['vendor-native', 'direct'] },
+                experimentalBindingConfirmations: [] }),
+        } });
+        const { id: _id, ...resourceData } = resource;
+        const unavailable = await db.teamCredentialResource.create({
+            data: { ...resourceData, displayName: 'Other resource' },
+        });
+        await db.teamCredentialMemberGrant.updateMany({ where: { resourceId: resource.id }, data: { deliveryMode: '["direct","vendor-native"]' } });
+
+        const select = (id: string, modelId: string) => ({
+            v: 1, slot: { kind: 'provider_model' }, resourceId: id, expectedResourceRevision: resource.revision,
+            deliveryMode: 'direct', teamId: f.team.id, providerModelSelection: { agentTargetKey: f.application.agentTargetKey, modelId },
+        });
+        const write = (intent: ReturnType<typeof select>) => inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+            sessionId: f.session.id, accountId: f.creator.id, intents: [intent], authentication: TEST_AUTHENTICATION,
+        }));
+        const read = () => inTx(tx => readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, f.session.id));
+
+        await expect(write(select(resource.id, 'first-model'))).resolves.toEqual({ ok: true });
+        const replacement = select(resource.id, 'replacement-model');
+        await expect(write(replacement)).resolves.toEqual({ ok: true });
+        await expect(write(select(unavailable.id, 'ungranted-model'))).resolves.toMatchObject({ ok: false });
+        await expect(read()).resolves.toMatchObject(replacement);
+    });
+
     it("retains the accepted native model and source on the exact managed guest without granting controller access", async () => {
         const f = await createNativeSessionTeamCredentialFixture();
         const write = (intents: unknown, accountId = f.creator.id) => inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {

@@ -646,6 +646,28 @@ describe('setSessionModel', () => {
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
 
+  it('names the exact model when a running Session changes to a directly shared Team model', async () => {
+    resolveSessionTransportContext.mockResolvedValue(transport(true));
+    updateSessionMetadataWithRetry.mockImplementation(async (input) => ({ metadata: input.updater(metadata), version: 2 }));
+
+    await setSessionModel({
+      credentials,
+      idOrPrefix: 'sess-1',
+      teamCredentialModel: {
+        kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'resource-1',
+        expectedResourceRevision: 7, deliveryMode: 'direct',
+        agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model-b',
+      },
+    });
+    expect(updateSessionMetadataWithRetry).toHaveBeenCalledWith(expect.objectContaining({
+      teamCredentialBindings: [{
+        v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 7,
+        deliveryMode: 'direct', teamId: 'team-1',
+        providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model-b' },
+      }],
+    }));
+  });
+
   it('commits an active Team selection and truthfully requires the existing restart lifecycle', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(100);
