@@ -8645,6 +8645,8 @@ export const zhHans: TranslationStructure = {
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} 以另一个 Home 的身份作出响应，与此处保存的 Home 不同。未进行登录。请检查地址，或将该 Home 添加为新的 Home。`,
       homeAddressMismatchTitle: '这是正确的 Home 吗？',
+      homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+        `此 Home 保存的地址是 ${saved}。你通过 ${reached} 连接到它，它现在声称自己的主地址是 ${claimed}。只有在你确认这些地址属于同一个 Home 时才继续。`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `你通过 ${reached} 连接到此 Home，但它声称自己的地址是 ${claimed}。只有在你确认这两个地址属于同一个 Home 时才继续。`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>

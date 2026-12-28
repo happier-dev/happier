@@ -34,7 +34,7 @@ import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificat
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
-export type HomeAddressChangeConfirmation = Readonly<{ previousUrl: string; nextUrl: string }>;
+export type HomeAddressChangeConfirmation = Readonly<{ previousUrl: string; nextUrl: string; advertisedUrl?: string }>;
 
 export type ConnectHomeAtAddressInput = Readonly<{
     serverUrl: string;
@@ -289,7 +289,10 @@ async function connectAtPreparedAddress(
             if (!unusedStartupHint && !keepsItsAddress) {
                 // Typing or opening an address does not grant permission to route a saved Home's
                 // future sign-in to an origin claiming its identity, even while signed out.
-                const accepted = await input.confirmCanonicalUrl({ previousUrl, nextUrl: enteredUrl });
+                const accepted = await input.confirmCanonicalUrl({
+                    previousUrl, nextUrl: enteredUrl,
+                    ...(canonicalChanged && advertisedUrl ? { advertisedUrl } : {}),
+                });
                 throwIfAborted(input.signal);
                 if (!accepted) return { kind: 'declined' };
             }

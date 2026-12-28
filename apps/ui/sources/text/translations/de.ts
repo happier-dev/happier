@@ -8912,6 +8912,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         homeIdentityMismatch: ({ home }: { home: string }) =>
             `${home} hat als ein anderes Home geantwortet als das hier gespeicherte. Es wurde nichts angemeldet. Prüfe die Adresse oder füge dieses Home als neues hinzu.`,
         homeAddressMismatchTitle: 'Ist das das richtige Home?',
+        homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+          `Dieses Home war unter ${saved} gespeichert. Du hast es über ${reached} erreicht, und es nennt jetzt ${claimed} als seine Hauptadresse. Fahre nur fort, wenn du diese Adressen als dasselbe Home erkennst.`,
         homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
             `Du hast dieses Home über ${reached} erreicht, aber es nennt ${claimed} als seine Adresse. Fahre nur fort, wenn du beide Adressen als dasselbe Home erkennst.`,
         homeAddressNotConfirmed: ({ home }: { home: string }) =>

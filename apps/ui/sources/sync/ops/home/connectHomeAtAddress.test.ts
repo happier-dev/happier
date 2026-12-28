@@ -626,7 +626,7 @@ describe('connectHomeAtAddress', () => {
                 expect(await TokenStorage.getCredentialsForServerUrl(canonicalUrl, { serverId: homeIdentity })).not.toBeNull();
             } else {
                 expect(await operation.connectHomeAtAddress(attempt)).toMatchObject({ kind: 'declined' });
-                expect(attempt.confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: canonicalUrl, nextUrl: enteredUrl });
+                expect(attempt.confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: canonicalUrl, nextUrl: enteredUrl, advertisedUrl: enteredUrl });
             }
             expect(profileFacts()).toEqual(before);
             expect(boundary.fetch.mock.calls.every(([url]) => new URL(String(url)).origin === enteredUrl)).toBe(true);
@@ -804,8 +804,22 @@ describe('connectHomeAtAddress', () => {
         } });
         vi.resetModules();
         const moved = await owner();
-        expect((await moved.operation.connectHomeAtAddress(input({ confirmCanonicalUrl }))).kind).toBe('connected');
-        expect(confirmCanonicalUrl.mock.calls).toEqual([[{ previousUrl: canonicalUrl, nextUrl: enteredUrl }]]);
+        const { confirmCanonicalHomeUrl } = await import('@/components/homes/add/homeConnectPresentation');
+        const { Modal } = await import('@/modal');
+        const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const before = moved.profileFacts();
+        try {
+            expect(await moved.operation.connectHomeAtAddress(input({ confirmCanonicalUrl: confirmCanonicalHomeUrl })))
+                .toEqual({ kind: 'declined' });
+            expect(confirmation).toHaveBeenCalledOnce();
+            const body = confirmation.mock.calls[0]?.[1];
+            expect(body).toContain(enteredUrl);
+            expect(body).toContain(canonicalUrl);
+            expect(body).toContain('https://moved.example.test');
+            expect(moved.profileFacts()).toEqual(before);
+        } finally {
+            confirmation.mockRestore();
+        }
     });
 
     it.each(['manual', 'url', 'notification'] as const)('uses the %s address that just answered, without asking about the main one', async (source) => {
@@ -1124,7 +1138,7 @@ describe('connectHomeAtAddress', () => {
         const confirmCanonicalUrl = vi.fn(async () => false);
         expect(await operation.connectHomeAtAddress(input({ serverUrl: nextUrl, confirmCanonicalUrl })))
             .toEqual({ kind: 'declined' });
-        expect(confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: oldUrl, nextUrl });
+        expect(confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: oldUrl, nextUrl, ...(oldUrl !== canonicalUrl ? { advertisedUrl: canonicalUrl } : {}) });
         expect(boundary.fetch.mock.calls.some(([, init]) => new Headers(init?.headers).has('Authorization'))).toBe(false);
         expect(profiles.getServerProfileById(existing.id)).toEqual(existing);
         expect(await TokenStorage.getCredentialsForServerUrl(oldUrl, { serverId: homeIdentity })).toEqual(credentials);

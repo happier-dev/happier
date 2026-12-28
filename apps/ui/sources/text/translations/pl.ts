@@ -8766,6 +8766,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} odpowiedział jako inny Home niż ten zapisany tutaj. Nikt nie został zalogowany. Sprawdź adres lub dodaj ten Home jako nowy.`,
       homeAddressMismatchTitle: 'Czy to właściwy Home?',
+      homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+        `Ten Home był zapisany pod adresem ${saved}. Połączyłeś się z nim pod adresem ${reached}, a teraz podaje on ${claimed} jako swój główny adres. Kontynuuj tylko wtedy, gdy rozpoznajesz te adresy jako ten sam Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Połączyłeś się z tym Home pod adresem ${reached}, ale podaje on ${claimed} jako swój adres. Kontynuuj tylko wtedy, gdy rozpoznajesz oba adresy jako ten sam Home.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>

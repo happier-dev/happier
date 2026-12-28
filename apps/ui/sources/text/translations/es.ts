@@ -8919,6 +8919,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} respondió como un Home distinto al guardado aquí. No se inició ninguna sesión. Comprueba la dirección o añade ese Home como uno nuevo.`,
       homeAddressMismatchTitle: '¿Es este el Home correcto?',
+      homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+        `Este Home estaba guardado en ${saved}. Llegaste a él en ${reached}, y ahora dice que su dirección principal es ${claimed}. Continúa solo si reconoces estas direcciones como el mismo Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Llegaste a este Home en ${reached}, pero dice que su dirección es ${claimed}. Continúa solo si reconoces ambas direcciones como el mismo Home.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>

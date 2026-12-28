@@ -8665,6 +8665,8 @@ export const ru: TranslationStructure = {
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} ответил как другой Home, а не тот, что сохранён здесь. Вход не выполнен. Проверьте адрес или добавьте этот Home как новый.`,
       homeAddressMismatchTitle: 'Это нужный Home?',
+      homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+        `Этот Home был сохранён с адресом ${saved}. Вы подключились к нему по адресу ${reached}, а теперь он сообщает, что его основной адрес — ${claimed}. Продолжайте только если узнаёте эти адреса как один и тот же Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Вы подключились к этому Home по адресу ${reached}, но он сообщает, что его адрес — ${claimed}. Продолжайте только если узнаёте оба адреса как один и тот же Home.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>

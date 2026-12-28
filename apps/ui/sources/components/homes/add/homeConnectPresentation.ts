@@ -38,7 +38,11 @@ export async function confirmCanonicalHomeUrl(
 ): Promise<boolean> {
     return Boolean(await Modal.confirm(
         t('errors.homeAddressMismatchTitle'),
-        t('errors.homeAddressMismatchBody', { reached: addressChange.nextUrl, claimed: addressChange.previousUrl }),
+        addressChange.advertisedUrl
+            ? t('errors.homeMainAddressChangedBody', {
+                saved: addressChange.previousUrl, reached: addressChange.nextUrl, claimed: addressChange.advertisedUrl,
+            })
+            : t('errors.homeAddressMismatchBody', { reached: addressChange.nextUrl, claimed: addressChange.previousUrl }),
         { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal },
     ));
 }

@@ -9021,6 +9021,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} respondeu como um Home diferente do que está salvo aqui. Nenhuma sessão foi iniciada. Confira o endereço ou adicione esse Home como um novo.`,
       homeAddressMismatchTitle: 'Este é o Home correto?',
+      homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+        `Este Home estava salvo em ${saved}. Você o acessou em ${reached}, e agora ele informa ${claimed} como endereço principal. Continue apenas se reconhecer esses endereços como o mesmo Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Você acessou este Home em ${reached}, mas ele informa ${claimed} como seu endereço. Continue apenas se reconhecer os dois endereços como o mesmo Home.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>

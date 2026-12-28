@@ -8413,6 +8413,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         homeIdentityMismatch: ({ home }: { home: string }) =>
             `${home} ha respost com un Home diferent del que hi ha desat aquí. No s'ha iniciat cap sessió. Comprova l'adreça o afegeix aquest Home com un de nou.`,
         homeAddressMismatchTitle: 'És aquest el Home correcte?',
+        homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+          `Aquest Home estava desat amb ${saved}. Hi has arribat a ${reached}, i ara diu que la seva adreça principal és ${claimed}. Continua només si reconeixes aquestes adreces com el mateix Home.`,
         homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
             `Has arribat a aquest Home a ${reached}, però diu que la seva adreça és ${claimed}. Continua només si reconeixes les dues adreces com el mateix Home.`,
         homeAddressNotConfirmed: ({ home }: { home: string }) =>

@@ -9235,6 +9235,8 @@ localTailscale: {
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} は、ここに保存されている Home とは別の Home として応答しました。サインインは行われていません。アドレスを確認するか、その Home を新しく追加してください。`,
       homeAddressMismatchTitle: 'これは正しい Home ですか？',
+      homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+        `この Home は ${saved} として保存されていました。${reached} で接続しましたが、Home は現在のメインアドレスを ${claimed} だと伝えています。これらのアドレスが同じ Home だと分かる場合のみ続行してください。`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `この Home には ${reached} で接続しましたが、Home は自分のアドレスを ${claimed} だと伝えています。両方のアドレスが同じ Home だと分かる場合のみ続行してください。`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>

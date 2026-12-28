@@ -9151,6 +9151,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} ha risposto come un Home diverso da quello salvato qui. Nessun accesso è stato effettuato. Controlla l’indirizzo o aggiungi quel Home come nuovo.`,
       homeAddressMismatchTitle: 'È questo il Home giusto?',
+      homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+        `Questo Home era salvato su ${saved}. L’hai raggiunto su ${reached} e ora dichiara ${claimed} come indirizzo principale. Continua solo se riconosci questi indirizzi come lo stesso Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Hai raggiunto questo Home su ${reached}, ma dichiara ${claimed} come proprio indirizzo. Continua solo se riconosci entrambi gli indirizzi come lo stesso Home.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>

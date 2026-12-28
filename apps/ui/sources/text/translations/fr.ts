@@ -8742,6 +8742,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} a répondu comme un Home différent de celui enregistré ici. Aucune connexion n’a été établie. Vérifie l’adresse ou ajoute ce Home comme un nouveau.`,
       homeAddressMismatchTitle: 'Est-ce le bon Home ?',
+      homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+        `Ce Home était enregistré à ${saved}. Tu l’as atteint à ${reached}, et il indique maintenant ${claimed} comme adresse principale. Continue seulement si tu reconnais ces adresses comme le même Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Tu as atteint ce Home à ${reached}, mais il indique ${claimed} comme adresse. Continue seulement si tu reconnais les deux adresses comme le même Home.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>
