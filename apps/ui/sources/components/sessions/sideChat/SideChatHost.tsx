@@ -18,6 +18,7 @@ import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayout
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { DEFAULT_RIGHT_PREFERRED_PX, DEFAULT_SESSION_MIN_PX } from '@/components/ui/panels/paneBreakpoints';
@@ -722,14 +723,16 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
     /** In a phone page's own title row, its last trailing control (`SideChatTitleRowLauncherSlot`), in that row's flow. */
     inTitleRow?: boolean;
 }>): React.ReactElement {
-    const insets = useChromeSafeAreaInsets();
+    const { top: topInset } = useChromeSafeAreaInsets();
+    // The App's root already keeps the page column inside the side insets of a phone held sideways.
+    const { paddingRight: sideInset } = useHorizontalSafeAreaContentPadding();
     const { theme } = useUnistyles();
     const { inTitleStrip, inTitleRow = false } = props;
     const launcherStyle = React.useMemo(
         () => inTitleStrip ? styles.launcherInTitleStrip
             : inTitleRow ? undefined
-            : [styles.launcher, { top: insets.top + TITLE_ROW_LAUNCHER_TOP_PX, right: insets.right + theme.space.s8 }],
-        [inTitleRow, inTitleStrip, insets.right, insets.top, theme.space.s8],
+            : [styles.launcher, { top: topInset + TITLE_ROW_LAUNCHER_TOP_PX, right: sideInset + theme.space.s8 }],
+        [inTitleRow, inTitleStrip, sideInset, theme.space.s8, topInset],
     );
     // A Session dragged onto the launcher opens in Side Chat; the switcher and menu stay the keyboard path.
     const runtime = useEntityDragDropRuntime();

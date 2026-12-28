@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type { NativeStackNavigationOptions } from 'expo-router/build/react-navigation/native-stack/index';
 
+import { useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 
 type HeaderItemProps = Parameters<NonNullable<NativeStackNavigationOptions['headerRight']>>[0];
@@ -24,7 +25,10 @@ const ownChromeItems =
 
 /** Only the iPhone's own bar draws these items. It ends them before the Side Chat button, as `Header` does for the app's bar. */
 function TrailingBarItem(props: React.PropsWithChildren) {
-  const marginRight = useSideChatLauncherReservePx();
+  const reservePx = useSideChatLauncherReservePx();
+  // Sideways the bar reaches past the safe area that the button stays inside.
+  const { paddingRight } = useHorizontalSafeAreaContentPadding();
+  const marginRight = reservePx > 0 ? reservePx + paddingRight : 0;
   return <View style={{ marginRight }}>{props.children}</View>;
 }
 
