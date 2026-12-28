@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ArtifactActionInputSchemasV1, writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { commitGuardedFileReplace } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/commitGuardedFileReplace';
@@ -43,6 +44,25 @@ function writeTarGzipEntries(entries: readonly Readonly<{
     chunks.push(new Uint8Array(1024));
     return gzipSync(Buffer.concat(chunks));
 }
+
+it('asks about a new picture with its Design and its kind, never with its bytes', () => {
+    const action = designMediaActions[DESIGN_ACTION_IDS.assetsAdd];
+    const asks = (input: Record<string, unknown>) => {
+        const asked = resolveTargetActionConfirmationPresentation(action.confirmation, projectTargetActionApprovalInput(input, [])!)!;
+        return describeApprovalRequestFields({ kind: 'plugin_target_action', input, secretInputPaths: [], inputFields: asked.inputFields }).rows
+            .filter(row => row.kind === 'value' && !row.technical);
+    };
+    const picture = { mime: 'image/png', data: 'iVBORw0KGgo=' };
+    expect(asks({ ref: { kind: 'artifact', serverId: 'home', artifactId: 'home-page' }, expectedRevision: { bodyVersion: 1 }, ...picture })).toEqual([
+        expect.objectContaining({ title: 'Design', reference: { kind: 'artifact', id: 'home-page' } }),
+        expect.objectContaining({ title: 'Image', value: 'PNG' }),
+    ]);
+    const repo = asks({ ref: { kind: 'repo', machineId: 'machine', workspaceId: 'workspace', path: 'designs/home' }, ...picture });
+    expect(JSON.stringify(repo)).toContain('designs/home');
+    expect(JSON.stringify(repo)).not.toContain(picture.data);
+    // Like every other change to one Design, it can be allowed on that Design alone.
+    expect(action.approvalScope).toEqual({ kind: 'artifact', field: 'ref' });
+});
 
 describe('Design archive import', () => {
     it.each(['L', 'x'] as const)('uses the full archive entry name from the %s header', async type => {

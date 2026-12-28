@@ -156,7 +156,11 @@ export const designMediaActions = {
                 return addRepoImage(context, input.ref, input.repoSaveBasis, asset);
             }
             return addArtifactMedia(context, await openWork(context, input.ref), input.expectedRevision, async () => ({ assets: [asset], faces: [] }));
-        }, { invokingUi: true }),
+        }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref',
+            // The question names the Design and the kind of picture; its bytes stay in the details.
+            confirmationFields: [{ path: 'ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } },
+                { path: 'mime', title: { key: 'plugins.design.ui.image', fallback: 'Image' },
+                    valueLabels: { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP', 'image/gif': 'GIF', 'image/svg+xml': 'SVG' } }] }),
     // The Studio's selected checkout can differ from the Machine hosting the mounted page.
     [DESIGN_ACTION_IDS.assetsImportRepoFolder]: defineDesignAccountAction(
         DESIGN_ACTION_IDS.assetsImportRepoFolder, { key: 'plugins.design.actions.assets.import-repo-folder', fallback: 'Import a repository folder into Design' }, importRepoFolder, true,
