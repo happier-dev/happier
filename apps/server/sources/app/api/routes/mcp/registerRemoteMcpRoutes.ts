@@ -65,7 +65,7 @@ import { readExternalActionRequestPrincipal } from "../actions/requestPrincipal"
 import {
     formatRemoteMcpWwwAuthenticateHeader,
     isMcpOAuthResourceAllowedForHome,
-    MCP_OAUTH_DEFAULT_SCOPE,
+    hasHomeMcpOAuthScope,
     registerRemoteMcpOAuthRoutes,
     resolveRemoteMcpPublicBaseUrl,
     type RegisterRemoteMcpOAuthRoutesDependencies,
@@ -861,7 +861,7 @@ export function registerRemoteMcpRoutes(
                     request,
                     dependencies.oauth?.resolvePublicBaseUrl,
                 );
-                const hasRequiredScope = oauthBinding.scope.split(/\s+/u).includes(MCP_OAUTH_DEFAULT_SCOPE);
+                const hasRequiredScope = hasHomeMcpOAuthScope(oauthBinding.scope);
                 if (!isMcpOAuthResourceAllowedForHome(oauthBinding.resource, publicBaseUrl) || !hasRequiredScope) {
                     return reply
                         .code(403)

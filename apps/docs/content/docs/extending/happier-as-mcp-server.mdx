@@ -440,6 +440,9 @@ bearer_token_env_var = "HAPPIER_MCP_TOKEN"
 
 ### OAuth 2.1 + PKCE metadata (0.3 development)
 
+Omit the requested scope to use the default, `mcp:tools`. A request that
+specifies scopes must include `mcp:tools` or Home responds with `invalid_scope`.
+
 The Home server advertises standard OAuth 2.1 discovery metadata for remote MCP connectors:
 
 - `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp`
