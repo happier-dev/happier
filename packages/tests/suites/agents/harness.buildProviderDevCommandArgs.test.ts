@@ -20,8 +20,9 @@ describe('providers harness: buildProviderDevCommandArgs', () => {
 
     expect(args).toEqual([
       '-s',
-      'workspace',
+      '--filter',
       '@happier-dev/cli',
+      'run',
       'dev',
       'claude',
       '--existing-session',

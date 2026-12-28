@@ -16,8 +16,9 @@ export function buildProviderDevCommandArgs(params: Readonly<{
 }>): string[] {
   return [
     '-s',
-    'workspace',
+    '--filter',
     '@happier-dev/cli',
+    'run',
     'dev',
     ...buildProviderCliCommandArgs(params),
   ];

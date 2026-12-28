@@ -1,7 +1,7 @@
 import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -12,94 +12,35 @@ import {
   SessionContinueWithReplayRpcResultSchema,
 } from '@happier-dev/protocol';
 
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import { encryptDataKeyBase64, decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { fetchJson } from '../../src/testkit/http';
-import { waitFor } from '../../src/testkit/timing';
-import { createSessionWithCiphertexts, fetchAllMessages } from '../../src/testkit/sessions';
+import { repoRootDir } from '../../src/testkit/paths';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { runLoggedCommand } from '../../src/testkit/process/spawnProcess';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
+import { createSessionWithCiphertexts, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
-import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
-import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
+import { fakeClaudeFixturePath, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 
 const run = createRunDirs({ runLabel: 'core' });
 
-type JsonlEvent = { [key: string]: unknown };
+/** The request is answered when the new Session's process has started. The product gives it no deadline of its own; the test's limit is the only one. */
+const REPLAY_START_TIMEOUT_MS = 240_000;
 
-function parseJsonl(raw: string): JsonlEvent[] {
-  return raw
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .flatMap((line) => {
-      try {
-        return [JSON.parse(line) as JsonlEvent];
-      } catch {
-        return [];
-      }
-    });
-}
-
-async function readJsonlFile(path: string): Promise<JsonlEvent[]> {
-  const raw = await readFile(path, 'utf8').catch(() => '');
-  return parseJsonl(raw);
-}
-
-async function waitForFakeClaudeObservedPrompt(params: {
-  logPath: string;
-  predicate: (text: string) => boolean;
-  timeoutMs?: number;
-}): Promise<string> {
-  const timeoutMs = params.timeoutMs ?? 60_000;
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    const events = await readJsonlFile(params.logPath);
-    for (const evt of events) {
-      if (evt?.type === 'sdk_stdin' && evt?.hasUserText === true && typeof evt.userTextPreview === 'string') {
-        if (params.predicate(evt.userTextPreview)) return evt.userTextPreview;
-      }
-      if (evt?.type === 'invocation' && evt?.mode === 'local' && Array.isArray((evt as any).argv)) {
-        const argv = (evt as any).argv as unknown[];
-        const idx = argv.indexOf('--print');
-        const prompt = idx >= 0 && typeof argv[idx + 1] === 'string'
-          ? String(argv[idx + 1])
-          : typeof argv[argv.length - 1] === 'string' ? String(argv[argv.length - 1]) : '';
-        if (prompt && params.predicate(prompt)) return prompt;
-      }
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`Timed out waiting for fake Claude prompt observation in ${params.logPath}`);
-}
-
-type SessionsV2GetResponse = {
-  session?: {
-    id?: unknown;
-    dataEncryptionKey?: unknown;
-    metadata?: unknown;
-  };
-};
-
-async function fetchSessionV2(params: {
-  baseUrl: string;
-  token: string;
-  sessionId: string;
-}): Promise<{ dataEncryptionKeyBase64: string; metadataCiphertextBase64: string }> {
-  const res = await fetchJson<SessionsV2GetResponse>(`${params.baseUrl}/v2/sessions/${params.sessionId}`, {
-    headers: { Authorization: `Bearer ${params.token}` },
-    timeoutMs: 20_000,
-  });
-  if (res.status !== 200) throw new Error(`Failed to fetch /v2/sessions/${params.sessionId} (status=${res.status})`);
-  const dek = (res.data as any)?.session?.dataEncryptionKey;
-  const meta = (res.data as any)?.session?.metadata;
-  if (typeof dek !== 'string' || dek.length === 0) throw new Error('Missing session.dataEncryptionKey');
-  if (typeof meta !== 'string' || meta.length === 0) throw new Error('Missing session.metadata');
-  return { dataEncryptionKeyBase64: dek, metadataCiphertextBase64: meta };
+/** A Session in the present layout is given only to a caller that says it can read it, as the App does. */
+async function readEncryptedSession(baseUrl: string, token: string, sessionId: string) {
+  const session = await fetchSessionV2(baseUrl, token, sessionId);
+  if (typeof session.dataEncryptionKey !== 'string' || !session.dataEncryptionKey) throw new Error('Missing session.dataEncryptionKey');
+  return { dataEncryptionKeyBase64: session.dataEncryptionKey };
 }
 
 async function postEncryptedMessage(params: {
@@ -184,6 +125,10 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
       mode: 'dataKey',
     });
 
+    // The seed is in the owner's private part of the Session, which the computer's own sign-in opens.
+    const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }));
+    if (!credentials) throw new Error('Expected the sign-in of the test Account');
+
     const sessionDekPlain = Uint8Array.from(randomBytes(32));
     const sealedDek = sealEncryptedDataKeyEnvelopeV1({
       purpose: 'machine',
@@ -199,7 +144,7 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
       dataEncryptionKeyBase64: Buffer.from(sealedDek).toString('base64'),
     });
 
-    const previous = await fetchSessionV2({ baseUrl: server.baseUrl, token: auth.token, sessionId: previousSessionId });
+    const previous = await readEncryptedSession(server.baseUrl, auth.token, previousSessionId);
     const openedPrevDek = openEncryptedDataKeyEnvelopeV1({
       envelope: new Uint8Array(Buffer.from(previous.dataEncryptionKeyBase64, 'base64')),
       recipientSecretKeyOrSeed: auth.accountMachineKey,
@@ -267,21 +212,24 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
     const fakeClaudePath = fakeClaudeFixturePath();
     const fakeChildLogPath = resolve(join(testDir, 'fake-claude-child.jsonl'));
 
+    const daemonEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      CI: '1',
+      HAPPIER_VARIANT: 'dev',
+      HAPPIER_DISABLE_CAFFEINATE: '1',
+      HAPPIER_HOME_DIR: daemonHomeDir,
+      HAPPIER_SERVER_URL: server.baseUrl,
+      HAPPIER_WEBAPP_URL: server.baseUrl,
+      HAPPIER_CLAUDE_PATH: fakeClaudePath,
+      HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeChildLogPath,
+      // Happier's own instructions come before the seed and the message; the short preview ends inside them.
+      HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
+      HAPPIER_E2E_DAEMON_CLI_SNAPSHOT_MODE: 'testdir',
+    };
     daemon = await startTestDaemon({
       testDir,
       happyHomeDir: daemonHomeDir,
-      env: {
-        ...process.env,
-        CI: '1',
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_HOME_DIR: daemonHomeDir,
-        HAPPIER_SERVER_URL: server.baseUrl,
-        HAPPIER_WEBAPP_URL: server.baseUrl,
-        HAPPIER_CLAUDE_PATH: fakeClaudePath,
-        HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeChildLogPath,
-        HAPPIER_E2E_DAEMON_CLI_SNAPSHOT_MODE: 'testdir',
-      },
+      env: daemonEnv,
     });
 
     const controlToken = (daemon.state as any)?.controlToken as string | undefined;
@@ -297,31 +245,25 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
 
     const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
-    let replayResult: unknown = null;
-    await waitFor(async () => {
-      const replay = await machineRpc.call(`${daemonMachineId}:${RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY}`, {
-        directory: workspaceDir,
-        agent: 'claude',
-        approvedNewDirectoryCreation: true,
-        replay: {
-          previousSessionId,
-          strategy: 'recent_messages',
-          recentMessagesCount: 16,
-          seedMode: 'draft',
-        },
-      }, undefined, previousSessionId);
-      if (!replay.ok) return false;
-      replayResult = replay.result;
-      const parsed = SessionContinueWithReplayRpcResultSchema.safeParse(replay.result);
-      return parsed.success && parsed.data.type === 'success';
-    }, { timeoutMs: 30_000 });
-
-    const parsed = SessionContinueWithReplayRpcResultSchema.safeParse(replayResult);
+    const replay = await machineRpc.call(`${daemonMachineId}:${RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY}`, {
+      directory: workspaceDir,
+      agent: 'claude',
+      approvedNewDirectoryCreation: true,
+      replay: {
+        previousSessionId,
+        strategy: 'recent_messages',
+        recentMessagesCount: 16,
+        seedMode: 'draft',
+      },
+    }, REPLAY_START_TIMEOUT_MS, previousSessionId);
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) throw new Error(replay.error ?? 'continueWithReplay failed');
+    const parsed = SessionContinueWithReplayRpcResultSchema.safeParse(replay.result);
     expect(parsed.success).toBe(true);
     if (!parsed.success || parsed.data.type !== 'success') throw new Error('Expected success continueWithReplay response');
     const childSessionId = parsed.data.sessionId;
 
-    const childSession = await fetchSessionV2({ baseUrl: server.baseUrl, token: auth.token, sessionId: childSessionId });
+    const childSession = await readEncryptedSession(server.baseUrl, auth.token, childSessionId);
     const openedChildDek = openEncryptedDataKeyEnvelopeV1({
       envelope: new Uint8Array(Buffer.from(childSession.dataEncryptionKeyBase64, 'base64')),
       recipientSecretKeyOrSeed: auth.accountMachineKey,
@@ -337,17 +279,16 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
       text: childPrompt,
     });
 
-    const providerPrompt = await waitForFakeClaudeObservedPrompt({
-      logPath: fakeChildLogPath,
-      predicate: (t) => t.includes(prevContext) && t.includes(childPrompt),
-      timeoutMs: 60_000,
-    });
+    const providerPrompt = await waitForFakeClaudeUserText(
+      fakeChildLogPath,
+      (text) => text.includes(prevContext) && text.includes(childPrompt),
+    );
     expect(providerPrompt).toContain(prevContext);
     expect(providerPrompt).toContain(toolCmd);
     expect(providerPrompt).toContain(toolResultText);
     expect(providerPrompt).toContain(childPrompt);
 
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const rows = await fetchAllMessages(server!.baseUrl, auth.token, childSessionId);
       const decrypted = rows
         .map((m) => decryptDataKeyBase64(m.content.c, openedChildDek))
@@ -363,10 +304,9 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
       return sawUser && !sawSeedLeak;
     }, { timeoutMs: 60_000 });
 
-    await waitFor(async () => {
-      const latest = await fetchSessionV2({ baseUrl: server!.baseUrl, token: auth.token, sessionId: childSessionId });
-      const meta = unwrapSerializedJsonValue(decryptDataKeyBase64(latest.metadataCiphertextBase64, openedChildDek)) as any;
-      const seed = meta?.replaySeedV1;
+    await waitForApi(async () => {
+      const meta = await fetchSessionMetadataV2({ baseUrl: server!.baseUrl, token: auth.token, sessionId: childSessionId, credentials });
+      const seed = meta.replaySeedV1 as any;
       if (!seed || seed.v !== 1) return false;
       if (typeof seed.seedText !== 'string') return false;
       if (seed.seedText !== '') return false;
@@ -379,21 +319,24 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
       directory: workspaceDir,
       agent: 'claude',
       approvedNewDirectoryCreation: true,
+      // The same request again would be a retry and return the first Session.
+      spawnNonce: randomUUID(),
       replay: {
         previousSessionId,
         strategy: 'recent_messages',
         recentMessagesCount: 16,
         seedMode: 'draft',
       },
-    }, undefined, previousSessionId);
+    }, REPLAY_START_TIMEOUT_MS, previousSessionId);
     expect(replay2.ok).toBe(true);
     if (!replay2.ok) throw new Error(replay2.error ?? 'continueWithReplay failed');
     const parsed2 = SessionContinueWithReplayRpcResultSchema.safeParse(replay2.result);
     expect(parsed2.success).toBe(true);
     if (!parsed2.success || parsed2.data.type !== 'success') throw new Error('Expected success continueWithReplay response');
     const childSessionId2 = parsed2.data.sessionId;
+    expect(childSessionId2).not.toBe(childSessionId);
 
-    const childSession2 = await fetchSessionV2({ baseUrl: server.baseUrl, token: auth.token, sessionId: childSessionId2 });
+    const childSession2 = await readEncryptedSession(server.baseUrl, auth.token, childSessionId2);
     const openedChildDek2 = openEncryptedDataKeyEnvelopeV1({
       envelope: new Uint8Array(Buffer.from(childSession2.dataEncryptionKeyBase64, 'base64')),
       recipientSecretKeyOrSeed: auth.accountMachineKey,
@@ -408,18 +351,16 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
     });
     expect(stopRes2.status).toBe(200);
 
-    const childSpawn2 = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
-      port: daemon.state.httpPort,
-      path: '/spawn-session',
-      controlToken,
-      body: {
-        directory: workspaceDir,
-        existingSessionId: childSessionId2,
-        terminal: { mode: 'plain' },
-      },
+    // The person stopped it, so only their own reopening starts it again; an automatic start is refused.
+    const launch = await resolveCliTestLaunchSpec({ testDir, env: daemonEnv }, { preferSourceEntrypoint: true });
+    await runLoggedCommand({
+      command: launch.command,
+      args: [...launch.args, 'session', 'open', childSessionId2, '--intent', 'resume'],
+      cwd: launch.cwd ?? repoRootDir(),
+      env: { ...daemonEnv, ...launch.env },
+      stdoutPath: resolve(join(testDir, 'session-open.stdout.log')),
+      stderrPath: resolve(join(testDir, 'session-open.stderr.log')),
     });
-    expect(childSpawn2.status).toBe(200);
-    expect(childSpawn2.data.success).toBe(true);
 
     const childPrompt2 = `CHILD_CTX_RESTART_${randomUUID()}`;
     const firstUi2 = await enqueueEncryptedUiTextMessage({
@@ -430,18 +371,16 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
       text: childPrompt2,
     });
 
-    const providerPrompt2 = await waitForFakeClaudeObservedPrompt({
-      logPath: fakeChildLogPath,
-      predicate: (t) => t.includes(prevContext) && t.includes(childPrompt2),
-      timeoutMs: 60_000,
-    });
+    const providerPrompt2 = await waitForFakeClaudeUserText(
+      fakeChildLogPath,
+      (text) => text.includes(prevContext) && text.includes(childPrompt2),
+    );
     expect(providerPrompt2).toContain(prevContext);
     expect(providerPrompt2).toContain(childPrompt2);
 
-    await waitFor(async () => {
-      const latest = await fetchSessionV2({ baseUrl: server!.baseUrl, token: auth.token, sessionId: childSessionId2 });
-      const meta = unwrapSerializedJsonValue(decryptDataKeyBase64(latest.metadataCiphertextBase64, openedChildDek2)) as any;
-      const seed = meta?.replaySeedV1;
+    await waitForApi(async () => {
+      const meta = await fetchSessionMetadataV2({ baseUrl: server!.baseUrl, token: auth.token, sessionId: childSessionId2, credentials });
+      const seed = meta.replaySeedV1 as any;
       if (!seed || seed.v !== 1) return false;
       if (typeof seed.seedText !== 'string') return false;
       if (seed.seedText !== '') return false;
