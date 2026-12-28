@@ -561,7 +561,7 @@ export function RealtimeProviderFields(props: Readonly<{
             return;
           }
           if (field.kind === 'voice_catalog') await write(field, field.valueShape === 'string' ? id : { kind: 'catalog', id });
-          else await write(field, id || null);
+          else await write(field, id || (readRealtimeProviderConfigPath(props.owner.defaultConfig, field.pathSegments) ?? null));
           setOpenField(null);
         }}
       />

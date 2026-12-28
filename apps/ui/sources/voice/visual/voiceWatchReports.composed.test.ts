@@ -43,6 +43,7 @@ import type { ComputerScreenStreamRequest } from '@/components/computer/Computer
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { setRouteAnchorSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { storage } from '@/sync/domains/state/storage';
+import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { t } from '@/text';
 import { VoiceAnnouncer } from '@/components/voice/surface/VoiceAnnouncer';
@@ -872,11 +873,12 @@ describe('a Session watched by speaking', () => {
     });
 
     it.each([
-        { target: 'current', reply: 'none' },
-        { target: 'background', reply: 'none' },
-        { target: 'current', reply: 'wait' },
-        { target: 'background', reply: 'wait' },
-    ] as const)('reports only the owed answer from a muted $target Session after the send returns ($reply)', async ({ target, reply }) => {
+        { target: 'current', reply: 'none', spokenReplies: 'always' },
+        { target: 'background', reply: 'none', spokenReplies: 'always' },
+        { target: 'current', reply: 'wait', spokenReplies: 'always' },
+        { target: 'background', reply: 'wait', spokenReplies: 'always' },
+        { target: 'current', reply: 'wait', spokenReplies: 'off' },
+    ] as const)('reports only the owed answer from a muted $target Session after the send returns ($reply, spoken replies $spokenReplies)', async ({ target, reply, spokenReplies }) => {
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { sync } = await import('@/sync/syncEngine');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -959,12 +961,19 @@ describe('a Session watched by speaking', () => {
             input: { receiver: { kind: 'account' }, scope: { kind: 'sender_session', sessionId } }, serverId,
         });
         expect(await muteHarbour()).toMatchObject({ kind: 'ok', value: { disposition: 'muted' } });
+        await environment.configureVoice({ ...voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1), spokenReplies });
         await withCall(async call => {
             const { settings } = storage.getState();
             storage.setState({ settings: { ...settings, voice: { ...settings.voice,
                 privacy: { ...settings.voice.privacy, shareRecentMessages: true } } } });
             useVoiceTargetStore.getState().setPrimaryActionSessionAddress(target === 'current' ? address : { serverId, sessionId: SESSION_ID });
             const tool = call.askFor('Ask Harbour what failed.', 'sendSessionMessage', { sessionId, message: 'What failed?', reply });
+            if (spokenReplies === 'off') {
+                expect(call.sent().find(event => event.type === 'session.update')?.session.output_modalities).toEqual(['text']);
+                expect(await tool).toMatchObject({ ok: false, errorCode: 'session_reply_timeout' });
+                expect(call.forcedWords()).toEqual([]);
+                return;
+            }
             if (reply === 'wait') {
                 await vi.waitFor(() => expect(call.forcedWords()).toContain(t('voiceSurface.sessionReplyAwaited')));
                 call.beginReply('waiting_for_harbour');

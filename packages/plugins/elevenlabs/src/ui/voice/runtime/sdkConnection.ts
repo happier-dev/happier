@@ -235,20 +235,14 @@ export function createElevenLabsSdkConnection(input: Readonly<{
         }
         activeHandle = handle;
         unsubscribe = handle.subscribe(onEvent);
-        const textOnly = input.startConfig !== null
-          && typeof input.startConfig === 'object'
-          && !Array.isArray(input.startConfig)
-          && (input.startConfig as Readonly<{ textOnly?: unknown }>).textOnly === true;
         // Seed the wrapper before SDK negotiation. Later mute changes update
         // that same attempt-owned desired value and therefore win over this
         // initial value when the provider conversation eventually resolves.
-        if (!textOnly) {
-          handle.setMicMuted(
-            typeof input.initialMuted === 'function'
-              ? input.initialMuted()
-              : input.initialMuted === true,
-          );
-        }
+        handle.setMicMuted(
+          typeof input.initialMuted === 'function'
+            ? input.initialMuted()
+            : input.initialMuted === true,
+        );
         let sessionId: string | null;
         try {
           sessionId = await handle.startSession(input.startConfig);

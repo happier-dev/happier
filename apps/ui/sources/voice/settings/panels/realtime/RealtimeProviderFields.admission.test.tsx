@@ -3,6 +3,8 @@ import { Alert } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
+import type { VoiceAccountOperationService } from '@happier-dev/plugin-sdk/voice';
+import { VoiceRealtimeJsonValueSchema, type RealtimeVoiceProviderRuntime } from '@happier-dev/plugin-sdk/voice/client';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -123,6 +125,58 @@ describe('declared Voice field Action admission', () => {
             expect(readVoiceProviderSettingsConfig(account.settings.voice, providerId)?.voice).toBe('alloy');
             expect(account.writes).toEqual([]);
         } finally { standardCleanup(); await account.dispose(); }
+    });
+    it.each([
+        { entry: provider, path: 'inputTranscriptionModel', selected: 'whisper-1', explicit: { inputTranscriptionModel: 'whisper-1' },
+            automatic: { inputTranscriptionModel: '' } },
+        { entry: xai, path: 'transcription.languageHint', selected: 'fr', explicit: { transcription: { languageHint: 'fr', keyterms: [] } },
+            automatic: { transcription: { languageHint: null } } },
+    ])('restores Automatic for $path when settings reopen and the next call prepares', async ({ entry, path, selected, explicit, automatic }) => {
+        const id = entry.providerId;
+        const settings = entry.providerSettings!;
+        const config = { ...settings.defaultConfig, ...explicit };
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: id,
+            providers: { [id]: { schemaVersion: settings.schemaVersion, config } } } }));
+        const picker = async () => {
+            const screen = await renderScreen(<VoiceFields paths={[path]} />);
+            const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `voice-realtime-field-${path.replaceAll('.', '-')}`);
+            if (!menu) throw new Error('Voice field missing');
+            return menu;
+        };
+        let persistedSettings: typeof account.persistedSettings;
+        try {
+            const menu = await picker();
+            expect(menu.props.selectedId).toBe(selected);
+            const option = menu.props.items.find((item: { id: string }) => item.id === '');
+            if (!option) throw new Error('Automatic Voice option missing');
+            expect(option.title).toBe(tLoose('settingsVoice.realtimeProviders.options.automatic'));
+            await act(async () => menu.props.onSelect(option.id));
+            persistedSettings = account.persistedSettings;
+            expect(readVoiceProviderSettingsConfig(persistedSettings.voice, id)).toMatchObject(automatic);
+        } finally { standardCleanup(); await account.dispose(); }
+
+        const reopened = await createVoiceSettingsAccountTestHarness(persistedSettings);
+        try {
+            expect((await picker()).props.selectedId).toBe('');
+            if (entry === provider) {
+                const { activate } = await import('../../../../../../../packages/plugins/openai/src/ui/voice/runtime');
+                const { OPENAI_REALTIME_DEFAULT_INPUT_TRANSCRIPTION_MODEL } = await import('../../../../../../../packages/plugins/openai/src/protocol/voice/settings');
+                const register = vi.fn<(id: string, runtime: RealtimeVoiceProviderRuntime) => void>();
+                activate({ voiceProviders: { register } });
+                const runtime = register.mock.calls[0]?.[1];
+                if (!runtime) throw new Error('OpenAI Voice runtime missing');
+                const request = vi.fn<VoiceAccountOperationService['request']>(async () => ({ status: 401,
+                    finalUrl: 'https://api.openai.com/v1/realtime/client_secrets', headers: {}, body: new Uint8Array() }));
+                await expect(runtime.protocol.prepare({ controlSessionId: 'automatic', attemptId: 1, reason: 'initial',
+                    providerConfig: VoiceRealtimeJsonValueSchema.parse(readVoiceProviderSettingsConfig(reopened.settings.voice, id)),
+                    platform: 'web', request: null, credentials: { phase: 'prepare', mediated: { request }, raw: null },
+                    providerConversation: null, hostedConversation: null, signal: new AbortController().signal,
+                })).rejects.toMatchObject({ code: 'credential_unavailable' });
+                expect(request.mock.calls[0]?.[0].parameters.body).toMatchObject({
+                    session: { audio: { input: { transcription: { model: OPENAI_REALTIME_DEFAULT_INPUT_TRANSCRIPTION_MODEL } } } },
+                });
+            }
+        } finally { standardCleanup(); await reopened.dispose(); }
     });
     it('saves compound custom models and inline instructions without replacing neighboring provider values', async () => {
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId,

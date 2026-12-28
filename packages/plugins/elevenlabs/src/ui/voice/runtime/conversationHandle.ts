@@ -76,6 +76,10 @@ function normalizeOutputVolume(volume: number): number {
     return Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0));
 }
 
+function audioConversation(conversation: ElevenLabsConversation | null) {
+    return conversation?.type === 'text' ? null : conversation;
+}
+
 export function createElevenLabsConversationHandle(params: Readonly<{
     loadConversationSdk: () => Promise<Pick<typeof import('@elevenlabs/client'), 'Conversation'>>;
     tools: readonly Readonly<{
@@ -240,14 +244,15 @@ export function createElevenLabsConversationHandle(params: Readonly<{
             }
 
             try {
+                const audio = audioConversation(conversation);
                 // A focus change can precede the SDK session resolving. Retain
                 // it above and apply it before exposing this conversation as
                 // active, so a late provider output cannot briefly play.
-                if (outputVolume !== 1) conversation.setVolume({ volume: outputVolume });
+                if (outputVolume !== 1) audio?.setVolume({ volume: outputVolume });
                 // Mute has the same late-start custody requirement. The host
                 // can suspend input while the SDK is still negotiating; apply
                 // the latest desired value before publishing the handle.
-                if (micMuted !== null) conversation.setMicMuted(micMuted);
+                if (micMuted !== null) audio?.setMicMuted(micMuted);
             } catch (error) {
                 await endConversationQuietly(conversation);
                 throw error;
@@ -269,11 +274,11 @@ export function createElevenLabsConversationHandle(params: Readonly<{
         },
         setMicMuted(muted: boolean): void {
             micMuted = muted;
-            activeConversation?.setMicMuted(muted);
+            audioConversation(activeConversation)?.setMicMuted(muted);
         },
         setOutputVolume(volume: number): void {
             outputVolume = normalizeOutputVolume(volume);
-            activeConversation?.setVolume({ volume: outputVolume });
+            audioConversation(activeConversation)?.setVolume({ volume: outputVolume });
         },
         sendUserMessage(message: string): void {
             activeConversation?.sendUserMessage(message);

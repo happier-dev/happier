@@ -43,7 +43,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
   type PcmAdmission = Readonly<{
     endpoint: string;
     platform: VoiceRuntimePlatform;
-    sessionSettings: Readonly<Record<string, unknown>>;
+    sessionSettings: ReturnType<typeof createOpenAiRealtimeSessionSettings>;
   }>;
   type HostedAdmission = Extract<Awaited<ReturnType<VoiceHostedConversationService['start']>>, { allowed: true }>;
   type Admission = Readonly<
@@ -345,7 +345,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                   const frame = record(event);
                   if (admission.kind === 'hosted' && frame?.type === 'session.created') {
                     admittedImageInput = record(frame.session)?.happier_image_tool_results === true;
-                    if (record(frame.session)?.happier_exact_speech === true) hostedHostText = hostText;
+                    if (record(frame.session)?.happier_exact_speech === true
+                      && (pcm.sessionSettings.output_modalities?.includes('audio') ?? true)) hostedHostText = hostText;
                   }
                   const turn = readCompletedTurn(event);
                   if (turn) completedTurns.push(turn);

@@ -225,7 +225,7 @@ function encodeMultipart(params: Readonly<{
 }
 
 function assertValidText(value: unknown, maximum: number): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > maximum) {
+  if (typeof value !== 'string' || value.length > maximum) {
     throw providerError('provider_response_invalid');
   }
   return value;

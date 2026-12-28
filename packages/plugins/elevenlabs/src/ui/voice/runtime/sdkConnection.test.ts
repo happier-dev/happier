@@ -491,22 +491,26 @@ describe('createElevenLabsSdkConnection', () => {
     expect(handle.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('does not apply microphone state after a text-only session establishes provider identity', async () => {
+  it('keeps startup and live audio settings away from the SDK text conversation', async () => {
     const setMicMuted = vi.fn(() => {
       throw new Error('setMicMuted is not supported in text conversations');
     });
-    const handle = {
-      startSession: vi.fn(async () => 'conversation-text-only'),
-      endSession: vi.fn(async () => {}),
-      sendUserMessage: vi.fn(),
-      sendContextualUpdate: vi.fn(),
-      setMicMuted,
-      setOutputVolume: vi.fn(),
-      settleToolResult: vi.fn(),
-      getId: vi.fn(() => 'conversation-text-only'),
-      dispose: vi.fn(),
-      subscribe: vi.fn(() => () => {}),
-    };
+    const setVolume = vi.fn(() => {
+      throw new Error('setVolume is not supported in text conversations');
+    });
+    const handle = createElevenLabsConversationHandle({
+      tools: [],
+      loadConversationSdk: async () => ({
+        Conversation: { startSession: async () => ({
+          type: 'text',
+          getId: () => 'conversation-text-only',
+          endSession: async () => {},
+          setMicMuted,
+          setVolume,
+        } as unknown as Awaited<ReturnType<typeof import('@elevenlabs/client').Conversation.startSession>>) },
+      }),
+    });
+    handle.setOutputVolume(0.18);
     const connection = createElevenLabsSdkConnection({
       createSdkHandleConnection,
       handle,
@@ -518,7 +522,11 @@ describe('createElevenLabsSdkConnection', () => {
     await expect(connection.connect(new AbortController().signal)).resolves.toBeUndefined();
     expect(connection.currentProviderSessionId()).toBe('conversation-text-only');
     expect(connection.state()).toBe('open');
+    handle.setMicMuted(true);
+    handle.setOutputVolume(0);
     expect(setMicMuted).not.toHaveBeenCalled();
+    expect(setVolume).not.toHaveBeenCalled();
+    await connection.close({ code: 'user_stop' });
   });
 
   it('maps provider-neutral focus states to the SDK output-volume handle', () => {
