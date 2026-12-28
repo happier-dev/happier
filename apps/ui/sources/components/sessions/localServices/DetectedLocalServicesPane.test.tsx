@@ -201,7 +201,7 @@ it.each(['page', 'pane'] as const)('heads its own sections and a contributed Dat
         adapter: { async mount() { return {
             async snapshot() { return { revision: 1, nodes: [] }; }, async update() {}, async invoke() {}, async dispose() {},
         }; } },
-        handlers: { executeAction: async () => ({ ok: true, targets: [], looked: [] }) },
+        handlers: { executeAction: async () => ({ ok: true, targets: [], looked: [], completeness: { complete: true } }) },
     });
     const readyTarget = LocalServiceLaunchTargetV1Schema.parse({
         id: 'package:storybook', source: 'package_script', machineId: 'machine-a', title: 'storybook',
@@ -401,7 +401,7 @@ describe('DetectedLocalServicesPane', () => {
             adapter: { async mount() { return {
                 async snapshot() { return { revision: 1, nodes: [] }; }, async update() {}, async invoke() {}, async dispose() {},
             }; } },
-            handlers: { executeAction: async () => ({ ok: true, targets: [], looked: [] }), actionControl: control.handler },
+            handlers: { executeAction: async () => ({ ok: true, targets: [], looked: [], completeness: { complete: true } }), actionControl: control.handler },
         });
         function ConnectWhileScanning(props: { ready: boolean; offline?: boolean }) {
             type Connect = (ref: string) => void;
