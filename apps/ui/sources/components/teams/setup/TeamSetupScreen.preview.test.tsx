@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { ProjectSourceListItemV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -17,6 +17,7 @@ import {
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 const router = vi.hoisted(() => ({ back: vi.fn(), replace: vi.fn(), canGoBack: true }));
@@ -35,6 +36,22 @@ vi.mock('expo-router', async () => {
 // Only Home HTTP is scripted; the Team, Source and summary owners run as in production.
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+// A bundled plugin's full declaration is a file the Home serves; it can't be read while the Home is away.
+const bundled = { away: false };
+const bundledManifest = PluginPortableReleaseManifestV1Schema.parse({
+  schemaVersion: 2, id: 'example.tools', version: '1.0.0', displayName: 'Tools', runtime: { apiVersion: 1 },
+  entrypoints: { daemon: './dist/index.js' }, hostAccess: { required: [], optional: [] },
+  contributes: { machineRecipes: [{ id: 'toolbox', revision: '1', title: 'Toolbox', steps: [],
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false } }] },
+});
+const bundledDeclaration = { pluginId: bundledManifest.id, pluginVersion: bundledManifest.version, packageName: '@test/tools',
+  displayName: 'Tools', entriesById: {}, normalizedManifest: bundledManifest };
+afterAll(installBundledPluginUiDeclarationsForTests([{ ...bundledDeclaration, normalizedManifest: undefined, hasMachineRecipes: true,
+  presentationManifest: { ...bundledManifest, contributes: { ...bundledManifest.contributes, machineRecipes: [] } },
+  loadDeclaration: async () => {
+    if (bundled.away) throw new TypeError('Failed to fetch');
+    return bundledDeclaration;
+  } }]));
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -142,7 +159,10 @@ it.each([true, false])('previews the member page from the same Team reads, with 
   }
 });
 
-it('names a preset\'s recipes as the preset page does, and holds the name until it is known', async () => {
+it.each(['after the Home was away', 'once the declarations arrive'] as const)(
+'names a preset\'s recipes as the preset page does %s', async (arrival) => {
+  const away = arrival === 'after the Home was away';
+  bundled.away = away;
   onTestFinished(await installRealActionExecutorModuleLoader());
   const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/machine-recipes/src/manifest');
   const serverId = await homes.addHome({
@@ -194,10 +214,44 @@ it('names a preset\'s recipes as the preset page does, and holds the name until 
     });
     await act(async () => { replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
       intentReads: [{ pluginId: PLUGIN_MANIFEST.id, response }], materializations: [], snapshots: [] } }); });
+    if (away) {
+      await waitForHomeGovernance(() => { expect(screen.getTextContent()).toContain('docker-engine'); });
+      bundled.away = false;
+      await act(async () => { storage.getState().setEndpointConnectivity({ status: 'online', reason: null, attempt: 0,
+        nextRetryAt: null, lastConnectedAt: 2, lastDisconnectedAt: 1, lastErrorMessage: null }); });
+    }
     await waitForHomeGovernance(() => {
       expect(screen.getTextContent()).toContain('Docker Engine');
       expect(screen.getTextContent()).toContain('Google Chrome');
     });
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('says that the sources could not be loaded, not that a save failed', async () => {
+  onTestFinished(await installRealActionExecutorModuleLoader());
+  const serverId = await homes.addHome({
+    name: 'Preview Home', serverUrl: 'https://setup-preview-sources.example.test', serverIdentityId: 'srv_setup_preview_sources',
+    accountId: 'admin', currentAccount: true, teamsEnabled: true,
+  });
+  storage.getState().activateProfileScope({ serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'admin' });
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+  const team = teamSummaryFixture({ id: 'sources-team', name: 'Acme', policy: teamPolicyFixture({}) });
+  homes.answer(serverId, '/v1/teams/get', { body: team });
+  const summary = bindHomeDomainActionHttpRequestV1(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, { v: 1, teamId: team.id });
+  homes.answer(serverId, summary.path, { body: { teamId: team.id, kinds: [] } });
+  homes.answer(serverId, '/v1/projects/sources', { status: 500, body: { ok: false, error: 'internal_error' } });
+  const screen = await renderScreen(<TeamSetupPlanProvider execute={createFrontDoorActionExecute()}
+    context={{ surface: 'ui', serverId, expectedAccountId: 'admin' }}>
+    <TeamSetupScreen serverId={serverId} teamId={team.id} preview />
+  </TeamSetupPlanProvider>);
+  try {
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('team-setup-sources-failed'), screen.getTextContent()).not.toBeNull();
+    });
+    expect(screen.getTextContent()).toContain(t('teams.newMembers.repositories.loadFailed'));
+    expect(screen.getTextContent()).not.toContain(t('projects.sources.saveFailed'));
   } finally {
     await screen.unmount();
   }

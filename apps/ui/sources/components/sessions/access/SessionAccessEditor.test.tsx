@@ -367,8 +367,11 @@ describe('SessionAccessEditor', () => {
     it('explains a policy lock and exposes no read-only mutations', async () => {
         const intent = actions();
         const screen = await renderScreen(<SessionAccessEditor model={model()} actions={intent} presentation="full" />);
+        expect(screen.getTextContent()).not.toContain('Team policy requires this access.');
         await screen.pressByTestIdAsync('session-access-level:team:acme');
-        expect(intent.explain).toHaveBeenCalledWith(team.level.kind === 'locked' ? team.level.reason : undefined);
+        // Said beneath the pressed row, where every held level's reason stands.
+        expect(screen.getTextContent()).toContain('Team policy requires this access.');
+        expect(intent.explain).not.toHaveBeenCalled();
         expect(intent.requestRemove).not.toHaveBeenCalled();
         await screen.update(<SessionAccessEditor model={model({ accessMode: 'read_only' })} actions={intent} presentation="full" />);
         await screen.pressByTestIdAsync('session-access-grant-account:alice');

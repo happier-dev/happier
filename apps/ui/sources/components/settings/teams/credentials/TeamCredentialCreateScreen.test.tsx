@@ -908,8 +908,11 @@ describe('TeamCredentialCreateScreen', () => {
         const picker = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: () => {} }));
         const option = 'team-credential-audience-pick-group:group-locked';
         await waitForTestId(picker, option);
-        await picker.pressByTestIdAsync(option);
         const title = 'artifacts.browser.locked.plainTitle';
+        // The picker says it already, in the words the chosen row uses.
+        await vi.waitFor(() => expect(picker.getTextContent()).toContain(title));
+        expect(picker.getTextContent()).not.toContain('shareSheet.group');
+        await picker.pressByTestIdAsync(option);
         await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-create-audience-group:group-locked')[0]?.props.title)
             .toBe(title));
         const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');

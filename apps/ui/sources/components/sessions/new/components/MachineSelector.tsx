@@ -237,6 +237,8 @@ function MachineSelectorWithListModel(props: MachineSelectorProps & Readonly<{
         testID={props.testIdPrefix ? `${props.testIdPrefix}-list` : 'machine-selector-list'}
         currentUiContextCommandScope={props.currentUiContextCommandScope}
         currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
+        // The menu and its size columns are drawn as in New Session's picker, so the captions stand over the values.
+        optionPresentation={maxHeight === undefined ? undefined : 'menu'} roster={purpose === 'session'}
         maxHeight={maxHeight} rootStep={rootStep} selectedOptionId={selectedOptionId}
         onSelect={closeManagedSelection} onRequestClose={requestClose} />;
     // The list stays folded; trigger metadata must still include the selected Machine.

@@ -18,6 +18,8 @@ export function presentProjectSourceIssue(
   homeName: string,
   moveFailure?: ActionExecuteFailure,
   moveDocumentRecipients?: readonly (string | null)[],
+  /** What failed when the issue names no cause of its own; a read passes its own sentence. */
+  failedTitle: string = t('projects.sources.saveFailed'),
 ): Readonly<{
   title: string;
   description?: string;
@@ -74,6 +76,6 @@ export function presentProjectSourceIssue(
     case 'source_conflict':
       return null;
     default:
-      return { title: t('projects.sources.saveFailed'), tone: 'warning' };
+      return { title: failedTitle, tone: 'warning' };
   }
 }

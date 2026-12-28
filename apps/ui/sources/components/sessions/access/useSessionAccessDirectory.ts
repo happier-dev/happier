@@ -4,6 +4,7 @@ import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, normalizeTeamNameV1, teamDirector
 
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
+import { useLockedTeamGroup } from '@/components/settings/teams/groups/useLockedTeamGroup';
 import { teamStandingSummary } from '@/components/settings/teams/teamLabels';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { searchSessionAccessAccountPage } from '@/sync/api/session/sessionAccessApi';
@@ -391,7 +392,11 @@ export function useSessionAccessDirectory(input: Readonly<{
                 ? [{ id: row.principalSummary.groupId, name: row.principalSummary.name }]
                 : []),
     ], [groupPage, teamGroups.rows]);
-    const openedGroupDisplayNames = useTeamGroupNameProjectionDisplayNames({ scope, groups: groupLabelInputs });
+    const openedGroupNames = useTeamGroupNameProjectionDisplayNames({ scope, groups: groupLabelInputs });
+    const lockedGroup = useLockedTeamGroup(scope, groupLabelInputs);
+    // A name this Account can't read says so before it is chosen, as the chosen row does.
+    const openedGroupDisplayNames = React.useMemo(() => new Map(groupLabelInputs.map((group) =>
+        [group.id, openedGroupNames.get(group.id) ?? lockedGroup(group)?.title ?? null])), [groupLabelInputs, lockedGroup, openedGroupNames]);
     const groupDisplayNamesKey = React.useMemo(() => groupLabelInputs
         .map((group) => `${group.id}:${openedGroupDisplayNames.get(group.id) ?? ''}`)
         .join('\u0001'), [groupLabelInputs, openedGroupDisplayNames]);

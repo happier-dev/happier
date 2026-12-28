@@ -13,7 +13,7 @@ import { EMPTY_INPUT_OPTIONS, type InputFieldOptionsState } from '@/components/s
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useEndpointLastConnectedAt } from '@/sync/store/hooks';
 import type { StoreDemand, StoreInstalledInput, StoreItemSummary, StoreListInput } from './storeKinds';
 import { useInstalledScope, type InstalledScopeAdmission } from './storeAccountAdmission';
 
@@ -105,11 +105,15 @@ function useAdmittedMachineSetupOptions(field: typeof SOFTWARE_FIELD | typeof RE
     const accountDeclarations = usePluginAccountAvailabilityReader(inert ? scope : null, undefined, { enabled: inert && demand.presented });
     const declarations = React.useMemo(() => accountDeclarations?.readInstalledPlugins() ?? null, [accountDeclarations]);
     const awaitingDeclarations = inert && declarations?.kind === 'unavailable' && declarations.code === 'account_availability_not_loaded';
+    // Reading what they offer also loads code the Home serves: a Home that came back is asked again, so a read
+    // that failed while it was away does not stay until a reload.
+    const homeConnectedAt = useEndpointLastConnectedAt();
+    const offeringsKey = inert ? JSON.stringify([refreshKey, homeConnectedAt]) : refreshKey;
     const available = demand.presented && admitted && (inert ? !awaitingDeclarations : presence.reachability === 'reachable');
     const request = { field, draftInput: inert ? {} : { homeId: machine?.serverIdentityId, machineId: machine?.machineId },
         ...(values === undefined ? {} : { values }) };
     const options = useInputFieldOptions({ requests: [request], enabled: available, serverId: scope?.serverId,
-        accountLifetime: admitted ? binding : null, refreshKey });
+        accountLifetime: admitted ? binding : null, refreshKey: offeringsKey });
     const reason = !admitted ? 'missing_option_dependency' : inert ? null : presence.reachability === 'unreachable' ? 'offline'
         : presence.reachability === 'unknown' ? 'unknown' : null;
     const state: InputFieldOptionsState = !demand.presented ? { status: 'ready', options: EMPTY_INPUT_OPTIONS }

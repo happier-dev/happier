@@ -477,7 +477,8 @@ function TeamSetupPlanPage(
     return entry?.revision === source.revision && entry.read.status !== 'loading';
   })) && (!machineId || (machineLabelState !== undefined && checkoutLookupSettled))
     && (!showsSignIns || signInsSettledFor === machineId);
-  const sourceIssue = sourcesFailed ? presentProjectSourceIssue(sourcesState.issue, context.homeName) : null;
+  const sourceIssue = sourcesFailed ? presentProjectSourceIssue(sourcesState.issue, context.homeName,
+    undefined, undefined, t('teams.newMembers.repositories.loadFailed')) : null;
   // Keys the Team already shares: sessions on any of the member's Machines use them without the value
   // reaching the member, so they need no step here. Keys a repository asks each member for are owed.
   const sharedKeys = resources.credentialsEnabled ? resources.credentials.resources : NO_KEYS;

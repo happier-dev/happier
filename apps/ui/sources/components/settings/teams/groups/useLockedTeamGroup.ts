@@ -12,7 +12,7 @@ function groupNameLabel({ name }: Pick<TeamGroupV1, 'name'>) {
 
 /** Why this person can't read a Group's name; see {@link useLockedTeamLabel}. */
 export function useLockedTeamGroup(
-    scope: ServerAccountScope,
+    scope: ServerAccountScope | null,
     groups: readonly Pick<TeamGroupV1, 'name'>[],
 ): (group: Pick<TeamGroupV1, 'name'>) => LockedArtifactPresentation | null {
     const lockedLabel = useLockedTeamLabel(scope, groups.map(groupNameLabel));

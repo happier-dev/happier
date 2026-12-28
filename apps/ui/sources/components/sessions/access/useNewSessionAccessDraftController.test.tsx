@@ -78,6 +78,7 @@ vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
     useServerCredentialAccountScopeResolution: (serverId: string | null) => serverId
         ? { kind: 'bound', scope: { serverId, accountId: 'creator' } }
         : { kind: 'unbound' },
+    useServerCredentialAccountScopeBinding: () => ({ binding: null, resolution: { kind: 'resolving' } }),
 }));
 vi.mock('@/hooks/session/useSessionCollaborationAvailability', () => ({
     useSessionCollaborationAvailability: () => 'available',

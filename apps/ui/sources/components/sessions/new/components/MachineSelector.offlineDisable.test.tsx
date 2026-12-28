@@ -289,6 +289,8 @@ describe('MachineSelector', () => {
             expect(screen.tree.findAllByType(MachineSizeColumns).length > 0).toBe(columns);
             expect(screen.tree.findAllByType(MachineSummaryColumnCaptions).length > 0).toBe(columns);
             expect(screen.tree.findAllByType(MachineSizeFact).length > 0).toBe(!columns);
+            // As in New Session's picker, a row's values stay on its name's line, under the captions.
+            expect(screen.tree.findByType(SelectionList).props).toMatchObject({ roster: true, optionPresentation: 'menu' });
         } finally { menu.frame.maxWidth = 280; }
     });
     it('names machines, not commands, when the dropdown has none to offer', async () => {

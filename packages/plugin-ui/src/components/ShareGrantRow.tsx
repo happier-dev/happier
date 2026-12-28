@@ -38,7 +38,7 @@ function isBusy(row: ShareGrantRowModel): boolean {
 export function ShareLevelControl<TRow extends ShareGrantRowModel>(props: Readonly<{
     row: TRow; adapter: ShareGrantRowAdapter<TRow>; actions: ShareSheetActions<TRow['level']['value']>; onExpand(): void; testID: string; editable: boolean;
 }> & ShareGrantRowHostProps): React.ReactElement {
-    const { row, actions } = props;
+    const { row } = props;
     const presentation = useGrantPresentation(props.useHost);
     const { host } = presentation;
     const levels: ShareGrantRowAdapter['levels'] = props.adapter.levels;
@@ -47,14 +47,14 @@ export function ShareLevelControl<TRow extends ShareGrantRowModel>(props: Readon
     return <HappierShareLevelControl host={host} label={label} testID={props.testID}
         // A quiet mark at the row's trailing-glyph step, in the one icon family, beside the level it locks.
         // In a sheet the viewer manages, a level they cannot change here is marked too, so it reads as a held
-        // level rather than as fixed role text like Owner; pressing it says why.
+        // level rather than as fixed role text like Owner; pressing it opens the row, which says why.
         lock={props.adapter.showsLevelLock?.(row) || (props.editable && row.level.kind === 'locked')
             ? presentation.lock(`${props.testID}:lock`) : undefined}
         accessibilityLabel={presentation.accessibleControl(row.principal.accessibilityLabel, label)}
         disabled={isBusy(row)}
         // The same caret, at the same size, as every other select trigger (the dropdown trigger's own glyph).
         trailing={props.editable && row.level.kind === 'editable' ? presentation.caret() : undefined}
-        onPress={() => row.level.kind === 'locked' ? actions.explain(row.level.reason) : props.onExpand()} />;
+        onPress={props.onExpand} />;
 }
 
 /** Qualify capabilities and bind exact grant callbacks; shared presentation draws every control. */
