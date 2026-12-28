@@ -109,6 +109,29 @@ function readRequestDocRequestId(callStartIndex: number): string {
 }
 
 describe('TiptapWebViewSurface (native)', () => {
+    it.each(['ready', 'readOnly'] as const)('keeps the latest confirmed text when %s initializes the editor again', async (restart) => {
+        const ref = React.createRef<MarkdownEditorSurfaceRef>();
+        const onChange = vi.fn();
+        const render = (value: string, readOnly = false) => (
+            <TiptapWebViewSurface ref={ref} resetKey="draft" value={value} onChange={onChange} readOnly={readOnly} />
+        );
+        const screen = await renderScreen(render('Initial notes'));
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        const updateStart = postMessageSpy.mock.calls.length;
+        await screen.update(render('Shared notes'));
+        expect(findPostedEnvelope('setDoc', updateStart)?.payload.doc).toBe('Shared notes');
+        emitEnvelope({ v: 1, type: 'docChanged', payload: { doc: 'Edited notes' } });
+        await screen.update(render('Edited notes'));
+        expect(ref.current!.getValue()).toBe('Edited notes');
+
+        const restartStart = postMessageSpy.mock.calls.length;
+        if (restart === 'ready') emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        else await screen.update(render('Edited notes', true));
+
+        expect(findPostedEnvelope('init', restartStart)?.payload.doc).toBe('Edited notes');
+        expect(ref.current!.getValue()).toBe('Edited notes');
+    });
+
     it('hands off the exact text of an accepted WebView replacement and preserves a newer draft', async () => {
         const ref = React.createRef<MarkdownEditorSurfaceRef>();
         const onChange = vi.fn();

@@ -352,7 +352,6 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const findSnapshotRef = React.useRef<CodeEditorFindSnapshot>({ query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' } });
         const [findListeners] = React.useState(() => new Set<() => void>());
         const findListenersRef = React.useRef(findListeners);
-        const pendingInitRef = React.useRef<null | { doc: string }>(null);
         // Synchronous mirror of the current document (R5) + the latest content the
         // fallback path hands to `onUnavailable` (R-A17).
         const lastDocRef = React.useRef(props.value);
@@ -475,9 +474,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
 
         const sendInit = React.useCallback(() => {
             if (!readyRef.current) return;
-            const doc = pendingInitRef.current?.doc ?? lastDocRef.current;
-            pendingInitRef.current = null;
-            lastDocRef.current = doc;
+            const doc = lastDocRef.current;
             postEnvelope({
                 v: 1,
                 type: 'init',
@@ -734,7 +731,6 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             readyRef.current = false;
             historyCommandRef.current = null;
             lastDocRef.current = props.value;
-            pendingInitRef.current = { doc: props.value };
             lastSelectionStateRef.current = null;
             const resetSelectionState = createNeutralSelectionState();
             for (const subscriber of selectionSubscribersRef.current) {
@@ -782,7 +778,6 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 return () => { cancelled = true; };
             }
             props.onAcceptSeed?.();
-            pendingInitRef.current = { doc: props.value };
             lastDocRef.current = props.value;
             if (readyRef.current) {
                 postEnvelope({ v: 1, type: 'setDoc', payload: { doc: props.value } });

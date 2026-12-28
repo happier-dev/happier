@@ -100,7 +100,6 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     const signatureRef = React.useRef<LanguageIntelligenceSignatureHelp | null>(null);
     const [signatureListeners] = React.useState(() => new Set<() => void>());
     const signatureListenersRef = React.useRef(signatureListeners);
-    const pendingInitRef = React.useRef<null | { doc: string }>(null);
     const lastDocRef = React.useRef(props.value);
     const propsRef = React.useRef(props);
     propsRef.current = props;
@@ -142,7 +141,6 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     React.useEffect(() => {
         lastDocRef.current = props.value;
         historyCommandRef.current = null;
-        pendingInitRef.current = { doc: props.value };
         pendingRevealRef.current = props.initialLine ? { line: props.initialLine, behavior: 'instant' } : null;
         historyRef.current = { canUndo: false, canRedo: false };
         for (const listener of historyListenersRef.current) listener(historyRef.current);
@@ -472,9 +470,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     const sendInit = React.useCallback(() => {
         if (!readyRef.current) return;
         settleNextEditApply(false);
-        const doc = pendingInitRef.current?.doc ?? lastDocRef.current;
-        pendingInitRef.current = null;
-        lastDocRef.current = doc;
+        const doc = lastDocRef.current;
         postEnvelope({
             v: 1,
             type: 'init',
@@ -498,7 +494,6 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
 
     React.useEffect(() => {
         if (lastDocRef.current === props.value) return;
-        pendingInitRef.current = { doc: props.value };
         lastDocRef.current = props.value;
         if (readyRef.current) {
             postEnvelope({

@@ -105,6 +105,27 @@ function findPostedInitPayload(callStartIndex: number): any {
 }
 
 describe('CodeMirrorWebViewSurface (native)', () => {
+    it.each(['ready', 'readOnly'] as const)('keeps the latest confirmed text when %s initializes the editor again', async (restart) => {
+        const ref = React.createRef<CodeEditorHandle>();
+        const onChange = vi.fn();
+        const render = (value: string, readOnly = false) => (
+            <CodeMirrorWebViewSurface ref={ref} resetKey="draft" value={value} language="text" onChange={onChange} readOnly={readOnly} />
+        );
+        const screen = await renderScreen(render('Initial notes'));
+        emitEnvelope({ v: 1, type: 'ready', payload: { ok: true } });
+        await screen.update(render('Shared notes'));
+        emitEnvelope({ v: 1, type: 'docChanged', payload: { doc: 'Edited notes' } });
+        await screen.update(render('Edited notes'));
+        expect(ref.current!.getValue()).toBe('Edited notes');
+
+        const restartStart = postMessageSpy.mock.calls.length;
+        if (restart === 'ready') emitEnvelope({ v: 1, type: 'ready', payload: { ok: true } });
+        else await screen.update(render('Edited notes', true));
+
+        expect(findPostedInitPayload(restartStart)?.doc).toBe('Edited notes');
+        expect(ref.current!.getValue()).toBe('Edited notes');
+    });
+
     it('publishes compact text changes before context and authorizes only the current explicit ghost acceptance', async () => {
         postMessageSpy.mockClear();
         const ref = React.createRef<CodeEditorHandle>();
