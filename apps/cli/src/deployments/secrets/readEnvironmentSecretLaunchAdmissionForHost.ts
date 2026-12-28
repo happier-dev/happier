@@ -283,8 +283,7 @@ async function readEnvironmentSecretAdmissionForHost(input: HostSecretAdmissionR
         try { requireSecretsSavedForEnvironment({ environment: input.environment, targetLinkId: input.targetLinkId, grants: admitted.grants }); }
         catch (error) { custody.release(); throw error; }
     }
-    const requiredGrantAnchor = input.context.authority === 'account_automation'
-        && input.materialization.kind !== 'copySourceRead' && input.materialization.kind !== 'bindings'
+    const requiredGrantAnchor = input.materialization.kind !== 'copySourceRead' && input.materialization.kind !== 'bindings'
         && !environment?.plainContent ? environment?.content?.secretAnchor : undefined;
     return { ...admitted, ...(requiredGrantAnchor ? { requiredGrantAnchor } : {}),
         assertCurrent: custody.assertCurrent, release: custody.release };

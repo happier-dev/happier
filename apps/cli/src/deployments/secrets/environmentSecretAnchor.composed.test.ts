@@ -165,19 +165,27 @@ async function createFixture(owner: ArtifactOwnerV1, homes: Readonly<Record<stri
     };
 }
 
-it.each([true, false])('asks for a fresh Variables save on unattended Deploy with an earlier encrypted grant (marked: %s)', async (marked) => {
+it.each([true, false])('requires a grant saved for the sealed Environment on Deploy (earlier grant marked: %s)', async (marked) => {
     const reader = await createEnrolledArtifactReader(homeId, 'owner', new Uint8Array(32).fill(61));
     const f = await createFixture({ kind: 'account', accountId: 'owner' }, { owner: createKeepingArtifactHome('owner', {}) });
     f.as({ credentials: reader.credentials, currentness: await createAccountSealCurrentnessFixture(reader.credentials, homeId) });
     await f.start();
+    await f.sealSecret();
+    await expect(f.deploySavedSecret('present_user')).resolves.toBe('saved');
+    await expect(f.deploySavedSecret('account_automation')).resolves.toBe('saved');
     const { secretAnchor } = await f.save('BEFORE');
     expect(secretAnchor).toBeDefined();
     await f.sealSecret(marked ? secretAnchor!.value : undefined);
 
-    await expect(f.deploySavedSecret('present_user')).resolves.toBe('saved');
-    await expect(f.deploySavedSecret('account_automation')).rejects.toMatchObject({
+    const refusal = {
         errorCode: 'client_required', details: { requiredFact: 'environmentVariablesSavedForContent' },
-    });
+    };
+    await expect(f.deploySavedSecret('present_user')).rejects.toMatchObject(refusal);
+    await expect(f.deploySavedSecret('account_automation')).rejects.toMatchObject(refusal);
+
+    await f.sealSecret(secretAnchor!.value, secretAnchor);
+    await expect(f.deploySavedSecret('present_user')).resolves.toBe('saved');
+    await expect(f.deploySavedSecret('account_automation')).resolves.toBe('saved');
 });
 
 it('keeps saved secrets and earlier deployments usable after the recovery key is replaced', async () => {
@@ -188,10 +196,11 @@ it('keeps saved secrets and earlier deployments usable after the recovery key is
     await f.start();
     const { secretAnchor } = await f.save('BEFORE');
     expect(secretAnchor?.value).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-    await f.sealSecret(secretAnchor!.value);
+    await f.sealSecret(secretAnchor!.value, secretAnchor);
     const earlier = environmentSecretMarkFixture(secretAnchor!.value, 'deployment');
 
     f.as({ credentials: { token, encryption: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator } }, currentness: account.currentness });
+    await expect(f.deploySavedSecret('present_user')).resolves.toBe('saved');
     expect(await f.deploy(earlier)).toEqual({ secrets: 1, variables: ['BEFORE'] });
     expect((await f.save('AFTER')).secretAnchor).toEqual(secretAnchor);
     expect(await f.deploy(earlier)).toEqual({ secrets: 1, variables: ['BEFORE', 'AFTER'] });
@@ -211,11 +220,12 @@ it('keeps one value when two people with their own keys save a Team Environment'
     await f.start();
     const { secretAnchor } = await f.save('FIRST');
     expect(secretAnchor?.value).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-    await f.sealSecret(secretAnchor!.value);
+    await f.sealSecret(secretAnchor!.value, secretAnchor);
     const earlier = environmentSecretMarkFixture(secretAnchor!.value, 'deployment');
 
     f.as(second);
     expect((await f.save('SECOND')).secretAnchor).toEqual(secretAnchor);
+    await expect(f.deploySavedSecret('present_user')).resolves.toBe('saved');
     expect(await f.deploy(earlier)).toEqual({ secrets: 1, variables: ['FIRST', 'SECOND'] });
     f.as(first);
     expect((await f.save('THIRD')).secretAnchor).toEqual(secretAnchor);
@@ -294,7 +304,7 @@ it.each([
         .toMatchObject({ ok: true, content: { maintenancePage: true } });
 });
 
-it('requires a current saved grant in an automatic plugin runtime', async () => {
+it('requires a current saved grant in an encrypted plugin runtime', async () => {
     const reader = await createEnrolledArtifactReader(homeId, 'owner', new Uint8Array(32).fill(61));
     const f = await createFixture({ kind: 'account', accountId: 'owner' }, { owner: createKeepingArtifactHome('owner', {}) });
     f.as({ credentials: reader.credentials, currentness: await createAccountSealCurrentnessFixture(reader.credentials, homeId) });
@@ -302,8 +312,10 @@ it('requires a current saved grant in an automatic plugin runtime', async () => 
     const { secretAnchor } = await f.save('BEFORE');
 
     await f.sealSecret();
-    await expect(f.pluginRuntimeSecret('present_user')).resolves.toBe('saved');
     await expect(f.pluginRuntimeSecret('account_automation', true)).resolves.toBe('saved');
+    await expect(f.pluginRuntimeSecret('present_user')).rejects.toMatchObject({
+        errorCode: 'client_required', details: { requiredFact: 'environmentVariablesSavedForContent' },
+    });
     await expect(f.pluginRuntimeSecret('account_automation')).rejects.toMatchObject({
         errorCode: 'client_required', details: { requiredFact: 'environmentVariablesSavedForContent' },
     });

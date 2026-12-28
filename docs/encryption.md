@@ -185,8 +185,9 @@ details; this list is the overview.
   it when nothing proves who saved that Environment, so a dishonest Home could choose what then
   runs on your computer. A Deploy that starts by itself requires that proof for everything the Home
   shows as your own.
-  In 0.3, when the encrypted Environment has a secret anchor, each grant used by that
-  automatic Deploy must also have been sealed for that anchor and exact grant subject.
+  In 0.3, when the encrypted Environment has a secret anchor, each Environment secret
+  grant opened by a Deploy, backup, or Domain job must have been sealed for that anchor
+  and exact grant subject.
   For grants saved by earlier 0.3 development builds, save the Variables again from a
   device that can read their sources.
 - **When a saved Workflow starts is the Home's word.** An Action or Workflow that starts by itself
