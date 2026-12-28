@@ -170,6 +170,27 @@ describe('transcript jump landing owns the navigation anchor', () => {
         }
     });
 
+    it('releases the linked viewport for reader capture even when no scroll frame is classified', async () => {
+        const harness = createTranscriptJumpHostTestHarness({ sessionId: SESSION_ID, rows: ROWS, messages: MESSAGES });
+        harness.metrics.current = createTranscriptJumpWebMetrics({
+            rows: ROWS.map((row, index) => ({ id: row.id, top: index * 100 })),
+            scrollTop: 0,
+        });
+        const hook = await harness.render({ platformOS: 'web', jumpToSeq: 7 });
+        try {
+            await flushHookEffects();
+            expect(harness.settledRoutes).toEqual([SESSION_ID]);
+            expect(hook.getCurrent().shouldSuppressGenericViewportStateForProtectedJumpSeq()).toBe(true);
+
+            // The input path can preempt immediately, before the next browser scroll
+            // observation is classified. A delayed anchor capture still needs to run.
+            act(() => hook.getCurrent().preemptExplicitJumpForUserTakeover());
+            expect(hook.getCurrent().shouldSuppressGenericViewportStateForProtectedJumpSeq()).toBe(false);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('publishes the landed turn until genuine reader movement releases it', async () => {
         const store = getTranscriptNavigationVisibilityStore(SESSION_ID);
         const harness = createTranscriptJumpHostTestHarness({ sessionId: SESSION_ID, rows: ROWS, messages: MESSAGES, isPinned: false });

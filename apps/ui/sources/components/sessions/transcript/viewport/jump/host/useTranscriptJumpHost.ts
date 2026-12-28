@@ -1441,6 +1441,10 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     }, [onRouteJumpSettled]);
 
     const preemptExplicitJumpForUserTakeover = React.useCallback((): void => {
+        if (platformOS === 'web') {
+            // The input can take over before any scroll frame reaches viewport observation.
+            lastRouteJumpProtectionClearingWebMovementAtMsRef.current = Date.now();
+        }
         pendingJumpLandingNotificationRef.current = null;
         const activeOperation = currentExplicitJumpOperationRef.current;
         const routeJumpOperation = inFlightRouteJumpRef.current;
@@ -1454,7 +1458,9 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         if (routeJumpOperation) completeRouteJumpOperation(routeJumpOperation);
     }, [
         completeRouteJumpOperation,
+        lastRouteJumpProtectionClearingWebMovementAtMsRef,
         pendingJumpSeqViewportPromotionRef,
+        platformOS,
         promotedJumpSeqViewportProtectionRef,
     ]);
 
