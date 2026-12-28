@@ -38,7 +38,7 @@ import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringA
 import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { buildReviewFindingTaskDraft, projectReviewFindingRoots } from './reviewFindingRoots';
 import { useReviewQuestionRuns } from '../detail/useReviewQuestionRuns';
-import { reviewRosterOf, reviewRoundReviewerName } from '../reviewRoundReviewers';
+import { reviewRosterOf, reviewRoundReviewerIdentity, reviewRoundReviewerName } from '../reviewRoundReviewers';
 export { projectReviewFindingRoots } from './reviewFindingRoots';
 import type { ReviewFindingBulkDecisionResult } from '@/sync/domains/reviews/comments/reviewRunComments';
 
@@ -597,8 +597,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const upToRound = row.comment.appearances?.filter(appearance => appearance.roundOrdinal <= record.round.roundOrdinal) ?? [];
         const lastRound = Math.max(...upToRound.map(appearance => appearance.roundOrdinal));
         const reviewers = upToRound.filter(appearance => appearance.roundOrdinal === lastRound).map(appearance => {
-            const member = memberByRunId.get(appearance.runId);
-            return { label: member?.reviewerLabel ?? reviewRoundReviewerName(record.round, appearance.reviewerId, record.roster), backendId: member?.backendId ?? '' };
+            const reviewer = reviewRoundReviewerIdentity(record.round, appearance.reviewerId, record.roster);
+            return { label: reviewer.name, backendId: reviewer.agentId ?? '' };
         });
         return {
             rowId: row.rowId, finding: row.finding,
