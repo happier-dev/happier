@@ -203,7 +203,7 @@ function requestSignalForCommand(
 
 /** The command's own deadline ended the wait: say so, not that it was cancelled or failed for no known reason. */
 const REQUEST_TIMEOUT_FAILURE = Object.freeze({ ok: false as const, errorCode: 'timeout',
-  error: 'The Home did not answer in time. Try again.' });
+  error: 'The Home did not answer in time. Make sure it is running and reachable, then try again.' });
 
 function requestTimedOut(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true && signal.reason instanceof Error && signal.reason.name === 'TimeoutError';

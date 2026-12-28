@@ -104,6 +104,15 @@ describe('renderDoctorRepairReport — clean state', () => {
     expect(out).not.toContain('Currently running');
   });
 
+  it('does not call the installation good when the Home did not confirm the sign-in', () => {
+    const profile = { serverId: 'home', serverName: 'Attic', serverUrl: 'http://10.0.0.5:3005', machineRegistered: true, isActive: true };
+    const report = (credentialState: 'valid' | 'unknown') => renderDoctorRepairReport(makeReport({
+      hasAnyServerProfile: true, authProfiles: [{ ...profile, credentialState }] })).join('\n');
+    expect(report('valid')).toContain('Your Happier installation looks good');
+    expect(report('unknown')).not.toContain('Your Happier installation looks good');
+    expect(report('unknown')).toContain('http://10.0.0.5:3005');
+  });
+
   it('omits the local-relay line when no relay is installed', () => {
     const out = renderDoctorRepairReport(makeReport()).join('\n');
     expect(out).not.toContain('Local relay');

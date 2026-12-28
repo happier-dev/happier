@@ -30,12 +30,15 @@ export async function runWithRunnerHomeTransport<T>(run: () => Promise<T>, signa
 /**
  * A command a person typed. A plain http address names the Home only near it: on a second computer nothing, or another
  * Home, answers there. Such a command holds the same connection as a runner until it ends. Where that fails as well,
- * the command runs as before and reports the outage in its own words.
+ * the command runs as before and reports the outage in its own words, unless `onUnavailable` ends it: one that keeps
+ * running would never get the connection back.
  */
-export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>, signal?: AbortSignal,
+  onUnavailable?: (error: unknown) => never): Promise<T> {
   const connection = await openTypedCommandHomeConnection(signal).catch((error: unknown) => {
     logger.warnLocalFile('[CLI] No private connection to the Home for this command', {
       message: error instanceof Error ? error.message : 'unavailable' });
+    onUnavailable?.(error);
     return null;
   });
   try {

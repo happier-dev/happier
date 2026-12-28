@@ -1,5 +1,5 @@
 import { configuration } from '@/configuration';
-import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, resolveStoredProfileHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { readSettings, readStoredCredentialCustodyForServerId, readStoredCredentials, readStoredCredentialsForServerId } from '@/persistence';
 import { validateStoredAuthTokenAgainstServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
@@ -71,10 +71,11 @@ export async function resolveDoctorRepairAuthContext(params: Readonly<{
   const activeToken = String(credentials?.token ?? '').trim();
   let activeCredentialState: AuthSignalsForProfile['credentialState'] = 'missing';
   if ((params.targetServerId === null || activeProfile) && activeToken) {
+    const profileOrigin = params.targetServerId === null ? null : resolveServerProfileApiUrl(activeProfile!);
     const result = await validateStoredAuthTokenAgainstServer({
-      baseUrl: normalizeServerHttpBaseUrl(params.targetServerId === null
-        ? configuration.apiServerUrl
-        : resolveServerProfileApiUrl(activeProfile!)),
+      baseUrl: profileOrigin === null
+        ? resolveServerHttpBaseUrl()
+        : resolveStoredProfileHttpBaseUrl(effectiveActiveServerId, profileOrigin) ?? normalizeServerHttpBaseUrl(profileOrigin),
       token: activeToken,
     });
     activeCredentialState = result.state;

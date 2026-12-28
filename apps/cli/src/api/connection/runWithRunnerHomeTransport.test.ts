@@ -316,6 +316,49 @@ describe('runWithRunnerHomeTransport', () => {
       expect(boundary.endpoints.size).toBe(0);
     }, 60_000);
 
+    it('ends instead of serving other programs without a connection when the Home is off', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      const { runMcpServeCommand } = await import('@/cli/commands/mcp/serve');
+      const { resolveMcpCommandDeps } = await import('@/cli/commands/mcp/deps');
+      const { disableMcpStdioConsolePatch } = await import('@/mcp/server/mcpStdioConsolePatch');
+      const connectMcpStdio = vi.fn(async () => undefined);
+      const serve = async () => await runMcpServeCommand(['serve'], resolveMcpCommandDeps({
+        bootstrapAccountSettingsContext: vi.fn(async () => ({ settings: {} }) as any),
+        ensureMachineIdForCredentials: async () => ({ machineId: 'machine-1' }),
+        connectMcpStdio,
+      }));
+      try {
+        boundary.failWith(new IrohError('home_unreachable', 'Home is off'));
+        await expect(serve()).rejects.toMatchObject({ code: 'home_unreachable' });
+        // A refusal is not an outage: its own cause stays.
+        boundary.failWith(new IrohError('identity_mismatch', 'Not this Home'));
+        await expect(serve()).rejects.toMatchObject({ code: 'identity_mismatch' });
+      } finally {
+        disableMcpStdioConsolePatch();
+      }
+      expect(connectMcpStdio).not.toHaveBeenCalled();
+      expect(boundary.endpoints.size).toBe(0);
+    }, 60_000);
+
+    it('checks the stored sign-in for the status report over the private connection', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      boundary.serveAccountRoutes((request, response) => {
+        const signedIn = request.headers.authorization === 'Bearer fixture-typed-command';
+        response.writeHead(signedIn ? 200 : 401, { 'content-type': 'application/json' }).end(JSON.stringify({ id: 'account-a' }));
+      });
+      const { resolveDoctorRepairAuthContext } = await import('@/diagnostics/doctorRepair/resolveDoctorRepairAuthContext');
+      for (const targetServerId of [null, SERVER_ID]) {
+        const { authSignals } = await runWithTypedCommandHomeTransport(() => resolveDoctorRepairAuthContext({ targetServerId }));
+        expect(authSignals.find(signal => signal.serverId === SERVER_ID)).toMatchObject({ isActive: true, credentialState: 'valid' });
+      }
+    }, 60_000);
+
     it('stays at the Home’s own address on the Home’s own computer', async () => {
       const listener = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
       await saveHomeAt(listener.origin);

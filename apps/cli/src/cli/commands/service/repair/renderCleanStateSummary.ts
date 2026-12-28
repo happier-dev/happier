@@ -13,6 +13,7 @@ import {
   SECTION_LOCAL_RELAYS,
   UNHEALTHY_WORD,
 } from './prompts/_copy';
+import { renderAuthentication } from './sections/renderAuthentication';
 import { localRelayStatus } from './sections/renderLocalRelays';
 
 function column1(label: string): string {
@@ -44,8 +45,10 @@ export function renderCleanStateSummary(report: DoctorRepairReport, invocationLi
   const cli = report.currentCli;
   const matchingRelay = report.localRelays.find((r) => r.ringId === cli.ringId);
   const relayStatus = matchingRelay ? localRelayStatus(matchingRelay) : null;
+  // The Home didn't confirm the sign-in, so nothing here is known to work.
+  const signInUnconfirmed = report.authProfiles.some(profile => profile.isActive && profile.credentialState === 'unknown');
   const lines: string[] = [];
-  lines.push(relayStatus === UNHEALTHY_WORD ? MISMATCHED_STATE_HEADER : success(CLEAN_STATE_HEADER));
+  lines.push(relayStatus === UNHEALTHY_WORD || signInUnconfirmed ? MISMATCHED_STATE_HEADER : success(CLEAN_STATE_HEADER));
   lines.push('');
 
   const cliSummary = `${formatReleaseChannel(cli.releaseChannel)} • ${compactVersion(cli.version)}`;
@@ -73,6 +76,7 @@ export function renderCleanStateSummary(report: DoctorRepairReport, invocationLi
     const status = relayStatus === HEALTHY_WORD ? 'running' : relayStatus;
     lines.push(`     ${column1(SECTION_LOCAL_RELAYS)}${formatReleaseChannel(matchingRelay.releaseChannel)} • ${ver}   ${muted(`${status} on ${url}`)}`);
   }
+  if (signInUnconfirmed) lines.push('', ...renderAuthentication(report.authProfiles, report.hasAnyServerProfile, cli.invoker));
 
   return lines;
 }
