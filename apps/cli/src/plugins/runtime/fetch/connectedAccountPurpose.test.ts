@@ -24,7 +24,7 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
     'cancelled-seed', 'cancelled-fragment', 'cancelled-stream-seed', 'cancelled-stream-fragment',
     'request-failure', 'stream-request-failure', 'request-dispatcher-failure',
     'authored-request-failure', 'authored-stream-failure',
-    'cursor-first-refused', 'cursor-follow-up-refused', 'cursor-response-lost'] as const)('keeps issued credential custody at the HTTP owner (%s)', async scenario => {
+    'cursor-first-refused', 'cursor-follow-up-refused', 'cursor-response-lost', 'cursor-read-refused'] as const)('keeps issued credential custody at the HTTP owner (%s)', async scenario => {
     const cursor = scenario.startsWith('cursor-');
     const purpose = cursor ? CURSOR_CLOUD_SESSION_PURPOSE : { consumer: { pluginId: 'acme.purpose', localId: 'read' }, purpose: 'read-api' };
     const { consumer } = purpose;
@@ -110,7 +110,9 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
         const followUpPath = `${firstPath}/${agentId}/runs`;
         const followUp = scenario === 'cursor-follow-up-refused';
         const lost = scenario === 'cursor-response-lost';
-        const refusedPath = followUp ? followUpPath : firstPath;
+        const readsCursor = scenario === 'cursor-read-refused';
+        const refusedPath = readsCursor ? null : followUp ? followUpPath : firstPath;
+        let runReadStatus = 200;
         const submissions: { path: string; authorization: string | null }[] = [];
         const adapter = createFetchPluginHttpRuntime(async (url, init) => {
             const path = new URL(url).pathname;
@@ -123,8 +125,12 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
                 return Response.json({ agent: { id: agentId }, run: { id: 'run-one', agentId, status: 'CREATING' } });
             }
             if (path === '/v1/environments/saved-one') return Response.json({ id: 'saved-one', name: 'Named environment' });
+            if (readsCursor && path === followUpPath + '/run-one') {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
+                return Response.json({ id: 'run-one', agentId, status: 'RUNNING' }, { status: runReadStatus });
+            }
             if (path.endsWith('/stream')) return new Response(
-                'event: result\ndata: {"runId":"run-one","status":"FINISHED","text":"First reply"}\n\n',
+                readsCursor ? '' : 'event: result\ndata: {"runId":"run-one","status":"FINISHED","text":"First reply"}\n\n',
                 { headers: { 'content-type': 'text/event-stream' } },
             );
             if (path.endsWith('/usage')) return Response.json({ runs: [] });
@@ -146,6 +152,27 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
                 const events: AgentSessionRuntimeEvent[] = [];
                 session.watch(event => events.push(event));
                 const send = (id: string) => session.send({ inputIds: [id], input: { text: 'Prompt' }, delivery: { kind: 'newTurn', turnId: id } });
+                if (readsCursor) {
+                    await expect(send('tested')).resolves.toEqual({ status: 'admitted' });
+                    if (!session.readCloudTranscript) throw new Error('Expected a Cursor cloud transcript reader');
+                    const read = session.readCloudTranscript.bind(session, { after: null, signal: seed.signal });
+                    const progress = () => events.filter(event => event.kind === 'turn-progress').at(-1);
+
+                    runReadStatus = 503;
+                    await expect(read()).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'cursor_cloud_http_failed' } });
+                    expect(progress()).toMatchObject({ turnId: 'tested', retry: { reason: 'server_error' } });
+
+                    runReadStatus = 401;
+                    await expect(read()).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'credential_unavailable' } });
+                    expect(progress()).toMatchObject({ turnId: 'tested', retry: { reason: 'authentication_required' } });
+
+                    runReadStatus = 200;
+                    await expect(read()).resolves.toEqual({ status: 'replay', events: [], nextCursor: null });
+                    expect(progress()).not.toHaveProperty('retry');
+                    expect(events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
+                    expect(submissions).toEqual([{ path: firstPath, authorization: `Bearer ${secret}` }]);
+                    return;
+                }
                 if (followUp) {
                     await expect(send('first')).resolves.toEqual({ status: 'admitted' });
                     expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'first' }));

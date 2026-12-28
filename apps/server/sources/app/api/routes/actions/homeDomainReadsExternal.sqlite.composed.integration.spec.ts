@@ -1786,6 +1786,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
         { name: 'Cursor sends again after key and consent change', branch: 'renewed' },
         { name: 'asks for consent before Cursor uses a key after its owner turns encryption on', branch: 'encryption_turned_on' },
+        { name: 'publishes and clears a Cursor sign-in refusal during a Home turn', branch: 'read_refused' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'closes the Home Session when Cursor refuses cancellation', branch: 'cancel_refused' },
         { name: 'closes the Home Session after the Cursor connection is removed', branch: 'cancel_removed' },
@@ -1837,6 +1838,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const takeUpFails = branch === 'take_up_failed';
         const checksModels = branch === 'model_start' || branch === 'model_send';
         const selectedModelId = 'composer-2';
+        const readsCursor = branch === 'read_refused';
         const stopsCursor = branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed';
         const takesUp = branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
         const pullRequestUrl = 'https://example.test/repo/pull/42';
@@ -1880,13 +1882,17 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const submissionsWithRotatedKey: boolean[] = [];
         let firstRunFinished = false;
         let lateReplyAvailable = false;
+        let runReadStatus = 200;
         let holdTakeUpRead = false;
         const releaseTakeUpRead = Promise.withResolvers<void>();
         const releaseReplayOpen = Promise.withResolvers<void>();
         const priorFetch = globalThis.fetch;
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input);
-            if (url.origin !== 'https://api.cursor.com') return priorFetch(input, init);
+            if (url.origin !== 'https://api.cursor.com') {
+                if (readsCursor) throw new Error(`Unexpected request to ${url.origin}`);
+                return priorFetch(input, init);
+            }
             vendorRequests.push(url.pathname);
             const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
             usedOwnerCredential.push(headers.get('authorization') === `Basic ${Buffer.from(`${syntheticVendorCanary}:`).toString('base64')}`);
@@ -1918,7 +1924,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ id: 'run-1' }, { status: 202 });
             }
             const stream = new RegExp(`^${agentPath}/runs/(run-[123])/stream$`).exec(url.pathname);
-            if (stopsCursor && url.pathname === agentPath + '/runs/run-1') {
+            if ((stopsCursor || readsCursor) && url.pathname === agentPath + '/runs/run-1') {
+                if (runReadStatus !== 200) return new Response(null, { status: runReadStatus });
                 return Response.json({ id: 'run-1', agentId: vendorAgentId,
                     ...(lateReplyAvailable ? { status: 'FINISHED', result: 'late Cursor reply' } : { status: 'RUNNING' }) });
             }
@@ -1933,6 +1940,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (url.pathname === agentPath + '/runs/run-2') {
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
             }
+            if (stream && readsCursor) return new Response('', { headers: { 'content-type': 'text/event-stream' } });
             if (stream && (stopsCursor || (takesUp && stream[1] === 'run-1'))) {
                 const signal = init?.signal;
                 const { readable, writable } = new TransformStream<Uint8Array>();
@@ -2311,7 +2319,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
                 return;
             }
-            if (stopsCursor) {
+            if (stopsCursor || readsCursor) {
                 const turnWhere = { sessionId, agentTurnId: 'run-1' };
                 await vi.waitFor(async () => {
                     expect(vendorRequests).toContain(agentPath + '/runs/run-1/stream');
@@ -2325,7 +2333,6 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(response.statusCode, response.body).toBe(200);
                     return response.json().turns;
                 };
-                const isRefused = branch !== 'cancel';
                 const ownerSocket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
                     clientType: 'user-scoped', accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
                         buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
@@ -2336,6 +2343,42 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     sessionPublisherPresence: presence, cancelHomeCloudTurn: homeCloud.cancelAdmittedTurn,
                     observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
                 });
+                if (readsCursor) {
+                    const [{ turnId }] = await readTurns();
+                    const refresh = async (result: object = { status: 'observed' }) => {
+                        const reply = vi.fn();
+                        await triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, {
+                            method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
+                        }, reply);
+                        expect(reply).toHaveBeenCalledExactlyOnceWith({ ok: true, result });
+                    };
+                    const readProgress = async () => {
+                        const { sharedMetadata } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+                        return (JSON.parse(sharedMetadata.ciphertext) as { sessionTurnProgressV1?: unknown }).sessionTurnProgressV1;
+                    };
+                    await refresh();
+                    expect(await readProgress()).toBeUndefined();
+
+                    runReadStatus = 401;
+                    await refresh({ status: 'unavailable', code: 'credential_unavailable' });
+                    await vi.waitFor(async () => expect(await readProgress()).toMatchObject({
+                        turnId, phase: 'retrying', reason: 'authentication_required',
+                    }), { timeout: 5_000 });
+                    await expect(readTurns()).resolves.toMatchObject([{ turnId, status: 'in_progress' }]);
+
+                    runReadStatus = 200;
+                    await refresh();
+                    await vi.waitFor(async () => expect(await readProgress()).toBeUndefined(), { timeout: 5_000 });
+                    await expect(readTurns()).resolves.toMatchObject([{ turnId, status: 'in_progress' }]);
+
+                    await expect(deleteQualifiedConnectedServiceCredential({
+                        accountId: owner.id, ref, expectedStorageMode: 'plain', cleanupGroupReferences: true,
+                    })).resolves.toMatchObject({ status: 'deleted' });
+                    await refresh({ status: 'unavailable', code: 'cloud_credential_missing' });
+                    expect(await readProgress()).toBeUndefined();
+                    return;
+                }
+                const isRefused = branch !== 'cancel';
                 if (isRefused) {
                     const outsiderStop = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, outsiderHeaders);
                     expect(outsiderStop.json()).toMatchObject({

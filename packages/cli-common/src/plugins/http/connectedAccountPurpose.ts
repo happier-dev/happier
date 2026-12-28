@@ -190,7 +190,7 @@ export function createConnectedAccountHttpPurposeHost<
             try {
                 entered = true;
                 const response = await input.execute(prepared.injection);
-                if (response.status === 401) throw new PluginError({ code: 'credential_unavailable' });
+                if (response.status === 401) throw new PluginError({ code: 'credential_unavailable', details: { httpStatus: response.status } });
                 return redactPluginHttpResponse(response, prepared.lease.redact);
             } catch (error) { return await sanitizeFailure(error, entered, prepared.lease.containsSensitiveValue); }
             finally { prepared.lease.close(); }
@@ -223,7 +223,7 @@ export function createConnectedAccountHttpPurposeHost<
                 }
                 entered = true;
                 response = await input.execute(material.injection, resolvedUrl);
-                if (response.status === 401) throw new PluginError({ code: 'credential_unavailable' });
+                if (response.status === 401) throw new PluginError({ code: 'credential_unavailable', details: { httpStatus: response.status } });
                 const retained = response;
                 return { ...response, finalUrl: material.lease.redact(response.finalUrl),
                     headers: Object.fromEntries(Object.entries(response.headers).map(([name, value]) =>
