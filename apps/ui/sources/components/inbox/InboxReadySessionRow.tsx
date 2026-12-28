@@ -56,6 +56,7 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
     subtitle?: string;
     timestamp: number;
     narrow: boolean;
+    selected?: boolean;
     /** The Session's own state word and tone, from the shared work-status owner (primitives keep the memo). */
     statusWord?: string;
     statusTone?: WorkStatusTone;
@@ -103,6 +104,7 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
             facts={[props.subtitle]}
             time={<InboxRelativeTime timestamp={props.timestamp} />}
             narrow={props.narrow}
+            selected={props.selected}
             status={props.statusWord ? { word: props.statusWord, tone: props.statusTone ?? 'neutral' } : null}
             phase="finished"
             accessibilityLabel={t('inbox.readySessionAccessibilityLabel', { session: props.title })}

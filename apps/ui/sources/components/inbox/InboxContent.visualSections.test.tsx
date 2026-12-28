@@ -1165,6 +1165,44 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
 
 
 const readyRow = (id: string) => `inbox.ready_session.server-a.${id}`;
+it('selects a ready Session by keyboard and press in the wide Inbox', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('navigator', { platform: 'Linux' });
+    storage.setState({ settings: { ...storage.getState().settings, keyboardSingleKeyShortcutsEnabled: true } });
+    const base = createModel({ needsYou: false, readySessionIds: ['ready-a'] });
+    const item = base.items.find(item => item.focus.id === 'ready-a')!;
+    const model = { ...base, items: [item] };
+    const inbox = <KeyboardShortcutProvider handlers={{}}>
+        <NavigableInbox model={model} view="updates" content={InboxContent} />
+    </KeyboardShortcutProvider>;
+    const keyboard = await renderScreen(inbox, { wrapper: PagePresentation });
+    await act(async () => pressInboxKey('j'));
+    expect(keyboard.findByTestId('inbox.selected')?.props.children).toBe(JSON.stringify(item.focus));
+    const keyboardSelected = keyboard.findAllByType(InboxWorkRow).find(row => row.props.testID === readyRow('ready-a'))?.props.selected;
+    await keyboard.unmount();
+
+    const pointer = await renderScreen(inbox, { wrapper: PagePresentation });
+    await pointer.pressByTestIdAsync(readyRow('ready-a'));
+    expect({
+        focused: pointer.findByTestId('inbox.selected')?.props.children,
+        navigations: routerPush.mock.calls,
+        keyboardSelected,
+        pointerSelected: pointer.findAllByType(InboxWorkRow).find(row => row.props.testID === readyRow('ready-a'))?.props.selected,
+    }).toEqual({ focused: JSON.stringify(item.focus), navigations: [], keyboardSelected: true, pointerSelected: true });
+});
+
+it('opens a ready Session at 390 points while Mark read is pending', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const base = createModel({ needsYou: false, readySessionIds: ['ready-a'] });
+    viewport.width = 390;
+    const model = { ...base, pendingReadKeys: new Set([base.sessionPresentation.markAllReadTargets[0]!.key]) };
+    const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+    await screen.pressByTestIdAsync(readyRow('ready-a'));
+    expect(routerPush).toHaveBeenCalledWith(base.sessionPresentation.readySessions[0]!.route);
+    expect(model.markRead).not.toHaveBeenCalled();
+});
+
 /** Starts a selection the way a finger does (long press); a desktop modifier click reaches the same owner. */
 async function startSelection(screen: Awaited<ReturnType<typeof renderScreen>>, rowTestID: string) {
     await act(async () => { screen.findByTestId(rowTestID)!.props.onLongPress(); });

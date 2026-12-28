@@ -93,20 +93,24 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
     session: SessionPresentationRecord; presentationSource?: SessionListPresentationSource;
     serverId: string | null; identityDisplay: SessionListIdentityDisplay; title: string; subtitle?: string;
     route?: string; pending: boolean; readUnavailableReason?: string;
+    focus: InboxItemFocus; selected: boolean; onSelectItem?: (focus: InboxItemFocus) => void;
     timestamp: number; narrow: boolean;
     navigate: (route: string) => void; markRead: InboxModel['markRead'];
     pluginSessionRows?: readonly InboxPluginSessionRow[]; invokePluginSessionControl?: InboxModel['invokePluginSessionControl'];
     showDivider?: boolean;
 }>) {
-    const { route, navigate, markRead, serverId } = props;
+    const { route, navigate, markRead, serverId, focus, onSelectItem } = props;
     const sessionId = props.session.id;
-    const open = React.useCallback(() => { if (route) navigate(route); }, [navigate, route]);
+    const open = React.useCallback(() => {
+        if (onSelectItem) onSelectItem(focus);
+        else if (route) navigate(route);
+    }, [focus, navigate, onSelectItem, route]);
     const mark = React.useCallback(() => markRead([{ key: buildServerScopedSessionKey(sessionId, serverId), sessionId, serverId, readState: 'unread' }]), [markRead, serverId, sessionId]);
     const nowMs = React.useMemo(() => Date.now(), [props.session, props.presentationSource]);
     const status = presentInboxSessionStatus(props.session, nowMs, props.presentationSource);
     return <InboxReadySessionRow session={props.session} presentationSource={props.presentationSource} identityDisplay={props.identityDisplay}
         connected={getSessionStatus(props.session, nowMs, { presentationSource: props.presentationSource }).isConnected} sessionId={sessionId} serverId={serverId}
-        timestamp={props.timestamp} narrow={props.narrow}
+        timestamp={props.timestamp} narrow={props.narrow} selected={props.selected}
         title={props.title} subtitle={props.subtitle} statusWord={status.word} statusTone={status.tone} pending={props.pending}
         readUnavailableReason={props.readUnavailableReason} onOpen={open} href={route} onMarkRead={mark}
         pluginSessionRows={props.pluginSessionRows} invokePluginSessionControl={props.invokePluginSessionControl} showDivider={props.showDivider} />;
@@ -370,6 +374,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             );
         }
         const narrow = !(page && wide);
+        const selected = focusedRouteKey !== null && createInboxItemRoute(item.focus).params.item === focusedRouteKey;
         const ready = readyRows.get(item.key);
         if (ready) {
             const serverId = ready.address?.serverId ?? ready.serverId ?? null;
@@ -389,6 +394,9 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                     pending={model.pendingReadKeys.has(target.key)}
                     readUnavailableReason={model.readUnavailableReasonBySessionAddress.get(target.key)}
                     route={ready.route}
+                    focus={item.focus}
+                    selected={selected}
+                    onSelectItem={props.onSelectItem}
                     navigate={navigate}
                     markRead={model.markRead}
                     pluginSessionRows={item.pluginSessionRows}
@@ -399,7 +407,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         }
         return (
             <InboxItemRow key={item.key} item={item} narrow={narrow} showDivider={showDivider}
-                selected={focusedRouteKey !== null && createInboxItemRoute(item.focus).params.item === focusedRouteKey}
+                selected={selected}
                 navigate={navigate} onSelectItem={props.onSelectItem} markOpened={model.markItemOpened} dismissNotice={dismissNotice}
                 setNoticeReminder={model.setAccountNoticeReminder}
                 invokePluginSessionControl={model.invokePluginSessionControl}
