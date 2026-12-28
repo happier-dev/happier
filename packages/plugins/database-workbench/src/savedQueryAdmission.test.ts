@@ -30,6 +30,7 @@ const teamId = 'analytics';
 const chosenMachine = { machineId: 'machine', installationId: 'installation' };
 const savedQuery = { ownerAccountId: installedAccountId, rowId: 'analysis:1', revision: 1 };
 const goodQuery = { ...savedQuery, rowId: 'other-analysis:1' };
+const waitingQuery = { ownerAccountId: installedAccountId, rowId: 'waiting-analysis:1', sharedWithTeamScope: 'team' } as const;
 const connectionRef = { ownerAccountId: installedAccountId, connectionId: 'connection' };
 const statement = { operation: 'statement.run', mode: 'read', savedQuery, parameters: [], demand: { rows: 1 } } as const;
 const listTargets = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
@@ -48,6 +49,7 @@ async function fixture(options: {
     malformedConnection?: 'missing-origin' | 'owner-mismatch';
     certifier?: string;
     secretValue?: string;
+    teamPage?: 'empty' | 'waiting' | 'mixed';
 }) {
     const { collection: queryRows } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id });
     const { collection: connectionRows } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
@@ -92,7 +94,15 @@ async function fixture(options: {
             if (!row) throw grantRefusal();
             return { ...row, ownerAccountId: installedAccountId, access: options.queryGrant };
         },
-        async sharedWithMe() {
+        async sharedWithMe(input) {
+            if (options.teamPage) {
+                if (input?.sharedWithTeamId !== teamId) throw grantRefusal();
+                return {
+                    rows: options.teamPage === 'mixed' ? [{ ...await sharedQuery(savedQuery), sharedWithTeamScope: 'team' as const }] : [],
+                    ...(options.teamPage !== 'empty' ? { identities: [waitingQuery] } : {}),
+                    ...(options.teamPage === 'mixed' ? { nextCursor: 'more-queries' } : {}),
+                };
+            }
             const refs = options.contentOwner ? [savedQuery, goodQuery] : [savedQuery];
             return {
                 rows: await Promise.all(refs.map(async ref => ({ ...await sharedQuery(ref), sharedWithTeamScope: 'team' as const }))),
@@ -141,6 +151,22 @@ async function fixture(options: {
 }
 
 describe('saved-query execution through the registered database Action', () => {
+    it.each(['empty', 'waiting', 'mixed'] as const)('reports an unfiltered %s Team page in both lists', async teamPage => {
+        const { kit } = await fixture({ queryGrant: 'view', connectionGrant: false, teamPage });
+        try {
+            const queries = teamPage === 'mixed' ? [expect.objectContaining({ ...savedQuery, status: 'draft' })] : [];
+            const cursor = teamPage === 'mixed' ? { nextCursor: 'more-queries' } : {};
+            const partial = teamPage !== 'empty' ? { unavailable: true } : {};
+            const completeness = teamPage === 'empty'
+                ? { complete: true }
+                : { complete: false, reason: 'transport_unproven' };
+            await expect.soft(kit.invokeAction(SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, { teamId }, person))
+                .resolves.toEqual({ queries, ...cursor, ...partial });
+            await expect(kit.invokeAction(listTargets, { scope: { kind: 'catalog', teamId, content: 'savedQueries' } }, person))
+                .resolves.toEqual({ targets: [], savedQueries: queries, completeness, ...cursor });
+        } finally { await kit.dispose(); }
+    });
+
     it('refuses a mismatched exact read and omits that row from the shared query page', async () => {
         const { kit, diagnostic } = await fixture({ queryGrant: 'view', connectionGrant: 'view', status: 'verified', contentOwner: 'forged-owner', certifier: 'forged-owner' });
         try {

@@ -232,6 +232,7 @@ const listQueriesInput = defineProtocolObject({
 const listQueriesResult = defineProtocolObject({
     queries: defineProtocolArray(SavedDatabaseQueryReadResultV1Schema),
     nextCursor: text.optional(),
+    unavailable: defineProtocolLiteral(true).optional(),
 }, closed);
 
 export const saveSavedDatabaseQueryAction = {
@@ -412,7 +413,8 @@ export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQu
         context.services.logger?.diagnostic({
             severity: 'warning', code: 'database_saved_query_revision_unavailable', details: { ownerAccountId, rowId },
         });
-    if ('identities' in page) page.identities?.forEach(reportUnavailable);
+    const unavailable = 'identities' in page ? page.identities ?? [] : [];
+    unavailable.forEach(reportUnavailable);
     const queries = page.rows.flatMap(row => {
         if (connectionRef) {
             const savedAgainst = row.value.body.connectionRef;
@@ -428,5 +430,9 @@ export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQu
         }
         return [projectSavedDatabaseQuery(shared ? { ...revision, value: { ...revision.value, visibility: 'shared' } } : revision)];
     });
-    return { queries, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
+    return {
+        queries,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        ...(unavailable.length > 0 ? { unavailable: true as const } : {}),
+    };
 }

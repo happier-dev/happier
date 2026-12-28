@@ -1635,6 +1635,12 @@ describe('saved queries in the Databases catalogue', () => {
       previous: { ownerAccountId: first.ownerAccountId, rowId: first.rowId, revision: first.revision } });
     const opened: { subPath?: string }[] = [];
     const teamPages: Array<string | undefined> = [];
+    let teamPage: 'mixed' | 'waiting' | 'recovered' | 'empty' = 'mixed';
+    const teamQuery = (queryId: string, label: string) => SavedDatabaseQueryReadResultV1Schema.parse({
+      ownerAccountId: teamConnection.ownerAccountId, rowId: `${queryId}:1`, revision: 1,
+      queryId, label, connectionRef: teamConnection, visibility: 'shared', status: 'verified', access: 'view',
+      parameters: [], contentDigest: 'a'.repeat(64),
+    });
     const connectionLookups: unknown[] = [];
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'saved-query-catalogue', mountNonce: 'saved-query-catalogue' },
@@ -1679,13 +1685,13 @@ describe('saved queries in the Databases catalogue', () => {
               (request.input as { teamId?: string }).teamId === catalogueTeam.id) {
             const { cursor } = request.input as { cursor?: string };
             teamPages.push(cursor);
-            if (cursor === undefined) return { queries: [], nextCursor: 'finance-next' };
-            const query = SavedDatabaseQueryReadResultV1Schema.parse({
-              ownerAccountId: teamConnection.ownerAccountId, rowId: 'team-query:1', revision: 1,
-              queryId: 'team-query', label: 'Team revenue', connectionRef: teamConnection,
-              visibility: 'shared', status: 'verified', access: 'view', parameters: [], contentDigest: 'a'.repeat(64),
-            });
-            return { queries: [query] };
+            if (cursor === 'finance-next') return { queries: [teamQuery('team-query', 'Team revenue')] };
+            switch (teamPage) {
+              case 'mixed': return { queries: [teamQuery('readable-query', 'Readable sibling')], nextCursor: 'finance-next', unavailable: true };
+              case 'waiting': return { queries: [], unavailable: true };
+              case 'recovered': return { queries: [teamQuery('recovered-query', 'Recovered query')] };
+              case 'empty': return { queries: [] };
+            }
           }
           return remote.invoke(action, request.input);
         },
@@ -1717,10 +1723,14 @@ describe('saved queries in the Databases catalogue', () => {
     await settle();
     expect(teamPages).toEqual([undefined]);
     expect(await page.queryByText('Team revenue')).toBeUndefined();
+    expect(await page.getByText('Readable sibling')).toBeTruthy();
+    expect.soft(await page.queryByRole('button', { name: 'Try again' })).toBeTruthy();
     await page.press(await page.getByRole('button', { name: 'More saved queries' }));
     await settle();
     expect(teamPages).toEqual([undefined, 'finance-next']);
     expect(await page.getByText('Team revenue')).toBeTruthy();
+    expect(await page.getByText('Readable sibling')).toBeTruthy();
+    expect.soft(await page.queryByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(document.body.textContent).not.toContain('Its connection is not available to you');
     const shared = await page.getByRole('button', { name: 'Team revenueTeam billingVerified · revision 1' });
     await act(async () => page.press(shared));
@@ -1730,6 +1740,31 @@ describe('saved queries in the Databases catalogue', () => {
     const sharedTarget = decodeWorkbenchSubPath(opened.at(-1)?.subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, ''));
     expect(sharedTarget).toMatchObject({ target: { kind: 'connection', ...teamConnection },
       savedQuery: { ownerAccountId: teamConnection.ownerAccountId, revision: 1 } });
+
+    teamPage = 'waiting';
+    await act(async () => page.press(await page.getByRole('button', { name: 'Try again' })));
+    await settle();
+    expect(await page.queryByText('Nothing shared with this Team yet')).toBeUndefined();
+    expect(await page.queryByText('Readable sibling')).toBeUndefined();
+
+    teamPage = 'recovered';
+    await act(async () => page.press(await page.getByRole('button', { name: 'Try again' })));
+    await settle();
+    expect(await page.getByText('Recovered query')).toBeTruthy();
+    expect(await page.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+    expect(teamPages).toEqual([undefined, 'finance-next', undefined, undefined]);
+    expect(connectionLookups).toEqual([{ kind: 'connection', ...connectionRef }]);
+
+    teamPage = 'empty';
+    await act(async () => document.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click());
+    await act(async () => page.press(await page.getByRole('menuitemradio', { name: 'Yours' })));
+    await settle();
+    await act(async () => document.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click());
+    await act(async () => page.press(await page.getByRole('menuitemradio', { name: 'Finance' })));
+    await settle();
+    expect(await page.getByText('Nothing shared with this Team yet')).toBeTruthy();
+    expect(await page.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+    expect(teamPages).toEqual([undefined, 'finance-next', undefined, undefined, undefined]);
   });
 
   it('does not read catalogue targets, teams, or saved queries while the surface is hidden, then loads once on reveal', async () => {

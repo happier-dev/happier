@@ -82,6 +82,7 @@ export function listedSavedQueryRevisions(queries: readonly SavedQuery[]): reado
 export type SavedQueryPage = Readonly<{
   queries: readonly SavedQuery[];
   nextCursor?: string;
+  unavailable?: true;
 }>;
 
 export async function listSavedQueries(
@@ -95,10 +96,11 @@ export async function listSavedQueries(
     { signal },
   );
   // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
-  const page = result as Readonly<{ queries: readonly SavedQuery[]; nextCursor?: string | null }>;
+  const page = result as Omit<SavedQueryPage, 'nextCursor'> & Readonly<{ nextCursor?: string | null }>;
   return {
     queries: page.queries,
     ...(typeof page.nextCursor === 'string' ? { nextCursor: page.nextCursor } : {}),
+    ...(page.unavailable ? { unavailable: page.unavailable } : {}),
   };
 }
 

@@ -711,7 +711,11 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     try {
       const next = await listSavedQueries(host, { ...selection, cursor: page.nextCursor }, signal);
       if (!signal.aborted) {
-        resource.accept({ ...next, queries: listedSavedQueryRevisions([...page.queries, ...next.queries]) });
+        resource.accept({
+          ...next,
+          queries: listedSavedQueryRevisions([...page.queries, ...next.queries]),
+          unavailable: page.unavailable || next.unavailable,
+        });
         setMore(undefined);
       }
     } catch (error) {

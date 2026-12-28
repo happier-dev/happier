@@ -9,9 +9,10 @@ type CatalogueScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'cata
 export async function listSavedCatalogue({ content, teamId, projectKey, cursor }: CatalogueScope, accountId: string, context: AccountDataContext,
     readLinked?: () => Promise<Pick<DatabaseTargetsListResultV1, 'targets' | 'completeness'>>): Promise<DatabaseTargetsListResultV1> {
     if (content === 'savedQueries') {
-        const { queries, nextCursor } = await listSavedDatabaseQueryPage({ teamId, cursor }, context);
+        const { queries, nextCursor, unavailable } = await listSavedDatabaseQueryPage({ teamId, cursor }, context);
         return { targets: [], savedQueries: queries,
-            completeness: nextCursor ? { complete: false, reason: 'page' } : { complete: true },
+            completeness: unavailable ? { complete: false, reason: 'transport_unproven' }
+                : nextCursor ? { complete: false, reason: 'page' } : { complete: true },
             ...(nextCursor ? { nextCursor } : {}),
         };
     }

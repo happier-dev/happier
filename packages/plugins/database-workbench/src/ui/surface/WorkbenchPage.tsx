@@ -328,7 +328,10 @@ function SavedQueryCatalogue({ hostApi, client, connections, teamId }: Readonly<
     {list.status === 'loading' ? <LoadingState layout="line" rows={2} /> : null}
     {list.status === 'unavailable' ? <CatalogueReadFailure error={list.error} refresh={list.retry} /> : null}
     {failedOpen ? <CatalogueReadFailure error={failedOpen.error} refresh={() => open(failedOpen.query)} /> : null}
-    {list.status === 'ready' && list.queries.length === 0 && !list.nextCursor ? <EmptyState layout="line"
+    {list.status === 'ready' && list.unavailable ? <ErrorState kind="unavailable" layout="line"
+      title={t('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.')}
+      onRetry={list.retry} retryLabel={t('plugins.database.retry', 'Try again')} /> : null}
+    {list.status === 'ready' && !list.unavailable && list.queries.length === 0 && !list.nextCursor ? <EmptyState layout="line"
       title={teamId ? t('plugins.database.catalogue.noTeamQueries', 'Nothing shared with this Team yet')
         : t('plugins.database.catalogue.noQueries', 'No saved queries yet')} /> : null}
     {list.status === 'ready' ? list.queries.map(query => {
