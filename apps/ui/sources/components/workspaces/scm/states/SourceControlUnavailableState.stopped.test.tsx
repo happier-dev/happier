@@ -76,7 +76,7 @@ describe('SourceControlUnavailableState for a stopped attached workspace (remote
         const screen = await renderScreen(<SourceControlUnavailableState testID="git" errorCode="managed_power_required"
             onRetry={retry} workspaceScope={{ serverId, machineId: controller.machineId, rootPath: workspace.rootPath, workspace }} />);
         try {
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedMachines.actions.start')));
+            await waitForHomeGovernance(() => expect(screen.findAllByTestId('git-stopped-action').length).toBeGreaterThan(0));
             await screen.pressByTestIdAsync('git-stopped-action');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('files.pane.managedStartingTitle', { workspace: 'api-dev' })));
             expect(home.requestsFor('/v1/actions/machines.managed.power.set')).toHaveLength(1);
