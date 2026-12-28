@@ -47,6 +47,8 @@ function devin(): CloudVendor {
   const services = pluginServices({ pluginId: DEVIN_CLOUD_PLUGIN, localId: DEVIN_CLOUD_ACCOUNT });
   const submissions: string[] = [];
   const messages: object[] = [];
+  // The recorded prompt and result can share a vendor second even as the host clock moves.
+  const vendorSecond = Math.floor(Date.now() / 1000);
   let status = 'running';
   let detail: string | null = null;
   let exhaust = false;
@@ -58,7 +60,7 @@ function devin(): CloudVendor {
   let readingRefusal: 401 | 403 | 404 | null = null;
   let submitRefusal: Parameters<NonNullable<CloudVendor['refuseNextSubmit']>>[0] | null = null;
   const row = () => ({ session_id: devinId, org_id: 'fixture-org', url: 'https://app.devin.ai/s/fixture',
-    status, ...(detail ? { status_detail: detail } : {}), acus_consumed: 1, pull_requests: [], updated_at: Math.floor(Date.now() / 1000) });
+    status, ...(detail ? { status_detail: detail } : {}), acus_consumed: 1, pull_requests: [], updated_at: vendorSecond });
   return {
     submissions, get stops() { return stops; },
     services: { ...services, http: { ...services.http, async request(request) {
@@ -80,7 +82,7 @@ function devin(): CloudVendor {
         }
         const waking = url.pathname === retained + '/messages' && status === 'suspended';
         const event = { event_id: `prompt-${submissions.length}`, source: 'user', origin: 'api',
-          message: prompt, created_at: Math.floor(Date.now() / 1000) };
+          message: prompt, created_at: vendorSecond };
         if (repeatPriorEnd) {
           delayedPrompt = event;
         } else {
@@ -123,7 +125,7 @@ function devin(): CloudVendor {
           delayedPrompt = undefined;
         }
         if (typeof outcome === 'object') messages.push({ event_id: `answer-${submissions.length}`, source: 'devin',
-          message: outcome.text, created_at: Math.floor(Date.now() / 1000) });
+          message: outcome.text, created_at: vendorSecond });
       }
       exhaust = false;
     },

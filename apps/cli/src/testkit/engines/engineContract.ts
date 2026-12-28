@@ -352,16 +352,28 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       if (engine.agentId === 'droid') await visibleOnce('Factory is running this turn.');
 
       if (engine.agentId !== 'codex') {
-        vendor.refuseReading!(401);
-        await observe();
-        const runningTurn = await readTurn();
-        await waitFor(() => expect(readProgress()).toMatchObject({
-          turnId: runningTurn?.turnId, phase: 'retrying', reason: 'authentication_required',
-        }));
-        await working();
-        vendor.refuseReading!(null);
-        await observe();
-        await waitFor(() => expect(readProgress()).toBeNull());
+        const now = Date.now;
+        // Put both reads in the same past cooldown. Restoring the clock then represents
+        // time passing while the person fixes the vendor credentials.
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() - 60_000);
+        try {
+          vendor.refuseReading!(401);
+          await observe();
+          const runningTurn = await readTurn();
+          await waitFor(() => expect(readProgress()).toMatchObject({
+            turnId: runningTurn?.turnId, phase: 'retrying', reason: 'authentication_required',
+          }));
+          await working();
+          vendor.refuseReading!(null);
+          await observe();
+          expect(readProgress()).toMatchObject({ phase: 'retrying', reason: 'authentication_required' });
+        } finally {
+          clock.mockRestore();
+        }
+        await waitFor(async () => {
+          await observe();
+          expect(readProgress()).toBeNull();
+        });
         await working();
       }
 
@@ -417,21 +429,16 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       await next();
     });
 
-    check('quick', 'keeps a second message open until its own answer in the same vendor second', async ({ vendor, start, end, reply, observe, readTurn }) => {
-      vi.setSystemTime(new Date());
-      try {
-        await start();
-        end({ text: CLOUD_REPLY });
-        await reply(CLOUD_REPLY);
-        vendor.repeatPriorEnd?.();
-        await start();
-        await observe();
-        expect(await readTurn()).toMatchObject({ status: 'in_progress' });
-        end({ text: CLOUD_NEXT });
-        await reply(CLOUD_NEXT);
-      } finally {
-        vi.useRealTimers();
-      }
+    check('quick', 'keeps a second message open until its own answer', async ({ vendor, start, end, reply, observe, readTurn }) => {
+      await start();
+      end({ text: CLOUD_REPLY });
+      await reply(CLOUD_REPLY);
+      vendor.repeatPriorEnd?.();
+      await start();
+      await observe();
+      expect(await readTurn()).toMatchObject({ status: 'in_progress' });
+      end({ text: CLOUD_NEXT });
+      await reply(CLOUD_NEXT);
     });
 
     check('restartRunning', 'closes the turn when its computer publisher exits and recovers the whole answer once', async ({ vendor, start, restart, end, settled, visibleOnce, observe, readTurn, next }) => {
