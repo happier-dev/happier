@@ -4976,6 +4976,7 @@ export const ru: TranslationStructure = {
     reportIssue: "Сообщить о проблеме",
     privacyPolicy: "Политика конфиденциальности",
     termsOfService: "Условия использования",
+    cloudStatus: "Статус Happier Cloud",
     rateUs: "Оценить Happier",
     rateUsSubtitle: "Если вам нравится приложение, быстрая оценка очень поможет нам",
     eula: "EULA",

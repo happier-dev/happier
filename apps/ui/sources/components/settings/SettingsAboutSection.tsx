@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import type { SettingsBelowFoldSectionsProps } from '@/components/settings/settingsBelowFoldSectionTypes';
@@ -8,12 +9,14 @@ import { settingRendersOnHost } from '@/components/settings/catalog/settingDecla
 import { APPLE_STANDARD_EULA_URL, HAPPIER_PRIVACY_POLICY_URL, HAPPIER_TERMS_URL } from '@/constants/legalUrls';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { openOnboardingTour } from '@/onboarding/showcase/openOnboardingTour';
 import { t } from '@/text';
 import { trackWhatsNewClicked } from '@/track';
 import { useReleaseNotesLauncher } from '@/changelog/releaseNotes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { canRequestReview, requestReview } from '@/utils/system/requestReview';
+import { HAPPIER_CLOUD_STATUS_URL } from '@/utils/url/happierCloudStatusUrl';
 
 type SettingsAboutSectionProps = Readonly<Pick<SettingsBelowFoldSectionsProps,
     | 'appVersion'
@@ -33,6 +36,7 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
 }: SettingsAboutSectionProps) {
     const { openWhatsNew } = useReleaseNotesLauncher();
     const [showRateUs, setShowRateUs] = React.useState(false);
+    const onHappierCloud = isHappierCloudServerUrl(useActiveServerSnapshot().serverUrl);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -104,6 +108,13 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
                     setting={ABOUT.eula}
                     icon={<Icon name="file-text" />}
                     onPress={() => openExternalUrl(APPLE_STANDARD_EULA_URL)}
+                />
+            ) : null}
+            {onHappierCloud ? (
+                <SettingRow
+                    setting={ABOUT.cloudStatus}
+                    icon={<Icon name="pulse" />}
+                    onPress={() => openExternalUrl(HAPPIER_CLOUD_STATUS_URL)}
                 />
             ) : null}
             <SettingRow

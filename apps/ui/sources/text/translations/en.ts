@@ -4825,6 +4825,7 @@ const enSettings = {
   reportIssue: 'Report an issue',
   privacyPolicy: 'Privacy policy',
   termsOfService: 'Terms of service',
+  cloudStatus: 'Happier Cloud status',
   rateUs: 'Rate Happier',
   rateUsSubtitle: 'If you enjoy the app, a quick rating helps us a lot',
   eula: 'EULA',

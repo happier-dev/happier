@@ -5026,6 +5026,7 @@ export const zhHans: TranslationStructure = {
     reportIssue: "报告问题",
     privacyPolicy: "隐私政策",
     termsOfService: "服务条款",
+    cloudStatus: "Happier Cloud 状态",
     rateUs: "给 Happier 评分",
     rateUsSubtitle: "如果你喜欢这款应用，欢迎给我们一个简短评分",
     eula: "最终用户许可协议",

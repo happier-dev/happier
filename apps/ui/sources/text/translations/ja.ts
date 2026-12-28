@@ -5595,6 +5595,7 @@ localTailscale: {
     reportIssue: "問題を報告",
     privacyPolicy: "プライバシーポリシー",
     termsOfService: "利用規約",
+    cloudStatus: "Happier Cloud のステータス",
     rateUs: "Happier を評価する",
     rateUsSubtitle: "アプリを気に入っていただけたら、短い評価で応援してください",
     eula: "使用許諾契約",

@@ -5112,6 +5112,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         reportIssue: '回報問題',
         privacyPolicy: '隱私權政策',
         termsOfService: '服務條款',
+        cloudStatus: 'Happier Cloud 狀態',
         rateUs: '為 Happier 評分',
         rateUsSubtitle: '如果你喜歡這個 app，歡迎給我們一個簡短評分',
         eula: '終端使用者授權協議',

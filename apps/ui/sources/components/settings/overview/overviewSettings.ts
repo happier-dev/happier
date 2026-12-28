@@ -19,6 +19,8 @@ export const OVERVIEW_SETTINGS = defineSettingsPage({
                 privacyPolicy: {},
                 termsOfService: {},
                 eula: { host: settingsHosts.ios },
+                // Shown only while the app is on Happier Cloud; a self-hosted Home has its own health.
+                cloudStatus: {},
                 version: {},
                 developerMode: {},
             },
