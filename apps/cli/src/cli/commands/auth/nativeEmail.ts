@@ -2,6 +2,8 @@ import { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 export { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 import { renewStoredCredentialsForActiveHome, renewStoredCredentialsForServerId } from '@/auth/refreshStoredCredentials';
 import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
+import { fetchCliAuthEntry } from '@/auth/accountService/cliAuthEntryClient';
+import { projectAuthenticationMethodCatalog } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import * as z from 'zod/mini';
 import axios from '@/api/client/credentialAxios';
@@ -56,7 +58,8 @@ import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { formatDifferentHomeRefusal, getServerProfile, ServerProfileIdentityMismatchError } from '@/server/serverProfiles';
-import { isInteractiveTerminal, promptSecretInput } from '@/terminal/prompts/promptInput';
+import { isInteractiveTerminal, promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
+import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { confirmSignInRemoval } from './confirmSignInRemoval';
 import { confirmKeepEncryptionKeys, saveCliPlainAccountAcceptance } from './keepEncryptionKeys';
 import { logger } from '@/ui/logger';
@@ -865,6 +868,55 @@ async function admitPlainRecoveryKeySignIn(input: Readonly<{
   }. If that is right, run this command again with --keep-encryption-keys.`);
 }
 
+const NEW_ACCOUNT_KIND_LABELS = { e2ee: 'with end-to-end encryption', plain: 'without encryption' } as const;
+
+/** Without --mode the Home's own offer for this link decides; a person at a keyboard chooses when it allows both kinds. */
+async function chooseNewAccountMode(input: Readonly<{
+  captured: CapturedNativeAttempt;
+  admission: Readonly<{ kind: 'native_email_verification' | 'invitation'; token: string }>;
+  interactive: boolean;
+  signal?: AbortSignal;
+}>): Promise<'plain' | 'e2ee'> {
+  const { captured, admission, interactive, signal } = input;
+  const serverUrl = captured.serverApiUrl;
+  const entry = await fetchCliAuthEntry({ serverUrl, scope: admission, signal });
+  let offered: Readonly<{ mode: 'keyed' | 'keyless' | 'either'; recommendedProvisionMode?: 'plain' | 'e2ee' | null }> | undefined;
+  if (entry.kind === 'ready') {
+    const { projection } = entry;
+    if (projection.state !== 'ready' && projection.state !== 'admission_required') {
+      throw new NativeEmailCommandError(projection.scope.kind === 'home' ? 'method_not_available' : 'invalid-token');
+    }
+    for (const action of projection.actions) {
+      if (action.kind === 'authenticate' && action.methodId === 'email_password' && action.action === 'provision') offered = action;
+    }
+  } else {
+    // A Home without this route lists what it allows among its features, without a recommendation.
+    const snapshot = entry.kind === 'unsupported' ? await fetchServerFeaturesSnapshot({ serverUrl, signal }) : null;
+    if (snapshot?.status !== 'ready') {
+      throw new NativeEmailCommandError('invalid_arguments',
+        'This Home did not say which kind of account it creates. Try again, or choose with --mode e2ee or --mode plain.');
+    }
+    offered = projectAuthenticationMethodCatalog(snapshot.features).methods
+      .find(method => method.id === 'email_password')?.enabledActions.find(action => action.id === 'provision');
+  }
+  if (!offered) throw new NativeEmailCommandError('method_not_available');
+  if (offered.mode !== 'either') return offered.mode === 'keyed' ? 'e2ee' : 'plain';
+  // The App starts from the same kind when a Home recommends none.
+  const recommended = offered.recommendedProvisionMode ?? 'plain';
+  if (!interactive) return recommended;
+  return await promptMultipleChoice([
+    'Which kind of account would you like?',
+    `  1) New account (${NEW_ACCOUNT_KIND_LABELS.e2ee})`,
+    `  2) New account (${NEW_ACCOUNT_KIND_LABELS.plain})`,
+  ].join('\n'), [
+    { id: 'e2ee', keys: ['1', 'e2ee'], short: '1' },
+    { id: 'plain', keys: ['2', 'plain'], short: '2' },
+  ] as const, {
+    defaultId: recommended,
+    promptInputFn: (question, options) => promptInput(question, { ...options, signal }),
+  });
+}
+
 async function handleNativeProvision(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_email_provision';
   const jsonRequested = wantsJson(args);
@@ -875,7 +927,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     signal?.throwIfAborted();
     assertCommandArguments(args, {
       usage:
-        'Usage: happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--invitation-token <token>] [--accept-terms] [--yes] [--json]',
+        'Usage: happier auth email provision --email <email> [--password <password> --verification-token <token> [--mode plain|e2ee]] [--invitation-token <token>] [--accept-terms] [--yes] [--json]',
       startIndex: 0,
       booleanFlags: ['--json', '--accept-terms', '--yes'],
       valueFlags: ['--email', '--mode', '--password', '--verification-token', '--invitation-token'],
@@ -883,8 +935,8 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     });
     const emailFlag = readFlagValue(args, '--email');
     if (!emailFlag) throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
-    const mode = readFlagValue(args, '--mode') ?? 'plain';
-    if (mode !== 'plain' && mode !== 'e2ee') throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
+    const requestedMode = readFlagValue(args, '--mode');
+    if (requestedMode !== null && requestedMode !== 'plain' && requestedMode !== 'e2ee') throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
     const verificationToken = readFlagValue(args, '--verification-token');
     const captured = await captureNativeAttempt(args, emailFlag);
     warnAboutPrivateHomeHttp(captured.serverApiUrl);
@@ -923,6 +975,12 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
       throw new NativeEmailCommandError('terms_acceptance_required');
     }
     if (!await confirmReplacingSavedSignIn({ serverId: captured.serverId, accountId: null, args, json: jsonRequested, signal })) return;
+    if (!captured.invitationToken && !verificationToken) throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
+    const mode = requestedMode === 'plain' || requestedMode === 'e2ee' ? requestedMode : await chooseNewAccountMode({
+      captured, interactive: !jsonRequested && isInteractiveTerminal(), signal,
+      admission: verificationToken ? { kind: 'native_email_verification', token: verificationToken }
+        : { kind: 'invitation', token: captured.invitationToken ?? '' },
+    });
     const password = await readSecretFlagOrPrompt(args, '--password', 'Choose a password: ', wantsJson(args));
     assertNewPasswordAccepted(password);
     // Strict must-create provision: the shared Account-insert owner never
@@ -937,7 +995,6 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
           ...(verificationToken ? { emailVerificationToken: verificationToken } : {}),
         }
       : { kind: 'native_email_verification' as const, token: verificationToken ?? '' };
-    if (!captured.invitationToken && !verificationToken) throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
     let provisionRequest: ReturnType<typeof NativeEmailPasswordProvisionRequestV1Schema.parse>;
     if (mode === 'plain') {
       const passwordKey = await prepareNativeEmailPasswordSignInKey(password, signal);
@@ -1048,7 +1105,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     };
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
     else {
-      console.log('Account created and authenticated');
+      console.log(`Account created (${NEW_ACCOUNT_KIND_LABELS[mode]}) and authenticated`);
       console.log(`  Home: ${captured.serverId}`);
     }
   } catch (error) {

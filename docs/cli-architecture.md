@@ -8985,8 +8985,8 @@ The daemon admits the request when it opens the Action frame with the installed
 Account keys: the Account root, or the content key while the Account still waits
 for a computer with an older version. Approved requests reopen their original frame. Session input on
 someone else's Machine retains its separate, one-time Session transport.
-Native email provisioning retains Account material locally and omits recovery keys
-from both human and JSON success output. Authentication error presentation uses
+Native email provisioning retains Account material locally. A terminal shows a new
+recovery key once; redirected and JSON output omit it. Authentication error presentation uses
 the shared diagnostic redactor and excludes attached HTTP request/response
 objects even under DEBUG. The short-lived terminal pairing challenge remains
 part of the documented approval ceremony; it is not an issued Account bearer

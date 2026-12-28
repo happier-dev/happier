@@ -22,6 +22,7 @@ import {
   deriveReviewCommentPublicationIdentityV1, admitAccountWritePolicy, openAccountScopedBlobCiphertext,
   type AccountScopedCryptoMaterial,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { DEFAULT_AUTH_CAPABILITIES } from '@happier-dev/protocol/features';
 import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -65,7 +66,15 @@ const terminalBearer = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', 
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
 })).toString('base64url')}.signature`;
 
-function installNativeAuthTransport(app: FastifyInstance, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false, older = false, reportedAddress?: string): () => void {
+/** What a Home answers when asked which sign-ups it offers for a link. */
+function emailSignUpEntry(offer: Readonly<{ mode: 'keyed' | 'keyless' | 'either'; recommendedProvisionMode?: 'plain' | 'e2ee' }>) {
+  return { v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions: [
+    { kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'either', origin: 'home', presentation: { displayName: 'Email and password' } },
+    { kind: 'authenticate', methodId: 'email_password', action: 'provision', origin: 'home', presentation: { displayName: 'Email and password' }, ...offer },
+  ] };
+}
+
+function installNativeAuthTransport(app: FastifyInstance, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false, older = false, reportedAddress?: string, authMethods?: readonly object[]): () => void {
   // Only the Home HTTP boundary is substituted; both transports see the same routes.
   const origin = 'http://account.localhost';
   const features = {
@@ -73,11 +82,15 @@ function installNativeAuthTransport(app: FastifyInstance, mode: 'plain' | 'e2ee'
     capabilities: {
       serverIdentity: { serverIdentityId: 'srv_home' },
       ...(reportedAddress ? { server: { canonicalServerUrl: reportedAddress } } : {}),
+      ...(authMethods ? { auth: { ...DEFAULT_AUTH_CAPABILITIES, methods: authMethods } } : {}),
       ...(older ? {} : { accountStoredContentCompatibility: { v: 1, currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
         minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' } }),
     },
   };
   app.get('/v1/features', async () => features);
+  if (!app.hasRoute({ method: 'POST', url: '/v1/auth/entry' })) {
+    app.post('/v1/auth/entry', async () => emailSignUpEntry({ mode: mode === 'plain' ? 'keyless' : 'keyed' }));
+  }
   app.get('/v1/features/authenticated', async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.headers.authorization?.startsWith('Bearer ')) return reply.code(401).send({ error: 'unauthorized' });
     return features;
@@ -95,13 +108,15 @@ function installNativeAuthTransport(app: FastifyInstance, mode: 'plain' | 'e2ee'
     const url = new URL(request.url);
     // Ink's real Yoga initializer reads its packaged data-URL WASM.
     if (url.protocol === 'data:') return await nativeFetch(input, init);
-    if (url.origin !== origin || request.method !== 'GET'
-      || (url.pathname !== '/v1/features' && url.pathname !== '/v1/features/authenticated')) {
+    const route = `${request.method} ${url.pathname}`;
+    if (url.origin !== origin
+      || !['GET /v1/features', 'GET /v1/features/authenticated', 'POST /v1/auth/entry'].includes(route)) {
       throw new Error('Unexpected fixture fetch target');
     }
     request.signal.throwIfAborted();
     const response = await app.inject({
-      method: 'GET', url: url.pathname, headers: Object.fromEntries(request.headers),
+      method: request.method === 'POST' ? 'POST' : 'GET', url: url.pathname, headers: Object.fromEntries(request.headers),
+      ...(request.method === 'POST' ? { payload: await request.text() } : {}),
     });
     request.signal.throwIfAborted();
     return new Response(response.payload, {
@@ -903,6 +918,112 @@ describe('native email and recovery CLI commands', () => {
       restore();
       await app.close();
     }
+  });
+
+  describe('says which kind of account is made', () => {
+    const token = 'V'.repeat(43);
+    async function provision(input: Readonly<{
+      flags?: readonly string[];
+      entry: () => unknown;
+      authMethods?: readonly object[];
+      expected: 'plain' | 'e2ee';
+      answer?: string;
+    }>) {
+      // The feature answer of an earlier test is still cached for this address.
+      resetServerFeaturesClientForTests();
+      const app = fastify();
+      const requests = { entry: [] as unknown[], created: [] as string[] };
+      app.post('/v1/auth/entry', async (request, reply) => {
+        requests.entry.push(request.body);
+        return input.entry() ?? reply.code(404).send({ error: 'not_found' });
+      });
+      app.post('/v1/auth/challenge', async () => ({
+        challengeId: 'provision-challenge', nonce: 'provision-nonce',
+        issuedAt: '2026-10-11T12:00:00Z', expiresAt: '2026-10-11T13:00:00Z',
+        audience: { origin: 'http://account.localhost', serverIdentityId: 'srv_home' },
+      }));
+      app.post('/v1/auth/email/provision', async (request) => {
+        requests.created.push((request.body as { account: { mode: string } }).account.mode);
+        return { accountId: 'account-1', teamId: null, token: terminalBearer };
+      });
+      app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture(input.expected === 'plain'
+        ? { mode: 'plain' }
+        : { mode: 'e2ee', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } }));
+      const restore = installNativeAuthTransport(app, input.expected, false, false, undefined, input.authMethods);
+      vi.spyOn(terminal, 'isInteractiveTerminal').mockReturnValue(input.answer !== undefined);
+      const prompt = vi.spyOn(terminal, 'promptInput').mockResolvedValue(input.answer ?? '');
+      const output = captureConsoleText();
+      try {
+        await handleAuthCommand(['email', 'provision', '--email', 'person@example.test', '--password', 'private-password',
+          ...(input.flags ?? ['--verification-token', token])]);
+        return { requests, prompt, text: output.text(), lines: output.lines, saved: await readStoredCredentials() };
+      } finally {
+        output.restore();
+        restore();
+        await app.close();
+        resetServerFeaturesClientForTests();
+      }
+    }
+
+    it.each([
+      { name: 'recommends encryption', offer: { mode: 'either', recommendedProvisionMode: 'e2ee' }, expected: 'e2ee' },
+      { name: 'recommends no encryption', offer: { mode: 'either', recommendedProvisionMode: 'plain' }, expected: 'plain' },
+      { name: 'allows only encryption', offer: { mode: 'keyed' }, expected: 'e2ee' },
+    ] as const)('follows a Home that $name without a keyboard', async ({ offer, expected }) => {
+      const json = await provision({ entry: () => emailSignUpEntry(offer), expected, flags: ['--verification-token', token, '--json'] });
+
+      expect(json.requests).toEqual({ created: [expected],
+        entry: [{ v: 1, scope: { kind: 'native_email_verification', token } }] });
+      expect(JSON.parse(json.lines.find(line => line.startsWith('{')) ?? '')).toMatchObject({ ok: true, data: { accountMode: expected } });
+      expect(json.prompt).not.toHaveBeenCalled();
+      if (expected === 'e2ee') {
+        if (json.saved?.encryption?.type !== 'legacy') throw new Error('Expected the new Account key on this computer');
+        expect(json.text).not.toContain(formatRecoveryKey(json.saved.encryption.secret));
+      }
+    });
+
+    it('reads what a Home without that answer allows', async () => {
+      const { requests } = await provision({ entry: () => undefined, expected: 'e2ee',
+        authMethods: [{ id: 'email_password', actions: [{ id: 'provision', enabled: true, mode: 'keyed' }] }] });
+
+      expect(requests.created).toEqual(['e2ee']);
+    });
+
+    it.each([
+      { answer: '', expected: 'e2ee', label: 'with end-to-end encryption' },
+      { answer: '2', expected: 'plain', label: 'without encryption' },
+    ] as const)('asks at a keyboard and names the result (answer "$answer")', async ({ answer, expected, label }) => {
+      const { requests, prompt, text } = await provision({ answer, expected,
+        entry: () => emailSignUpEntry({ mode: 'either', recommendedProvisionMode: 'e2ee' }) });
+
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(requests.created).toEqual([expected]);
+      expect(text).toContain(`Account created (${label})`);
+    });
+
+    it('asks nothing when the kind was given', async () => {
+      const { requests, prompt } = await provision({ answer: '1', expected: 'plain', flags: ['--verification-token', token, '--mode', 'plain'],
+        entry: () => emailSignUpEntry({ mode: 'either', recommendedProvisionMode: 'e2ee' }) });
+
+      expect(prompt).not.toHaveBeenCalled();
+      expect(requests).toEqual({ entry: [], created: ['plain'] });
+    });
+
+    it('creates nothing when the Home does not say what it allows', async () => {
+      const { requests, text } = await provision({ expected: 'plain', entry: () => ({ unreadable: true }) });
+
+      expect(requests.created).toEqual([]);
+      expect(text).toContain('--mode e2ee');
+    });
+
+    it('asks with an invitation when there is no verified email', async () => {
+      const { requests } = await provision({ expected: 'e2ee', flags: ['--invitation-token', 'I'.repeat(43), '--json'],
+        entry: () => ({ ...emailSignUpEntry({ mode: 'either', recommendedProvisionMode: 'e2ee' }),
+          state: 'admission_required', scope: { kind: 'invitation' }, invitationEmailVerificationRequired: false,
+          home: { serverId: 'srv_home', displayName: null, storageMode: null }, team: { teamId: 'team-1', name: 'Team', logo: null } }) });
+
+      expect(requests).toEqual({ created: ['e2ee'], entry: [{ v: 1, scope: { kind: 'invitation', token: 'I'.repeat(43) } }] });
+    });
   });
 
   it.each([
