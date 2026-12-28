@@ -50,6 +50,7 @@ import { prepareNativeEmailPasswordCredential } from '@/auth/nativeEmailPassword
 import { expandAuthSecretsFromStdin } from './auth/stdinSecrets';
 import { handleAuthCommand } from './auth';
 import { logger } from '@/ui/logger';
+import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import {
   readAccountE2eeCustody,
   readSavedHttpHomeIdentityId,
@@ -856,7 +857,11 @@ describe('native email and recovery CLI commands', () => {
     // for command initialization and socket cleanup, not a product deadline.
   }, 120_000);
 
-  it.each([true, false])('keeps E2EE provisioning credentials out of default output (json=%s)', async json => {
+  it.each([
+    { json: false, stdout: true },
+    { json: false, stdout: false },
+    { json: true, stdout: true },
+  ])('shows the new recovery key only on terminal text output (json=$json, stdout=$stdout)', async ({ json, stdout }) => {
     const app = fastify();
     const verificationToken = 'V'.repeat(43);
     app.post('/v1/auth/challenge', async () => ({
@@ -870,21 +875,31 @@ describe('native email and recovery CLI commands', () => {
       mode: 'e2ee', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
     }));
     const restore = installNativeAuthTransport(app, 'e2ee');
+    const restoreStdio = setStdioTtyForTest({ stdin: true, stdout });
     const output = captureConsoleText();
     try {
       await handleAuthCommand(['email', 'provision', '--email', 'person@example.test', '--mode', 'e2ee',
         '--password', 'private-password', '--verification-token', verificationToken, ...(json ? ['--json'] : [])]);
       const credentials = await readStoredCredentials();
-      if (!credentials) throw new Error(`Provisioning fixture failed: ${output.text()}`);
+      if (!credentials) throw new Error('Provisioning fixture failed');
       expect(credentials).toMatchObject({ token: terminalBearer, encryption: { type: 'legacy' } });
       if (!credentials?.encryption || credentials.encryption.type !== 'legacy') throw new Error('missing persisted E2EE material');
-      for (const secret of [terminalBearer, formatRecoveryKey(credentials.encryption.secret),
-        Buffer.from(credentials.encryption.secret).toString('base64'), 'private-password', verificationToken]) {
-        expect(output.text()).not.toContain(secret);
+      const key = formatRecoveryKey(credentials.encryption.secret);
+      const shouldShowKey = !json && stdout;
+      expect(output.text().split(key).length - 1).toBe(shouldShowKey ? 1 : 0);
+      expect(output.text().includes('Store this recovery key somewhere safe.')).toBe(shouldShowKey);
+      // Redirected text says that there is a key; JSON output stays one document.
+      expect(output.text().includes('A recovery key was created.')).toBe(!json && !stdout);
+      logger.flushSync();
+      const log = await readFile(logger.logFilePath, 'utf8');
+      expect(log.includes(key)).toBe(false);
+      for (const secret of [terminalBearer, Buffer.from(credentials.encryption.secret).toString('base64'), 'private-password', verificationToken]) {
+        expect(output.text().includes(secret)).toBe(false);
       }
       if (json) expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { accountMode: 'e2ee' } });
     } finally {
       output.restore();
+      restoreStdio();
       restore();
       await app.close();
     }

@@ -8,7 +8,6 @@ import {
   createMtlsAccountEnrollmentContinuationV1,
   KeyChallengeV2IssueResponseSchema,
 } from '@happier-dev/protocol/auth/keyChallenge';
-import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -17,6 +16,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { fetchCliHomeAuthEntry } from '@/auth/accountService/cliAuthEntryClient';
 import { assertRecoveryKeySignInAllowed } from '@/auth/assertRecoveryKeySignInAllowed';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
+import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
 import { readKeyChallengeRefusal } from '@/auth/readKeyChallengeRefusal';
 import { resolveCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
 import type { TerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
@@ -95,11 +95,6 @@ function readRefusal(response: Response, payload: CertificatePayload): Certifica
   return { kind: response.status === 409 && payload.error === 'restore-required' ? 'restore' : 'refused' };
 }
 
-function printRecoveryKey(secret: Uint8Array): void {
-  console.log(`Account recovery key: ${formatRecoveryKey(secret)}`);
-  console.log('Store this recovery key somewhere safe. It is required to recover this Account.');
-}
-
 /**
  * The Home may have created the Account without its answer arriving. The new key is itself a way to sign in, so ask
  * with it; this never creates an Account. Without a `token` the Home has none for this key, or the person gave up. While the
@@ -124,7 +119,7 @@ async function signInWithUnansweredKey(secret: Uint8Array, home: Readonly<{
       if (error instanceof Error && 'code' in error && error.code === 'account-not-found') return { token: null, keyShown };
       if (!keyShown) {
         console.log('The Home did not answer, so your Account may already exist. If it does, this key opens it:');
-        printRecoveryKey(secret);
+        presentNewRecoveryKey(secret);
         keyShown = true;
       }
       // A cancelled question is the same answer as no.
@@ -264,7 +259,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
         return { kind: 'refused' };
       }
     }
-    if (!keyShown) printRecoveryKey(secret);
+    if (!keyShown) presentNewRecoveryKey(secret);
     const contentRoot = deriveAccountContentRootV2(secret);
     keepMachineKey = true;
     return { kind: 'authenticated', response: { token,

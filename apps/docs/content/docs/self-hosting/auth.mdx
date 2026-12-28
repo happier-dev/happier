@@ -267,6 +267,8 @@ happier auth email reset-submit # pass the bearer via stdin below
 happier auth recovery-key validate
 ```
 
+On 0.3 development builds, use `--mode e2ee` to create an encrypted Account. Run the command with terminal output to see the recovery key once and store it somewhere safe. The key is omitted from redirected output and JSON. You can see it later in the app under **Settings → Account**.
+
 For commands that accept `--secrets-json-stdin`, keep secrets out of process arguments by passing one JSON document on stdin. For example, submit the password-reset bearer with the new password:
 
 ```bash

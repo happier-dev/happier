@@ -6,7 +6,7 @@ import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/featur
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
-import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
 import type { AccountDirectoryHomeEntryV1, HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
@@ -703,8 +703,7 @@ export async function runCliAccountServiceSetupEntry(
         if (result.recoveryKey) {
           freshRecoveryKey?.fill(0);
           freshRecoveryKey = result.recoveryKey;
-          announce(`Account recovery key: ${formatRecoveryKey(result.recoveryKey)}`);
-          announce('Store this recovery key somewhere safe. It is required to recover this Account.');
+          presentNewRecoveryKey(result.recoveryKey, announce);
         }
         const renewal = await renewAccountServiceCredential({
           requestOrigin,

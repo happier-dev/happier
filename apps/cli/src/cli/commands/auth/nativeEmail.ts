@@ -1,6 +1,7 @@
 import { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 export { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 import { renewStoredCredentialsForActiveHome, renewStoredCredentialsForServerId } from '@/auth/refreshStoredCredentials';
+import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
 import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import * as z from 'zod/mini';
 import axios from '@/api/client/credentialAxios';
@@ -164,8 +165,7 @@ function projectFailureAfterProvision(error: unknown, phase: ProvisionFinishingP
     code,
     message: `The Account was created, but ${step} (${reason}). `
       + 'Do not create it again. Sign in with the same email and password, and the same --server option if you used one: happier auth login --email <email>'
-      // The recovery secret left this process only inside the envelope that the password opens.
-      + (mode === 'e2ee' ? '. Keep that password: until you have signed in, nothing else opens this Account.' : ''),
+      + (mode === 'e2ee' ? '. Keep that password so you can unlock this Account on another device.' : ''),
     phase,
     accountCreated: true,
     ...(diagnostic.status ? { status: diagnostic.status } : {}),
@@ -1004,6 +1004,10 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     assertStillCaptured(captured);
     if (created.accountId.trim().length === 0 || created.token.trim().length === 0) {
       throw new NativeEmailCommandError('unsupported');
+    }
+    if (recoverySecret && !jsonRequested && process.stdout.isTTY === true) presentNewRecoveryKey(recoverySecret);
+    else if (recoverySecret && !jsonRequested) {
+      console.error('A recovery key was created. It is not written to redirected output. Sign in to the Happier app with your email and password to see it under Settings > Account.');
     }
     const credentials = recoverySecret
       ? { encryption: { type: 'legacy' as const, secret: recoverySecret }, token: created.token }
