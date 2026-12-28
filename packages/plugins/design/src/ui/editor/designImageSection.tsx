@@ -5,7 +5,7 @@
  */
 import { useState } from 'react';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/components';
-import { designFocalCell, type DesignFocalCell as Cell } from '../../artifacts/designImageFocalPoint.js';
+import { designFocalPoint, designFocalPreset, type DesignFocalPoint, type DesignFocalCell as Cell } from '../../artifacts/designImageFocalPoint.js';
 import { Segmented } from './designEffectControls.js';
 import { DesignIcon } from './designIcons.js';
 import { say } from '../designText.js';
@@ -49,7 +49,7 @@ export function designCropWindow(
   image: Size,
   box: Size,
   fit: DesignImageFit | undefined,
-  cell: Cell,
+  point: DesignFocalPoint,
 ) {
   if (
     fit !== 'cover' ||
@@ -64,8 +64,8 @@ export function designCropWindow(
   const height = ratio < 1 ? 100 * ratio : 100;
   const round = (value: number) => Math.round(value * 100) / 100;
   return {
-    left: round(((100 - width) * cell.x) / 2),
-    top: round(((100 - height) * cell.y) / 2),
+    left: round(((100 - width) * point.x) / 100),
+    top: round(((100 - height) * point.y) / 100),
     width: round(width),
     height: round(height),
   };
@@ -94,9 +94,10 @@ export function DesignImageSection({
     .trim();
   const fit =
     written === 'cover' || written === 'contain' ? written : undefined;
-  const cell = designFocalCell(styles['object-position']);
+  const point = designFocalPoint(styles['object-position']);
+  const preset = designFocalPreset(point);
   const image = natural ?? box ?? { width: 16, height: 10 };
-  const crop = designCropWindow(image, box ?? image, fit, cell);
+  const crop = designCropWindow(image, box ?? image, fit, point);
   return (
     <section className="dce-sec">
       <div className="dce-sh">
@@ -142,7 +143,7 @@ export function DesignImageSection({
         <div className="grid" role="radiogroup" aria-label={say('plugins.design.ui.focalPoint', 'Focal point')}>
           {([0, 1, 2] as const).flatMap((y) =>
             ([0, 1, 2] as const).map((x) => {
-              const on = cell.x === x && cell.y === y;
+              const on = preset?.x === x && preset.y === y;
               return (
                 <button
                   key={`${x}${y}`}
@@ -167,7 +168,7 @@ export function DesignImageSection({
       <p className="dce-fcap">
         <DesignIcon name="focus" size={14} />
         <span>
-          {say('plugins.design.ui.focalPoint', 'Focal point')} · <b>{focalName(cell)}</b>
+          {say('plugins.design.ui.focalPoint', 'Focal point')} · <b>{preset ? focalName(preset) : `${point.x}% ${point.y}%`}</b>
           {fit === 'contain' ? ` · ${say('plugins.design.ui.theWholeImageShows', 'the whole image shows')}` : ''}
         </span>
       </p>

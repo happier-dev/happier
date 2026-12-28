@@ -373,22 +373,19 @@ export function designBlurOf(
 export function designBlurPatch(
   styles: Readonly<Record<string, string>>,
   blur: DesignBlur | null,
-): DesignStylePatch {
-  const set = (property: string, amount: number | null) =>
-    serializeDesignFilter(
-      setDesignFilterAmount(
-        parseDesignFilter(styles[property]) ?? [],
-        'blur',
-        amount,
-      ),
-    );
-  return {
-    filter: set('filter', blur?.mode === 'layer' ? blur.amount : null),
-    'backdrop-filter': set(
-      'backdrop-filter',
-      blur?.mode === 'glass' ? blur.amount : null,
-    ),
-  };
+): DesignStylePatch | undefined {
+  const layer = parseDesignFilter(styles.filter);
+  const glass = parseDesignFilter(styles['backdrop-filter']);
+  if ((blur?.mode === 'layer' && !layer) || (blur?.mode === 'glass' && !glass)) return undefined;
+
+  const patch: DesignStylePatch = {};
+  if (layer) patch.filter = serializeDesignFilter(
+    setDesignFilterAmount(layer, 'blur', blur?.mode === 'layer' ? blur.amount : null),
+  );
+  if (glass) patch['backdrop-filter'] = serializeDesignFilter(
+    setDesignFilterAmount(glass, 'blur', blur?.mode === 'glass' ? blur.amount : null),
+  );
+  return patch;
 }
 
 /* ───────── Rotate and flip ───────── */

@@ -340,6 +340,11 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
     patch?.(designShadowsPatch(styles, next));
   const adjusted = filter ? designFilterAdjusted(filter) : [];
   const blur = designBlurOf(styles, filter ?? null);
+  const layerBlurPatch = designBlurPatch(styles, { mode: 'layer', amount: blur?.amount ?? 8 });
+  const glassBlurPatch = designBlurPatch(styles, { mode: 'glass', amount: blur?.amount ?? 18 });
+  const writeBlur = (next: DesignStylePatch | undefined) => {
+    if (next) patch?.(next);
+  };
   const progressive = designProgressiveBlurOf(tree, layerId);
   const clip = designClipOf(styles);
   const fade = designMaskFadeOf(styles);
@@ -433,18 +438,12 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         {
           icon: 'blur',
           title: say('plugins.design.ui.layerBlur', 'Layer blur'),
-          run: blur
-            ? undefined
-            : () =>
-                patch?.(designBlurPatch(styles, { mode: 'layer', amount: 8 })),
+          run: !blur && layerBlurPatch ? () => writeBlur(layerBlurPatch) : undefined,
         },
         {
           icon: 'blur',
           title: say('plugins.design.ui.backgroundGlass', 'Background glass'),
-          run: blur
-            ? undefined
-            : () =>
-                patch?.(designBlurPatch(styles, { mode: 'glass', amount: 18 })),
+          run: !blur && glassBlurPatch ? () => writeBlur(glassBlurPatch) : undefined,
         },
         {
           icon: 'progressiveBlur',
@@ -736,7 +735,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                   name="blur"
                   onRemove={
                     patch
-                      ? () => patch(designBlurPatch(styles, null))
+                      ? () => writeBlur(designBlurPatch(styles, null))
                       : undefined
                   }
                 />
@@ -745,14 +744,12 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
               <Segmented
                 name={say('plugins.design.ui.blurType', 'Blur type')}
                 value={blur.mode}
-                disabled={!patch}
+                disabled={!patch || !layerBlurPatch || !glassBlurPatch}
                 options={[
                   ['glass', say('plugins.design.ui.backgroundGlass', 'Background glass')],
                   ['layer', say('plugins.design.ui.layerBlur', 'Layer blur')],
                 ]}
-                onPick={(mode) =>
-                  patch?.(designBlurPatch(styles, { ...blur, mode }))
-                }
+                onPick={(mode) => writeBlur(mode === 'layer' ? layerBlurPatch : glassBlurPatch)}
               />
               <Slider
                 name={say('plugins.design.ui.amount', 'Amount')}
@@ -762,7 +759,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                 max={40}
                 disabled={!patch}
                 onCommit={(amount) =>
-                  patch?.(designBlurPatch(styles, { ...blur, amount }))
+                  writeBlur(designBlurPatch(styles, { ...blur, amount }))
                 }
               />
             </EffectRow>

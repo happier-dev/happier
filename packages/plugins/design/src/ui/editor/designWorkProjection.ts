@@ -504,16 +504,23 @@ export function designTokenBinding(value: string, tokens: Readonly<Record<string
 const RGB_COLOR = /^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/iu;
 const hex2 = (value: number) => Math.max(0, Math.min(255, value)).toString(16).padStart(2, '0').toUpperCase();
 
+export function designRgbColor(value: string): { hex: string; opacity: number } | undefined {
+  const rgb = RGB_COLOR.exec(value.trim());
+  if (!rgb) return undefined;
+  const [, r, g, b, alpha, percent] = rgb;
+  return {
+    hex: `#${hex2(Number(r))}${hex2(Number(g))}${hex2(Number(b))}`,
+    opacity: alpha === undefined ? 100 : Math.round(percent ? Number(alpha) : Number(alpha) * 100),
+  };
+}
+
 /** How a colour value reads in the Inspector: `#RRGGBB`, with ` · NN%` when it is see-through; other notations as written. */
 export function designColorLabel(value: string): string {
   const trimmed = value.trim();
   if (/^#[0-9a-f]{3,8}$/iu.test(trimmed)) return trimmed.toUpperCase();
-  const rgb = RGB_COLOR.exec(trimmed);
+  const rgb = designRgbColor(trimmed);
   if (!rgb) return trimmed;
-  const [, r, g, b, alpha, percent] = rgb;
-  const hex = `#${hex2(Number(r))}${hex2(Number(g))}${hex2(Number(b))}`;
-  if (alpha === undefined) return hex;
-  const opacity = Math.round(percent ? Number(alpha) : Number(alpha) * 100);
+  const { hex, opacity } = rgb;
   return opacity >= 100 ? hex : `${hex} · ${opacity}%`;
 }
 

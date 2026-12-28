@@ -179,6 +179,34 @@ describe('Design Fill', () => {
     expect(kit.host.querySelector('.dce-rail')).not.toBeNull();
   });
 
+  it('opens the colour picker at a typed RGB value and applies black on picker close', async () => {
+    const kit = await mountKit('studio', work => {
+      const accent = work.parameters?.find(parameter => parameter.key === 'accent');
+      if (accent?.kind !== 'color') throw new Error('Expected accent colour');
+      delete accent.swatches;
+    });
+    await kit.press('Fill');
+    const field = kit.host.querySelector<HTMLInputElement>('input[aria-label="Accent colour"]')!;
+    const well = () => kit.host.querySelector<HTMLInputElement>('input[type="color"]')!;
+    await act(async () => field.focus());
+    await kit.type(field, 'rgb(255, 0, 0)');
+    await act(async () => field.blur());
+    expect(well().value).toBe('#ff0000');
+
+    const picker = well();
+    await act(async () => {
+      picker.value = '#000000';
+      picker.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(field.value).toBe('rgb(255, 0, 0)');
+    await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(field.value).toBe('#000000');
+    await kit.press('Create design');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [expect.objectContaining({ values: expect.objectContaining({ accent: '#000000' }) })],
+    })]);
+  });
+
   it('previews every frame with the typed value, shows the owner’s refusal, and creates the design through template/apply', async () => {
     const kit = await mountKit();
     await kit.press('Fill');

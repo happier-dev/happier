@@ -199,6 +199,53 @@ describe('Inspector v2 Effects', () => {
     });
   });
 
+  it.each([
+    ['filter', 'Layer blur', 'Background glass', 'backdrop-filter', 'blur(18px)'],
+    ['backdrop-filter', 'Background glass', 'Layer blur', 'filter', 'blur(8px)'],
+  ])('preserves authored %s when adding, moving or clearing a blur', (raw, blocked, allowed, target, amount) => {
+    let saved = launchCard();
+    const layer = saved.frames.slide!.layerTree.nodes.glass!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    layer.styles = { [raw]: 'inherit' };
+    const { container, onEdit, render } = mount(saved, 'glass');
+    const saveAndReopen = (revision: number) => {
+      saved = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(
+        editDesignWorkLayers(saved, 'slide', onEdit.mock.calls.at(-1)![1], revision).work,
+      )));
+      render(saved);
+      return inlineDesignCascade(saved.frames.slide!).get('glass')!;
+    };
+
+    click(byLabel(container, 'Add effect'));
+    click(menuItem(allowed));
+    expect(saveAndReopen(2)).toMatchObject({ [raw]: 'inherit', [target]: amount });
+    const modes = byLabel(container, 'Blur type')!;
+    click([...modes.querySelectorAll('button')].find(button => button.textContent === blocked));
+    expect(onEdit).toHaveBeenCalledTimes(1);
+
+    click(byLabel(container, 'Remove blur'));
+    const cleared = saveAndReopen(3);
+    expect(cleared[raw]).toBe('inherit');
+    expect(cleared[target]).toBeUndefined();
+    click(byLabel(container, 'Add effect'));
+    click(menuItem(blocked));
+    expect(onEdit).toHaveBeenCalledTimes(2);
+  });
+
+  it('moves blur between editable lists without touching their other adjustments', () => {
+    const work = launchCard();
+    const layer = work.frames.slide!.layerTree.nodes.glass!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    layer.styles = { filter: 'blur(8px) contrast(112%)', 'backdrop-filter': 'saturate(140%)' };
+    const { container, onEdit } = mount(work, 'glass');
+    click([...byLabel(container, 'Blur type')!.querySelectorAll('button')].find(button => button.textContent === 'Background glass'));
+    const saved = editDesignWorkLayers(work, 'slide', onEdit.mock.calls[0]![1], 2).work;
+    expect(inlineDesignCascade(saved.frames.slide!).get('glass')).toMatchObject({
+      filter: 'contrast(112%)',
+      'backdrop-filter': 'saturate(140%) blur(8px)',
+    });
+  });
+
   it('lists several drop shadows and an inner shadow, and Add effect stacks another shadow through set_styles', () => {
     const { container, onEdit } = mount(launchCard(), 'glass');
     const rows = [...container.querySelectorAll('.dce-fx-row .t')].map(

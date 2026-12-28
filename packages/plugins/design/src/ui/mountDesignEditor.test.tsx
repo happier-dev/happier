@@ -4240,7 +4240,7 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement, handoffs, observeSaves, sameLayersInCheckout }: { sameLayersInCheckout?: boolean; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement, handoffs, observeSaves, sameLayersInCheckout, background }: { sameLayersInCheckout?: boolean; background?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>;
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
@@ -4272,6 +4272,7 @@ describe('Studio editing commands', () => {
             const layer = tree.nodes[layerId]!;
             if (layer.kind !== 'element') throw new Error('Expected element');
             layer.styles = { ...layer.styles, translate: '12px 3px', transform: 'rotate(15deg) scale(1.2)' };
+            if (background) layer.styles.background = background;
             if (locked) layer.attributes['data-design-lock'] = 'full';
         }
         if (sameLayersInCheckout) work.frames.checkout!.layerTree = structuredClone(tree);
@@ -5380,6 +5381,65 @@ describe('Studio editing commands', () => {
         expect(f.clipboard('copy', new Map(), [], input)).toBe(false);
         expect(f.clipboard('paste', new Map([['text/plain', 'Native']]), [], input)).toBe(false);
         expect(f.writes()).toHaveLength(0);
+    });
+
+    it.each(['stop', 'dial'] as const)('cancels the Fill %s drag without an edit or history entry and writes once on release', async gesture => {
+        const original = 'linear-gradient(90deg, red 20%, gold 60%)';
+        const expected = gesture === 'stop'
+            ? 'linear-gradient(90deg, gold 60%, red 80%)'
+            : 'linear-gradient(180deg, red 20%, gold 60%)';
+        const f = await studio({ background: original });
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+            .find(tab => tab.textContent === 'Style')!.click());
+        const fill = f.host.querySelector<HTMLButtonElement>('button[aria-label^="Fill"]')!;
+        await act(async () => fill.click());
+        const bar = f.host.querySelector<HTMLElement>('[data-design-fill-bar]')!;
+        const stop = bar.querySelector<HTMLElement>('[aria-label="Stop 1"]')!;
+        const dial = f.host.querySelector<HTMLElement>('[aria-label="Angle dial"]')!;
+        const angle = f.host.querySelector<HTMLInputElement>('input[aria-label="Angle"]')!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        bar.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10);
+        dial.getBoundingClientRect = () => new DOMRect(0, 0, 40, 40);
+        const canvasBackground = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`))
+            .find(Boolean)!.style.background;
+        const pointer = (type: string, target: EventTarget, x: number, y: number, pointerId = 1) =>
+            target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }), { pointerId }));
+        const moveX = gesture === 'stop' ? 80 : 20;
+        const moveY = gesture === 'stop' ? 0 : 40;
+        const drag = () => {
+            if (gesture === 'stop') pointer('pointerdown', stop, 20, 0);
+            else pointer('pointerdown', dial, 40, 20);
+            pointer('pointermove', window, moveX, moveY);
+        };
+
+        const previousBar = bar.style.background;
+        expect(canvasBackground()).toBe(original);
+        await act(async () => drag());
+        expect(canvasBackground()).toBe(expected);
+        await act(async () => pointer('pointercancel', window, moveX, moveY, 2));
+        expect(canvasBackground()).toBe(expected);
+        expect(f.writes()).toHaveLength(0);
+        await act(async () => pointer('pointercancel', window, moveX, moveY));
+        expect(f.writes()).toHaveLength(0);
+        expect(undo().disabled).toBe(true);
+        expect(canvasBackground()).toBe(original);
+        expect(stop.style.left).toBe('20%');
+        expect(bar.style.background).toBe(previousBar);
+        expect(angle.value).toBe('90');
+        expect(dial.style.getPropertyValue('--a')).toBe('90deg');
+        expect(fill.textContent).toContain('Linear · 90°');
+
+        await act(async () => {
+            drag();
+            pointer('pointerup', window, moveX, moveY);
+        });
+        expect(f.writes()).toHaveLength(1);
+        expect(canvasBackground()).toBe(expected);
+        expect(undo().disabled).toBe(false);
+        await act(async () => undo().click());
+        expect(undo().disabled).toBe(true);
+        expect(canvasBackground()).toBe(original);
     });
 
     it('drives Undo and Redo from the band buttons as acknowledged history allows', async () => {

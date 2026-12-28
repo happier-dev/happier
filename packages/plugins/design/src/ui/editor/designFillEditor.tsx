@@ -363,14 +363,20 @@ function DesignGradientBody({
         event.pointerId,
         (move) => {
           at = barAt(move.clientX, rect);
-          const moved = stops.map((stop, other) => (other === index ? { ...stop, at } : stop));
+          const moved = withStops(stops.map((stop, other) => (other === index ? { ...stop, at } : stop)));
           thumb.style.left = `${at}%`;
-          bar.current!.style.background = stopBar(moved);
-          preview(withStops(moved));
+          bar.current!.style.background = stopBar(moved.stops);
+          preview(moved);
         },
-        () => {
+        (reason) => {
           preview(null);
-          if (at !== stops[index]!.at) setStop(index, { at });
+          const original = stops[index]!.at;
+          if (reason === 'cancel') {
+            thumb.style.left = `${original}%`;
+            bar.current!.style.background = stopBar(stops);
+          } else if (at !== original) {
+            setStop(index, { at });
+          }
         },
       );
     };
@@ -398,9 +404,13 @@ function DesignGradientBody({
     drag.start(
       event.pointerId,
       (move) => turn(move.clientX, move.clientY),
-      () => {
+      (reason) => {
         preview(null);
-        if (turned) onGradient(turned);
+        if (reason === 'cancel') {
+          followDesignGradient(root, property, gradient, BOX);
+        } else if (turned) {
+          onGradient(turned);
+        }
       },
     );
   };

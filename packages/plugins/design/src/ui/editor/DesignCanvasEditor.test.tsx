@@ -3524,6 +3524,34 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
     } finally { await view.unmount(); }
   });
 
+  it('draws crossing Fill stops in the same order on the bar and canvas before release', async () => {
+    const work = createPricingWork();
+    const layerId = name(work, 'Team card');
+    const card = work.frames[frameId]!.layerTree.nodes[layerId]!;
+    if (card.kind !== 'element') throw new Error('Expected Team card element');
+    card.styles.background = 'linear-gradient(90deg, red 20%, gold 60%)';
+    const view = await studio({ work, initialSelection: { frameId, layerId } });
+    try {
+      await act(async () => [...view.element.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+        .find(tab => tab.textContent === 'Style')!.click());
+      await act(async () => view.element.querySelector<HTMLButtonElement>('button[aria-label^="Fill"]')!.click());
+      const bar = view.element.querySelector<HTMLElement>('[data-design-fill-bar]')!;
+      bar.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10);
+      await act(async () => {
+        bar.querySelector('[aria-label="Stop 1"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 20 }));
+        window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 80 }));
+      });
+      const expected = 'linear-gradient(90deg, gold 60%, red 80%)';
+      expect(view.layerNode(layerId).style.background).toBe(expected);
+      expect(bar.style.background).toBe(expected);
+      expect(view.onEdit).not.toHaveBeenCalled();
+      await act(async () => window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 80 })));
+      expect(view.onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [
+        { op: 'set_styles', nodeId: layerId, styles: { background: expected } },
+      ]);
+    } finally { await view.unmount(); }
+  });
+
   it('aligns an auto-layout container from the 3×3 pad', async () => {
     const work = createPricingWork();
     const hero = name(work, 'Hero');

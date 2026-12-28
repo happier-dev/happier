@@ -82,18 +82,30 @@ const START = new Set([
   'baseline',
 ]);
 const END = new Set(['end', 'flex-end', 'right', 'bottom']);
-const cellOf = (value: string | undefined): 0 | 1 | 2 | undefined => {
-  const written = value?.trim().split(/\s+/u).at(-1) ?? 'normal';
-  return START.has(written)
+type AxisCell = 0 | 1 | 2;
+
+const alignmentKeyword = (value: string | undefined) => value?.trim().split(/\s+/u).at(-1) || 'normal';
+const cellOf = (keyword: string): AxisCell | undefined => {
+  return START.has(keyword)
     ? 0
-    : written === 'center'
+    : keyword === 'center'
       ? 1
-      : END.has(written)
+      : END.has(keyword)
         ? 2
         : undefined;
 };
 const FLEX_VALUES = ['flex-start', 'center', 'flex-end'] as const;
 const GRID_VALUES = ['start', 'center', 'end'] as const;
+
+const flexAxes = (styles: Styles) => {
+  const direction = styles['flex-direction']?.replace(/\s*!important\s*$/iu, '').trim().toLowerCase();
+  return {
+    column: direction === 'column' || direction === 'column-reverse',
+    reverse: direction === 'row-reverse' || direction === 'column-reverse',
+  };
+};
+
+const reverseCell = (cell: AxisCell): AxisCell => cell === 1 ? 1 : cell === 0 ? 2 : 0;
 
 /**
  * Which cell of the 3×3 pad a container's alignment draws: flex places the main axis with `justify-content` and the
@@ -106,15 +118,18 @@ export function designAutoLayoutCell(styles: Styles): {
 } {
   if (styles.display === 'grid' || styles.display === 'inline-grid') {
     return {
-      x: cellOf(styles['justify-items']),
-      y: cellOf(styles['align-items']),
+      x: cellOf(alignmentKeyword(styles['justify-items'])),
+      y: cellOf(alignmentKeyword(styles['align-items'])),
     };
   }
-  const main = cellOf(styles['justify-content']);
-  const cross = cellOf(styles['align-items']);
-  return styles['flex-direction']?.startsWith('column')
-    ? { x: cross, y: main }
-    : { x: main, y: cross };
+  const { column, reverse } = flexAxes(styles);
+  const justify = alignmentKeyword(styles['justify-content']);
+  const main = cellOf(justify);
+  const cross = cellOf(alignmentKeyword(styles['align-items']));
+  // A flex-relative edge follows the main axis. Logical and physical edges keep their side.
+  const followsMain = justify === 'flex-start' || justify === 'flex-end' || justify === 'normal' || justify === 'stretch';
+  const physicalMain = reverse && followsMain && main !== undefined ? reverseCell(main) : main;
+  return column ? { x: cross, y: physicalMain } : { x: physicalMain, y: cross };
 }
 
 function autoLayoutPatch(
@@ -125,9 +140,10 @@ function autoLayoutPatch(
   if (styles.display === 'grid' || styles.display === 'inline-grid') {
     return { 'justify-items': GRID_VALUES[x], 'align-items': GRID_VALUES[y] };
   }
-  const column = styles['flex-direction']?.startsWith('column') ?? false;
+  const { column, reverse } = flexAxes(styles);
+  const main = column ? y : x;
   return {
-    'justify-content': FLEX_VALUES[column ? y : x],
+    'justify-content': FLEX_VALUES[reverse ? reverseCell(main) : main],
     'align-items': FLEX_VALUES[column ? x : y],
   };
 }

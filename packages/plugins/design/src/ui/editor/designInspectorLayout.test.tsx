@@ -75,6 +75,21 @@ describe('Align & Distribute bar', () => {
 });
 
 describe('Auto layout alignment pad', () => {
+  it.each([
+    ['row-reverse', 'Top right', 'Top left'],
+    ['column-reverse', 'Bottom left', 'Top left'],
+    ['column-reverse !important', 'Bottom left', 'Top left'],
+  ])('highlights and writes physical edges for %s', (direction, initial, target) => {
+    const styles = { display: 'flex', 'flex-direction': direction, 'justify-content': 'flex-start', 'align-items': 'flex-start' };
+    const onPatch = vi.fn();
+    const pad = render(<DesignAutoLayoutPad styles={styles} onPatch={onPatch} />);
+    expect(pad.radio('Alignment', initial).getAttribute('aria-checked')).toBe('true');
+    pad.press(pad.radio('Alignment', target));
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith({ 'justify-content': 'flex-end', 'align-items': 'flex-start' });
+    const reopened = render(<DesignAutoLayoutPad styles={{ ...styles, ...onPatch.mock.calls[0]![0] }} />);
+    expect(reopened.radio('Alignment', target).getAttribute('aria-checked')).toBe('true');
+  });
+
   it('reads and writes justify-content on the main axis and align-items across it', () => {
     expect(
       designAutoLayoutCell({
@@ -167,24 +182,45 @@ describe('Image framing', () => {
     expect(placed.container.textContent).toContain('Top left');
   });
 
+  it('shows the authored cover crop and lets a nearby preset replace it in one press', () => {
+    const onPatch = vi.fn();
+    const view = render(<DesignImageSection
+      styles={{ 'object-fit': 'cover', 'object-position': '25% 80%' }}
+      src="blob:test"
+      box={{ width: 296, height: 296 }}
+      onPatch={onPatch}
+    />);
+    const photo = view.container.querySelector('img')!;
+    Object.defineProperties(photo, {
+      naturalWidth: { value: image.width },
+      naturalHeight: { value: image.height },
+    });
+    act(() => photo.dispatchEvent(new Event('load')));
+    expect(view.container.querySelector<HTMLElement>('.crop')!.style.left).toBe('9.38%');
+    const bottomLeft = view.radio('Focal point', 'Bottom left');
+    expect(bottomLeft.getAttribute('aria-checked')).toBe('false');
+    view.press(bottomLeft);
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith({ 'object-position': '0% 100%' });
+  });
+
   it('draws the live crop window the frame shows of the image', () => {
     // A 1.6 image in a square box under Cover keeps 62.5 % of its width, slid to the focal point.
     expect(
       designCropWindow(image, { width: 296, height: 296 }, 'cover', {
-        x: 2,
-        y: 1,
+        x: 100,
+        y: 50,
       }),
     ).toEqual({ left: 37.5, top: 0, width: 62.5, height: 100 });
     expect(
       designCropWindow(image, { width: 296, height: 296 }, 'cover', {
         x: 0,
-        y: 1,
+        y: 50,
       }),
     ).toMatchObject({ left: 0 });
     expect(
       designCropWindow(image, { width: 296, height: 296 }, 'contain', {
-        x: 2,
-        y: 1,
+        x: 100,
+        y: 50,
       }),
     ).toEqual({ left: 0, top: 0, width: 100, height: 100 });
   });
