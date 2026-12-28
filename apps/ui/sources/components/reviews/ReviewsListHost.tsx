@@ -227,14 +227,13 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         accessibilityLabel={t('homeSettings.groups.reviews')} useRowActions={useReviewRowActions}
         scroll={surface === 'column' ? 'collection' : groups ? 'page-virtualized' : 'page'} minListWidth={0} minDetailWidth={0} preferredListRatio={1}
         loading={loading} testID={surface === 'hub' ? 'reviews:home' : surface === 'column' ? 'reviews:column' : 'reviews:list'}
-        empty={failure ?? (searching ? <SurfaceStateCard kind="empty" title={t('ui.pluginUi.empty')} replacesContent />
-            : overview ? (window.kind === 'complete' && list.items?.length ? <SurfaceStateCard kind="empty"
+        empty={failure ?? (overview && !searching ? (window.kind === 'complete' && list.items?.length ? <SurfaceStateCard kind="empty"
                 title={t('reviewWalkthrough.collection.caughtUp')} replacesContent /> : null)
             // The column beside the page says one line; the page owns the invitation and its Start a review (lab list-empty).
-            : surface === 'column' ? <SurfaceStateCard testID="reviews:empty" kind="empty" size="line" layout="inline"
+            : surface === 'column' && !searching ? <SurfaceStateCard testID="reviews:empty" kind="empty" size="line" layout="inline"
                 title={t('reviewWalkthrough.collection.columnEmpty')} />
-            // Start a review, and the all-sessions review habit set up in place (lab list-empty, LE3).
-            : <ReviewsEmptyInvitation startReview={scope ? startReview : undefined} />)} /></ReviewRowActionsContext.Provider>;
+            : view.isFirstRun ? <ReviewsEmptyInvitation startReview={scope ? startReview : undefined} />
+            : <SurfaceStateCard kind="empty" title={t('ui.pluginUi.empty')} replacesContent />)} /></ReviewRowActionsContext.Provider>;
     const relevantServerIds = React.useMemo(
         () => (scope ? [scope.serverId] : EMPTY_STRINGS),
         [scope?.serverId],
@@ -262,18 +261,17 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
     if (besideColumn && list.items === null && list.error === null) return <View style={styles.grow} />;
     return <ReviewsCollectionPage view={view} failure={failure} homeNotice={homeNotice} controls={!besideColumn}
         startReview={besideColumn ? undefined : startWithReviews} add={besideColumn ? undefined : add}>
-        {besideColumn ? <ReviewsNoneOpen hasReviews={list.items === null ? null : list.items.length > 0}
-            startReview={scope ? startReview : undefined} /> : collection}
+        {besideColumn ? (list.items === null ? null : <ReviewsNoneOpen isFirstRun={view.isFirstRun}
+            startReview={scope ? startReview : undefined} />) : collection}
     </ReviewsCollectionPage>;
 }
 
 /**
  * `/reviews` beside the Reviews column with nothing to open. With none yet, the page owns the first-run invitation (the
- * column says one line); when the column's search leaves no row, it asks for one from the list and offers Start a review.
+ * column says one line). An empty saved view or search still offers Start a review.
  */
-function ReviewsNoneOpen({ hasReviews, startReview }: Readonly<{ hasReviews: boolean | null; startReview?: () => void }>): React.ReactElement | null {
-    if (hasReviews === null) return null;
-    if (!hasReviews) return <ReviewsEmptyInvitation startReview={startReview} />;
+function ReviewsNoneOpen({ isFirstRun, startReview }: Readonly<{ isFirstRun: boolean; startReview?: () => void }>): React.ReactElement {
+    if (isFirstRun) return <ReviewsEmptyInvitation startReview={startReview} />;
     return <View testID="reviews:none-open" style={styles.noneOpen}>
         <EmptyState layout="page" iconName={REVIEWS_GLYPH} title={t('reviewWalkthrough.collection.noneOpenTitle')}
             subtitle={t('reviewWalkthrough.collection.noneOpenDescription')}

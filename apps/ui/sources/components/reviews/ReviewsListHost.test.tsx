@@ -1135,12 +1135,16 @@ describe('/reviews live host', () => {
         }
     });
 
-    it('keeps phone collection controls for an empty saved server view', async () => {
-        const serverId = await homes.addHome({ serverUrl: 'https://reviews-phone-saved-empty.example', name: 'Reviews', accountId: 'alice' });
+    it.each(['phone', 'column'] as const)('shows a filtered empty view without onboarding on %s', async layout => {
+        if (layout === 'column') vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        const serverUrl = `https://reviews-saved-empty-${layout}.example`;
+        const serverId = await homes.addHome({ serverUrl, name: 'Reviews', accountId: 'alice', currentAccount: true });
         await setActiveServerId(serverId, { scope: 'device' });
         const previous = storage.getState();
         const previousApplied = getAppliedActiveServerSnapshot();
         const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        await sync.awaitBootstrapForegroundAcquisition();
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         const base = createDefaultCollectionSpaceV1('review');
         const scope = { serverId, accountId: 'alice' };
@@ -1159,20 +1163,32 @@ describe('/reviews live host', () => {
             return { body: { items: request.state === 'running' ? [] : [review], cursor: null } };
         } });
         const restorePopoverGlobals = withPopoverWebGlobals();
-        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>);
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive>
+            {layout === 'column' ? <AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+                <ReviewsListHost surface="column" /><WorkspaceRouteBody />
+            </AppShellColumnContext.Provider> : <WorkspaceRouteBody />}
+        </PluginSurfaceFocusEligibilityProvider>);
         try {
-            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-default')).not.toBeNull());
+            const rowId = layout === 'column' ? 'reviews:column:row:review-default' : 'reviews:row:review-default';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(rowId)).not.toBeNull());
             await screen.pressByTestIdAsync('reviews-space-strip:running');
             await waitForHomeGovernance(() => expect(requests.at(-1)).toMatchObject({ state: 'running' }));
-            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-default')).toBeNull());
-            expect(screen.findByTestId('reviews-space-title')).not.toBeNull();
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(rowId)).toBeNull());
+            expect(screen.findByTestId('reviews:empty:start')).toBeNull();
+            if (layout === 'column') {
+                expect(screen.findByTestId('reviews:none-open')).not.toBeNull();
+            } else {
+                expect(screen.getTextContent()).toContain(t('ui.pluginUi.empty'));
+                expect(screen.findByTestId('reviews-space-title')).not.toBeNull();
+                expect(screen.findByTestId('reviews-space-filter-open')).not.toBeNull();
+            }
             expect(screen.findByTestId('reviews:search:toggle')).not.toBeNull();
             expect(screen.findByTestId('reviews:add')).not.toBeNull();
-            expect(screen.findByTestId('reviews-space-filter-open')).not.toBeNull();
             expect(screen.findByTestId('reviews-space-strip:running')).not.toBeNull();
         } finally {
             await screen.unmount();
             restorePopoverGlobals();
+            await connection.dispose();
             storage.setState({ profileScope: previous.profileScope, settingsScope: previous.settingsScope,
                 settingsVersion: previous.settingsVersion, settings: previous.settings });
             publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
