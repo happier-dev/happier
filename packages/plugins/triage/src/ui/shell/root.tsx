@@ -807,7 +807,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             return pin === undefined ? [] : [pin];
           }) : marks.pins,
           readRows: incremental ? [] : readPinnedRows(),
-          lens: { query: windowLens.query, filters: windowLens.filters, sort: windowLens.sort },
+          lens: { query: windowLens.query, filters: windowLens.filters, sort: windowLens.sort,
+            ...(windowLens.releasedClaimVersions === undefined ? {} : { releasedClaimVersions: windowLens.releasedClaimVersions }) },
           groupOf,
           locale: surfaceContext.locale,
           workflowSubjectOf,
@@ -826,7 +827,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             hasSessions: (key) => (sessionActivity.linkedSessions.get(key)?.length ?? 0) > 0,
           } }),
     }, previous),
-    [completedSinceMs, groupOf, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
+    [completedSinceMs, groupOf, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.releasedClaimVersions, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;

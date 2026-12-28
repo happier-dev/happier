@@ -95,7 +95,10 @@ import { PLUGIN_MANIFEST } from '../manifest.js';
 import { TriageResourceSurface } from './resourceSurface.js';
 import { createTriageResolveResourceActionHandler } from '../actions/resolveResource.js';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceActionInputV1Schema } from '../actions/resolveResourceProtocol.js';
-import { internalTaskStateV1 } from '../internalTasks/source.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../internalTasks/contribution.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, internalTaskStateV1, type TaskList } from '../internalTasks/source.js';
+import { triageEntryRowKey } from '../projection/listWindow.js';
+import { triageListRowTestId } from './list/rows.js';
 import { readTaskOriginError, readTaskOriginReview } from '../corpus/marks/setPinned.js';
 import { TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1, TriageReadTaskOriginReviewInputV1Schema } from '../actions/taskReviewProtocol.js';
 import { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1, TriageReadTaskOriginErrorInputV1Schema } from '../actions/taskOriginProtocol.js';
@@ -201,6 +204,7 @@ function presentObservation(input: Readonly<{
 function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; completedTask?: boolean; sourceBUnavailable?: boolean;
     unlinkedTaskOnFirstPage?: boolean;
     taskSourceB?: boolean;
+    readInternalTasks?: () => Promise<TaskList>;
     sourceSettings?: boolean;
     /** Derived from the existing 1,000-row store fixture, not an observed F cardinality. */
     mixedFailureScale?: boolean;
@@ -224,6 +228,7 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
         fixPullRequestsUnavailable: false, resourceUnavailable: false, entryReadUnavailable: false,
         sessionRead: 'ready' as 'ready' | 'missing' | 'failed' | 'pending', sessionReads: 0,
         sessionReadOverrides: new Map<string, 'ready' | 'missing' | 'failed'>(),
+        terminalRunIds: new Map<string, string[]>(),
         scanGate: null as Promise<void> | null,
         scanBGate: null as Promise<void> | null,
         sourceBActivating: options.coldSourceAdmission === true,
@@ -322,6 +327,10 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
     };
 
     const admitted = [admittedSource(SOURCE_A, scanA), ...(options.singleSource || options.sourceBUnavailable ? [] : [admittedSource(SOURCE_B, scanB)]),
+        ...(options.readInternalTasks ? [{
+            ...admittedSource(INTERNAL_TASK_SOURCE_V1, async () => { throw new Error('Expected the Account task inventory'); }),
+            descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+        }] : []),
         ...(options.mixedFailureScale ? [admittedSource(acmeSource, async input => {
             const { offset, limit } = input.page.kind === 'initial'
                 ? { offset: 0, limit: input.page.limit }
@@ -470,10 +479,9 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
         const refused = parsed.sources.kind === 'selected' && parsed.sources.sourceInstances.length === 1
             ? state.listInvocationFailure?.(parsed.sources.sourceInstances.map(source => source.sourceInstanceId)[0]!) ?? null : null;
         if (refused !== null) throw refused;
-        // This harness admits only its fixture external sources. TASK-NOSRC also
-        // enumerates the built-in source for allConfigured; selecting the
-        // harness inventory avoids inventing an unavailable personal source.
-        return await listTriageEntries({ ...parsed, sources: parsed.sources.kind === 'allConfigured'
+        // External-only cases select the fixture inventory so allConfigured does
+        // not add the built-in Account Task source without a fixture transport.
+        return await listTriageEntries({ ...parsed, sources: parsed.sources.kind === 'allConfigured' && !options.readInternalTasks
             ? await selectTestkitConfiguredSources([INSTANCE_A, ...(options.singleSource ? [] : [INSTANCE_B]),
                 ...(options.mixedFailureScale || options.coldSourceAdmission ? [acmeInstance] : [])], collections.sourceInstances) : parsed.sources }, {
             sourceInstances: collections.sourceInstances,
@@ -482,6 +490,7 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
                 : admitted }),
             executeScan,
             taskOnly,
+            ...(options.readInternalTasks === undefined ? {} : { readInternalTasks: options.readInternalTasks }),
             nowMs: () => Date.now(),
         });
     }
@@ -611,8 +620,10 @@ async function mountSurface(
                     const outcome = harness.state.sessionReadOverrides.get(sessionId) ?? harness.state.sessionRead;
                     if (outcome === 'failed') throw new PluginError({ code: 'server_unavailable', retryable: true });
                     if (outcome === 'pending') return new Promise<never>(() => {});
+                    const terminalRunIds = harness.state.terminalRunIds.get(sessionId);
                     return outcome === 'missing' ? null : {
                         sessionId, lifecycle: 'active', runtime: 'idle', operational: 'ready', pendingPermissions: [],
+                        ...(terminalRunIds === undefined ? {} : { taskClaimFacts: { terminalRunIds } }),
                         workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' },
                     };
                 },
@@ -1317,6 +1328,49 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
         await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
         expect(harness.state.sessionReads).toBe(initialRead === 'failed' ? 4 : 1);
+    });
+
+    it('shows a released pinned Task once in Ready to take, until a newer claim', async () => {
+        const sessionId = 'ready-task-session';
+        const scope = { serverId: 'home-a', accountId: 'account-a' };
+        let task: TaskList['todos'][number] = {
+            id: 'ready-pinned-task', ownerAccountId: scope.accountId, title: 'Pinned Task with a Run',
+            state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 1, claimedAt: 1,
+            readiness: { ready: false, reason: 'task_claimed' },
+            attemptBinding: { sessionId, runId: 'bound-run' },
+        };
+        const harness = createHarness({ singleSource: true, readInternalTasks: async () => ({
+            status: 'ok', scope, todos: [task], undoneOrder: [task.id], completedOrder: [],
+        }) });
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.id) };
+        await setTriageEntryPinned({ v: 1, pinned: true, entryRef, displayAtMark: { title: task.title, scopeLabel: 'Tasks' } },
+            { collections: harness.collections, nowMs: () => 1 });
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'everyone', ready: true } });
+        const shell = await mountSurface(renderShellSurface, harness, 'ready-pinned-task', sourceContextFixture(harness), { subPath });
+        await settleWindow('view', shell);
+
+        const snapshot = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+        const taskRows = () => snapshot().window?.rows.filter(row => row.entryRef.entryId === task.id);
+        const mountedRows = () => Array.from(document.querySelectorAll('[data-testid]'))
+            .filter(node => node.getAttribute('data-testid') === triageListRowTestId(triageEntryRowKey(entryRef)));
+        await vi.waitFor(() => {
+            expect(snapshot().taskProjection?.entries.find(entry => entry.entryRef.entryId === task.id)?.claim?.version).toBe(1);
+            expect(harness.state.sessionReads).toBeGreaterThan(0);
+        });
+        expect(taskRows()).toHaveLength(0);
+        expect(mountedRows()).toHaveLength(0);
+
+        harness.state.terminalRunIds.set(sessionId, ['bound-run']);
+        await act(async () => { shell.invalidateSession(sessionId, `sha256:${'a'.repeat(64)}`); });
+        await vi.waitFor(() => expect(taskRows()).toHaveLength(1));
+        expect(mountedRows()).toHaveLength(1);
+
+        task = { ...task, version: 2, updatedAt: 2, claimedAt: 2, attemptBinding: { sessionId, runId: 'new-run' } };
+        await settleWindow('manual', shell);
+        expect(snapshot().taskProjection?.entries.find(entry => entry.entryRef.entryId === task.id)?.claim?.version).toBe(2);
+        expect(taskRows()).toHaveLength(0);
+        expect(mountedRows()).toHaveLength(0);
     });
 
     it('does not reread relations for reordered rows with unchanged membership and selected sources', async () => {

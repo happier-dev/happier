@@ -199,7 +199,7 @@ export function planTriageListItemsV1(input: Readonly<{
    * display. They never join the window's own groups. A window row for the same entry wins.
    */
   readRows?: readonly TriageListRowV1[];
-  lens?: Pick<TriageListLensV1, 'query' | 'filters' | 'sort'>;
+  lens?: Pick<TriageListLensV1, 'query' | 'filters' | 'sort' | 'releasedClaimVersions'>;
   groupOf?: (item: TriageListItemV1) => TriageListGroupIdV1;
   locale?: string;
   /** The admitted source contribution's workflow subject for this kind, or `null` when none was declared. */
