@@ -6,7 +6,6 @@ import {
   type BackendCommandRunInput,
   type BackendCommandRunResult,
   type BackendCommandStreamInput,
-  resolveBackendCommandMaxOutputBytes as resolveScmBackendCommandMaxOutputBytes,
   runBackendCommand as runScmBackendCommand } from '@happier-dev/plugin-sdk/scm/backend';
 import {
   SCM_OPERATION_ERROR_CODES,
@@ -37,13 +36,6 @@ export function getScmCommandIndeterminateErrorCode(result: ScmExecResult): ScmO
   return null;
 }
 
-function resolveScmMaxOutputBytes(inputMaxOutputBytes: number | undefined): number {
-  return resolveScmBackendCommandMaxOutputBytes({
-    inputMaxOutputBytes,
-    envValue: process.env.HAPPIER_SCM_MAX_OUTPUT_BYTES,
-  });
-}
-
 export function runScmCommand(input: {
   bin: 'git';
   cwd: string;
@@ -65,7 +57,7 @@ export function runScmCommand(input: {
     timeoutMs: input.timeoutMs,
     stdin: input.stdin,
     stdinInteraction: input.stdinInteraction,
-    maxOutputBytes: resolveScmMaxOutputBytes(input.maxOutputBytes),
+    maxOutputBytes: input.maxOutputBytes,
     env: {
       ...(input.env ?? {}),
       GIT_ALLOW_PROTOCOL: SAFE_GIT_ALLOW_PROTOCOL,
@@ -86,11 +78,10 @@ export async function runGitPatchId(input: Readonly<{
   const runPlacedPatchId = readCurrentBackendRuntimeServices()?.runGitPatchId;
   if (runPlacedPatchId) return runPlacedPatchId({
     ...input, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID,
-    maxOutputBytes: resolveScmMaxOutputBytes(undefined),
     env: { ...input.env, GIT_ALLOW_PROTOCOL: SAFE_GIT_ALLOW_PROTOCOL },
   });
 
-  // Managed targets still use one holder command per argv.
+  // Compatibility for hosts without the placed patch-id pipeline.
   const patch = await runScmCommand({ ...input, bin: 'git' });
   if (!patch.success || patch.timedOut || patch.outputLimitExceeded || !patch.stdout.trim()) return patch;
   return runScmCommand({ ...input, bin: 'git', args: ['patch-id', '--stable'], stdin: patch.stdout });
