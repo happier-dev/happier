@@ -24,6 +24,7 @@ import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/
 import { SOCKET_RPC_EVENTS, SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
+import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { RawRecordSchema, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -1139,8 +1140,11 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                 connectedAccountsV4: [{ ref: { service, accountId: 'limit-account' }, displayName: 'Work account',
                     status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
                     credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }],
-                connectedAccountGroupsV4: [{ ref: { service, groupId: 'limit-pool' }, displayName: 'Daily pool',
-                    members: [], activeConnectedAccountId: 'limit-account' }],
+                connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({
+                    v: 1, ref: { service, groupId: 'limit-pool' }, incarnation: 'pool-incarnation', displayName: 'Daily pool',
+                    policy: {}, generation: 1, runtimeStateRevision: 0, createdAt: 1, updatedAt: 1,
+                    activeConnectedAccountId: 'limit-account',
+                })],
             },
         }));
         const attached = selected === 'pool';
