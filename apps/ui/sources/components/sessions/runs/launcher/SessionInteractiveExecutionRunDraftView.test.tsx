@@ -2333,7 +2333,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(await askSelectionQuote({ workspaceScope: { serverId, machineId: 'machine_1', rootPath: '/repo' },
             sessionTarget: null, quote, context: { openDetailsTab, navigateToNewSession: navigate } })).toBe(true);
         expect(openDetailsTab).not.toHaveBeenCalled();
-        expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ dataId: null, draftId: expect.any(String), spawnServerId: serverId, machineId: 'machine_1' }));
+        expect(navigate).toHaveBeenCalledWith({
+            dataId: null, draftId: expect.any(String),
+            spawnServerId: serverId, machineId: 'machine_1', directory: undefined, worktree: undefined,
+        });
         const draftId = navigate.mock.calls[0]![0].draftId;
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId: 'account_1' }, draftId }), JSON.stringify({
@@ -2355,7 +2358,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(await askSelectionQuote({ workspaceScope: { serverId, machineId: 'machine_1', rootPath: '/repo' },
             sessionTarget: null, quote, context: { openDetailsTab, navigateToNewSession: navigate } })).toBe(true);
         expect(openDetailsTab).not.toHaveBeenCalled();
-        expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ dataId: null, draftId: expect.any(String), spawnServerId: serverId, machineId: 'machine_1' }));
+        expect(navigate).toHaveBeenCalledWith({
+            dataId: null, draftId: expect.any(String),
+            spawnServerId: serverId, machineId: 'machine_1', directory: undefined, worktree: undefined,
+        });
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const draftId = navigate.mock.calls[0]![0].draftId;
         expect(readNewSessionDraftFromRepository({ scope, draftId }), JSON.stringify({ draftId,
