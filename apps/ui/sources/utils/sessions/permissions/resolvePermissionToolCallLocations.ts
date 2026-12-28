@@ -1,4 +1,7 @@
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
+import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
+import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
+import { readSubagentToolDescription } from '@/components/tools/catalog/core/readSubagentToolDescription';
 import type { PermissionToolCallMessageLocation } from './permissionToolCallLocationTypes';
 
 function normalizeSeq(seq: unknown): number | null {
@@ -28,6 +31,18 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
 
     const resolveRouteMessageId = (messageId: string, message: ToolCallMessage | undefined | null): string => {
         return params.resolveRouteMessageId?.(messageId, message) ?? messageId;
+    };
+
+    const nestedLocation = (child: ToolCallMessage, parent: ToolCallMessage, parentMessageId: string): PermissionToolCallMessageLocation => {
+        const tool = normalizeToolCallForRendering(parent.tool);
+        const subagentLabel = isGenericSubAgentToolName(tool.name) ? readSubagentToolDescription(tool.input) : null;
+        return {
+            kind: 'nested',
+            parentMessageId,
+            messageId: resolveRouteMessageId(child.id, child),
+            seq: normalizeSeq(child.seq),
+            ...(subagentLabel ? { subagentLabel } : {}),
+        };
     };
 
     const hasToolIndex = Boolean(params.toolIdToMessageId && typeof params.toolIdToMessageId.get === 'function');
@@ -66,27 +81,22 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
             // Nested path: only if some indexed toolMessageIds were not top-level, search parents with children newest-to-oldest.
             if (unresolvedByToolMessageId.size > 0) {
                 const searchChildren = (
-                    rootMessage: ToolCallMessage,
+                    parent: ToolCallMessage,
                     getRootRouteId: () => string,
-                    children: readonly Message[] | null | undefined,
                 ): void => {
+                    const children = parent.children;
                     if (!Array.isArray(children) || children.length === 0 || unresolvedByToolMessageId.size === 0) return;
                     for (let c = children.length - 1; c >= 0 && unresolvedByToolMessageId.size > 0; c -= 1) {
                         const child = children[c];
                         if (!isToolCallMessage(child)) continue;
                         const permissionIdsForChild = unresolvedByToolMessageId.get(child.id);
                         if (permissionIdsForChild) {
-                            const location: PermissionToolCallMessageLocation = {
-                                kind: 'nested',
-                                parentMessageId: getRootRouteId(),
-                                messageId: resolveRouteMessageId(child.id, child),
-                                seq: normalizeSeq((child as any).seq),
-                            };
+                            const location = nestedLocation(child, parent, getRootRouteId());
                             for (const permissionId of permissionIdsForChild) out.set(permissionId, location);
                             unresolvedByToolMessageId.delete(child.id);
                         }
                         if (unresolvedByToolMessageId.size > 0 && Array.isArray(child.children) && child.children.length > 0) {
-                            searchChildren(rootMessage, getRootRouteId, child.children);
+                            searchChildren(child, getRootRouteId);
                         }
                     }
                 };
@@ -100,7 +110,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
                         if (cachedRootRouteId === null) cachedRootRouteId = resolveRouteMessageId(m.id, m);
                         return cachedRootRouteId;
                     };
-                    searchChildren(m, getRootRouteId, m.children);
+                    searchChildren(m, getRootRouteId);
                 }
             }
 
@@ -119,9 +129,10 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
 
     if (out.size < pendingPermissionIds.size && !(params.indexComplete === true && hasToolIndex)) {
         const visitNested = (
-            children: readonly Message[] | null | undefined,
+            parent: ToolCallMessage,
             getRootRouteId: () => string,
         ): void => {
+            const children = parent.children;
             if (!Array.isArray(children) || children.length === 0 || out.size >= pendingPermissionIds.size) return;
             for (let c = children.length - 1; c >= 0 && out.size < pendingPermissionIds.size; c -= 1) {
                 const child = children[c];
@@ -131,16 +142,11 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
                         ? child.tool.permission.id
                         : null;
                 if (permissionId && pendingPermissionIds.has(permissionId) && !out.has(permissionId)) {
-                    out.set(permissionId, {
-                        kind: 'nested',
-                        parentMessageId: getRootRouteId(),
-                        messageId: resolveRouteMessageId(child.id, child),
-                        seq: normalizeSeq((child as any).seq),
-                    });
+                    out.set(permissionId, nestedLocation(child, parent, getRootRouteId()));
                     if (out.size >= pendingPermissionIds.size) return;
                 }
                 if (Array.isArray(child.children) && child.children.length > 0) {
-                    visitNested(child.children, getRootRouteId);
+                    visitNested(child, getRootRouteId);
                 }
             }
         };
@@ -170,7 +176,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
                     if (cachedRootRouteId === null) cachedRootRouteId = resolveRouteMessageId(m.id, m);
                     return cachedRootRouteId;
                 };
-                visitNested(m.children, getRootRouteId);
+                visitNested(m, getRootRouteId);
             }
         }
     }

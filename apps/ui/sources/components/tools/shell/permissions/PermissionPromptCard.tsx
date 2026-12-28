@@ -131,7 +131,9 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
     const workContext = useSessionSelector(props.sessionId ?? '', contextServerId,
         session => session ? getSessionWorkContext(session, contextServerId) : null);
     const origin = props.request.nativeChoices?.origin;
-    const fromSubagent = origin !== undefined && (origin.subagentLabel !== undefined || origin.subagentId !== undefined || origin.sessionId !== props.sessionId);
+    const subagentLabel = origin?.subagentLabel ?? (props.location?.kind === 'nested' ? props.location.subagentLabel : undefined);
+    const fromSubagent = subagentLabel !== undefined
+        || (origin !== undefined && (origin.subagentId !== undefined || origin.sessionId !== props.sessionId));
     const effectiveSubtitle = React.useMemo(() => {
         const subtitle = (() => {
             if (mcp) return mcp.serverTitle;
@@ -146,8 +148,8 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
         })();
         // A subagent's request names the subagent first (lab mb B `mbAppr:child`).
         if (!fromSubagent) return [workContext, subtitle].filter(Boolean).join(' · ') || null;
-        return t('capabilities.session.toolAsk.fromSubagent', { subtitle: subtitle ?? '', subagent: origin?.subagentLabel }).replace(/\s*·\s*$/, '');
-    }, [fromSubagent, origin?.subagentLabel, mcp?.serverTitle, headerText.normalizedToolName, headerText.subtitle, isPreviewVisible, workContext]);
+        return t('capabilities.session.toolAsk.fromSubagent', { subtitle: subtitle ?? '', subagent: subagentLabel }).replace(/\s*·\s*$/, '');
+    }, [fromSubagent, subagentLabel, mcp?.serverTitle, headerText.normalizedToolName, headerText.subtitle, isPreviewVisible, workContext]);
     // The viewer's availability is the caller-specific projection on the pending request, never re-decided here.
     const nativeChoiceAvailability = props.request.nativeChoiceAvailability;
     const permissionOwnerLabel = props.request.permissionOwnerLabel;

@@ -9,6 +9,10 @@ function normalizeTitle(value: unknown): string | null {
     return trimmed.length > 0 ? trimmed : null;
 }
 
+export function readConfiguredSessionAgentTitle(ownerMetadata: unknown): string | null {
+    return normalizeTitle(readAcpConfiguredBackendV1FromMetadata(ownerMetadata)?.title);
+}
+
 export function resolveSessionActionDefaultBackendTitle(params: Readonly<{
     session: Session | null | undefined;
     sessionActionDefaultBackendEntryTitle?: string | null;
@@ -19,10 +23,9 @@ export function resolveSessionActionDefaultBackendTitle(params: Readonly<{
         return sessionActionDefaultBackendEntryTitle;
     }
 
-    const configuredBackend = readAcpConfiguredBackendV1FromMetadata(
+    const configuredBackendTitle = readConfiguredSessionAgentTitle(
         params.session ? readSessionOwnerMetadataView(params.session) : null,
     );
-    const configuredBackendTitle = normalizeTitle(configuredBackend?.title);
     if (configuredBackendTitle) {
         return configuredBackendTitle;
     }

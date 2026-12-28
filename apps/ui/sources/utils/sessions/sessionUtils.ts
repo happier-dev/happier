@@ -21,6 +21,7 @@ import { Message } from "@happier-dev/session-core/messages";
 import { storage, useSession, useSessionStatusPendingFacts } from '@/sync/domains/state/storage';
 import { formatMachineDisplayNameParts, formatMachinePhraseName, getMachineDisplayNameParts, getSettledMachineDisplayName, isMachineDisplayNamePending } from './machineDisplayNames';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { readConfiguredSessionAgentTitle } from '@/sync/domains/session/resolveSessionActionDefaultBackendTitle';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveSessionWorkspaceDisplayPresentation } from '@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation';
@@ -787,7 +788,8 @@ export function getSessionWorkContextParts(session: SessionDisplayNameSource, se
             ? session.metadata
             : readSessionListRenderableSharedMetadata(session),
     });
-    const agent = agentId ? resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title : null;
+    const agent = readConfiguredSessionAgentTitle(ownerMetadata)
+        ?? (agentId ? resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title : null);
     const workspace = !machineName && ownerMetadata && readSessionDirectoryKind(ownerMetadata) !== 'managed'
         ? resolveSessionWorkspaceDisplayPresentation({ serverId: home, metadata: ownerMetadata,
             machineTarget: target, workspaceRefs: readProjectWorkspaceRefs(state), workspacePathDisplayModeV1: 'name' }).displayTitle
