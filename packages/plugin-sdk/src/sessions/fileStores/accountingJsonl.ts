@@ -39,8 +39,12 @@ type AccountingJsonlFileFormat = Readonly<{
   retainsPlainFrontierInReadView?: boolean;
 }>;
 type ListedFile = { path: string; logical: string; key: string; info?: Stats };
-/** What a paused read of a source still has to visit, so its next page doesn't list every folder again. */
-const pausedListings = new Map<string, Readonly<{ cursor: string; files: readonly ListedFile[] }>>();
+/** The file a page stopped in and any census entries it still has to visit. */
+const pausedReads = new Map<string, Readonly<{
+  cursor: string;
+  file: Readonly<{ key: string; info: Stats }>;
+  files?: readonly ListedFile[];
+}>>();
 const plainJsonlPath: LogicalFilePath = path => path.endsWith('.jsonl') ? path : null;
 export type AgentAccountingJsonlProjection = Readonly<{
   state: AgentAccountingJsonlState;
@@ -255,8 +259,9 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
     const { fileFormat } = params;
     const logicalFilePath = fileFormat?.logicalFilePath ?? plainJsonlPath;
     let files: readonly ListedFile[] | undefined;
-    const paused = pausedListings.get(source);
-    pausedListings.delete(source);
+    const lastPause = pausedReads.get(source);
+    pausedReads.delete(source);
+    const paused = previous && !reprojects && lastPause?.cursor === params.cursor ? lastPause : undefined;
     if (previous && !reprojects && params.invocation.changedFiles?.length) {
       const hints = [...new Set(params.invocation.changedFiles)].sort();
       const realpathIfPresent = (path: string) => realpath(path).catch((error: unknown) => {
@@ -320,7 +325,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
     const fromCensus = files === undefined;
     // Files can appear, grow or go while a long read is paused, so its last page lists the source once more.
     let continuesListing = false;
-    if (!files && previous && paused && paused.cursor === params.cursor) {
+    if (!files && paused?.files) {
       files = paused.files;
       for (const { key } of files) admittedFileKeys.add(key);
       continuesListing = true;
@@ -384,7 +389,8 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         index = -1;
         continue;
       }
-      const { path, logical, key, info: observedInfo } = files[index]!;
+      const listed = files;
+      const { path, logical, key, info: observedInfo } = listed[index]!;
       const info = observedInfo ?? await stat(path).catch((error: unknown) => {
         // Gone since it was listed: the last listing settles what that means for its history.
         if (continuesListing && record(error) && error.code === 'ENOENT') return null;
@@ -400,10 +406,13 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         && (!known.view || known.size === known.view.decodedSize)) continue;
       const readFile = async (readPath: string): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult> | undefined> => {
         const size = format ? (await stat(readPath)).size : info.size;
-        // Only metadata changes require a content read. The exact retained final
-        // record distinguishes append, or a new time alone, from a truncate/rewrite between scans.
-        const goesOn = isSameFile && size >= known.offset && (known.offset === 0 || known.lastRecord !== undefined
-          && await matchesRecordWitness(readPath, known.lastRecord, params.invocation.signal));
+        // The preceding page already read these bytes. A file change, a decoded
+        // view, or restart still needs the durable witness before seeking onward.
+        const resumedUnchanged = !format && paused?.file.key === key
+          && info.size === paused.file.info.size && info.mtimeMs === paused.file.info.mtimeMs
+          && info.ctimeMs === paused.file.info.ctimeMs;
+        const goesOn = isSameFile && size >= known.offset && (resumedUnchanged || known.offset === 0
+          || known.lastRecord !== undefined && await matchesRecordWitness(readPath, known.lastRecord, params.invocation.signal));
         const prior = goesOn ? known : undefined;
         // Otherwise this log was shortened, rewritten or replaced, and it alone is read again. What was read of it stays
         // counted; only what no read had reached can be gone.
@@ -433,8 +442,12 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           // A budget pause is ready work, unlike a last line that is still being written.
           frontier.mtime = UNFINISHED;
           const page = result(true);
-          if (fromCensus && files && page.ok && page.value.outcome === 'advanced') {
-            pausedListings.set(source, { cursor: page.value.nextCursor, files: files.slice(index) });
+          if (page.ok && page.value.outcome === 'advanced') {
+            pausedReads.set(source, {
+              cursor: page.value.nextCursor,
+              file: { key, info },
+              ...(fromCensus ? { files: listed.slice(index) } : {}),
+            });
           }
           return page;
         };

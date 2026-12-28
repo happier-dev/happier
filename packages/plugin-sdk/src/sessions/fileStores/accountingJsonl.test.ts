@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { createReadStream as fsCreateReadStream, rmSync } from 'node:fs';
 import { appendFile, lstat, mkdir, mkdtemp, opendir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { AgentExternalSessionAccountingSourceSchema } from '@happier-dev/protocol/sessions/external/accounting';
 import { discoverAgentAccountingJsonlSource, readAgentAccountingJsonlSource } from './accountingJsonl.js';
+
+vi.mock('node:fs', async importOriginal => {
+  const filesystem = await importOriginal<typeof import('node:fs')>();
+  return { ...filesystem, createReadStream: vi.fn(filesystem.createReadStream) };
+});
+const createReadStream = vi.mocked(fsCreateReadStream);
 
 vi.mock('node:fs/promises', async importOriginal => {
   const filesystem = await importOriginal<typeof import('node:fs/promises')>();
@@ -558,6 +564,40 @@ it('avoids per-line envelope serialization across non-usage records and multi-ch
   if (!rewritten.ok || rewritten.value.outcome !== 'advanced') throw new Error('Expected the rewritten log');
   expect(rewritten.value.coverage).toEqual({ complete: true });
   expect(rewritten.value.observations.map(row => row.inferenceId)).toEqual([...Array.from({ length: 10 }, (_, i) => `u-${i}`), 'rewritten', 'extra']);
+});
+
+it('continues an unchanged log without rereading a large record before the saved offset', async () => {
+  const { file, read } = await setup();
+  const previous = await read();
+  if (!previous.ok || previous.value.outcome !== 'advanced') throw new Error('Expected initial frontier');
+
+  const part = line('second', 20);
+  const largeRecord = JSON.stringify({ id: 'wide', total: 30, output: 'w'.repeat(1024 * 1024) }) + '\n';
+  const last = line('third', 40);
+  await appendFile(file, part + largeRecord + last);
+  const all = await read(previous.value.nextCursor, [file]);
+  if (!all.ok || all.value.outcome !== 'advanced') throw new Error('Expected all appended rows');
+  const budget = Buffer.byteLength(JSON.stringify(all)) - 1;
+  const first = await read(previous.value.nextCursor, [file], budget);
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected first page');
+  expect(first.value.coverage).toEqual({ complete: false, reason: 'reading' });
+  expect(first.value.observations.map(row => row.inferenceId)).toEqual(['second', 'wide']);
+
+  const streams: Array<{ bytesRead: number }> = [];
+  const original = createReadStream.getMockImplementation()!;
+  createReadStream.mockImplementation((...params) => {
+    const stream = original(...params);
+    streams.push(stream);
+    return stream;
+  });
+  const remaining = await read(first.value.nextCursor, undefined, budget).finally(() => createReadStream.mockImplementation(original));
+  expect(remaining).toMatchObject({ ok: true, value: {
+    outcome: 'advanced', coverage: { complete: true }, observations: [{ inferenceId: 'third' }],
+  } });
+  expect(streams.reduce((sum, stream) => sum + stream.bytesRead, 0)).toEqual(Buffer.byteLength(last));
+  // The completed read consumed the in-memory pause. The same saved cursor
+  // still resumes through its durable witness, as after restarting.
+  expect(await read(first.value.nextCursor, undefined, budget)).toEqual(remaining);
 });
 
 it('pages an exact file hint within its budget while another log ends in an unfinished line', async () => {
