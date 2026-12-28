@@ -52,9 +52,9 @@ export function AddApprovalProfileActionsModal(props: AddApprovalProfileActionsP
     const catalog = React.useMemo(() => buildApprovalProfilePickerCatalog(profile, contributedActions, pluginTitles),
         [contributedActions, language, pluginTitles, profile]);
 
-    const entryOf = React.useCallback((actionId: ActionSettingsActionId) => buildActionSettingsEntry({
-        actionId, settings: account, availability, contributedActions, translate: t,
-    }), [account, availability, contributedActions]);
+    const entryOf = React.useCallback((actionId: ActionSettingsActionId, settings: ActionsSettingsV1) => buildActionSettingsEntry({
+        actionId, settings, availability, contributedActions, translate: t,
+    }), [availability, contributedActions]);
     // Until the person chooses, a row shows what it would do: the profile's own answer, or the Account's for a new one.
     const resolveMode = React.useMemo(() => {
         const profiled = resolveProfiledActionsSettingsV1(account, profile.id, {
@@ -63,22 +63,24 @@ export function AddApprovalProfileActionsModal(props: AddApprovalProfileActionsP
         return (id: string) => {
             const named = approvalProfileSetsAction(profile, id);
             const settings = named ? profiled : account;
-            const entry = buildActionSettingsEntry({ actionId: id as ActionSettingsActionId, settings, availability, contributedActions, translate: t });
+            const entry = entryOf(id as ActionSettingsActionId, settings);
             const choice = entry && resolveApprovalProfileActionChoice({ entry, settings, account,
                 profile: named ? profile : { id: profile.id, name: profile.name }, scmRemoteConfirmPolicy });
             if (!choice || !choice.modes.includes('ask_first') || !choice.modes.includes('allowed')) return undefined;
             return choice.value === 'off' ? null : choice.value;
         };
-    }, [account, availability, contributedActions, profile, scmRemoteConfirmPolicy]);
+    }, [account, entryOf, profile, scmRemoteConfirmPolicy]);
 
     /** The Account's one answer over everyone who calls the Action; none where they differ. */
     const accountAnswerOf = React.useCallback((id: string) => {
-        const entry = entryOf(id as ActionSettingsActionId);
+        const entry = entryOf(id as ActionSettingsActionId, account);
         return entry ? resolveApprovalProfileActionChoice({ entry, settings: account, account, profile: { id: profile.id, name: profile.name }, scmRemoteConfirmPolicy })?.value ?? null : null;
     }, [account, entryOf, profile.id, profile.name, scmRemoteConfirmPolicy]);
 
     const done = useEventCallback(() => {
-        props.onDone((current, currentAccount) => applyApprovalProfileSelection({ profile: current, account: currentAccount, selection, entryOf }));
+        props.onDone((current, currentAccount) => applyApprovalProfileSelection({
+            profile: current, account: currentAccount, selection, entryOf, scmRemoteConfirmPolicy,
+        }));
         onClose();
     });
     const footer = React.useMemo(() => (

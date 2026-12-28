@@ -44,17 +44,29 @@ describe('one answer for an Action in a profile', () => {
     it('turns on an Action the Account has off only when the person says so here', () => {
         const accountOff = normalizeActionsSettingsV1({ v: 1, actions: { 'session.stop': { enabled: false } } });
         const added = applyApprovalProfileSelection({ profile: empty, account: accountOff, selection: { families: [], ids: ['session.stop'] },
-            entryOf: (id) => entryOf(id, accountOff) });
+            entryOf });
         expect(choiceOf(added, 'session.stop', accountOff).value).toBe('off');
         expect(choiceOf(choose(added, 'session.stop', 'allowed', accountOff), 'session.stop', accountOff).value).toBe('allowed');
     });
 });
 
 describe('adding Actions', () => {
+    it('restores the profile’s App choice when Done saves Allowed for a previously disabled Action', () => {
+        const profile = choose(empty, 'session.stop', 'off');
+        expect(readActionAudiencePolicy(settingsOf(profile, account), 'session.stop', 'ui').mode).toBe('off');
+        const edited = applyApprovalProfileSelection({ profile, account,
+            selection: { families: [], ids: ['session.stop'], modes: { 'session.stop': 'allowed' } },
+            entryOf });
+
+        expect(readActionAudiencePolicy(settingsOf(edited, account), 'session.stop', 'ui').mode).toBe('default');
+        expect(choiceOf(edited, 'session.stop').value).toBe('allowed');
+        expect(readActionAudiencePolicy(account, 'session.stop', 'ui').mode).toBe('default');
+    });
+
     it('keeps the Account’s stricter answers instead of allowing them', () => {
         const strict = normalizeActionsSettingsV1({ v: 1, actions: { 'session.list': { approvalRequiredSurfaces: ['agent'], disabledSurfaces: ['mcp'] } } });
         const added = applyApprovalProfileSelection({ profile: empty, account: strict, selection: { families: [], ids: ['session.list'] },
-            entryOf: (id) => entryOf(id, strict) });
+            entryOf });
         const settings = settingsOf(added, strict);
         expect(readActionAudiencePolicy(settings, 'session.list', 'agent').mode).toBe('ask_first');
         expect(readActionAudiencePolicy(settings, 'session.list', 'mcp').mode).toBe('off');
