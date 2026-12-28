@@ -1542,8 +1542,18 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             t('workflows.editor.history.where'));
         setProjectTarget(next);
     });
+    const reviewedDraft = React.useMemo(() => {
+        if (runReviewDraft === null || retainedDefinition !== null) return null;
+        const validation = validateWorkflowEditorDraft(runReviewDraft);
+        const issue = firstBlockingWorkflowIssue(validation);
+        return {
+            definition: validation.normalizedDefinition,
+            draftIssue: issue === null ? null : { issue, draft: runReviewDraft },
+        };
+    }, [retainedDefinition, runReviewDraft]);
     const inputModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(() => runReviewDraft === null ? null : ({
-        definition: retainedDefinition ?? validateWorkflowEditorDraft(runReviewDraft).normalizedDefinition,
+        definition: retainedDefinition ?? reviewedDraft?.definition,
+        draftIssue: reviewedDraft?.draftIssue,
         sourceArtifactId: saved?.definitionId ?? null,
         privateTestStep: reviewIsTestStep,
         ...(saved?.definitionId ? { optionsConsumer: { kind: 'workflow' as const, workflow: saved.definitionId } } : {}),
@@ -1613,7 +1623,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         pendingComputer: runNow.pendingComputer,
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
-    }), [activeAccountScope?.serverId, clearRefusal, defaultConversation, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, fixedReviewProject, runReviewDraft, inputRawTextValues, inputValues, machines, pendingRunId, projectTarget, projectDirectoryContext, reviewProject, runPool, shownTarget, retainedDefinition, startTarget, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, reviewIsTestStep, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
+    }), [activeAccountScope?.serverId, clearRefusal, defaultConversation, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, fixedReviewProject, runReviewDraft, inputRawTextValues, inputValues, machines, pendingRunId, projectTarget, projectDirectoryContext, reviewProject, runPool, shownTarget, retainedDefinition, reviewedDraft, startTarget, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, reviewIsTestStep, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
 
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps, waitForStart: runWaitsForStart,
         anchorRef: reviewIsTestRun ? testRunAnchorRef : runNowAnchorRef,

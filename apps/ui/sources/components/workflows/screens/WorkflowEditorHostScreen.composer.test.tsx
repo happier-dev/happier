@@ -1939,6 +1939,134 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it.each(['later step', 'unfinished default', 'required input', 'step inside If'] as const)(
+        'handles Start from the saved editor with an unsaved edit and a previous Run: %s', async scenario => {
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000034';
+        const priorRunId = '8fab3a81-5e64-4000-8000-000000000035';
+        const project = { machineId: 'machine-1', directory: '/source-checkout' };
+        const first = {
+            kind: 'step', id: 'first', name: 'Prepare notes',
+            document: { text: 'Write the notes', references: [], attachments: [] },
+            result: { kind: 'text' }, input: [], execution: { conversation: { kind: 'fresh' } },
+        } satisfies WorkflowBlock;
+        const later = {
+            ...first, id: 'later', name: 'Review notes', document: { ...first.document, text: 'Review the notes' },
+            input: [{ kind: 'result', producer: { blockId: first.id, scope: { kind: 'current' } } }],
+        } satisfies WorkflowBlock;
+        const nested = { ...first, id: 'nested', name: 'Check the review' };
+        const definition = createWorkflowDefinitionFixture({
+            defaults: savedAgentDefinition().defaults,
+            inputs: [
+                { name: 'payload', valueType: 'json', required: false, default: { branch: 'main' } },
+                { name: 'notes', valueType: 'string', required: false },
+            ],
+            blocks: [first, later, { kind: 'if', id: 'check', when: { kind: 'exists', value: { kind: 'input', name: 'payload' } },
+                then: [nested], otherwise: [] }],
+        });
+        await seedSavedDefinition(definitionId, definition);
+        const run = createWorkflowRunSummaryFixture({ id: priorRunId, state: 'succeeded', workflowCustodyState: 'settled',
+            origin: { kind: 'direct' }, sourceArtifactId: definitionId });
+        const priorInputs = { payload: { branch: 'release' } };
+        const priorDetail = await acceptedStorage({ run, definition, authoredDefinition: definition, callerAccess: { canEdit: true },
+            checkpoint: null, acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: priorInputs,
+                machineId: project.machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
+                materializedLeaves: [], frozenChildren: {}, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } } } });
+        const selected = { blockId: scenario === 'step inside If' ? nested.id : later.id, scope: [] };
+        const root = createWorkflowInvocationIndexFixture({ id: 'root', runId: priorRunId, lifecycle: 'completed', contentRevision: '1' });
+        const invoke = (id: string, parentRecordId: string, sequence: string, memberOrdinal: string) =>
+            createWorkflowInvocationIndexFixture({ ...root, id, parentRecordId, sequence, memberOrdinal });
+        const prepared = invoke('first-attempt', root.id, '1', '0');
+        const reviewed = invoke('later-attempt', root.id, '2', '1');
+        const checked = invoke('check-attempt', root.id, '3', '2');
+        const nestedAttempt = invoke('nested-attempt', checked.id, '4', '0');
+        const attempt = selected.blockId === nested.id ? nestedAttempt : reviewed;
+        const invocations = [root, prepared, reviewed, checked, nestedAttempt];
+        const paths = [
+            { blockId: '$root', scope: [] }, { blockId: first.id, scope: [] }, { blockId: later.id, scope: [] },
+            { blockId: 'check', scope: [] }, { blockId: nested.id, scope: [] },
+        ];
+        const progressEnvelopes = Object.fromEntries(invocations.map((index, i) => {
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: i === 0 ? 'root' : index === checked ? 'if' : 'step',
+                invocationPath: paths[i], logicalInvocationRecordId: index.id, attempt: '0',
+                ...(index === prepared || index === reviewed || index === nestedAttempt ? { result: 'Earlier result' } : {}),
+            });
+            return [index.id, storedProgress({ index, parentRevision: 1, progress }, 'account-a')];
+        }));
+        home.answer(appliedHome.serverId, storageRoute, { select: input => {
+            if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected Workflow storage request');
+            if (input.operation === 'summaries') {
+                const summary = { runId: run.id, state: run.state, workflowCustodyState: run.workflowCustodyState, attentionRequired: false,
+                    failureUnseen: false, invocationAttentionRequired: false };
+                return { body: { summaries: [{ sourceArtifactId: definitionId, lastRun: {
+                    ...summary, createdAt: run.createdAt, startedAt: run.createdAt, finishedAt: run.updatedAt,
+                }, recent: [summary], needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } };
+            }
+            if (input.operation === 'get' && 'runId' in input && input.runId === priorRunId) return { body: priorDetail };
+            if (input.operation === 'run-key.census' && 'runId' in input) return { body: runKeyCensus(String(input.runId)) };
+            if (input.operation === 'invocations.list') return { body: { invocations, parentRevision: 1, keyCensus: runKeyCensus(priorRunId),
+                ...('progressEnvelopes' in input && input.progressEnvelopes === true ? { progressEnvelopesByInvocationId: progressEnvelopes } : {}) } };
+            throw new Error(`Unexpected Workflow storage operation: ${String(input.operation)}`);
+        } });
+        runStart.mockImplementation(async request => ({ admission: 'created',
+            run: createWorkflowRunSummaryFixture({ id: request.runId, origin: { kind: 'direct' }, sourceArtifactId: definitionId }) }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            await screen.pressByTestIdAsync('workflow-editor-view:flow');
+            const drawer = 'workflow-editor-settings-drawer';
+            if (scenario === 'unfinished default' || scenario === 'required input') {
+                await screen.pressByTestIdAsync('workflow-editor-flow-starts-inputs');
+                if (scenario === 'unfinished default') {
+                    await screen.pressByTestIdAsync(`${drawer}-input-0-more`);
+                    await act(async () => screen.changeTextByTestId(`${drawer}-input-0-default-sheet`, '{"unfinished":'));
+                    await screen.pressByTestIdAsync(`${drawer}-input-0-more`);
+                } else {
+                    await act(async () => invokeTestInstanceHandler(screen.findByTestId(`${drawer}-input-1-required`)!, 'onValueChange', true));
+                }
+                await screen.pressByTestIdAsync(`${drawer}-header.close`);
+            } else {
+                await act(async () => screen.changeTextByTestId('workflow-editor-name', 'Unsaved notes workflow'));
+            }
+            await screen.pressByTestIdAsync(`workflow-editor-flow-node-${selected.blockId}`);
+            const testStep = 'workflow-editor-step-io-test-step';
+            await vi.waitFor(() => expect(screen.findByTestId(testStep)?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync(testStep);
+            const start = 'workflow-run-inputs-run';
+            await vi.waitFor(() => expect(screen.findByTestId(start)).not.toBeNull());
+            expect(screen.getTextContent()).toContain('workflows.start.unsaved');
+            if (scenario === 'required input' || scenario === 'unfinished default') {
+                await screen.pressByTestIdAsync(start);
+                expect(startRequests()).toEqual([]);
+                const button = screen.findByTestId(start);
+                const reason = screen.findByTestId('workflow-run-inputs-reason-text');
+                expect({
+                    disabled: button?.props.disabled,
+                    reason: reason === null ? null : screen.getTextContent(reason),
+                }).toEqual({
+                    disabled: true,
+                    reason: scenario === 'unfinished default' ? 'workflows.issue.fieldInvalid' : 'workflows.start.addToStart',
+                });
+                expect(button?.props.accessibilityHint).toBe(screen.getTextContent(reason!));
+                return;
+            }
+            expect(screen.findByTestId(start)?.props.disabled).toBe(false);
+            await screen.pressByTestIdAsync(start);
+            await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
+            expect(startRequests()[0]).toMatchObject({
+                metadata: { title: 'Unsaved notes workflow' }, inputs: priorInputs,
+                source: { kind: 'inline', sourceArtifactId: definitionId,
+                    testStep: { fromOccurrencePath: selected, seed: { seededFromRunId: priorRunId, sourceAttemptId: attempt.id } } },
+            });
+            expect(startRequests()[0]?.source).not.toHaveProperty('visibleTeamId');
+            expect(runStart.mock.calls[0]?.[1]).toMatchObject(project);
+            expect(definitionWrites()).toEqual([]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['debug replay', 'Last run inputs', 'Earlier run with Debug open', 'nested Earlier run with a Review edit',
         'reopened private test', 'compact Result fields'] as const)(
         'uses the selected step occurrence for %s', async (scenario) => {

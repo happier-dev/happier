@@ -20,6 +20,7 @@ import {
   workflowDefinitionInvocationBlocksV1,
   workflowInputToFieldHint,
   type WorkflowInputDefinition,
+  type WorkflowValidationIssue,
 } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -79,10 +80,12 @@ import { t, tLoose } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import {
   buildWorkflowRunStartInputs,
+  firstBlockingWorkflowIssue,
   projectWorkflowRunInputFields,
   readWorkflowBlockShape,
   type WorkflowRunInputFieldState,
 } from '@/sync/domains/workflows/workflowAuthoring';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import {
   findWorkflowMainInput,
   isWorkflowChoiceInput,
@@ -247,6 +250,8 @@ export type WorkflowRunComposerProps = Readonly<{
     directory?: string,
   ) => void;
   definition?: WorkflowDefinitionV1;
+  /** A draft can fail validation before it can produce a definition. */
+  draftIssue?: Readonly<{ issue: WorkflowValidationIssue; draft: WorkflowEditorDraft }> | null;
   sourceArtifactId?: string | null;
   privateTestStep?: boolean;
   /** Accepted repeat facts: their presence makes targets and Roles read-only. */
@@ -398,16 +403,11 @@ export function WorkflowRunComposer(
     definition: props.definition, materializedLeaves: props.materializedLeaves,
   }), [props.definition, props.materializedLeaves]);
   // Replay admission validates the immutable accepted bindings, not today's authored defaults or catalog.
-  const definitionValidation = React.useMemo(
-    () =>
-      props.definition && !acceptedRepeat
-        ? validateWorkflowDefinition(props.definition)
-        : null,
-    [acceptedRepeat, props.definition],
-  );
-  const definitionIssue =
-    definitionValidation?.issues.find((issue) => issue.severity === 'error') ??
-    null;
+  const definitionIssue = React.useMemo(() => {
+    if (acceptedRepeat) return null;
+    if (props.draftIssue !== undefined) return props.draftIssue?.issue ?? null;
+    return props.definition ? firstBlockingWorkflowIssue(validateWorkflowDefinition(props.definition)) : null;
+  }, [acceptedRepeat, props.definition, props.draftIssue]);
   const roleIds = React.useMemo(
     () => (props.definition ? workflowUsedRoleIds(props.definition) : []),
     [props.definition],
@@ -696,6 +696,7 @@ export function WorkflowRunComposer(
         ? describeWorkflowCommandBlockedReason({
             reason: 'definition_invalid',
             blockingIssue: definitionIssue,
+            draft: props.draftIssue?.draft,
           })
         : agentReadinessCause;
   const needed = neededToStart ?? (blocked === null && earlierReason === null && placeTitles.length > 0 ? joinList(placeTitles) : null);
