@@ -69,7 +69,7 @@ async function activateAccount(scope = { serverId, accountId: 'publisher-owner' 
     getStorage().getState().activateProfileScope(scope);
 }
 const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
-function answer(actionId: typeof ids[number], result: unknown) {
+function answer(actionId: typeof ids[number], result: unknown, delivery?: Promise<void>) {
     const receipts: ReturnType<typeof ExternalActionResponseEnvelopeV1Schema.parse>[] = [];
     homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
         const carried = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
@@ -77,7 +77,7 @@ function answer(actionId: typeof ids[number], result: unknown) {
         const receipt = ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: request.requestId,
             execution: { ok: true, result: { ok: true, kind: actionId.replaceAll('.', '_'), result } } });
         receipts.push(receipt);
-        return { body: receipt };
+        return delivery ? delivery.then(() => ({ body: receipt })) : { body: receipt };
     } });
     return receipts;
 }
@@ -807,6 +807,23 @@ describe('mounted plugin publisher', () => {
         expect(requests).toHaveLength(2);
         expect(ExternalActionRequestEnvelopeV1Schema.parse(requests[1]?.input).input).toMatchObject({ githubOnly: true, expectedArchiveIntegrity: 'sha256-reviewed' });
     });
+    it('keeps edits made during the first inspection and seeds untouched fields', async () => {
+        const response = createDeferred<void>();
+        const receipts = answer('plugins.dev.publication.inspect', {
+            status: 'ready', projectRoot: '/project', publication, profiles: [profile],
+        }, response.promise);
+        const hook = await mount();
+        await vi.waitFor(() => expect(receipts).toHaveLength(1));
+        await act(async () => {
+            hook.getCurrent().draft.getState().patch({ title: 'Edited title', readme: 'Edited README' });
+            response.resolve();
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().inspection?.status).toBe('ready'));
+        expect(hook.getCurrent().draft.getState().fields).toMatchObject({
+            title: 'Edited title', readme: 'Edited README', description: publication.description,
+        });
+    });
+
     it('keeps keystrokes local and preserves edits while private Connect is open', async () => {
         const hook = await mount('/project/source.ts');
         expect(hook.getCurrent().inspection?.status).toBe('ready');

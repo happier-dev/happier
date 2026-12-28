@@ -134,7 +134,15 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         setInspection(previous => ({ ...value, ...(!value.github && previous?.github ? { github: previous.github } : {}),
             ...(cursor && previous ? { history: { ...value.history,
                 versions: [...previous.history?.versions ?? [], ...value.history?.versions ?? []] } } : {}) }));
-        if (!seeded.current) { draft.getState().patch(fieldsFromPublication(value.publication)); seeded.current = true; }
+        if (!seeded.current) {
+            const current = draft.getState();
+            const defaults = Object.entries(fieldsFromPublication(value.publication)).filter(([key]) => {
+                const field = key as keyof PluginPublishFields;
+                return current.fields[field] === fields[field];
+            });
+            current.patch(Object.fromEntries(defaults));
+            seeded.current = true;
+        }
         if (includeGithub && value.github) {
             const current = draft.getState().fields;
             draft.getState().patch({
