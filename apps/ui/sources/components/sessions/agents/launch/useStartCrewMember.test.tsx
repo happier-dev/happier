@@ -71,6 +71,19 @@ it('starts a Crew row on the person\'s own account after its Team account was wi
     await vi.waitFor(() => expect(seams.push).toHaveBeenCalledOnce());
 });
 
+it('asks a start with a lost answer again on the account the person chose for it', async () => {
+    seams.execute.mockResolvedValueOnce(withdrawn).mockRejectedValueOnce(new Error('connection lost')).mockResolvedValueOnce(started);
+    seams.confirm.mockResolvedValueOnce(true);
+    const hook = await renderHook(() => useStartCrewMember('lead', 'home'));
+    hook.getCurrent()!('review');
+    await vi.waitFor(() => expect(seams.alert).toHaveBeenCalledOnce());
+    hook.getCurrent()!('review');
+    await vi.waitFor(() => expect(seams.push).toHaveBeenCalledOnce());
+    const [, lost, again] = seams.execute.mock.calls.map(call => call[1]);
+    expect(again).toMatchObject({ creationKey: lost.creationKey, useOwnAccountForPurpose: purpose });
+    expect(seams.confirm).toHaveBeenCalledOnce();
+});
+
 it('starts nothing when the person keeps the saved account', async () => {
     seams.execute.mockResolvedValueOnce(withdrawn);
     seams.confirm.mockResolvedValueOnce(false);

@@ -29,19 +29,25 @@ export function useStartCrewMember(sessionId: string, serverId: string | null): 
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const { target } = useSessionStartMachineTarget(sessionId, serverId);
     const router = useRouter();
-    // A start whose outcome is still unknown is asked again under the same identity, never as a second Session.
-    const creationKeys = React.useRef(new Map<string, ReturnType<typeof SessionCreationKeyV1Schema.parse>>());
+    // A start whose outcome is still unknown is asked again unchanged under the same identity, never as a second Session.
+    const attempts = React.useRef(new Map<string, Readonly<{
+        creationKey: ReturnType<typeof SessionCreationKeyV1Schema.parse>;
+        useOwnAccountForPurpose?: StrictSessionSpawnNewInput['useOwnAccountForPurpose'];
+    }>>());
     const open = React.useRef(true);
     React.useEffect(() => {
         open.current = true;
         return () => { open.current = false; };
     }, []);
 
-    const start = useEventCallback(async (crewRowId: string, useOwnAccountForPurpose?: StrictSessionSpawnNewInput['useOwnAccountForPurpose']): Promise<void> => {
+    const start = useEventCallback(async (crewRowId: string, ownAccountPurpose?: StrictSessionSpawnNewInput['useOwnAccountForPurpose']): Promise<void> => {
         if (!binding || !target) return;
         const { scope } = binding;
-        const creationKey = creationKeys.current.get(crewRowId) ?? SessionCreationKeyV1Schema.parse(createUiSessionSpawnUserAttemptId());
-        creationKeys.current.set(crewRowId, creationKey);
+        const attempt = attempts.current.get(crewRowId) ?? {
+            creationKey: SessionCreationKeyV1Schema.parse(createUiSessionSpawnUserAttemptId()),
+            ...(ownAccountPurpose ? { useOwnAccountForPurpose: ownAccountPurpose } : {}),
+        };
+        attempts.current.set(crewRowId, attempt);
         let dismissed = false;
         let result: SessionSpawnNewActionResult;
         try {
@@ -49,24 +55,24 @@ export function useStartCrewMember(sessionId: string, serverId: string | null): 
                 actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
                 onDismissed: () => { dismissed = true; },
                 execute: (executor, signal) => executeSessionSpawnNewAction({
-                    creationKey, crewRowId, ...(useOwnAccountForPurpose ? { useOwnAccountForPurpose } : {}), manager: { sessionId },
-                }, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, actionRequestId: creationKey, signal }, executor),
+                    ...attempt, crewRowId, manager: { sessionId },
+                }, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, actionRequestId: attempt.creationKey, signal }, executor),
             });
         } catch (error) {
             if (!dismissed) Modal.alert(t('session.startFailure.title'), resolveActionExecutionFailureMessage(error, t('common.requestFailed')) ?? undefined);
             return;
         }
-        if (result.ok ? result.result.type !== 'pending' : readSessionSpawnNewFailure(result) !== null) creationKeys.current.delete(crewRowId);
+        if (result.ok ? result.result.type !== 'pending' : readSessionSpawnNewFailure(result) !== null) attempts.current.delete(crewRowId);
         if (dismissed) return;
         if (!result.ok) {
             const message = resolveSessionSpawnNewActionFailureMessage(result, 'details');
-            const ownAccountPurpose = readSessionStartOwnAccountRecoveryV1(result.details);
-            if (!ownAccountPurpose) return alertActionFailure({ title: t('session.startFailure.title'), reason: message, code: result.errorCode,
+            const recoveryPurpose = readSessionStartOwnAccountRecoveryV1(result.details);
+            if (!recoveryPurpose) return alertActionFailure({ title: t('session.startFailure.title'), reason: message, code: result.errorCode,
                 requestId: result.requestId, failureCause: result.failureCause, context: readSafeFailureDetails(result.details) });
             if (!await Modal.confirm(t('session.startFailure.title'), message, { confirmText: t('newSession.startAs.useOwnAccount') })) return;
             // Refused before anything was created, so the start on another account is a new one.
-            creationKeys.current.delete(crewRowId);
-            return start(crewRowId, ownAccountPurpose);
+            attempts.current.delete(crewRowId);
+            return start(crewRowId, recoveryPurpose);
         }
         if (result.result.type === 'pending') {
             return alertActionFailure({ title: t('newSession.launchStillPendingTitle'),
