@@ -392,6 +392,8 @@ rather than at the first silent failure:
   `can_read_all_group_messages` fact, and every later connection test restates
   its current value so a narrower capability becomes visible instead of
   silently promising messages Telegram will withhold.
+  **Retest** checks that Telegram sends updates to this connection's exact webhook
+  address on its Home. A missing or different address leaves the connection unready.
 
   In 0.3 development source, **Receive messages** decides whether messages can
   wake a computer. **Telegram sends them** uses webhooks and can: the Home receives

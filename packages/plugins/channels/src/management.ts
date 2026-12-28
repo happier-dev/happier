@@ -339,6 +339,7 @@ type ProviderConnectionSetup =
     kind: 'ready';
     setup: ConversationProviderSetupResultV1;
     transportOrigin: PluginMachineExecutionOriginV1;
+    webhookTargetMaterialization?: PluginMachineMaterializationRefV1 | undefined;
   }>;
 type ConversationStorageContext = Pick<PluginInvocationContext, 'services' | 'signal'>;
 type ChannelStateCollection = ReturnType<PluginAccountStorageScope['collection']>;
@@ -1008,7 +1009,7 @@ function readTransferTransportKind(
 }
 
 /** Reads the exact generic endpoint facts retained on a durable-push row. */
-function readDurablePushTransferEndpoint(input: Readonly<{
+function readDurablePushConnectionEndpoint(input: Readonly<{
   current: ConversationConnectionUpdateRow;
   connectionId: string;
 }>): ConversationConnectionWebhookEndpoint {
@@ -2377,7 +2378,14 @@ async function runProviderSetup(input: Readonly<{
     operation: 'setup',
   });
   assertNotAborted(input.context.signal);
-  return { kind: 'ready', setup: outcome, transportOrigin: setupTransportOrigin };
+  return {
+    kind: 'ready',
+    setup: outcome,
+    transportOrigin: setupTransportOrigin,
+    webhookTargetMaterialization: 'materializationRef' in setupTransportOrigin
+      ? setupTransportOrigin.materializationRef
+      : setupExecution.executionMaterialization,
+  };
 }
 
 /**
@@ -2801,10 +2809,60 @@ export async function retestConversationConnectionForInvocation(
     throw cause;
   }
 
+  const expectedExecutionRouting = getConversationConnectionExecutionRouting(current.transportOrigin, current.providerPluginId);
+  async function prepare(snapshot: Readonly<{ row: StateRow; current: ConversationConnectionUpdateRow; provider: BindingResolutionProvider }>) {
+    const prepared = await runProviderSetup({
+      context,
+      provider: providerFromSelectedContribution(snapshot.provider),
+      providerSetupInput: current.providerSetupInput,
+      credentialRef: testRequest.credentialRef,
+      expectedExecutionRouting,
+    }).catch(cause => retainOriginRefusal(cause, snapshot));
+    if (prepared.kind === 'requiresRemediation') {
+      throw pluginError('channels_connection_setup_requires_remediation', 'Provider setup requires remediation before connection retest.');
+    }
+    return prepared;
+  }
+
+  // Registered push transports need their Home's exact URL for the probe.
+  // Reuse the setup Retest already performs to obtain the current binding and target.
+  const pushSetup = transport.kind === 'durablePush' && provider.operations.webhookRegistration !== undefined
+    ? await prepare({ row, current, provider }).then(
+      result => ({ kind: 'prepared' as const, result }),
+      (cause: unknown) => ({ kind: 'failed' as const, cause }),
+    )
+    : undefined;
+  assertNotAborted(context.signal);
+  if (pushSetup?.kind === 'failed' && isPluginError(pushSetup.cause)
+    && pushSetup.cause.code === CONVERSATION_CONNECTION_ORIGIN_MISMATCH) {
+    throw pushSetup.cause;
+  }
+  if (pushSetup?.kind === 'prepared') {
+    const endpoint = readDurablePushConnectionEndpoint({ current, connectionId: request.connectionId });
+    const { publicUrl } = await assertConversationConnectionWebhookEndpointCorrespondence({
+      context,
+      webhookEndpointId: readCanonicalConversationWebhookEndpointId(endpoint.webhookEndpointId),
+      webhookContribution: endpoint.webhookContributionRef,
+      setup: pushSetup.result.setup.webhookEndpointBinding ?? CONVERSATION_CONNECTION_WEBHOOK_ENDPOINT_ENSURE_SETUP_V1,
+      targetMaterialization: requireWebhookTargetMaterialization(pushSetup.result.webhookTargetMaterialization),
+      sourceInstanceId: endpoint.webhookSourceInstanceId,
+      includePublicUrl: true,
+    });
+    if (publicUrl === undefined) {
+      throw pluginError(
+        'channels_connection_endpoint_correspondence_unavailable',
+        'Endpoint correspondence could not be verified for this durable-push connection.',
+        true,
+      );
+    }
+    testRequest = { ...testRequest, expectedWebhookUrl: publicUrl };
+  }
+
+  assertNotAborted(context.signal);
   const execution = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
     connectionTest,
     testRequest,
-    { signal: context.signal, expectedExecutionRouting: getConversationConnectionExecutionRouting(current.transportOrigin, current.providerPluginId) },
+    { signal: context.signal, expectedExecutionRouting },
   ).catch(async cause => {
     const refusal = classifyConversationProviderAdmissionFailureV1(cause);
     return refusal.reason === 'credentialInvalid'
@@ -2830,6 +2888,9 @@ export async function retestConversationConnectionForInvocation(
     });
     return testResult;
   }
+  // If setup failed, the probe can still report a typed provider refusal.
+  // An identity-only success cannot establish readiness for saved push.
+  if (pushSetup?.kind === 'failed') throw pushSetup.cause;
   // Immutable connection identity is the whole tuple, exactly as create and
   // transfer compare it. A credential that still answers for the saved provider
   // connection key but now resolves to a different integration principal is a
@@ -2855,17 +2916,8 @@ export async function retestConversationConnectionForInvocation(
   // recommendation. Re-observe those through the same safe setup-result owner
   // used by create/transfer, pinned to this saved transport and credential.
   // No identity, configuration, transport, or user-selected freshness is replaced.
-  const beforeSetup = await rereadConversationConnectionRetestAuthority({ collection, request, context });
-  const prepared = await runProviderSetup({
-    context,
-    provider: providerFromSelectedContribution(beforeSetup.provider),
-    providerSetupInput: current.providerSetupInput,
-    credentialRef: testRequest.credentialRef,
-    expectedExecutionRouting: getConversationConnectionExecutionRouting(current.transportOrigin, current.providerPluginId),
-  }).catch(cause => retainOriginRefusal(cause, { row: beforeSetup.row, current: beforeSetup.current }));
-  if (prepared.kind === 'requiresRemediation') {
-    throw pluginError('channels_connection_setup_requires_remediation', 'Provider setup requires remediation before connection retest.');
-  }
+  const prepared = pushSetup?.result
+    ?? await prepare(await rereadConversationConnectionRetestAuthority({ collection, request, context }));
   if (prepared.setup.providerConnectionKey !== retainedIdentity.providerConnectionKey
     || prepared.setup.integrationPrincipal.id !== retainedIdentity.integrationPrincipalId) {
     throw pluginError('channels_connection_test_identity_mismatch', 'Provider setup disagreed about immutable connection identity during retest.');
@@ -6016,7 +6068,7 @@ export async function convergeConversationConnectionEndpointForInvocation(
   // A policy refusal belongs to the existing visible recovery fact. Only its
   // owner Retry or a changed connection can re-admit this work.
   if (current.lifecycle.pollFailure?.phase === 'blocked') return true;
-  const endpoint = readDurablePushTransferEndpoint({ current, connectionId: input.connectionId });
+  const endpoint = readDurablePushConnectionEndpoint({ current, connectionId: input.connectionId });
   try {
     await convergeConversationConnectionWebhookEndpointTarget({
       context,
@@ -6203,7 +6255,7 @@ async function transferPreparedConversationConnection(input: Readonly<{
   let registration: ReturnType<typeof prepareWebhookRegistration> | undefined;
   if (transferInput.selectedTransport === 'durablePush') {
     if (keepsRetainedEndpoint) {
-      webhookEndpoint = readDurablePushTransferEndpoint({ current: incumbent, connectionId: transferInput.connectionId });
+      webhookEndpoint = readDurablePushConnectionEndpoint({ current: incumbent, connectionId: transferInput.connectionId });
     } else {
       const continuation = await admitDurablePushTransferEndpointContinuation({ context, connectionId: transferInput.connectionId,
         setup: prepared.setup, webhookTargetMaterialization: prepared.webhookTargetMaterialization,

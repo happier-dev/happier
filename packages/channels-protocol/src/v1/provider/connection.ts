@@ -131,6 +131,8 @@ export const ConversationConnectionTestInputV1ProtocolSchema = defineProtocolObj
     selectedTransport: conversationTransportKindV1,
     /** Present once the connection's webhook endpoint exists: only then can its provider reach the approved place. */
     webhookEndpointId: defineProtocolString(PluginWebhookEndpointIdV1JsonSchema).optional(),
+    /** The saved Home's address for Retest. Setup can test identity before registering an address. */
+    expectedWebhookUrl: defineProtocolString({ minLength: 1 }).optional(),
 }, { policy: 'closed' });
 
 export const ConversationConnectionTestInputV1Schema = ConversationConnectionTestInputV1ProtocolSchema;

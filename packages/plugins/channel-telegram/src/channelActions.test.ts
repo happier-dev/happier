@@ -687,6 +687,17 @@ describe('Telegram Channel provider actions', () => {
     });
   });
 
+  it('can test a webhook bot during initial setup before Telegram registers the endpoint', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      throw new Error('Setup must be able to test a bot before registration.');
+    }) };
+
+    await expect(testTelegramConnection({
+      ...connection, selectedTransport: 'durablePush', webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
+    }, coreContext(http))).resolves.toMatchObject({ kind: 'ready' });
+  });
+
   it('does not report a saved polling connection ready while a webhook owns Telegram updates', async () => {
     const http = {
       request: vi.fn(async (input: TelegramHttpRequestInput) => {

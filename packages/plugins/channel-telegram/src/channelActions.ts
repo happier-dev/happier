@@ -838,6 +838,13 @@ export async function testTelegramConnection(input: unknown, context: PluginInvo
         diagnostic: 'Telegram has an active webhook. Remove it before using checkpointed polling.',
       });
     }
+  } else if (connection.expectedWebhookUrl !== undefined) {
+    const webhook = await ready.api.getWebhookInfo({ signal: context.signal });
+    context.signal.throwIfAborted();
+    if ('kind' in webhook) return readFailure(webhook);
+    if (webhook.url !== new URL(connection.expectedWebhookUrl).href) {
+      return { kind: 'notReady', reason: 'invalidConfiguration' };
+    }
   }
   return ConversationConnectionTestResultV1Schema.parse({
     kind: 'ready',

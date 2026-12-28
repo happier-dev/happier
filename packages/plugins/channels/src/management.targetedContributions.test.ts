@@ -10,7 +10,7 @@ import type { ActionExecutionOptions, ActionsService, PluginActionInputById, Plu
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
 import type { PluginTargetedContributionSelectionV1 } from '@happier-dev/plugin-sdk/contributions';
-import { ConversationEndpointResolveInputV1Schema, ConversationProviderSetupResultV1Schema } from '@happier-dev/channels-protocol/v1';
+import { ConversationEndpointResolveInputV1Schema, ConversationProviderSetupResultV1Schema, conversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
 import { getConversationConnectionTransportOrigin, getConversationConnectionExecutionRouting } from './connectionLifecycle.js';
 
@@ -41,6 +41,8 @@ import {
   type ConversationConnectionFixtureAuthority,
 } from './testkit/currentConnectionFixture.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
+import { setupTelegramChannels, testTelegramConnection } from '../../channel-telegram/src/channelActions.js';
+import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID } from '../../channel-telegram/src/constants.js';
 import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannelContribution.js';
 import { GITHUB_PLUGIN_ID, GITHUB_WEBHOOK_CONTRIBUTION_ID } from '../../scm-github/src/observations/githubProviderContracts.js';
 
@@ -3190,6 +3192,88 @@ describe('retestConversationConnectionForInvocation', () => {
       }),
     };
   }
+
+  it.each([
+    { name: 'absent webhook', registeredUrl: '', verdict: { kind: 'notReady', reason: 'invalidConfiguration' } },
+    { name: 'another Home', registeredUrl: 'https://other.example/telegram/update-route', verdict: { kind: 'notReady', reason: 'invalidConfiguration' } },
+    { name: 'rotated address', registeredUrl: 'https://home.example/telegram/old-route', verdict: { kind: 'notReady', reason: 'invalidConfiguration' } },
+    { name: 'matching address', registeredUrl: 'https://home.example/telegram/update-route', verdict: { kind: 'ready' } },
+  ])('retests the saved Telegram bot with $name', async ({ registeredUrl, verdict }) => {
+    const contributor = { ...providerSelection.contributor, pluginId: TELEGRAM_CHANNEL_PLUGIN_ID };
+    const setup = admittedProviderOperation({ contributor, role: 'setup' });
+    const connectionTest = admittedProviderOperation({ contributor, role: 'connectionTest' });
+    const webhookRegistration = admittedProviderOperation({ contributor, role: 'webhookRegistration' });
+    const credentialRef = { service: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: 'telegram-bot' }, accountId: 'bot:123' };
+    const connectionId = 'telegram-retest';
+    const endpoint = {
+      webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID,
+      webhookSourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(connectionId),
+      webhookContributionRef: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_UPDATES_WEBHOOK_ID },
+    };
+    const executionOrigin = {
+      ...retestPersistedAuthority.transportOrigin,
+      materializationRef: { ...retestPersistedAuthority.transportOrigin.materializationRef, pluginId: TELEGRAM_CHANNEL_PLUGIN_ID },
+    };
+    const collection = createMutableConnectionStateCollection();
+    const initial = createCurrentConversationConnectionFixture({
+      connectionId, authority: {
+        ...retestPersistedAuthority, credentialRef, transportOrigin: executionOrigin,
+        providerPluginId: TELEGRAM_CHANNEL_PLUGIN_ID,
+        providerConnectionKey: 'telegram-bot:123', integrationPrincipal: { id: '123' },
+        providerSetupInput: { credentialRef, transport: 'durablePush' },
+        providerConfig: { botUsername: 'HappierBot', canReadAllGroupMessages: false },
+      },
+      transport: { kind: 'durablePush', ...endpoint }, replayContinuity: 'none',
+    });
+    collection.rows.set(connectionId, { rowId: connectionId, revision: 1, value: initial });
+    const context = invocationContext({
+      stateCollection: collection,
+      targetedContributions: targetedContributionsFixture({
+        contributorPluginId: TELEGRAM_CHANNEL_PLUGIN_ID,
+        contributorImmutableGenerationId: contributor.sourceCustody.immutableGenerationId,
+        operations: { setup, connectionTest, webhookRegistration, messageDeliver: messageDeliverAction },
+      }),
+      actions: {
+        async execute(id: string, input: unknown) {
+          if (id !== 'plugin.webhook.endpoint.checkCorrespondence') throw new Error(`Unexpected Home Action: ${id}`);
+          expect(input).toMatchObject({
+            webhookEndpointId: endpoint.webhookEndpointId,
+            webhookContribution: endpoint.webhookContributionRef,
+            sourceInstanceId: endpoint.webhookSourceInstanceId,
+            targetMaterialization: executionOrigin.materializationRef,
+            setup: { routingPolicy: { kind: 'telegramSenderPairingV1' } },
+            includePublicUrl: true,
+          });
+          return { kind: 'ready', webhookEndpointId: endpoint.webhookEndpointId, revision: 1,
+            publicUrl: 'https://home.example/telegram/update-route' };
+        },
+        async executeAdmittedTargetedOperationWithExecutionOrigin(operation: unknown, input: unknown) {
+          const telegramContext = {
+            signal: context.signal,
+            surface: 'plugin',
+            caller: { kind: 'plugin', pluginId: 'happier.channels' },
+            services: {
+              connectedAccounts: { materialize: async () => ({ kind: 'environment', env: { TELEGRAM_BOT_TOKEN: '123:test-token' } }) },
+              http: { async request(request: { url: string }) {
+                const method = new URL(request.url).pathname.split('/').at(-1);
+                const result = method === 'getMe'
+                  ? { id: 123, is_bot: true, first_name: 'Happier Bot', username: 'HappierBot' }
+                  : method === 'getWebhookInfo' ? { url: registeredUrl, pending_update_count: 0 } : null;
+                if (result === null) throw new Error(`Unexpected Telegram method: ${method}`);
+                return { status: 200, finalUrl: request.url, headers: {},
+                  body: new TextEncoder().encode(JSON.stringify({ ok: true, result })) };
+              } },
+            },
+          } as unknown as PluginInvocationContext;
+          if (operation === setup) return { executionOrigin, result: await setupTelegramChannels(input, telegramContext) };
+          if (operation === connectionTest) return { executionOrigin, result: await testTelegramConnection(input, telegramContext) };
+          throw new Error('Retest must use read-only provider roles.');
+        },
+      } as unknown as ActionsService,
+    });
+
+    await expect(retestConversationConnectionForInvocation({ connectionId }, context)).resolves.toMatchObject(verdict);
+  });
 
   it('refreshes native delivery capability on an old retained connection without replacing enabled policy', async () => {
     const collection = createMutableConnectionStateCollection();
