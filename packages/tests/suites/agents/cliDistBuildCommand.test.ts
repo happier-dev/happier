@@ -11,7 +11,6 @@ import {
   CLI_SHARED_DEP_TEST_FIXTURE_PACKAGE_NAMES,
   type CliSharedDepPackageName,
 } from '../../src/testkit/process/workspacePackageResolution';
-import { sleep } from '../../src/testkit/timing';
 import { pnpmCommand } from '../../src/testkit/process/commands';
 
 function writeSharedDepWorkspacePackageManifest(repoRoot: string, packageName: CliSharedDepPackageName) {
@@ -488,27 +487,24 @@ describe('providers: CLI dist build lock discipline', () => {
     writeSharedDepsOutputs(repoRoot);
     mkdirSync(testDir, { recursive: true });
 
+    const acquired = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const holdLock = withCliDistBuildLock(
       async () => {
-        await sleep(150);
+        acquired.resolve();
+        await release.promise;
         return 'held';
       },
       { lockPath, timeoutMs: 5_000, pollIntervalMs: 20 },
     );
-
-    // Let the lock holder acquire first.
-    await sleep(20);
-
-    const startedAt = Date.now();
-    const resolved = await ensureCliDistBuilt(
-      { testDir, env: {} },
-      { repoRoot, lockPath },
-    );
-    const elapsedMs = Date.now() - startedAt;
-    await holdLock;
-
-    expect(resolved).toBe(entrypoint);
-    expect(elapsedMs).toBeLessThan(100);
+    try {
+      await acquired.promise;
+      // The lock is given back only after this answer, so waiting for it would never end.
+      expect(await ensureCliDistBuilt({ testDir, env: {} }, { repoRoot, lockPath })).toBe(entrypoint);
+    } finally {
+      release.resolve();
+      await holdLock;
+    }
   });
 
   it('fails without rebuilding when rebuilds are disabled and dist remains invalid', async () => {
@@ -785,7 +781,7 @@ describe('providers: CLI dist build lock discipline', () => {
     mkdirSync(testDir, { recursive: true });
     writeSharedDepsOutputs(repoRoot);
 
-    let observedTimeoutMs: number | undefined;
+    let observedTimeoutMs: number | null | undefined;
     const resolved = await ensureCliDistBuilt(
       { testDir, env: {} },
       {
@@ -813,7 +809,7 @@ describe('providers: shared deps build timeout wiring', () => {
     mkdirSync(testDir, { recursive: true });
     writeCliBundledHostManifest(repoRoot);
 
-    let observedTimeoutMs: number | undefined;
+    let observedTimeoutMs: number | null | undefined;
     await ensureCliSharedDepsBuilt(
       { testDir, env: {} },
       {
