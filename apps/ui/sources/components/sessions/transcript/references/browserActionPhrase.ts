@@ -1,5 +1,6 @@
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
+import { BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import { t } from '@/text';
@@ -9,22 +10,34 @@ import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/brows
 import { isRecord, readHappierActionToolResultCandidates } from './happierActionToolResult';
 import { isBrowserActionId, type TranscriptBrowserActionReference } from './transcriptBrowserActionReference';
 
-/** Where a browser call stands, as the row tells it: asked and waiting, done, or ended without doing it. */
-export type BrowserCallOutcome = 'pending' | 'completed' | 'failed';
+export type BrowserCallOutcome = 'pending' | 'completed' | 'failed' | 'stopped' | 'unknown';
 
 /**
  * A call that created an approval request reads that exact retained receipt. Approval alone is still
  * waiting; only its executed result can finish the call, through the existing tool status owner.
  */
 export function readBrowserCallOutcome(tool: ToolCall, approvalRequests?: readonly OpenApprovalArtifactForSession[]): BrowserCallOutcome {
-    switch (resolveToolStatusIndicatorKind(tool)) {
+    const status = resolveToolStatusIndicatorKind(tool);
+    switch (status) {
         case 'error':
         case 'permission_blocked':
-        case 'stopped':
             return 'failed';
+        case 'stopped':
         case 'completed':
+            // A bare interruption also looks stopped to the generic indicator. Its receipt can say the outcome is unknown.
+            if (tool.state !== 'completed') return status;
             for (const candidate of readHappierActionToolResultCandidates(tool.result)) {
                 const result = isRecord(candidate) && candidate.ok === true ? candidate.result : candidate;
+                if (BrowserAutomationInterruptedResultV1Schema.safeParse(result).success) return 'unknown';
+                const automation = BrowserAutomationActionResultV1Schema.safeParse(result);
+                if (automation.success) {
+                    switch (automation.data.status) {
+                        case 'succeeded': return status;
+                        case 'interrupted':
+                        case 'canceled': return 'stopped';
+                        default: return 'failed';
+                    }
+                }
                 if (isRecord(result) && result.status === 'failed') return 'failed';
                 const created = readApprovalRequestCreated(candidate);
                 if (!created) continue;
@@ -34,7 +47,7 @@ export function readBrowserCallOutcome(tool: ToolCall, approvalRequests?: readon
                 if (approval.status !== 'executed' || approval.execution?.ok !== true || readBrowserOpenAcceptance(approval)) return 'pending';
                 return readBrowserCallOutcome({ ...tool, result: approval.execution.result });
             }
-            return 'completed';
+            return status;
         default:
             return 'pending';
     }
@@ -64,7 +77,12 @@ export function presentsSettledBrowserToolApproval(approval: ApprovalRequest): b
 export function describeBrowserAction(reference: TranscriptBrowserActionReference, outcome: BrowserCallOutcome): string {
     if (outcome === 'completed') return describe(reference, PAST);
     const asked = describe(reference, PRESENT);
-    return outcome === 'failed' ? t('approvals.failureNamed', { action: asked }) : asked;
+    switch (outcome) {
+        case 'failed': return t('approvals.failureNamed', { action: asked });
+        case 'stopped': return `${asked} · ${t('machineGuard.session.stopped')}`;
+        case 'unknown': return `${asked} · ${t('automations.detail.runMeta.dispatchState.outcomeUnknown')}`;
+        default: return asked;
+    }
 }
 
 type Phrases = typeof PAST;

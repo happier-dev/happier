@@ -105,8 +105,8 @@ export const BrowserActionResultReference = React.memo(function BrowserActionRes
         input: props.tool.input,
         result: props.tool.result,
     }), [props.tool.input, props.tool.name, props.tool.result, props.tool.state]);
-    const outcome = readBrowserCallOutcome(props.tool, props.approvalRequests);
     if (!reference) return null;
+    const outcome = readBrowserCallOutcome(props.tool, props.approvalRequests);
     return (
         <MountedBrowserActionReference
             reference={reference}

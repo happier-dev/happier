@@ -134,6 +134,26 @@ describe('BrowserActionResultReference', () => {
         expect(screen.findByTestId('transcript-browser-action-browser.view.open-watch')).toBeNull();
     });
 
+    it.each([
+        { receipt: { status: 'interrupted', completion: 'unknown' }, label: 'automations.detail.runMeta.dispatchState.outcomeUnknown' },
+        { receipt: { status: 'interrupted' }, label: 'machineGuard.session.stopped' },
+        { receipt: { status: 'canceled' }, label: 'machineGuard.session.stopped' },
+        { receipt: { status: 'timed_out' }, label: 'approvals.failureNamed' },
+        { receipt: { status: 'succeeded' }, label: 'browserTool.clickedPage' },
+    ])('labels a delivered browser receipt as $label', async ({ receipt, label }) => {
+        const result = 'completion' in receipt && receipt.completion === 'unknown' ? { v: 1, ...receipt } : {
+            v: 1, automationRequestId: 'request-1', durationMs: 10, adapterKind: 'chromiumSidecar',
+            fidelity: 'cdp', trustedInput: true, navigationGenerationBefore: 1, navigationGenerationAfter: 1,
+            controlEpochBefore: 1, controlEpochAfter: 1, ...receipt,
+        };
+        const screen = await renderScreen(<BrowserActionResultReference sessionId="session_1" tool={tool({
+            input: { actionId: 'browser.automation.click', input: { ...view, actionKind: 'click', payload: {} } },
+            result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, result }) }] },
+        })} />);
+        expect(screen.getTextContent()).toContain(label);
+        if (receipt.status !== 'succeeded') expect(screen.getTextContent()).not.toContain('browserTool.clickedPage');
+    });
+
     it('says what the agent did in the page and shows the screenshot it took', async () => {
         const click = await renderScreen(
             <BrowserActionResultReference

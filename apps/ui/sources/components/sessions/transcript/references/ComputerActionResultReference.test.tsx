@@ -35,6 +35,25 @@ describe('ComputerActionResultReference Machine identity', () => {
         expect(screen.getTextContent()).toContain(label);
     });
 
+    it.each([
+        { outcome: { status: 'interrupted', completion: 'known' }, label: 'Stopped', action: 'Typing into the window' },
+        { outcome: { status: 'interrupted', completion: 'known', code: 'text_partially_typed' }, label: 'Partial', action: 'Typed into the window' },
+        { outcome: { status: 'dispatched' }, label: null, action: 'Typed into the window' },
+    ])('reports $outcome.status typing as $action ($label)', async ({ outcome, label, action }) => {
+        fixture = await createPlainArtifactHomeFixture('https://computer-reference.example.test');
+        const screen = await renderScreen(<SessionViewerSourceAccountScopeProvider accountLifetime={captureActiveServerAccountScopeLifetime()}>
+            <ComputerActionResultReference sessionId="reference-session" serverId={fixture.home.id} tool={makeToolCall({
+                name: 'mcp__happier__action_execute', state: 'completed',
+                input: { actionId: 'computer.input', input: { machineId: 'machine-reference', captureId: 'capture-reference',
+                    operation: { kind: 'type', text: 'input' } } },
+                result: { ...outcome, target: { kind: 'display', displayId: ':77' }, sourceId: 'source-reference' },
+            })} />
+        </SessionViewerSourceAccountScopeProvider>);
+        expect(screen.getTextContent()).toContain(action);
+        if (label) expect(screen.getTextContent()).toContain(label);
+        else expect(screen.getTextContent()).not.toContain('·');
+    });
+
     it('publishes the readable Machine name for action references instead of an id or an unnamed hint', async () => {
         fixture = await createPlainArtifactHomeFixture('https://computer-reference.example.test');
         const serverId = fixture.home.id;
