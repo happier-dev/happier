@@ -32,6 +32,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createCodeModeBroker } from '@/codeMode/runCodeModeBroker';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -181,7 +182,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     cleanups.push(() => happierOnly.close?.());
     const selected = await happierOnly.execute('search', { source: ' happier ', query: 'action.spec.get' }, signal);
     expect(selected).toMatchObject({
-      ok: true, result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id: 'action.spec.get' })]) },
+      ok: true, result: { tools: expect.arrayContaining([expect.objectContaining({ id: 'action.spec.get' })]) },
     });
     actionRead = 'refused';
     expect(await happierOnly.execute('search', { source: 'happier' }, signal)).toEqual(refused);
@@ -201,10 +202,22 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     }
 
     expect(await running).toMatchObject({
-      ok: true, result: {
-        actionSpecs: [expect.objectContaining({ id: expect.any(String) })],
-        mcpTools: [expect.objectContaining({ id: 'fixture/echo' })],
-      },
+      ok: true, result: { tools: [expect.objectContaining({ id: expect.any(String) })], more: expect.any(Number) },
+    });
+    expect(await combined.execute('search', { source: 'fixture', query: 'echo', limit: 1 }, signal)).toEqual({
+      ok: true, result: { tools: [expect.objectContaining({ id: 'fixture/echo' })] },
+    });
+    expect(await combined.execute('describe', { id: 'fixture/echo' }, signal)).toMatchObject({
+      ok: true, result: { id: 'fixture/echo', inputSchema: expect.any(Object), signature: expect.any(String) },
+    });
+    actionRead = 'ready';
+    const broker = createCodeModeBroker({ connection: combined, signal });
+    const allMatches = await broker.tools.search({ query: 'session' });
+    expect(allMatches).toEqual(await broker.tools.search({ query: 'session', limit: null }));
+    expect(allMatches).toMatchObject({ tools: expect.any(Array) });
+    expect((allMatches as { tools: unknown[] }).tools.length).toBeGreaterThan(20);
+    expect(await broker.tools.search({ query: 'session', limit: 1 })).toMatchObject({
+      tools: [expect.objectContaining({ source: 'happier' })], more: expect.any(Number),
     });
     expect({ happierOpens, combinedOpensBeforeSettlement }).toEqual({ happierOpens: 0, combinedOpensBeforeSettlement: 1 });
   });

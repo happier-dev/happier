@@ -1533,10 +1533,10 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
             kind: 'code',
             id: 'check-mcp',
             code: `
-              const found = await tools.search({ query: 'sentry' });
+              const found = await tools.search({ source: 'sentry', query: 'sentry' });
               const desc = await tools.describe({ source: 'sentry', tool: 'list_issues' });
               const res = await mcp.sentry.list_issues({ project: 'web' });
-              return { outcome: 'continue', data: { foundCount: found.mcpTools.length, descId: desc.id, count: res.count } };
+              return { outcome: 'continue', data: { foundCount: found.tools.length, descId: desc.id, count: res.count } };
             `,
             timeoutMs: 10_000,
             input: [],

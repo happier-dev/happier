@@ -290,7 +290,7 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
       }
       try {
         const ctx = { signal: activeSignal, surface: 'cli' as const };
-        if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse({ limit: null, ...input }), ctx) };
+        if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse(input), ctx) };
         if (operation === 'describe') return { ok: true, result: await actions.sessionToolsDescribe(SessionToolsDescribeInputV1Schema.parse(input), ctx) };
         return await actions.callTool(SessionToolsCallInputV1Schema.parse(input), ctx);
       } catch (error) {

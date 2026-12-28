@@ -218,8 +218,8 @@ it.each([
           : { ok: false, errorCode: refusal, error: 'requester_account_context_retired' };
         expect(outcome).toMatchObject({
           targeted: [expected, expected, expected],
-          builtInSearch: { ok: true, result: { actionSpecs: expect.any(Array), mcpTools: [] } },
-          aggregateSearch: { ok: true, result: { actionSpecs: expect.any(Array), mcpTools: [],
+          builtInSearch: { ok: true, result: { tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]) } },
+          aggregateSearch: { ok: true, result: { tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]),
             warnings: [{ source: 'mcp', error: expected.errorCode }] } },
         });
         expect(outcome).not.toHaveProperty('builtInSearch.result.warnings');

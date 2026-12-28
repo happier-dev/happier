@@ -565,6 +565,14 @@ spent waiting for your answer does not count toward the step’s time limit. Aft
 approval, it continues with the remaining time. Stopping the Run still cancels
 the step.
 
+In Code steps, `tools.search({ query, limit })` returns one ranked `tools` list
+of Happier Actions and MCP tools. `limit` counts both kinds together, and
+`more` counts matches left out. Use `source: 'happier'` or a configured MCP
+server name to search within that source. `tools.describe({ source, tool })`
+returns a signature and the input schema. Scripts from earlier development
+builds that read `actionSpecs` or `mcpTools` from `tools.search` should read
+`tools` instead.
+
 In 0.3 development builds, agents can use the current UI commands to pin or
 unpin the output shown in the open editor.
 
