@@ -72,6 +72,7 @@ import { BoardsInboxBoundary } from '@/components/boards/BoardsInboxBoundary';
 import { SessionListSurfaceDataActiveProvider } from './surface/sessionListSurfaceDataActive';
 import { getMyWorkKindOptions, supportsMyWorkSources, widenToAllAccessible, type SessionListViewContext } from './search/sessionListViewFilters';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { hasSessionListHomeSelectionGap } from './sessionListViewEmptyStateModel';
 import {
     registerSessionListRouteRemovalRelease,
     type SessionListRouteRemovalNavigation,
@@ -670,7 +671,8 @@ function VisibleSessionsListViewContent(
         [filterSummaryLabel, props.filterController.resetFilters],
     );
 
-    const showReachabilityLine = props.emptyBody == null && queryVisibleSessionCount > 0;
+    const showReachabilityLine = props.emptyBody == null && queryVisibleSessionCount > 0
+        && !hasSessionListHomeSelectionGap(queryPresentationState?.presentation);
     const reachabilityLine = React.useMemo(() => (
         showReachabilityLine ? (
             <HomeReachabilityGate variant="line" relevantServerIds={queryPresentationState?.selectedHomeServerIds}>

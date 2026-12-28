@@ -283,6 +283,7 @@ import {
 } from './selection/SessionListSelectionContext';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { transcriptSearchUnavailableHint } from '@/components/appShell/search/transcriptSearchUnavailableHint';
+import { hasSessionListHomeSelectionGap } from './sessionListViewEmptyStateModel';
 import { SessionListFilterControl, SessionListMissingHomesNotice } from './search/SessionListFilterControl';
 import { useSessionListSpaceChrome } from './search/useSessionListSpaceChrome';
 import { getMyWorkKindOptions } from './search/sessionListViewFilters';
@@ -1255,7 +1256,8 @@ export function useSessionListViewStateFromPaneState(
         surfaceOwnership.interactive,
     ]);
     const showMissingHomesNotice = filterController.fixedShow !== 'runs'
-        && filterController.activeSpace !== null && filterController.savedSpaceHasUnavailableHomes;
+        && filterController.activeSpace !== null && filterController.savedSpaceHasUnavailableHomes
+        && !hasSessionListHomeSelectionGap(sessionListPaneState.queryPresentation);
     const searchChrome = React.useMemo(() => ({
         rowLayout,
         filterControl,

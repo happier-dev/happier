@@ -132,7 +132,10 @@ describe('SessionListViewEmptyState in the rail', () => {
         { visibleSessionCount: 3, reason: 'not_selected', descriptionKey: 'sessionsList.queryHomesNotSelectedDescription' },
     ] as const)('shows $reason Home repair guidance without clearing filters when $visibleSessionCount rows remain', async ({ visibleSessionCount, reason, descriptionKey }) => {
         const props = stateProps({
-            presentation: { kind: 'partial', unavailableHomes: [{ serverId: 'home-a', reason }] },
+            presentation: { kind: 'partial', unavailableHomes: reason === 'not_selected' ? [
+                { serverId: 'home-a', reason },
+                { serverId: 'home-b', reason: 'offline' },
+            ] : [{ serverId: 'home-a', reason }] },
             visibleSessionCount,
         });
         const screen = await renderScreen(<SessionListViewEmptyState {...props} />);
@@ -141,6 +144,9 @@ describe('SessionListViewEmptyState in the rail', () => {
         expect(screen.findByTestId('session-list-query-action:retry')).toBeNull();
         expect(screen.getTextContent()).toContain('sessionsList.queryIncompleteTitle');
         expect(screen.getTextContent()).toContain(descriptionKey);
+        if (reason === 'not_selected') {
+            expect(screen.getTextContent()).not.toContain('sessionsList.querySomeHomesUnavailableDescription');
+        }
     });
 
     it('keeps an actionable retry for an unreachable Home', async () => {
