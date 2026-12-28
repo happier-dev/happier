@@ -31,8 +31,8 @@ function QualifyFocusedDestination(props: Readonly<{ href: QualifiedHref; replac
 
 /**
  * A hosted Session destination opened without a Home qualifies its own tab once its sole Home is known,
- * through its navigation owner (one URL replace, no history entry). Without a sole known Home it asks which one
- * and keeps the page unmounted, so nothing is read before the person chooses.
+ * through its navigation owner. The page mounts after the qualified address is committed, so leaf redirects
+ * carry the right Home. Without a sole known Home the page waits for the person to choose one.
  */
 export function HostedSessionRouteQualification(props: Readonly<{
     params: Readonly<Record<string, string>>;
@@ -43,7 +43,9 @@ export function HostedSessionRouteQualification(props: Readonly<{
     const { homeQuestion, awaitingHome, qualifiedHref } = useSessionRouteQualification({
         params: props.params, pathname: props.pathname, enabled: true,
     });
-    return homeQuestion
-        ? <React.Suspense fallback={null}><HostedSessionHomeQuestion pathname={props.pathname} question={homeQuestion} /></React.Suspense>
-        : <>{qualifiedHref ? <QualifyFocusedDestination href={qualifiedHref} replace={props.replace} /> : null}{awaitingHome ? null : props.children}</>;
+    if (homeQuestion) {
+        return <React.Suspense fallback={null}><HostedSessionHomeQuestion pathname={props.pathname} question={homeQuestion} /></React.Suspense>;
+    }
+    if (qualifiedHref) return <QualifyFocusedDestination href={qualifiedHref} replace={props.replace} />;
+    return awaitingHome ? null : props.children;
 }

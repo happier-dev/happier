@@ -301,10 +301,18 @@ describe('ordinary session route layout', () => {
     it('qualifies a hosted Session opened without a Home through its own destination navigation', async () => {
         seedHomes(['home-b']);
         const replace = vi.fn();
-        await renderScreen(layoutTree(() => <DestinationInstanceHost tabId="bare-session" ref={{ kind: 'session', params: { id: 'session-1', right: 'files' } }}
-            pathname="/session/session-1" focused visible navigation={{ push: vi.fn(), replace, back: vi.fn() }}>
-            {null}
-        </DestinationInstanceHost>));
+        const Page = () => React.createElement('HostedPage');
+        const tree = (params: Readonly<Record<string, string>>) => layoutTree(() =>
+            <DestinationInstanceHost tabId="bare-session" ref={{ kind: 'session', params }}
+                pathname="/session/session-1" focused visible navigation={{ push: vi.fn(), replace, back: vi.fn() }}>
+                <Page />
+            </DestinationInstanceHost>);
+        const params = { id: 'session-1', right: 'files' };
+        const screen = await renderScreen(tree(params));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        expect(screen.findAllByType('HostedPage')).toHaveLength(0);
+        await screen.update(tree({ ...params, serverId: 'home-b' }));
+        expect(screen.findAllByType('HostedPage')).toHaveLength(1);
         expect(replace).toHaveBeenCalledTimes(1);
         expect(replace).toHaveBeenCalledWith('/session/session-1?serverId=home-b&right=files');
     });

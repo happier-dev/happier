@@ -73,9 +73,19 @@ export function FileScreen() {
 
     React.useEffect(() => {
         if (!shouldRedirect) return;
-        openDetailsTab(createWorkspaceFileDetailsTab(filePath, deepLinkAnchor?.anchor, deepLinkAnchor?.source, initialView), { intent: 'preview' });
-        router.redirect({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
-    }, [deepLinkAnchor, filePath, initialView, openDetailsTab, routeScope, router, sessionId, shouldRedirect]);
+        if (shouldUseDetailsScreen) {
+            openDetailsTab(createWorkspaceFileDetailsTab(filePath, deepLinkAnchor?.anchor, deepLinkAnchor?.source, initialView), { intent: 'preview' });
+        }
+        router.redirect({
+            pathname: '/session/[id]',
+            params: routeScope.withParams({
+                id: sessionId,
+                ...(!shouldUseDetailsScreen ? serializeSessionPaneUrlState({
+                    details: { kind: 'file', path: filePath, anchor: deepLinkAnchor?.anchor, anchorSource: deepLinkAnchor?.source, ...initialView },
+                }) : {}),
+            }),
+        });
+    }, [deepLinkAnchor, filePath, initialView, openDetailsTab, routeScope, router, sessionId, shouldRedirect, shouldUseDetailsScreen]);
 
     React.useEffect(() => {
         if (!shouldUseDetailsScreen) return;
