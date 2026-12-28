@@ -3,6 +3,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { buildSessionAgentTransitionDividerLocalId } from "@happier-dev/protocol/sessions/agentTransitionDivider";
 import { isPermissionModeGrantedV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from "@happier-dev/protocol/runtime/permissionIntentV1";
 import { SESSION_PERMISSION_MODES } from "@happier-dev/protocol/sessions/metadata/sessionPermissionModes";
@@ -82,6 +83,38 @@ describe("Pending HTTP credential authority (integration)", () => {
             expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({
                 active: false, pendingCount: 1, pendingActivationRequestId: null,
             });
+        } finally { await app.close(); }
+    });
+
+    it("validates enqueue and withdrawal bodies before Pending admission", async () => {
+        const fixture = await createMaterializedEphemeralRunnerFixture();
+        const app = createApp();
+        const session = `/v2/sessions/${fixture.sessionId}`;
+        const executionRun = `${session}/execution-runs/${randomUUID()}`;
+        const localId = randomUUID();
+        const body = { localId, content: content("Input") };
+        const runBody = { ...body, v: 1, targetMachineId: randomUUID() };
+        try {
+            for (const [url, payload] of [
+                [`${session}/pending`, { ...body, requestedAction: { v: 1, kind: "unknown" } }],
+                [`${session}/pending`, { ...body, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) } }],
+                [`${executionRun}/pending`, { ...runBody, requestedAction: { v: 1, kind: "unknown" } }],
+                [`${session}/pending/${localId}/withdraw`, { reason: "unknown" }],
+            ] as const) {
+                const response = await app.inject({ method: "POST", url, headers: headers(fixture.accountToken), payload });
+                expect(response.statusCode, response.body).toBe(400);
+                expect(response.json()).toMatchObject({ code: "FST_ERR_VALIDATION" });
+            }
+            const dividerId = buildSessionAgentTransitionDividerLocalId(localId);
+            for (const [url, payload] of [
+                [`${session}/pending`, { ...body, localId: dividerId }],
+                [`${executionRun}/pending`, { ...runBody, localId: dividerId }],
+            ] as const) {
+                const response = await app.inject({ method: "POST", url, headers: headers(fixture.accountToken), payload });
+                expect(response.statusCode, response.body).toBe(400);
+                expect(response.json()).toEqual({ error: "invalid-params" });
+            }
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: fixture.sessionId } })).toBe(0);
         } finally { await app.close(); }
     });
 

@@ -63,7 +63,6 @@ import { PendingDeliveryBlockedReasonSchema } from '@happier-dev/protocol/sessio
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingMessageRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { PendingActivationFailureRequestV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -86,17 +85,6 @@ import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWork
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
 const pendingUsageTimingSchema = z.optional(z.nullable(UsageTimingBoundsV1Schema));
 const PendingWithdrawBodySchema = z.strictObject({ reason: z.optional(SessionPendingWithdrawReasonV1Schema) });
-
-let resolvedPendingRequestedActionSchema: typeof PendingMessageRequestedActionV1Schema | null = null;
-function getResolvedPendingRequestedActionSchema(): typeof PendingMessageRequestedActionV1Schema {
-    if (resolvedPendingRequestedActionSchema === null) {
-        void PendingMessageRequestedActionV1Schema._zod;
-        resolvedPendingRequestedActionSchema = getResolvedLazyDefinitionValue(
-            PendingMessageRequestedActionV1Schema,
-        ) as typeof PendingMessageRequestedActionV1Schema;
-    }
-    return resolvedPendingRequestedActionSchema;
-}
 
 function toPendingJson(row: PendingMessageRow) {
     return {
@@ -695,20 +683,8 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
         },
         async (request, reply) => {
             const { sessionId } = request.params;
-            const targetBody = executionRunTarget ? SessionExecutionRunPendingEnqueueRequestV1Schema.safeParse(request.body) : null;
-            if (targetBody && !targetBody.success) return reply.code(400).send({ error: "invalid-params" });
-            const body = targetBody?.success ? targetBody.data : request.body as unknown;
-            if (
-                body
-                && typeof body === "object"
-                && Object.prototype.hasOwnProperty.call(body, "requestEqualityEvidenceV1")
-            ) {
-                return reply.code(400).send({ error: "invalid-params" });
-            }
-            const localId =
-                body && typeof body === "object" && "localId" in body && typeof (body as { localId?: unknown }).localId === "string"
-                    ? (body as { localId: string }).localId
-                    : "";
+            const body = request.body;
+            const { localId } = body;
             // The reserved Agent-transition divider namespace is ENFORCED by the
             // shared Pending admission owner, which every adapter funnels
             // through. This early refusal is kept only because the account
@@ -719,46 +695,26 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             if (isSessionAgentTransitionDividerLocalId(localId)) {
                 return reply.code(400).send({ error: "invalid-params" });
             }
-            const ciphertext =
-                body && typeof body === "object" && "ciphertext" in body && typeof (body as { ciphertext?: unknown }).ciphertext === "string"
-                    ? (body as { ciphertext: string }).ciphertext
-                    : null;
-            const content =
-                body && typeof body === "object" && "content" in body
-                    ? ((body as { content: SessionStoredMessageContent }).content ?? null)
-                    : null;
-            const messageRole =
-                body && typeof body === "object" && "messageRole" in body
-                    ? (body as { messageRole?: unknown }).messageRole
-                    : null;
-            const requestedDeliveryMode = body && typeof body === "object" && "deliveryMode" in body
-                ? (body as { deliveryMode?: unknown }).deliveryMode
-                : undefined;
+            const ciphertext = "ciphertext" in body ? body.ciphertext : null;
+            const content = "content" in body ? body.content : null;
+            const messageRole = "messageRole" in body ? body.messageRole : null;
+            const requestedDeliveryMode = "deliveryMode" in body ? body.deliveryMode : undefined;
             const deliveryMode = requestedDeliveryMode === "external_handoff" ? "external_handoff" as const : undefined;
             const admissionMode = requestedDeliveryMode === "continuation_if_no_queued_user_input"
                 || requestedDeliveryMode === "queued_user_input_only" ? requestedDeliveryMode : undefined;
-            const rawRequestedAction =
-                body && typeof body === "object" && "requestedAction" in body
-                    ? (body as { requestedAction?: unknown }).requestedAction
-                    : undefined;
-            const requestedAction = rawRequestedAction === undefined
-                ? DEFAULT_PENDING_REQUESTED_ACTION_V1
-                : getResolvedPendingRequestedActionSchema().parse(rawRequestedAction);
-            const resumeWhenAvailable = body && typeof body === "object" && "resumeWhenAvailable" in body
-                ? (body as { resumeWhenAvailable?: boolean }).resumeWhenAvailable
-                : undefined;
-            const targetMachineId = body && typeof body === 'object' && 'targetMachineId' in body
-                && typeof body.targetMachineId === 'string' ? body.targetMachineId : undefined;
-            const replyIntent = body && typeof body === 'object' && 'reply' in body ? SessionMessageReplyAdmissionV1Schema.parse(body.reply) : undefined;
-            const inputAdmission = body && typeof body === 'object' ? {
+            const requestedAction = body.requestedAction ?? DEFAULT_PENDING_REQUESTED_ACTION_V1;
+            const resumeWhenAvailable = "resumeWhenAvailable" in body ? body.resumeWhenAvailable : undefined;
+            const targetMachineId = body.targetMachineId;
+            const replyIntent = body.reply;
+            const inputAdmission = {
                 followSourceApp: app,
-                ...('usageTimingV1' in body ? { usageTimingV1: pendingUsageTimingSchema.parse(body.usageTimingV1) } : {}),
-                ...('followSources' in body ? { followSources: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followSources.parse(body.followSources) } : {}),
-                ...('followRelations' in body ? { followRelations: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followRelations.parse(body.followRelations) } : {}),
-                ...('followDeliveryV1' in body ? { followDeliveryV1: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followDeliveryV1.parse(body.followDeliveryV1) } : {}),
-                ...('automatedInput' in body && body.automatedInput === true ? { automatedInput: true as const } : {}),
-                ...('nextTurnNote' in body ? { nextTurnNote: SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1.nextTurnNote.parse(body.nextTurnNote) } : {}),
-            } : {};
+                ...("usageTimingV1" in body ? { usageTimingV1: body.usageTimingV1 } : {}),
+                ...("followSources" in body ? { followSources: body.followSources } : {}),
+                ...("followRelations" in body ? { followRelations: body.followRelations } : {}),
+                ...("followDeliveryV1" in body ? { followDeliveryV1: body.followDeliveryV1 } : {}),
+                ...(body.automatedInput === true ? { automatedInput: true as const } : {}),
+                ...("nextTurnNote" in body ? { nextTurnNote: body.nextTurnNote } : {}),
+            };
             const driveReach = readRequestMachineDriveCaller(request) ?? null;
             const res = await (content
                 ? enqueuePendingMessage({
@@ -1078,7 +1034,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
         handler: async (request, reply) => {
             const { sessionId, localId } = request.params;
             const res = await deletePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId,
-                ...(withdraw ? { withdraw: true, withdrawReason: PendingWithdrawBodySchema.parse(request.body).reason } : {}) });
+                ...(withdraw ? { withdraw: true, withdrawReason: (request.body as z.infer<typeof PendingWithdrawBodySchema>).reason } : {}) });
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);
                 if (authenticationStatus) return reply.code(authenticationStatus).send({ error: res.error });

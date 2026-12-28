@@ -260,38 +260,6 @@ describe("sessionPendingRoutes (enqueue)", () => {
         });
     });
 
-    it("rejects caller-supplied equality evidence before Account admission", async () => {
-        const requestedAction = { v: 1 as const, kind: "send_now" as const };
-        const { sessionPendingRoutes } = await import("./pendingRoutes");
-        const route = createRouteTestBuilder({
-            method: "POST",
-            path: "/v2/sessions/:sessionId/pending",
-            defaultRequest: { authAuthority: "present_user" },
-            registerRoutes(app) {
-                sessionPendingRoutes(app as any);
-            },
-        });
-        const requestEqualityEvidenceV1 = {
-            kind: "e2eeTag" as const,
-            tag: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        };
-        const { reply, response } = await route.invoke({
-            userId: "actor",
-            params: { sessionId: "s1" },
-            body: {
-                localId: "l-exact",
-                ciphertext: "cipher",
-                messageRole: "user",
-                requestedAction,
-                requestEqualityEvidenceV1,
-            },
-        });
-
-        expect(reply.statusCode).toBe(400);
-        expect(response).toEqual({ error: "invalid-params" });
-        expect(enqueuePendingMessage).not.toHaveBeenCalled();
-    });
-
     it("returns the exact committed-message proof for a terminal same-localId rejoin", async () => {
         const requestedAction = { v: 1 as const, kind: "send_now" as const };
         const createdAt = new Date(10);
