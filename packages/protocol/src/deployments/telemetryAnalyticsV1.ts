@@ -26,13 +26,14 @@ const AnalyticsBreakdownDimensionV1Schema = z.union([
 
 export const ANALYTICS_INGEST_LIMITS_V1 = Object.freeze({
     batchEvents: 100, eventBytes: 15 * 1024, bodyBytes: 256 * 1024, propertyBytes: 4 * 1024,
+    propertyCount: 32, propertyKeyLength: 64, propertyStringLength: 512,
 });
 
 const boundedText = (max: number) => z.string().check(z.minLength(1), z.maxLength(max));
 const boundedPath = z.string().check(z.maxLength(1024));
-const ingestProperties = z.record(z.string().check(z.maxLength(64)), z.union([
-    z.string().check(z.maxLength(512)), z.number(), z.boolean(),
-])).check(z.refine(value => Object.keys(value).length <= 32));
+const ingestProperties = z.record(z.string().check(z.maxLength(ANALYTICS_INGEST_LIMITS_V1.propertyKeyLength)), z.union([
+    z.string().check(z.maxLength(ANALYTICS_INGEST_LIMITS_V1.propertyStringLength)), z.number(), z.boolean(),
+])).check(z.refine(value => Object.keys(value).length <= ANALYTICS_INGEST_LIMITS_V1.propertyCount));
 
 const AnalyticsIngestEventV1Schema = z.strictObject({
     id: z.optional(text), at: z.optional(integer), name: boundedText(128),

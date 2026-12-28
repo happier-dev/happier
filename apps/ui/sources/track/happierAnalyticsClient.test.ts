@@ -1,6 +1,16 @@
 import { performance } from 'node:perf_hooks';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+
+import type { AnalyticsEventV1 } from '../../../../packages/plugins/telemetry/src/analytics/types';
+import { startOtlpReceiver } from '../../../../packages/plugins/telemetry/src/otlp/receiver';
+
+import { buildAccountSettingsSnapshot } from './settingsAnalytics/buildAccountSettingsSnapshot';
+import { buildFeatureAnalyticsSnapshot } from './settingsAnalytics/buildFeatureAnalyticsSnapshot';
+
 import { createHappierAnalyticsClient } from './happierAnalyticsClient';
 
 const config = { url: 'https://collector.example/v1/analytics/events', key: 'pub_test' };
@@ -132,4 +142,54 @@ it.each([{ doNotTrack: '1' }, { globalPrivacyControl: true }])('honors browser p
         expect(events[0].id).toEqual(expect.any(String));
         expect(events[0].id).not.toBe(events[1].id);
     } finally { vi.unstubAllGlobals(); }
+});
+
+it('delivers the full settings identify alongside an ordinary event', async () => {
+    const settings = { ...settingsDefaults, experiments: true };
+    const account = buildAccountSettingsSnapshot(settings).properties;
+    const features = buildFeatureAnalyticsSnapshot({
+        settings,
+        mainSelectionSnapshot: {
+            status: 'ready',
+            serverIds: ['home'],
+            snapshotsByServerId: {
+                home: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {} }) },
+            },
+        },
+    }).properties;
+    const metadata = { platform: 'ios', os: 'iOS', appVersion: '1.2.3' };
+    const input: Record<string, string | number | boolean | null> = { ...account, ...features, ...metadata };
+    const accepted: AnalyticsEventV1[] = [];
+    const collector = await startOtlpReceiver({
+        port: 0,
+        context: undefined,
+        normalizeStatement: () => ({ shape: null, fingerprint: null, statementKind: null, maskedSql: null }),
+        onBatch: () => ({ accepted: true }),
+        analytics: {
+            admit: () => ({ accepted: true, context: { partition: 'test', browser: false, isAssigned: () => true } }),
+            allowsOrigin: () => false,
+            ingest: async (_partition, events) => {
+                accepted.push(...events);
+                return { accepted: events.length };
+            },
+        },
+    });
+    try {
+        const client = createHappierAnalyticsClient({ ...config, url: `${collector.url}/v1/analytics/events`, metadata });
+        client.identify('anonymous-id', { ...account, ...features });
+        client.capture('message_sent', { sent: true });
+        await client.flush();
+    } finally {
+        await collector.close();
+    }
+
+    expect(accepted).toContainEqual(expect.objectContaining({
+        name: 'message_sent', actorId: 'anonymous-id', properties: { ...metadata, sent: true },
+    }));
+    const identity = accepted.filter(event => event.name === '$identify');
+    expect(identity.every(event => event.actorId === 'anonymous-id')).toBe(true);
+    for (const event of identity) expect(event.properties).toMatchObject(metadata);
+    const expected = Object.entries(input).filter(([key, value]) => value !== null && key.length <= 64);
+    expect(expected.length).toBeGreaterThan(32);
+    expect(Object.assign({}, ...identity.map(event => event.properties))).toEqual(Object.fromEntries(expected));
 });

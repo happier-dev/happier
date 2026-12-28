@@ -1,3 +1,5 @@
+import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+
 import { randomUUID } from '@/platform/randomUUID';
 
 type Scalar = string | number | boolean;
@@ -82,19 +84,26 @@ export function createHappierAnalyticsClient(options: Readonly<{
 
     function enqueue(name: string, actorId?: string, properties?: Properties): void {
         if (trackingDisabled() || !name || queue.length >= HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS) return;
-        const attributes: Properties = { ...properties, ...options.metadata };
-        const scalars = Object.fromEntries(Object.entries(attributes).filter(
-            (entry): entry is [string, Scalar] => {
-                const value = entry[1];
-                return typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));
-            },
-        ));
-        queue.push({
-            id: randomUUID(), at: Date.now(), name,
-            actorId,
-            ...(options.serviceName ? { serviceName: options.serviceName } : {}),
-            properties: Object.keys(scalars).length ? scalars : undefined,
-        });
+        const metadata = options.metadata ?? {};
+        // The collector refuses a whole batch for one property it cannot store, so such a property stays behind.
+        const fits = ([key, value]: [string, unknown]): boolean => key.length <= limits.propertyKeyLength
+            && (typeof value === 'string' ? value.length <= limits.propertyStringLength
+                : typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)));
+        const scalars = Object.entries({ ...properties, ...metadata }).filter((entry): entry is [string, Scalar] => fits(entry));
+        const shared = scalars.filter(([key]) => Object.hasOwn(metadata, key));
+        const own = scalars.filter(([key]) => !Object.hasOwn(metadata, key));
+        const perEvent = limits.propertyCount - shared.length;
+        // The settings snapshot of an identify holds hundreds of facts; it travels as several identifies of the same person.
+        const parts = name === '$identify' ? Math.max(1, Math.ceil(own.length / perEvent)) : 1;
+        for (let part = 0; part < parts && queue.length < HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS; part += 1) {
+            const entries = [...own.slice(part * perEvent, (part + 1) * perEvent), ...shared];
+            queue.push({
+                id: randomUUID(), at: Date.now(), name,
+                actorId,
+                ...(options.serviceName ? { serviceName: options.serviceName } : {}),
+                properties: entries.length ? Object.fromEntries(entries) : undefined,
+            });
+        }
         if (inFlight) return;
         if (queue.length >= BATCH_SIZE) void flush();
         else if (timer === undefined) timer = setTimeout(() => { void flush(); }, FLUSH_DELAY_MS);
