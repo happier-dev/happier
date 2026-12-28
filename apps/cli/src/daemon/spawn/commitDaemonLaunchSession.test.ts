@@ -412,6 +412,7 @@ describe('commitDaemonLaunchSession', () => {
     { mode: 'plain', fixture: 'admitted Automation', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'Preset Automation draft', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'exact grant', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'nothing picked', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'pending content root', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'key of the Home', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'connected grant', machine: 'signed Restricted' },
@@ -728,7 +729,8 @@ describe('commitDaemonLaunchSession', () => {
             if (fixture === 'Home detail connection resets') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
             return { status: Number(fixture.slice(-3)), data: { error: 'Session detail unavailable' } };
           }
-          return { status: 200, data: { session: bornSession, accessKey: { machineEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
+          return { status: 200, data: { session: bornSession, // The person's App publishes the Session's key only after it learned of the birth.
+            accessKey: { machineEnvelope: published ? machineEnvelope : null }, restrictedRuntimeAdmission: { v: 1 } } };
         });
         try {
           // The runner can't open the settings its person sealed, so what limits the start comes with its launch.
@@ -762,7 +764,8 @@ describe('commitDaemonLaunchSession', () => {
               } as NonNullable<SpawnSessionOptions['projectSetupOperation']>,
               spawnActionContext: { externalActionExecutionAuthorization: authorization },
               ...(fixture === 'admitted Automation' ? { initialTriggers: admittedReviewAutomation() } : {}),
-              secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } },
+              ...(fixture === 'nothing picked' ? {}
+                : { secretReferenceOverlay: { v: 1 as const, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } } }),
               ...startLimits, initialSessionRolesV1: startRole,
               ...(fixture === 'Team model whose key never came' ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team',
                 resourceId: 'team-model', expectedResourceRevision: 1, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' } } } : {}),
@@ -805,7 +808,8 @@ describe('commitDaemonLaunchSession', () => {
             if (fixture !== 'copy of an unreadable conversation') expect(order).toEqual([]);
             return;
           }
-          await vi.waitFor(() => expect(order.filter(step => step !== 'source read')).toEqual([...(moves ? [] : ['birth']), 'receipt', 'grant read']));
+          await vi.waitFor(() => expect(order.filter(step => step !== 'source read')).toEqual([...(moves ? [] : ['birth']), 'receipt', 'grant read',
+            ...(fixture === 'nothing picked' ? ['placed attach'] : [])]));
           published = true;
           notify?.('publication');
           if (fixture === 'Home grant read is refused' || fixture === 'Home grant read returns 409') {
@@ -843,6 +847,11 @@ describe('commitDaemonLaunchSession', () => {
           if (fixture === 'key of the Home') {
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
             expect(order).not.toContain('socket proof');
+            return;
+          }
+          if (fixture === 'nothing picked') {
+            expect(order).toEqual(['birth', 'receipt', 'grant read', 'placed attach', 'grant read', 'placed attach', 'placed attach', 'socket proof']);
+            expect(result).toMatchObject({ ok: true, session: { sessionId, created: true, attachPayload: { encryptionMode: 'e2ee' } } });
             return;
           }
           if (fixture === 'moved Session with unreadable messages') {

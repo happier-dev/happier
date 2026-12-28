@@ -767,7 +767,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             failureCause: projectActionFailureCauseV1(error, 'project_rows.read', { allowUnknownErrorCode: true }) };
         }
       }
-      if (managedCreation && !managedCreation.controller && !managedCreation.inPlace
+      if (managedCreation && !managedCreation.controller
         && installedRestrictedScope?.managedEnrollment
         && restrictedSpawnAuthorization?.binding.accountEncryptionMode === 'e2ee'
         && !restrictedSpawnAuthorization.binding.enrolledWorkflowRunStep

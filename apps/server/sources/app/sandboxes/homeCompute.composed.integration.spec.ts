@@ -8,9 +8,11 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
-import { transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { openManagedMachinePresetRecipientProjectionWithDataKeyV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { managedMachineActionEndpointPathV1, ManagedForegroundPairingV1Schema, type ManagedAcquireInputV1, type ManagedForegroundPairingV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { CLOUD_COMPUTER_OFFER_PATH_V1, type CloudComputerOfferV1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { hydrateManagedOpaquePresetMachineV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
@@ -692,6 +694,8 @@ type EncryptedNativeGuestFixture = HomeFixture & Readonly<{
     pairing: (previousTerminalAuthRequestId?: string) => Promise<ManagedForegroundPairingV1>;
     expiresAt: (pairing: ManagedForegroundPairingV1) => Promise<number>;
     approve: (pairing: ManagedForegroundPairingV1, verifyRefusals?: boolean) => Promise<{ status: string; machineId?: string }>;
+    /** What the person's App makes of the Home's answer with the key of their Account. */
+    open: () => Promise<ManagedMachineFullV1 | null>;
 }>;
 
 async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixture) => Promise<void>): Promise<void> {
@@ -700,7 +704,7 @@ async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixtu
     const recoverySecret = tweetnacl.randomBytes(32);
     const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
     const { publicKey } = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret));
-    const { recipient } = await createConversionRecipientFixture(account.id, recoverySecret);
+    const { recipient, openDataKey } = await createConversionRecipientFixture(account.id, recoverySecret);
     const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({
         presetId, fromMode: 'plain', toMode: 'e2ee', source: { content: savedContent, recipientEnvelope: null },
         accountId: account.id, targetContentPublicKey: publicKey, targetAccountRecipient: recipient, randomBytes: tweetnacl.randomBytes,
@@ -783,7 +787,14 @@ async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixtu
                 }
                 return outcome;
             };
-            await run({ ...home, managedId: machine.id, authClock, read, pairing, expiresAt, approve });
+            const open = async () => {
+                const answer = (await read(false)).body;
+                const content = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection: answer.presetContent,
+                    openDataKey: async envelope => await openDataKey(envelope, 'machine-preset') });
+                if (!content) throw new Error('Expected the App to open the sealed content');
+                return hydrateManagedOpaquePresetMachineV1({ machine: answer.machine, opened: content });
+            };
+            await run({ ...home, managedId: machine.id, authClock, read, pairing, expiresAt, approve, open });
         }, { authentication: 'real', https: { cert, key } });
     } finally {
         await tls.cleanup();
@@ -792,7 +803,7 @@ async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixtu
 
 it('pairs the bound native rental with the requesting App and enrolls only that Restricted computer', async () => {
     await loadHostedPairingSigner();
-    await withEncryptedNativeGuest(async ({ account, managedId, row, lease, signedIn, web, read, pairing, approve }) => {
+    await withEncryptedNativeGuest(async ({ account, managedId, row, lease, signedIn, web, read, pairing, approve, open, power, look }) => {
         const observed = await pairing();
         const unrequested = await read(false);
         expect(unrequested.status).toBe(200);
@@ -806,6 +817,12 @@ it('pairs the bound native rental with the requesting App and enrolls only that 
         expect(await lease(managedId)).toMatchObject({ provider: 'first', providerResourceId: 'sandbox-1', status: 'running' });
         expect(web.sandboxes.size).toBe(1);
         expect((await read()).body).not.toHaveProperty('foregroundPairing');
+        // The preset names no provider: the person can stop, start and delete the computer only because the Home says what it made.
+        const made = { launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' } }, resource: { value: { sandboxId: 'sandbox-1' } } };
+        expect(await open()).toMatchObject({ ...made, desired: 'start' });
+        expect((await power(managedId, 'stop')).status).toBe(200);
+        await look(managedId);
+        expect(await open()).toMatchObject({ ...made, desired: 'stop' });
     });
 }, 120_000);
 

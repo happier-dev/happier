@@ -244,12 +244,14 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
         ...(row.cleanup !== null ? { cleanup: row.cleanup } : {}),
     };
     const homeStop = hasManagedHomeLifecycle(row, admission);
-    // Home, not sealed content, holds a funded row's native identity: the Broker receipt it verified at enrollment.
-    const fundedResult = homeStop && row.allocation === 'bound' ? admission.privateProvisionBroker?.receipt?.nativeResult : undefined;
+    // Home, not sealed content, holds a funded row's native identity: the Broker receipt it verified at enrollment, or what its own provider made.
+    const brokerResult = admission.privateProvisionBroker?.receipt?.nativeResult;
+    const fundedResource = !homeStop || row.allocation !== 'bound' ? undefined
+        : brokerResult?.kind === 'bound' ? brokerResult.resource : admission.homeResource;
     return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment, homeStop,
         homeCreation: admission.homeCreation,
         startRefusal: admission.refusedStart?.intentRevision === row.intentRevision ? admission.refusedStart.errorCode : undefined,
-        ...(fundedResult?.kind === 'bound' ? { fundedResource: fundedResult.resource } : {}) };
+        ...(fundedResource ? { fundedResource } : {}) };
 }
 
 // Retain at most 2 MiB of declaration text (including the parsed projection).

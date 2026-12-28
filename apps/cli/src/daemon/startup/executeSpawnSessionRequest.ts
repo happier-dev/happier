@@ -503,7 +503,7 @@ export async function executeSpawnSessionRequest(
     const creationSetup = openedStart?.startValues?.creationSetup;
     const creationBinding = creationSetup && scopedStartAuthorization?.binding;
     if (creationBinding) {
-        const creation = options.sessionCreationCorrespondence?.recipe.managedCreation ?? options.managedCreation;
+        const creation = options.sessionCreationCorrespondence?.recipe.managedCreation;
         const scope = readRestrictedMachineCredentialScope(params.credentials.token);
         // Setup changes the whole computer. Only its person's fresh start on the selected rental can supply it.
         if (!scopedSessionRequester || creationBinding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
@@ -513,7 +513,6 @@ export async function executeSpawnSessionRequest(
             || creation.managedId !== scope.managedEnrollment.managedId) {
             return projectSpawnValidationFailure('credential_scope_denied');
         }
-        options = { ...options, managedCreation: creation };
     }
     const requesterAdmissionFailure = await resolveRequesterLaunchAdmissionFailure(options);
     if (requesterAdmissionFailure) {

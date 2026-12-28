@@ -38,7 +38,8 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   credentials: readonly MachineSessionSecretGrantSubjectV1['credential'][];
   /** Those of them the Session goes on without: one that isn't there is left out of the answer. */
   optional?: readonly MachineSessionSecretGrantSubjectV1['credential'][];
-  /** The key this Session's messages use, asked for once its grants are there. `null` for a plain Session, `undefined` when it can't be opened. */
+  /** The key this Session's messages use, asked for once its grants are there, also when none is asked for: its person's App
+   * publishes both. `null` for a plain Session, `undefined` when it can't be opened. */
   readSessionCipher(): Promise<SessionDataKeyCipher | null | undefined>;
   authorizeRequest(request: Readonly<{ method: string; path: string; body: unknown }>):
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
@@ -84,7 +85,6 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   const withheld = result.data.withheld?.find(entry => asked.has(machineSecretGrantSubjectKey(entry.subject)));
   if (withheld) return Object.freeze({ withheld: withheld.reason });
   const opened = new Map<string, MachineSessionSecretGrantContentV1>();
-  if (asked.size === 0) return opened;
   // Match a Saved Secret by resource first, then apply the revision pinned at start.
   const indexedKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>
     subjectKey(credential.kind === 'savedSecret' ? { ...credential, resourceRevision: 0 } : credential);

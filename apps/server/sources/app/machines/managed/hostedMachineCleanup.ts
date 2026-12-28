@@ -525,7 +525,7 @@ export async function reconcileMayExistHostedPresetOrphan(
         result: projectManagedOpaquePresetAcquireResultV1(result),
     }, {
         expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed),
-        ...(homeProvided && result.kind === 'bound' ? { homeProviderResource: result.resource.value } : {}),
+        ...(homeProvided && result.kind === 'bound' ? { homeProviderResource: result.resource } : {}),
         ...(canceledAbsence ? { requestAuthority: 'intent', cleanupReconciliation: true } : {}),
     });
     if (result.kind === 'pending') return false;

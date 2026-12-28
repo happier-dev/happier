@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { recordHomeComputerResourceInTx } from '@/app/sandboxes/sandboxLedger';
 import { teamOwnsStandingComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import type { PrivateProvisionBrokerOccurrenceV1, PrivateProvisionBrokerOperationReceiptV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
@@ -15,7 +15,7 @@ import { digestManagedControllerPresetContentV1, type ManagedControllerSubmitInp
 import { ManagedMachineV1Schema, type ManagedHostedLifecycleV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { ManagedOpaquePresetObservationV1Schema, ProviderObservationV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { ManagedOpaquePresetObservationV1Schema, ProviderObservationV1Schema, type ManagedResourceV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { type ManagedControllerStoppedObservationV1, type ManagedPolicyAdmissionInputV1, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1244,7 +1244,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
     requestAuthority?: 'creation' | 'intent';
     cleanupReconciliation?: boolean;
     expectedPresetContentDigest?: string;
-    homeProviderResource?: JsonValue;
+    homeProviderResource?: ManagedResourceV1;
 }> = {}) {
     return await inManagedMachinePublicationTx(canonical, async (tx) => {
         const requestAuthority = options.requestAuthority ?? 'creation';
@@ -1271,7 +1271,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             if (canonical.result.kind === "bound") {
                 if (row.allocation !== "may-exist" && row.allocation !== "bound") throw new ManagedMachineError("intent_changed");
                 if (options.homeProviderResource !== undefined) {
-                    const resource = options.homeProviderResource;
+                    const resource = options.homeProviderResource.value;
                     if (!isHomeProvidedMachine(row) || !isJsonObject(resource)) throw new ManagedMachineError('resource_mismatch');
                     await recordHomeComputerResourceInTx(tx, row.id, resource);
                 }
@@ -1300,6 +1300,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                     admittedInput: {
                         ...boundAdmission,
                         ...(commitment ? { resourceIdentityCommitment: commitment } : {}),
+                        ...(admitted.homeFunding && options.homeProviderResource ? { homeResource: options.homeProviderResource } : {}),
                         ...(canonical.bootstrapInstalled ? { bootstrapInstalled: true } : {}),
                     },
                     ...(row.creationState !== "active" && row.archivedAt === null ? { cleanup: { disposition: "pending", reason: "late_allocation" } } : {}),

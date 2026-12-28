@@ -1581,7 +1581,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                     // A computer the provider just made is on, and somebody has to stop it.
                     ...(nativeResult.kind === 'bound' ? { observation: { observedAt: Date.now(), availability: 'present' as const, power: 'running' as const } } : {}),
                 }, { expectedPresetContentDigest,
-                    ...(nativeResult.kind === 'bound' && credentialRef.kind === 'home' ? { homeProviderResource: nativeResult.resource.value } : {}),
+                    ...(nativeResult.kind === 'bound' && credentialRef.kind === 'home' ? { homeProviderResource: nativeResult.resource } : {}),
                 });
                 if (nativeResult.kind === 'bound' && credentialRef.kind !== 'home') {
                     await inTx(async tx => {
@@ -2551,7 +2551,7 @@ export function startHostedPresetWorker(options: Readonly<{
                         observation: { observedAt: Date.now(), availability: 'present', power: 'running' },
                     } : {}),
                 }, { expectedPresetContentDigest,
-                    ...(nativeResult.kind === 'bound' ? { homeProviderResource: nativeResult.resource.value } : {}),
+                    ...(nativeResult.kind === 'bound' ? { homeProviderResource: nativeResult.resource } : {}),
                 });
             },
         });

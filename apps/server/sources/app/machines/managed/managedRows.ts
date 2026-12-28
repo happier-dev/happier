@@ -232,6 +232,8 @@ const StoredManagedAdmissionSchema = z.strictObject({
     /** Server-sealed key of the connected account this encrypted computer was made with. Only `openMadeComputerCredentialInTx` opens it. */
     hostedWakeCredentialSealed: z.optional(z.string().check(z.minLength(1))),
     homeFunding: z.optional(HomeComputerFundingV1Schema),
+    /** What the Home's own provider made for `homeFunding`. The sealed content can't name it, so the person's App reads it here. */
+    homeResource: z.optional(ManagedResourceV1Schema),
     /** A person pressed for this computer and Home makes it. While `pending`, the Session or Run it starts first waits here;
      * a Run stays beside its failure. */
     homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), agentStart: z.optional(StrictJsonValueSchema),
