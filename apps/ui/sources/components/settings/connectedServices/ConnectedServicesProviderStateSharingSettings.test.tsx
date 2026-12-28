@@ -43,6 +43,7 @@ function admitSharingCatalog(options: Readonly<{
     pluginId?: string;
     localId?: string;
     additionalPrivacyRisk?: boolean;
+    title?: string | Readonly<{ key: string; fallback: string }>;
 }> = {}) {
     if (!options.external) {
         replacePluginAccountAvailabilityProjection({ scope: account.scope, snapshot: {
@@ -59,7 +60,7 @@ function admitSharingCatalog(options: Readonly<{
         release: { ref: { pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
             normalizedManifest: { schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Acme Agent',
                 engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { agents: [{
-                    id: options.localId ?? 'assistant', title: 'Acme Agent', runtime: { kind: 'custom' }, primary: 'sessions', capabilities: {
+                    id: options.localId ?? 'assistant', title: options.title ?? 'Acme Agent', runtime: { kind: 'custom' }, primary: 'sessions', capabilities: {
                         sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
                         providerStateSharing: { config: { supported: false, modes: ['isolated'] }, state: {
                             supported: true, modes: ['shared', 'isolated'], sharedStatePrivacyRiskAcknowledgementRequired: true,
@@ -157,6 +158,12 @@ describe('provider state sharing through configurable Account Action approval', 
         expect(actual.acknowledgedRisksByAgentId.codex?.sharedStatePrivacy).toBe(true);
         if (!perAgent) expect(actual.acknowledgedRisksByAgentId[externalAgentId]?.sharedStatePrivacy).toBe(true);
         expect(account.settingsWrites.length).toBeGreaterThan(0);
+    });
+
+    it('names an external Agent whose title can be translated', async () => {
+        admitSharingCatalog({ external: true, title: { key: 'agent.title', fallback: 'Acme Assistant' } });
+        const screen = await renderScreen(<ConnectedServicesProviderStateSharingSettingsView />);
+        expect(screen.tree.root.findAllByProps({ title: 'Acme Assistant' }).length).toBeGreaterThan(0);
     });
 
     it('renders external Agent sharing controls and saves the qualified override beside bundled Agents', async () => {

@@ -6,6 +6,7 @@ import type { AgentId } from '@/agents/catalog/catalog';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
 import type { ConnectedServicesProviderStateSharingSettingsV1 } from '@happier-dev/protocol/account/settings/connected-services';
 
 export type ProviderStateSharingSettingsMutation = (current: ConnectedServicesProviderStateSharingSettingsV1)
@@ -45,7 +46,8 @@ function readProviderStateSharingCatalog(lifetime: ActiveServerAccountScopeLifet
                 // Installed portable Agents use the qualified external routing
                 // id, even beside a bundled contribution with the same identity.
                 const agentId = buildQualifiedPluginContributionKey({ pluginId: plugin.pluginId, localId: definition.id });
-                agents.push({ agentId, title: definition.title, capability: definition.capabilities.providerStateSharing });
+                agents.push({ agentId, title: resolvePluginLocalizedText({ projection: null, pluginId: plugin.pluginId, value: definition.title }),
+                    capability: definition.capabilities.providerStateSharing });
             }
         }
     }
