@@ -106,7 +106,7 @@ export async function readRunnerActivationSigningKey(scope: ServerAccountScope, 
     }
 }
 
-/** Caller owns acknowledged closure/verified claim; deletion never changes draft state. */
+/** The caller owns the discard decision; deleting a key never changes draft state. */
 export async function removeRunnerActivationKeyCustody(scope: ServerAccountScope, custody: RunnerActivationKeyCustody): Promise<void> {
     await verifyHandle(scope, custody);
     try {
@@ -116,7 +116,7 @@ export async function removeRunnerActivationKeyCustody(scope: ServerAccountScope
     }
 }
 
-/** Removes exact creator custody after an authoritative close when only its public id remains. */
+/** Removes the exact key as part of creator custody cleanup by activation id. */
 export async function removeRunnerActivationKeyCustodyByActivationId(
     scope: ServerAccountScope,
     activationId: string,

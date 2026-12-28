@@ -204,13 +204,6 @@ export function useTemporaryComputerLaunch(input: Readonly<{
     prepareReview?: (projection: RunnerActivationProjectionV1, signal: AbortSignal) => Promise<void>;
     /** Exact materialization producer. It is invoked only after reviewed endpoint readiness exists. */
     materialize?: (projection: RunnerActivationProjectionV1) => Promise<RunnerMaterializationResponseV1>;
-    /**
-     * Retires creator-only signing custody once the creator's own proof is
-     * published. The activation signing identity signs the scoped Machine
-     * content-key proof carried by the review, so it is retained through review
-     * publication rather than dropped at the endpoint claim.
-     */
-    onClaimed?: (projection: RunnerActivationProjectionV1) => Promise<void> | void;
     onMaterialized: (sessionId: string, projection: RunnerActivationProjectionV1) => Promise<void> | void;
     /** Removes exact device-local/public custody only after server-acknowledged closure. */
     onClosed?: (projection: RunnerActivationProjectionV1) => Promise<void> | void;
@@ -242,23 +235,18 @@ export function useTemporaryComputerLaunch(input: Readonly<{
     const [closedActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
     const [dismissedClosedActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
     const [closureCleanupFailedIdsRef] = React.useState(() => ({ current: new Set<string>() }));
-    const [claimedActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
-    const [claimingActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
-    const [claimRetirementRevision, setClaimRetirementRevision] = React.useState(0);
     const [materializingActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
     const refreshAbortControllerRef = React.useRef<AbortController | null>(null);
     const mountedRef = React.useRef(true);
     const lifecycleCallbacksRef = React.useRef({
         prepareReview: input.prepareReview,
         materialize: input.materialize,
-        onClaimed: input.onClaimed,
         onMaterialized: input.onMaterialized,
         onClosed: input.onClosed,
     });
     lifecycleCallbacksRef.current = {
         prepareReview: input.prepareReview,
         materialize: input.materialize,
-        onClaimed: input.onClaimed,
         onMaterialized: input.onMaterialized,
         onClosed: input.onClosed,
     };
@@ -300,41 +288,6 @@ export function useTemporaryComputerLaunch(input: Readonly<{
             && closedActivationIdsRef.current.has(next.activationId);
         setProjection(next);
         setError(null);
-        const onClaimed = lifecycleCallbacksRef.current.onClaimed;
-        // Retirement is owed by the first projection that carries the published
-        // review: that proof is signed with the activation signing key, so the
-        // claim alone must not retire it.
-        const claimRetirementRequired = next.state !== 'closed'
-            && next.review !== null
-            && onClaimed !== undefined;
-        const claimRetirementComplete = !claimRetirementRequired
-            || claimedActivationIdsRef.current.has(next.activationId);
-        if (claimRetirementRequired
-            && !claimRetirementComplete
-            && !claimingActivationIdsRef.current.has(next.activationId)) {
-            claimingActivationIdsRef.current.add(next.activationId);
-            void Promise.resolve(onClaimed(next)).then(() => {
-                claimedActivationIdsRef.current.add(next.activationId);
-                if (!mountedRef.current) return;
-                setError(null);
-                if (next.state === 'materialized') completeMaterialized(next);
-                else setStatus(projectTemporaryComputerLaunchStatus(next));
-                setClaimRetirementRevision((current) => current + 1);
-            }).catch((caught) => {
-                // Make the retry slot available before publishing the retryable
-                // failure. A user retry triggered by that render must not still
-                // observe this completed attempt as in flight.
-                claimingActivationIdsRef.current.delete(next.activationId);
-                if (!mountedRef.current) return;
-                setError(caught);
-                setStatus('failed');
-            }).finally(() => {
-                claimingActivationIdsRef.current.delete(next.activationId);
-            });
-        }
-        // Custody retirement is a security-sensitive local commit.
-        // Materialization and materialized-session presentation cannot race it.
-        if (!claimRetirementComplete) return;
         if (next.state === 'materialized') completeMaterialized(next);
         else if (!closureAlreadyHandled) setStatus(projectTemporaryComputerLaunchStatus(next));
         if (next.state === 'closed' && !closureAlreadyHandled) {
@@ -517,7 +470,6 @@ export function useTemporaryComputerLaunch(input: Readonly<{
 
     React.useEffect(() => {
         if (!projection || projection.state !== 'consented' || projection.readiness === null) return;
-        if (input.onClaimed && !claimedActivationIdsRef.current.has(projection.activationId)) return;
         const materialize = lifecycleCallbacksRef.current.materialize;
         if (!materialize) {
             setStatus('materialization_unavailable');
@@ -564,7 +516,7 @@ export function useTemporaryComputerLaunch(input: Readonly<{
         }).finally(() => {
             materializingActivationIdsRef.current.delete(projection.activationId);
         });
-    }, [acceptProjection, claimRetirementRevision, input.materialize !== undefined, input.onClaimed !== undefined, projection, refresh]);
+    }, [acceptProjection, input.materialize !== undefined, projection, refresh]);
 
     const start = React.useCallback(async () => {
         if (!input.client) {

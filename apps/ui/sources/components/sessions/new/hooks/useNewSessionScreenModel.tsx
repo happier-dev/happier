@@ -374,10 +374,7 @@ import { exportRunnerActivationPackage } from '@/sync/domains/ephemeralRunner/pa
 import {
     openRunnerActivationKeyCustody,
 } from '@/sync/domains/ephemeralRunner/runnerActivationKeyCustody';
-import {
-    retireRunnerActivationKeyCustodyAfterVerifiedClaim,
-    type RunnerActivationCustody,
-} from '@/sync/domains/ephemeralRunner/runnerActivationCustody';
+import type { RunnerActivationCustody } from '@/sync/domains/ephemeralRunner/runnerActivationCustody';
 import type { HandleCreateSessionOptions } from '@/components/sessions/new/hooks/useCreateNewSession';
 import type { TemporaryComputerCreatorSettlement } from '@/components/sessions/new/hooks/useCreateNewSession';
 import {
@@ -4835,31 +4832,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             'materialization',
             () => materializeTemporaryComputer(projection),
         ),
-        onClaimed: async (claimed) => {
-            if (!temporaryComputerTargetScope) {
-                throw new TemporaryComputerLaunchDependencyUnavailableError('activation');
-            }
-            let expectedBinding;
-            try {
-                expectedBinding = await readAcceptedRunnerCreatorActivationBinding(
-                    temporaryComputerTargetScope,
-                    claimed.activationId,
-                    claimed,
-                );
-            } catch (error) {
-                // A device that never held this activation's signing key has
-                // nothing to retire. Treating that as a failure is what turned
-                // an otherwise healthy launch into a `failed` screen on every
-                // other device of the same Account.
-                if (error instanceof RunnerCreatorLaunchCustodyUnavailableError) return;
-                throw error;
-            }
-            await retireRunnerActivationKeyCustodyAfterVerifiedClaim({
-                scope: temporaryComputerTargetScope,
-                expectedBinding,
-                projection: claimed,
-            });
-        },
         onMaterialized: onTemporaryComputerMaterialized,
         onClosed: onTemporaryComputerClosed,
         onAbandoned: async () => {

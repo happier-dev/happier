@@ -55,7 +55,6 @@ function useTemporaryComputerLaunchSurface(options: NewSessionTemporaryComputerL
         if (!projection || !scope) return;
         let current = true;
         void (async () => {
-            // Accepted launch custody survives retirement of the export secret.
             await readAcceptedRunnerCreatorActivationBinding(scope, projection.activationId, projection);
             const exportable = projection.state === 'pending'
                 && await openRunnerActivationKeyCustody(scope, projection.activationId).then(() => true, () => false);

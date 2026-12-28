@@ -154,11 +154,10 @@ export function assertRunnerMaterializationCurrentnessV1(input: Readonly<{
  * Opens the creator's device-local activation signing key for this exact
  * activation.
  *
- * The creator generated this identity at package creation and retains it
- * through proof publication, so the Machine-content-key proof needs no Account
- * signing private key and a DataKey or token-only creator produces the same
- * binding. Custody whose public half does not match the published activation
- * identity is refused rather than used.
+ * The creator retains this identity through settlement because both review and
+ * encrypted materialization require its signature. The scoped Machine-content-key
+ * proof does not need an Account signing private key. The public half of the
+ * retained key must match the published activation identity.
  */
 async function openRunnerActivationSigningSecretKeyV1(
     binding: RunnerActivationBindingV1,
