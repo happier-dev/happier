@@ -173,8 +173,8 @@ function resolveBrowseCandidateRowIdentity(
 }
 
 /** A hit's where under its project header: the header already names the path, so the line keeps the thread. */
-function resolveConversationHitWhere(identity: ReturnType<typeof resolveBrowseCandidateRowIdentity>): string | null {
-    return identity.pathLabel ? identity.threadLabel : identity.secondaryLabel;
+function resolveConversationHitWhere(identity: ReturnType<typeof resolveBrowseCandidateRowIdentity>, groupedByProject: boolean): string | null {
+    return groupedByProject && identity.pathLabel ? identity.threadLabel : identity.secondaryLabel;
 }
 
 /** The candidate's name without row context (search matching, the delete confirmation): the same owner. */
@@ -568,7 +568,8 @@ function buildCandidateVirtualizedSource(params: Readonly<{
                     ? <ConversationHitSummary
                         snippet={resolveHitSnippet()}
                         query={interaction.searchQuery}
-                        where={resolveConversationHitWhere(resolveBrowseCandidateRowIdentity(presentationContext, candidate, candidatePath))}
+                        where={resolveConversationHitWhere(resolveBrowseCandidateRowIdentity(presentationContext, candidate, candidatePath),
+                            interaction.interaction !== 'openSession')}
                         atMs={candidate.updatedAtMs} messageCount={candidate.messageCount}
                         status={interaction.hitStatusInMeta ? resolveConversationHitStatusLabel(candidate) : null} testID={`external-session-candidate-match:${candidate.remoteSessionId}`} />
                     : renderBrowseCandidateSubtitle(presentationContext, candidate, candidatePath),
