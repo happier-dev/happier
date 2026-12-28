@@ -5,6 +5,7 @@ import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HomeBillingQueueIssueV1Schema, homeBillingIssueResyncs, isHomeBillingEvidenceIssue, type HomeBillingQueueCountsV1, type HomeBillingQueueIssueV1, type HomeBillingQueueListResultV1 } from '@happier-dev/protocol/home/governance';
 import { type HomeAuthenticationPolicyProjectionV1, type HomeAuthenticationOptionsV1, type HomeGovernancePolicyProjectionV1, type HomeGovernanceProjectionV1, type HomeGovernanceEligibilityV1, type HomeIdentityDeploymentServicesV1 } from '@happier-dev/protocol/home/governance/projection';
 
@@ -57,6 +58,7 @@ import {
     recordHomeAdministrationEventInTx,
 } from "@/app/home/audit/homeAdministrationEvents";
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
+import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import { readTeamArtifactCustodyLossInTx } from "@/app/artifacts/artifactTeamCustody";
 import { listTeamMembershipsForAccountInTx } from "@/app/teams/memberships/memberAdministration";
 import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx } from "./governanceChanges";
@@ -68,6 +70,7 @@ import {
     applyHomeAuthenticationPolicyToEnv,
     homeAuthenticationCeilingEnv,
     readHomeAuthenticationLock,
+    readHomeAuthenticationLockEnv,
 } from "./homeAuthenticationPolicyEnv";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -793,9 +796,8 @@ async function projectHomeAuthenticationOptionsV1(
     // The choices are what this Home could offer if it turned everything on that the deployment
     // leaves unset (§3.4: both directions within the env locks); the persisted-Home decision supplies
     // their current action state. Both are projections of the same canonical resolver, never
-    // parallel availability formulas. A method that can never run here stays in the list as fixed
-    // (its enable key is set by the deployment) or unavailable (a prerequisite is missing), so the
-    // console can say why instead of hiding it.
+    // parallel availability formulas. A fixed-on method can also be unavailable, so the console
+    // can keep it in a new policy even when a prerequisite is missing.
     const ceilingEnv = homeAuthenticationCeilingEnv(env);
     const ceiling = await resolveEffectiveHomeAuthMethodsInTx(tx, {
         env: ceilingEnv,
@@ -843,6 +845,9 @@ async function projectHomeAuthenticationOptionsV1(
                 ? HOME_AUTH_METHOD_ENABLE_KEYS[decision.id]!
                 : null;
             const fixedBy = enableKey ? readHomeAuthenticationLock(env, enableKey) : null;
+            const fixedEntry = fixedBy ? SERVER_CONFIG_REGISTRY[fixedBy] : undefined;
+            const unavailable = !viable && (!fixedBy || (fixedEntry?.type === "boolean"
+                && readServerConfig(readHomeAuthenticationLockEnv(env), fixedEntry) === true));
             const current = effectiveById.get(decision.id) ?? decision;
             return {
                 id: decision.id,
@@ -855,7 +860,7 @@ async function projectHomeAuthenticationOptionsV1(
                 ...(decision.ui?.displayName ? { displayName: decision.ui.displayName } : {}),
                 ...(decision.ui?.iconHint !== undefined ? { iconHint: decision.ui.iconHint } : {}),
                 ...(fixedBy ? { fixedBy } : {}),
-                ...(!viable && !fixedBy
+                ...(unavailable
                     ? { unavailable: { requires: [...(HOME_AUTH_METHOD_PREREQUISITE_KEYS[decision.id] ?? [])] } }
                     : {}),
             };

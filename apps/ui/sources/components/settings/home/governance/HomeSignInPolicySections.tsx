@@ -150,7 +150,10 @@ function inheritedMethodOn(method: AuthenticationMethod): boolean {
 }
 
 function onMethodIds(options: HomeAuthenticationOptionsV1, draft: SignInPolicyDraft): readonly string[] {
-    return draft.enabledMethodIds ?? options.methods.filter(inheritedMethodOn).map(method => method.id);
+    // A method fixed on by the deployment stays in the first list while its prerequisites are missing.
+    return draft.enabledMethodIds ?? options.methods
+        .filter(method => inheritedMethodOn(method) || (method.fixedBy !== undefined && method.unavailable !== undefined))
+        .map(method => method.id);
 }
 
 function accountModesView(draft: SignInPolicyDraft, options: HomeAuthenticationOptionsV1): readonly AccountMode[] {

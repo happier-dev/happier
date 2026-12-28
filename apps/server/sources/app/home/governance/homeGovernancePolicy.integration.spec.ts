@@ -531,6 +531,49 @@ describe("Home governance policy singleton", () => {
         });
     });
 
+    it.each([
+        { deploymentEnabled: "1", certificateOn: true, enabledMethodIds: ["key_challenge", "mtls"] },
+        { deploymentEnabled: "0", certificateOn: false, enabledMethodIds: ["key_challenge"] },
+    ])("distinguishes a fixed certificate setting of $deploymentEnabled before the first sign-in policy save", async ({
+        deploymentEnabled, certificateOn, enabledMethodIds,
+    }) => {
+        const owner = await createAccount("owner");
+        const env = {
+            ...POLICY_ENV,
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: deploymentEnabled,
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+        };
+        const read = (deployment: NodeJS.ProcessEnv) => inTx(tx => readHomeGovernanceProjectionInTx(tx, {
+            viewerAccountId: owner, env: deployment, emailDeliveryReady: false, teamsEnabled: false,
+        }));
+
+        const initial = await read(env);
+        expect(initial).toMatchObject({ status: "ok", result: { policy: { revision: 0, authentication: { status: "inherited" } } } });
+        const method = initial.status === "ok" ? initial.result.authenticationOptions.methods.find(({ id }) => id === "mtls") : undefined;
+        expect(method).toMatchObject({
+            fixedBy: "HAPPIER_FEATURE_AUTH_MTLS__ENABLED",
+            actions: expect.arrayContaining([expect.objectContaining({ id: "connect", enabled: false })]),
+        });
+        expect(method?.unavailable).toEqual(certificateOn
+            ? { requires: ["HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS"] }
+            : undefined);
+
+        expect(await setHomeGovernancePolicy({
+            actorAccountId: owner, env, patch: { expectedRevision: 0, authenticationPolicy: { v: 1, enabledMethodIds } },
+        })).toMatchObject({ status: "applied" });
+
+        await expect(read({ ...env, HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1" })).resolves.toMatchObject({
+            status: "ok", result: {
+                policy: { revision: 1, authentication: { status: "narrowed", enabledMethodIds } },
+                authenticationOptions: { methods: expect.arrayContaining([
+                    expect.objectContaining({ id: "mtls",
+                        actions: expect.arrayContaining([expect.objectContaining({ id: "connect", enabled: certificateOn })]) }),
+                ]) },
+            },
+        });
+    });
+
     it("keeps unavailable stored methods through save and restores certificate Connect after repair", async () => {
         const owner = await createAccount("owner");
         const env = {

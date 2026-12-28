@@ -329,6 +329,44 @@ describe('SignInPolicyEditor', () => {
         expect(renderedControlIsDisabled(reopened.findByTestId('home-policy-auth-method:key_challenge-switch'))).toBe(true);
     });
 
+    it.each([
+        { policy: 'inherited', deploymentOn: true, enabledMethodIds: ['key_challenge', 'mtls'] },
+        { policy: 'inherited', deploymentOn: false, enabledMethodIds: ['key_challenge'] },
+        { policy: 'narrowed', deploymentOn: true, enabledMethodIds: ['key_challenge'] },
+    ] as const)('saves a $policy policy with an unavailable certificate fixed to $deploymentOn', async ({
+        policy, deploymentOn, enabledMethodIds,
+    }) => {
+        const { screen, serverId, projection } = await renderEditor({
+            options: {
+                methods: [
+                    BASE_OPTIONS.methods[0]!,
+                    { id: 'github', displayName: 'GitHub', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] },
+                    {
+                        id: 'mtls', displayName: 'Certificate', actions: [{ id: 'connect', enabled: false, mode: 'keyed' }],
+                        fixedBy: 'HAPPIER_FEATURE_AUTH_MTLS__ENABLED',
+                        ...(deploymentOn ? { unavailable: { requires: ['HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS'] } } : {}),
+                    },
+                ],
+            },
+            authentication: policy === 'inherited'
+                ? { status: 'inherited' }
+                : { ...NARROWED, enabledMethodIds: ['key_challenge', 'github'] },
+        });
+        harness.answer(serverId, POLICY_PATH, { body: HomeGovernancePolicyProjectionV1Schema.parse({
+            ...projection.policy, revision: 7, authentication: { ...NARROWED, enabledMethodIds },
+        }) });
+        const certificate = screen.findByTestId('home-policy-auth-method:mtls-switch');
+        expect(certificate?.props.value).toBe(false);
+        expect(renderedControlIsDisabled(certificate)).toBe(true);
+        await act(async () => screen.findByTestId('home-policy-auth-method:github-switch')?.props.onValueChange(false));
+        await screen.pressByTestIdAsync('home-policy-auth-save');
+
+        await waitForHomeGovernance(() => expect(harness.requestsFor(POLICY_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(POLICY_PATH)[0]?.input).toMatchObject({
+            authenticationPolicy: { enabledMethodIds },
+        });
+    });
+
     it('preserves stored certificate membership through a save and repair', async () => {
         const { screen, serverId, projection } = await renderEditor({
             options: {
