@@ -6,8 +6,13 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 import { createScmCapabilities, type ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
+import type { GitNextActionMenuExtra } from './GitNextActionButton';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '../sessionPaneRuntimeTestHarness';
 
@@ -18,10 +23,17 @@ installSessionDetailsPanelCommonModuleMocks({
     },
 });
 
+vi.mock('@/modal', async () => (
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module
+));
+
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 let snapshot: ScmWorkingSnapshot;
+let actionsSettings: ReturnType<typeof normalizeActionsSettingsV1> | undefined;
+let answerUndoDescription: (() => unknown) | undefined;
 const rpc = vi.fn(async (method: string, _input: unknown) => {
     if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot };
+    if (method === RPC_METHODS.SCM_BACKEND_DESCRIBE && answerUndoDescription) return answerUndoDescription();
     if (method === RPC_METHODS.SCM_LOG_LIST) return { success: true, entries: [] };
     if (method === RPC_METHODS.SCM_REMOTE_PUSH || method === RPC_METHODS.SCM_REMOTE_PUBLISH) return { success: true };
     return { success: false, errorCode: 'FEATURE_UNSUPPORTED' };
@@ -46,7 +58,15 @@ function configureSocket(socket: import('socket.io-client').Socket) {
     });
 }
 await prepareSessionPaneRuntimeForTests();
-const runtime = installSessionPaneRuntimeTestHarness({ configureSocket, features: () => createRootLayoutFeaturesResponse() });
+const runtime = installSessionPaneRuntimeTestHarness({
+    configureSocket,
+    credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
+    features: () => createRootLayoutFeaturesResponse(),
+    request: async (url) => new URL(String(url)).pathname === '/v2/account/settings' && actionsSettings
+        ? Response.json(AccountSettingsV2GetResponseSchema.parse({
+            content: { t: 'plain', v: { actionsSettingsV1: actionsSettings } }, version: 1,
+        })) : null,
+});
 function createSnapshot(isRepo = true): ScmWorkingSnapshot {
     return {
         fetchedAt: 1, projectKey: 'm1:/repo',
@@ -70,11 +90,9 @@ async function render() {
     return renderScreen(<runtime.Wrapper><SessionRightPanelGitView sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" /></runtime.Wrapper>);
 }
 
-vi.mock('@/modal', async () => {
-    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ confirmResult: true }).module;
-});
 beforeEach(() => {
+    answerUndoDescription = undefined;
+    actionsSettings = undefined;
     snapshot = createSnapshot();
     snapshot = { ...snapshot,
         repo: { ...snapshot.repo, remotes: [{ name: 'origin', fetchUrl: 'git@example.com:repo.git', pushUrl: 'git@example.com:repo.git' }] },
@@ -97,6 +115,43 @@ async function renderHeader() {
     </PaneHeaderSlotScope></PaneHeaderSlotProvider></runtime.Wrapper>);
 }
 describe('SessionRightPanelGitView (remote action visibility)', () => {
+    it.each([
+        { reason: 'timeout', expected: 'COMMAND_TIMEOUT', answer: () => { throw Object.assign(new Error('Machine RPC timed out'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE }); } },
+        { reason: 'refusal', expected: 'BACKEND_UNAVAILABLE', answer: () => ({ success: false, errorCode: 'BACKEND_UNAVAILABLE', error: 'Checkout cannot be reached' }) },
+        { reason: 'unsupported', expected: 'FEATURE_UNSUPPORTED', answer: () => ({ success: true, capabilities: createScmCapabilities() }) },
+    ])('keeps the Undo $reason and writes nothing', async ({ answer, expected }) => {
+        snapshot = { ...snapshot, capabilities: { ...snapshot.capabilities, writeCommitUndoLast: true },
+            branch: { ...snapshot.branch, headOid: 'a'.repeat(40) } };
+        const screen = await renderHeader();
+        try {
+            rpc.mockClear();
+            actionsSettings = normalizeActionsSettingsV1({
+                v: 1, actions: { [RPC_METHODS.SCM_COMMIT_UNDO_LAST]: { approvalRequiredSurfaces: ['ui'] } },
+            });
+            storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: actionsSettings } });
+            answerUndoDescription = () => ({ success: true, isRepo: true, backendId: 'git', repoMode: '.git', capabilities: snapshot.capabilities });
+            const { Modal } = await import('@/modal');
+            vi.mocked(Modal.confirm).mockReset();
+            vi.mocked(Modal.confirm).mockImplementationOnce(async () => {
+                answerUndoDescription = answer;
+                return true;
+            });
+            const { GitNextActionButton } = await import('./GitNextActionButton');
+            const undo = screen.findByType(GitNextActionButton)?.props.extras?.find((item: GitNextActionMenuExtra) => item.id === 'undo-last-commit');
+            expect(undo?.disabled).toBe(false);
+            await act(async () => undo?.onPress());
+            await vi.waitFor(() => {
+                const log = storage.getState().getSessionProjectScmOperationLog('s1', runtime.serverId);
+                expect(log).toContainEqual(expect.objectContaining({ operation: 'commit_undo', status: 'failed', errorCode: expected }));
+            });
+            expect(Modal.confirm).toHaveBeenCalledOnce();
+            expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_BACKEND_DESCRIBE)).toBe(true);
+            expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_COMMIT_UNDO_LAST)).toBe(false);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('publishes the readable branch and Push count in the header and pushes through SCM', async () => {
         const { GitNextActionButton } = await import('./GitNextActionButton');
         const screen = await renderHeader();
