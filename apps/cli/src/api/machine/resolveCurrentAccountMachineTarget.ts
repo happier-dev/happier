@@ -1,4 +1,6 @@
 import axios from '@/api/client/credentialAxios';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { createHttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { z } from 'zod/mini';
@@ -197,7 +199,7 @@ export async function readCurrentAccountMachineHostFactsFromPublication(params: 
 }
 
 async function projectCurrentAccountMachineInventory(
-  params: Pick<Parameters<typeof listCurrentAccountMachines>[0], 'credentials' | 'projection' | 'signal'>
+  params: Pick<Parameters<typeof listCurrentAccountMachines>[0], 'authorization' | 'credentials' | 'projection' | 'signal'>
     & Readonly<{ serverHttpBaseUrl: string }>,
   data: unknown,
   demandedIds?: ReadonlySet<string>,
@@ -210,7 +212,8 @@ async function projectCurrentAccountMachineInventory(
     `${params.serverHttpBaseUrl}/v1/account/encryption`, { headers: { Authorization: `Bearer ${credentials.token}` },
       timeout: 20_000, ...(params.signal ? { signal: params.signal } : {}) },
   ) }).then(mode => mode.kind === 'resolved' ? mode.mode : 'unknown' as const).catch(() => 'unknown' as const);
-  const namedMachines = await Promise.all(rows.map(async (row) => {
+  const accountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
+  const readRows = (history?: ResourceDataKeyHistory) => Promise.all(rows.map(async (row) => {
     let metadata: ReturnType<typeof StoredMachinePublishedMetadataV1Schema.parse> | undefined;
     if (params.projection !== 'hostFacts' && params.credentials && row.metadata && (!row.access || row.access.accessState === 'ready')) {
       try {
@@ -219,7 +222,8 @@ async function projectCurrentAccountMachineInventory(
         const codec = await resolvePublishedMachineContentCodec({ credentials: params.credentials, machineId: row.id,
           expectedAccountMode, access: row.access, publishedDataEncryptionKey: row.dataEncryptionKey,
           machineKind: row.kind, installationId: typeof row.installationId === 'string' ? row.installationId : null,
-          runnerContentKeyBinding: row.runnerContentKeyBinding });
+          runnerContentKeyBinding: row.runnerContentKeyBinding,
+          history: !row.access || row.access.custodian.accountId === accountId ? history : undefined });
         const decoded = StoredMachinePublishedMetadataV1Schema.safeParse(codec.decodeStored(row.metadata));
         if (decoded.success) metadata = decoded.data;
       } catch {
@@ -253,6 +257,10 @@ async function projectCurrentAccountMachineInventory(
       },
     };
   }));
+  const namedMachines = params.credentials?.encryption && params.projection !== 'hostFacts' && !params.authorization
+    ? await withCliReadRecoveryHistory({ credentials: params.credentials, serverBaseUrl: params.serverHttpBaseUrl,
+        signal: params.signal, allowUnavailableHistory: true }, readRows)
+    : await readRows();
   if (params.projection === 'hostFacts') return namedMachines.map(({ machine }) => machine);
   const names = resolveMachineDisplayNameParts(namedMachines.map(({ host, machine }) => ({ id: machine.id, name: machine.label, host })));
   return namedMachines.map(({ machine }) => {
