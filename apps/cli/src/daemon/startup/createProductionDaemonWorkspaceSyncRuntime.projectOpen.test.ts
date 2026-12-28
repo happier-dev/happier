@@ -177,6 +177,11 @@ it.each(['workspace', 'admitted Source', 'plain folder with external hosting'] a
   let guestInstallRefused = entry === 'workspace';
   const guestLifetimes: AbortSignal[] = [];
   const workers: Promise<void>[] = [];
+  if (entry === 'admitted Source') {
+    // Startup subscribes to this Home before requester admission shares its connection.
+    const socket = await createRequesterCurrentnessSocketHarness();
+    onTestFinished(() => socket.close());
+  }
   const runtime = await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     await readProjectAccountRows({ credentials, serverId, publication: 'installed' });
     return await createProductionDaemonWorkspaceSyncRuntime({ happyHomeDir: directory,
@@ -252,8 +257,6 @@ it.each(['workspace', 'admitted Source', 'plain folder with external hosting'] a
     readCredentials: async () => credentials, workspaceSyncAdapter: runtime.handoffAdapter };
   let ingress: import('@/api/rpc/types').RpcHandlerContext = context;
   if (entry === 'admitted Source') {
-    const socket = await createRequesterCurrentnessSocketHarness();
-    onTestFinished(() => socket.close());
     const sourceRead = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, source: projectSource, canManage: true } });
     onTestFinished(() => sourceRead.mockRestore());
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'managed-project-copy',
