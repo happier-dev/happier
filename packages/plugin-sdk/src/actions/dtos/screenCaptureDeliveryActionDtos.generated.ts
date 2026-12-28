@@ -131,6 +131,11 @@ export type ScreenCaptureDeliveryActionResultById = {
         captureRef: string;
     };
     readonly "screenCapture.start": ActionDtoShape_a1d306f6d4f8857f | {
+        kind: 'opened';
+        dataId: null | string;
+        draftId: string;
+        captureRef: string;
+    } | {
         media: ActionDtoShape_35693e0100483c46;
         captureRef: string;
         windowText?: undefined | {
