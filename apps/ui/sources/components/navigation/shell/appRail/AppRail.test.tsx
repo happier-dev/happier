@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useRouter } from 'expo-router';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,6 +23,9 @@ import { AppRail, AppRailSurface } from './AppRail';
 import { navigationPlacementPatch } from '@/sync/domains/settings/navigationPlacement';
 import { AppShellPeekProvider } from './AppShellPeek';
 import { AppRailAccount } from './AppRailAccount';
+import { AppRailSlot } from './AppRailSlot';
+import { AppSidebarNavigationFoot, createAppSidebarNavigationModelStore } from './AppSidebarNavigation';
+import { APP_RAIL_ITEM_SLOT_PX } from './appRailMetrics';
 import { buildAppRailEntries, buildAppRailPlacementItems } from './appRailModel';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -214,6 +217,72 @@ describe('AppRail measured room', () => {
         const shown = [...all.app, ...all.plugins].filter((entry) => screen.findByTestId(`app-rail:${entry.id}`));
         expect(shown.length).toBeLessThanOrEqual(2);
         expect(screen.findByTestId('app-rail-more.trigger')).not.toBeNull();
+    });
+
+    it('keeps More above the Appearance and footer slots on a short rail', async () => {
+        const all = entries();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+            <AppRailSurface entries={all} activeId={null} onOpen={() => {}} preferences={pinAll(all)} />
+        </InboxSummaryProvider></InjectedAuthProvider>);
+        try {
+            const rail = screen.findHostByTestId('app-rail')!;
+            const { paddingTop, paddingBottom } = StyleSheet.flatten(rail.props.style);
+            for (const innerHeight of [160, 320, 360]) {
+                await act(async () => rail.props.onLayout(layout(innerHeight + paddingTop + paddingBottom)));
+                const top = screen.findHostByTestId('app-rail-destinations')!;
+                const bottom = screen.findHostByTestId('app-rail-bottom')!;
+                const more = screen.findHostByTestId('app-rail-more.trigger')!;
+                const theme = screen.findHostByTestId('app-shell-theme-toggle')!;
+                expect(top.findAll(node => node === more)).toHaveLength(1);
+                expect(bottom.findAll(node => node === theme)).toHaveLength(1);
+                const topEnd = top.findAllByType(AppRailSlot).length * APP_RAIL_ITEM_SLOT_PX;
+                const bottomStart = innerHeight - bottom.findAllByType(AppRailSlot).length * APP_RAIL_ITEM_SLOT_PX;
+                expect(topEnd).toBeLessThanOrEqual(bottomStart);
+            }
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([true, false])('keeps Settings inside the bottom row at its measured width with Appearance visible=%s', async (visible) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        getStorage().getState().applyLocalSettings({ titleStripThemeToggleVisible: visible });
+        const all = entries();
+        const items = buildAppRailPlacementItems(all, false);
+        const store = createAppSidebarNavigationModelStore();
+        store.set({
+            entries: all, items, preferences: pinAll(all),
+            activeId: null, open: () => {}, customize: () => {}, waitingForPlacement: false,
+            scope: null, arrived: new Set(), arrivalTitles: {},
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+            <AppSidebarNavigationFoot presentation="sidebarBottom" store={store} />
+        </InboxSummaryProvider></InjectedAuthProvider>);
+        try {
+            const measure = async (width: number) => {
+                const foot = screen.findByTestId('app-sidebar-nav-foot')!;
+                await act(async () => foot.props.onLayout({
+                    nativeEvent: { layout: { x: 0, y: 0, width, height: 56 } },
+                }));
+                const measured = screen.findByTestId('app-sidebar-nav-foot')!;
+                const { paddingHorizontal } = StyleSheet.flatten(measured.props.style);
+                const occupied = measured.children?.reduce((total, child) => (
+                    typeof child === 'string' ? total : total + (StyleSheet.flatten(child.props.style)?.width ?? 0)
+                ), 0) ?? 0;
+                expect(occupied).toBeLessThanOrEqual(width - 2 * paddingHorizontal);
+                expect(screen.findHostByTestId('app-rail:settings')).not.toBeNull();
+                return occupied;
+            };
+            const narrow = await measure(336);
+            expect(screen.findHostByTestId('app-rail-more.trigger')).not.toBeNull();
+            expect(Boolean(screen.findHostByTestId('app-shell-theme-toggle'))).toBe(visible);
+            await screen.pressByTestIdAsync('app-rail-more.trigger');
+            await flushHookEffects({ cycles: 1, advanceTimersMs: 0 });
+            for (const item of items) {
+                const railId = item.kind === 'destination' ? `app-rail:${item.id}` : item.id;
+                const target = screen.findHostByTestId(railId) ?? screen.findHostByTestId(`app-rail-more:${item.id}`);
+                expect(target, item.id).not.toBeNull();
+            }
+            expect(await measure(416)).toBeGreaterThan(narrow);
+        } finally { await screen.unmount(); }
     });
 
     it('applies footer and destination placement choices and opens Customize from More', async () => {

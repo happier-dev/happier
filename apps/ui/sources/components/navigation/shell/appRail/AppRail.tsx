@@ -339,7 +339,9 @@ export function useAppRailPlacement(entries: AppRailEntries, items: readonly App
             ...bottom.map(item => ({ id: item.id, group: firstBand })),
             ...top.map(item => ({ id: item.id, group: appRailItemBand(item) })),
         ], placements.overflow.map(item => ({ id: item.id, group: appRailItemBand(item) })), {
-            availableSize, itemSize, separatorSize,
+            // Appearance keeps its slot even when the toggle inside it is hidden.
+            availableSize: availableSize === null ? null : availableSize - itemSize,
+            itemSize, separatorSize,
         });
         const shownIds = new Set(nextFitted.shown.map(item => item.id));
         const overflowIds = new Set(nextFitted.overflow.map(item => item.id));
