@@ -2023,7 +2023,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                     ...(openPlatform ? { onCheckGitAccess: () => openPlatform(platform.key) } : {}) } : undefined}
                 checkoutLedByVersion={active.snapshot.value?.content?.sourceIntent?.kind === 'repository'}
                 sourceRevision={projectSource.source?.source.revision ?? props.workspaceRef?.source?.revision ?? null}
-                compose={detail.content.definition.compose} serverId={props.serverId} accountId={props.accountId}
+                compose={detail.content.definition.compose} railpack={detail.content.definition.railpack}
+                serverId={props.serverId} accountId={props.accountId}
                 disabled={!ready || deployBlocked} onDeploy={canDeploy ? async sourceIntent => {
                   if (!deploy || availability.kind !== 'ready') return;
                   // This press asked for an exact pull-request head; its refusal's remedy speaks to that head.

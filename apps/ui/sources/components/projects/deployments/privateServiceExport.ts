@@ -159,6 +159,9 @@ function appendPrivateServiceExport(content: DeploymentEnvironmentContentV1, sel
   const { reach } = selection;
   const serviceExports = (content.ownServer?.serviceExports ?? []).filter(entry => entry.key !== selection.key).map(privateExport);
   const shared = { key: selection.key, service: selection.service, containerPort: selection.containerPort, scheme: selection.scheme };
+  if (serviceExports.some(entry => entry.service === shared.service && entry.containerPort === shared.containerPort
+    && (reach.kind === 'happierNetwork' ? entry.exposure !== 'loopback'
+      : entry.exposure !== 'privateNetwork' || entry.privateNetwork !== reach.privateNetwork))) return invalid();
   serviceExports.push(reach.kind === 'happierNetwork'
     ? { ...shared, exposure: 'loopback', transport: { kind: 'iroh' } }
     : { ...shared, exposure: 'privateNetwork', privateNetwork: reach.privateNetwork });

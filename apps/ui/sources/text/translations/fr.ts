@@ -21952,6 +21952,7 @@ settingsSession: {
         domainFieldCheck: "Vérification externe",
         domainCheckHint: ({ path }: { path: string }) => `La page que Happier ouvre de l’extérieur, comme vos utilisateurs. Vide, Happier vérifie ${path} et accepte toute réponse inférieure à 500.`,
       domainFieldCheckStatus: "Statut HTTP attendu",
+      domainCheckPrivateAuthHint: "Si un statut attendu est défini, une requête GET vers ce chemin de vérification depuis votre réseau privé peut atteindre l’application sans le mot de passe.",
       domainRoutedOn: ({ machines }: { machines: string }) => `sur ${machines}`,
         domainExists: "Cette adresse est déjà sur cet environnement",
         domainCheckAgain: "Vérifier à nouveau",

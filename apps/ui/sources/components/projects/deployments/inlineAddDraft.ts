@@ -12,7 +12,7 @@ const drafts = new Map<string, Record<string, unknown>>();
 export function inlineAddDraftKey(
   scope: ServerAccountScope | null,
   environmentId: string,
-  form: 'domains' | 'variables' | 'add-check',
+  form: 'domains' | 'variables' | 'preview-variables' | 'add-check',
 ): string | null {
   return scope ? serverAccountScopedResourceKey(scope, environmentId, form) : null;
 }

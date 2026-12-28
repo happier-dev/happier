@@ -773,6 +773,10 @@ export const DeploymentReceiptDetail = React.memo(
       readLogs: props.readLogs,
       fileStem: `deploy-${deployment.id}`,
     };
+    const memberIds = perMachine ? new Set(content.machineResults.map(result => result.machineId)) : null;
+    const sharedSteps = memberIds ? facts.steps.filter(step => step.machineId === undefined) : [];
+    const sharedLogs = memberIds ? facts.logs.filter(({ reference }) =>
+      reference.machineId === undefined || !memberIds.has(reference.machineId)) : [];
     return (
       <NavigationBackChromeProvider control={backControl}>
         <View style={styles.page}>
@@ -965,6 +969,19 @@ export const DeploymentReceiptDetail = React.memo(
                 <CodeBlockView code={log.excerpt!.text} showHeaderRow={false} wrap showCopyButton />
               </ItemGroup>
             ))}
+            {perMachine && (sharedSteps.length > 0 || sharedLogs.length > 0) ? (
+              <DeploymentStepLogs
+                {...stepLogs}
+                facts={{ ...facts, logs: sharedLogs }}
+                machineId={undefined}
+                testID="project-deployments.receipt.steps"
+                title={t('projects.deployments.steps')}
+                machineName={content.buildMachineId ? machineName(content.buildMachineId) : firstMachine}
+                machineNames={machineNames}
+                steps={sharedSteps}
+                onCause={setLogCause}
+              />
+            ) : null}
             {perMachine ? (
               content.machineResults.map((result) => (
                 <DeploymentStepLogs

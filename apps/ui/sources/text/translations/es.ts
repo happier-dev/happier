@@ -22070,6 +22070,7 @@ settingsSession: {
         domainFieldCheck: "Comprobación externa",
         domainCheckHint: ({ path }: { path: string }) => `La página que Happier abre desde fuera, como tus usuarios. Si lo dejas vacío, Happier comprueba ${path} y acepta cualquier respuesta por debajo de 500.`,
       domainFieldCheckStatus: "Estado HTTP esperado",
+      domainCheckPrivateAuthHint: "Si defines un estado esperado, una solicitud GET a esta ruta de comprobación desde tu red privada puede acceder a la aplicación sin la contraseña.",
       domainRoutedOn: ({ machines }: { machines: string }) => `en ${machines}`,
         domainExists: "Esta dirección ya está en este entorno",
         domainCheckAgain: "Comprobar de nuevo",

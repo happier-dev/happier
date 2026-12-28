@@ -703,8 +703,9 @@ public IPv4 is available, enter a hostname you control or try a tunnel.
 
 Use **Advanced** when you need path routing, a redirect, basic authentication
 or a custom **Outside check**. For a custom check, use the app's readiness
-path and its actual **Expected HTTP status**. Review the ingress choice before
-submitting the change. Complete any approval the app requests.
+path and its actual **Expected HTTP status**. If the domain has a password and an
+expected status, a GET to that check path from your private network can reach the
+app without the password. Review the ingress choice before submitting the change. Complete any approval the app requests.
 
 Direct public routing needs DNS pointing at the serving Machine and reachable
 ports 80/443. If Caddy cannot bind a public port, free the port only when you own

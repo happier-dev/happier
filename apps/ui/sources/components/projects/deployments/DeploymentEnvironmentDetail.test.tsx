@@ -1731,7 +1731,8 @@ describe('Project deployments page', () => {
     } finally { await screen?.unmount(); await act(async () => { controller.retire(); }); }
   });
 
-  it.each(['Move', 'Add server', 'Remove server'] as const)('starts %s through the saved Workflow owner and opens the admitted Run with the exact serving source', async operation => {
+  it.each(['Move', 'Move retry', 'Add server', 'Remove server'] as const)('starts %s through the saved Workflow owner and opens the admitted Run with the exact serving source', async operation => {
+    const isMove = operation === 'Move' || operation === 'Move retry';
     const { ModalProvider } = await import('@/modal');
     const { createMachineFixture } = await import('@/dev/testkit');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -1804,8 +1805,11 @@ describe('Project deployments page', () => {
     // A Run start reads the Machine's published access first (92ad22d3f83); an own Machine is custodied by this Account.
     const ownReadyAccess = { custodian: { accountId: scope.accountId, displayName: 'Test Account' },
       role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
+    let startAttempts = 0;
+    const refusal = { errorCode: 'machine_unavailable', error: 'machine_unavailable' };
     await answerExternalActionAccountForHome(homes, scope.serverId, { actionId: 'workflow.run.start', machineId: 'machine-a', tokenEpoch: 0,
-      execute: input => owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input),
+      failure: result => result === refusal ? refusal : null,
+      execute: input => ++startAttempts === 1 && operation === 'Move retry' ? refusal : owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input),
         context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
           externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } }) });
     await publishMachineInventoryForTest(scope, [
@@ -1831,7 +1835,7 @@ describe('Project deployments page', () => {
         demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
         review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
       await waitForContent(screen, 'project-deployments.environment.menu');
-      if (operation === 'Move') {
+      if (isMove) {
       await screen.pressByTestIdAsync('project-deployments.environment.menu');
       await waitForContent(screen, 'project-deployments.environment.menu.move');
       await screen.pressByTestIdAsync('project-deployments.environment.menu.move');
@@ -1842,6 +1846,16 @@ describe('Project deployments page', () => {
       const choice = screen.findAllByType(Switch).find(control => control.props.value === false)!;
       await act(async () => { choice.props.onValueChange(true); });
       await screen.pressByTestIdAsync('project-deployments.move.confirm');
+      if (operation === 'Move retry') {
+        await waitForHomeGovernance(() => expect(startAttempts).toBe(1));
+        await waitForContent(screen, 'project-deployments.move.refused');
+        const { WorkflowStartRefusal } = await import('@/components/workflows/run/WorkflowStartRefusal');
+        expect(screen.findByType(WorkflowStartRefusal)?.props.refusal?.technicalDetails).toEqual(expect.arrayContaining([
+          expect.objectContaining({ key: 'code', value: 'machine_unavailable' }),
+        ]));
+        expect(admissions).toHaveLength(0);
+        await screen.pressByTestIdAsync('project-deployments.move.confirm');
+      }
       } else {
         await screen.pressByTestIdAsync('project-deployments.environment.tab:settings');
         await waitForContent(screen, 'project-deployments.environment.settings.servers-build.manage');
@@ -1871,10 +1885,10 @@ describe('Project deployments page', () => {
         envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted.acceptedEnvelope)) });
       expect(opened).toMatchObject({ kind: 'available', content: {
         source: { kind: 'saved', definitionId: admitted.sourceArtifactId },
-        authoredDefinition: operation === 'Move' ? createDeploymentMoveWorkflowV1()
+        authoredDefinition: isMove ? createDeploymentMoveWorkflowV1()
           : createDeploymentFleetWorkflowV1(operation === 'Add server' ? 'add' : 'remove', {
             deployCurrentRelease: operation === 'Add server', configureIngress: operation === 'Add server' }),
-        inputs: operation === 'Move' ? { noLocalData: true, move: { sourceIntent: { kind: 'repository', sha: 'f'.repeat(40) },
+        inputs: isMove ? { noLocalData: true, move: { sourceIntent: { kind: 'repository', sha: 'f'.repeat(40) },
           destinationMachineId: 'destination', destinationInstallationId: 'destination-install' } }
           : { fleet: operation === 'Add server' ? { sourceIntent: { kind: 'repository', sha: 'f'.repeat(40) },
               ingress: { kind: 'cloudflareTunnel' }, machines: [

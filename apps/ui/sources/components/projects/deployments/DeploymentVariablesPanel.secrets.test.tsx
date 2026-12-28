@@ -102,9 +102,12 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
   const { ModalProvider } = await import('@/modal');
   const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
   let readBindings: () => readonly EnvironmentSecretBindingV1[] = () => detail.content.bindings;
-  function Page() {
+  function Page({ preview }: Readonly<{ preview: boolean }>) {
     const draft = useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id, lifetime,
-      snapshot: { status: 'ready', value: detail, failure: null }, setBindings: reference?.setBindings ?? actions.setBindings });
+      snapshot: { status: 'ready', value: preview ? { ...detail, content: { ...detail.content, previewTemplate: {
+        v: 1, enabled: true, forkPreviews: 'off', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/app' },
+        runtimeTargetLinkId: detail.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: [],
+      } } } : detail, failure: null }, bindingTarget: preview ? 'previewTemplate' : undefined, setBindings: reference?.setBindings ?? actions.setBindings });
     readBindings = () => draft.editor.rows.map(row => row.binding);
     return <DeploymentVariablesPanel draft={draft} phone={phone} environmentName={() => null} sealedOn={admission?.sealedOn ?? null}
       review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id} scope={scope} lifetime={lifetime}
@@ -114,7 +117,7 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
       domainRead={controller ? { controller, demand: { mounted: true, visible: true, focused: true } } : undefined}
       secretScope={detail.secretScope} secretRevisions={rotation?.secretRevisions as never} onDeploy={rotation?.onDeploy} />;
   }
-  const render = () => renderScreen(<ModalProvider><ListPresentationProvider value="page"><Page /></ListPresentationProvider></ModalProvider>, {
+  const render = (preview = false) => renderScreen(<ModalProvider><ListPresentationProvider value="page"><Page preview={preview} /></ListPresentationProvider></ModalProvider>, {
     // Test Renderer has no layout engine; this is the platform's measured anchor.
     createNodeMock: element => element.type === 'div' ? document.createElement('div')
       : ({ offsetTop: 0, offsetHeight: 44, scrollTo() {}, getBoundingClientRect: () => new DOMRect(0, 0, 320, 44) }),
@@ -124,7 +127,7 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
   await measureMountedCollections(screen);
   // A width change that recomposes the page remounts the panel; `remount` stands for it.
   let current = screen;
-  const remount = async () => { await current.unmount(); current = await render(); return current; };
+  const remount = async (preview = false) => { await current.unmount(); current = await render(preview); return current; };
   return { screen, entry, scope, readBindings: () => readBindings(), controller, environmentId: detail.environment.id, remount };
 }
 const prefix = 'project-deployments.environment.variable.API_KEY';
@@ -177,6 +180,59 @@ it('keeps the edited file as it is while its save runs, without calling it not s
   await vi.waitFor(() => expect(setBindings).toHaveBeenCalledTimes(1));
   expect(screen.findHostByTestId(`${bulk}.text`)?.props.value).toBe('# nothing left');
   expect(screen.getTextContent()).not.toContain(t('projects.deployments.bulkFailed'));
+});
+
+it('returns from Bulk when its edits undo all unsaved table edits, then saves the next change once', async () => {
+  const setBindings = vi.fn<EnvironmentBindingsCommit>(async input =>
+    ({ ok: true, environmentId: input.environmentId, revision: input.expectedRevision + 1 }));
+  const { screen } = await mount(true, undefined, undefined, undefined,
+    { readEnvironment: vi.fn(), setBindings }, { emptyVariables: true });
+  const variables = 'project-deployments.environment.variables';
+  const bulk = `${variables}.bulk`;
+  await screen.pressByTestIdAsync(`${variables}.add`);
+  const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+  const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items?.some((item: { id: string }) => item.id === 'plain'))!;
+  await act(async () => menu.props.onSelect('plain'));
+  await act(async () => {
+    screen.changeTextByTestId(`${variables}.add.name`, 'TEMP');
+    screen.changeTextByTestId(`${variables}.add.value`, 'temporary');
+  });
+  await screen.pressByTestIdAsync(`${variables}.add.save`);
+  await screen.pressByTestIdAsync(`${variables}.mode:bulk`);
+  await act(async () => screen.changeTextByTestId(`${bulk}.text`, '# undo the table edit'));
+  await screen.pressByTestIdAsync(`${bulk}.save`);
+  expect(setBindings).toHaveBeenCalledTimes(0);
+  await vi.waitFor(() => expect(screen.findHostByTestId(`${bulk}.text`)).toBeNull());
+  await screen.pressByTestIdAsync(`${variables}.mode:bulk`);
+  await act(async () => screen.changeTextByTestId(`${bulk}.text`, 'KEEP=ready'));
+  await screen.pressByTestIdAsync(`${bulk}.save`);
+  await vi.waitFor(() => expect(setBindings).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ set: [expect.objectContaining({ name: 'KEEP' })] }), expect.anything(), expect.anything()));
+});
+
+it('keeps an unfinished live Saved Secret form out of Preview and restores its chosen secret on return', async () => {
+  const { screen, entry, remount, readBindings } = await mount();
+  const add = 'project-deployments.environment.variables.add';
+  await screen.pressByTestIdAsync(add);
+  const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+  const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items?.some((item: { id: string }) => item.id === 'saved'))!;
+  await act(async () => menu.props.onSelect('saved'));
+  const secretRow = `saved-secret-picker:saved:${entry.ref}`;
+  await vi.waitFor(() => expect(screen.findByTestId(secretRow)).not.toBeNull());
+  await screen.pressByTestIdAsync(secretRow);
+  await vi.waitFor(() => expect(screen.findHostByTestId(`${add}.name`)).not.toBeNull());
+  const preview = await remount(true);
+  expect(preview.findHostByTestId(`${add}.name`)).toBeNull();
+  const returned = await remount();
+  await vi.waitFor(() => {
+    expect(returned.findHostByTestId(`${add}.name`)).not.toBeNull();
+    expect(returned.findHostByTestId(`${add}.value`)).toBeNull();
+  });
+  await act(async () => returned.changeTextByTestId(`${add}.name`, 'LIVE_TOKEN'));
+  await returned.pressByTestIdAsync(`${add}.save`);
+  await measureMountedCollections(returned);
+  expect(readBindings()).toContainEqual(expect.objectContaining({ name: 'LIVE_TOKEN',
+    source: expect.objectContaining({ kind: 'secret', ref: entry.ref }) }));
 });
 
 it('says nothing about a Compose name the Environment already has', async () => {

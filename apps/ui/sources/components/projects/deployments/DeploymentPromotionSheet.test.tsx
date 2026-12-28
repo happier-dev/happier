@@ -48,7 +48,7 @@ const sourceDeploymentId = 'receipt-61';
 const confirm = 'project-deployments.promote.confirm';
 const destinationRow = 'project-deployments.promote.destination:production';
 
-async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; preview?: boolean; buildPreview?: boolean }> = {}) {
+async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; preview?: boolean; buildPreview?: boolean; anotherDestination?: boolean }> = {}) {
   const serverId = await homes.addHome({
     name: 'Promotion', serverUrl: 'https://promotion-sheet.test', serverIdentityId: homeIdentity,
     accountId: 'account-owner', currentAccount: true,
@@ -71,6 +71,9 @@ async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; pre
     serverId: homeIdentity, projectSourceId, id: 'production', contentArtifactId: 'artifact-promotion-destination',
     runtimeTargetLinkId: undefined, ...(toProduction ? { protection: 'production' } : {}),
   });
+  const alternate = options.anotherDestination ? createDeploymentEnvironmentHeaderV1({
+    ...destination, id: 'alternate', contentArtifactId: 'artifact-promotion-alternate',
+  }) : null;
   const sourceBindings = options.sourceHasToken ? [createDeploymentSecretVariableBindingV1({
     name: 'TOKEN', phase: 'runtime', resourceId: 'token', resourceRevision: 1,
   })] : [];
@@ -79,6 +82,7 @@ async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; pre
   for (const [environment, name, bindings] of [
     [source, sourceName, sourceBindings],
     [destination, 'Production', []],
+    ...(alternate ? [[alternate, 'Alternate', []] as const] : []),
   ] as const) {
     await account.createArtifactDocument({
       artifactId: environment.contentArtifactId,
@@ -90,7 +94,7 @@ async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; pre
     });
   }
   homes.answer(serverId, 'GET /v1/deployments/environments', {
-    body: { ok: true, items: [destination], nextCursor: null },
+    body: { ok: true, items: alternate ? [destination, alternate] : [destination], nextCursor: null },
   });
 
   const controller = createDeploymentReadControllerV1({
@@ -145,6 +149,25 @@ async function waitForRow(screen: Awaited<ReturnType<typeof renderScreen>>, id: 
 }
 
 describe('Promote', () => {
+  it('only offers a rebuild on the destination that refused the exact images', async () => {
+    const mounted = await renderPromotion({ anotherDestination: true });
+    const { screen, open, review } = mounted;
+    const refusal = { errorCode: 'rollback_image_unavailable', error: 'rollback_image_unavailable', effectAttempted: false };
+    try {
+      const inputs = await answerPromotion(mounted, ({ environmentId }) => environmentId === 'production' ? refusal
+        : { kind: 'approval_request_created', actionId, artifactId: 'alternate-review' }, result => result === refusal ? refusal : null);
+      await open();
+      await waitForRow(screen, destinationRow);
+      await screen.pressByTestIdAsync(destinationRow);
+      await screen.pressByTestIdAsync(confirm);
+      await waitForRow(screen, 'project-deployments.promote.rebuild');
+      await screen.pressByTestIdAsync('project-deployments.promote.destination:alternate');
+      expect(screen.findByTestId('project-deployments.promote.rebuild')).toBeNull();
+      await screen.pressByTestIdAsync(confirm);
+      await waitForHomeGovernance(() => expect(review.request).toHaveBeenCalledWith('alternate-review'));
+      expect(inputs).toEqual([intent('image'), { ...intent('image'), environmentId: 'alternate' }]);
+    } finally { await mounted.dispose(); }
+  });
   it.each([
     { destination: 'another Environment', preview: false, source: 'staging' },
     // Only a Production destination refuses the images, so the offer has to reach it there too.

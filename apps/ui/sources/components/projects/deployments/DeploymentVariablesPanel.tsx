@@ -195,12 +195,14 @@ export const DeploymentVariablesPanel = React.memo(
     const unset = React.useMemo(() => composeDocument
       ? readStoredComposeUnsetVariables(composeDocument, new Set(rows.map(row => row.name))) : [], [composeDocument, rows]);
     // Keep the open Add form through width changes that recompose the page.
-    const draftKey = inlineAddDraftKey(props.scope ?? null, props.environmentId, 'variables');
+    const draftKey = inlineAddDraftKey(
+      props.scope ?? null, props.environmentId, draft.bindingTarget === 'previewTemplate' ? 'preview-variables' : 'variables',
+    );
     /** The missing name the form was opened for: the notice's Add, or a deploy review that named it. */
     const [suggestedName, setSuggestedName] = useInlineAddDraftField<string | null>(draftKey, INLINE_ADD_SUGGESTED_NAME, null);
     const [addRequested, setAdding] = useInlineAddDraftField<Adding | null>(draftKey, INLINE_ADD_OPEN, null);
     const adding = draft.canEdit ? addRequested : null;
-    const [picked, setPicked] = React.useState<SecretSource | null>(null);
+    const [picked, setPicked] = useInlineAddDraftField<SecretSource | null>(draftKey, 'picked', null);
     const pickedRef = adding === 'saved' ? picked?.ref : undefined;
     // Row labels and the open saved-secret form consume metadata for their own references.
     const secretRefs = React.useMemo(() => [...new Set([
@@ -278,7 +280,7 @@ export const DeploymentVariablesPanel = React.memo(
       if (!selection) return;
       setPicked({ kind: 'secret', ref: selection.ref, resourceRevision: selection.resourceRevision });
       setAdding('saved');
-    }, [props.lifetime]);
+    }, [props.lifetime, setAdding, setPicked]);
     const [requestedMode, setMode] = React.useState<PanelMode>(() => editor.bulkInput === null ? 'table' : 'bulk');
     const mode = draft.canEdit ? requestedMode : 'table';
     const rotatedShown = mode === 'table' && !revisionRefused && rotated.size > 0 && rows.some(row => rowRotation(row, rotated) !== null);
@@ -494,13 +496,13 @@ export const DeploymentVariablesPanel = React.memo(
     // Bulk edit's one "Save N changes": its diff lands in the draft first, then this one write follows.
     const [saveQueued, setSaveQueued] = React.useState(false);
     React.useEffect(() => {
-      if (!saveQueued || !draft.canSave) return;
+      if (!saveQueued) return;
       setSaveQueued(false);
       void save().then((ok) => {
         if (ok) setMode('table');
       });
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [saveQueued, draft.canSave]);
+    }, [saveQueued]);
     // How a kept source reads in the file: a Saved Secret by its name, a reference by its Environment.
     const environmentName = props.environmentName;
     const label = React.useMemo<EnvironmentBulkSourceLabel>(() => (source) => {

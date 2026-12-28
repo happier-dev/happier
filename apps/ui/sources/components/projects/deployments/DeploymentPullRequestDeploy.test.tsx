@@ -42,7 +42,9 @@ const { DeploymentPullRequestDeploy } =
 const { GITHUB_CONNECTED_SERVICE_ROUTE } =
   await import('@/sync/domains/connectedServices/githubConnectedServiceRoute');
 
-function render(kind: 'github' | 'gitlab', hostedPreview?: React.ComponentProps<typeof DeploymentPullRequestDeploy>['hostedPreview']) {
+type PullRequestDeployProps = React.ComponentProps<typeof DeploymentPullRequestDeploy>;
+
+function render(kind: 'github' | 'gitlab', hostedPreview?: PullRequestDeployProps['hostedPreview'], overrides?: Partial<PullRequestDeployProps>) {
   return renderScreen(
     <DeploymentPullRequestDeploy
       workspaceRef={
@@ -67,9 +69,28 @@ function render(kind: 'github' | 'gitlab', hostedPreview?: React.ComponentProps<
       checkoutLedByVersion={false}
       onDeploy={async () => {}}
       hostedPreview={hostedPreview}
+      {...overrides}
     />,
   );
 }
+
+it('deploys the read pull-request head with the saved Railpack build', async () => {
+  const headSha = 'b'.repeat(40);
+  scm.get.mockResolvedValue({ success: true, pullRequest: {
+    provider: { kind: 'github', id: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+    title: 'Update web', number: 87, state: 'open', url: 'https://github.com/acme/app/pull/87', headSha,
+  } });
+  const railpack = { root: 'apps/web', port: 4321 };
+  const onDeploy = vi.fn(async () => {});
+  const screen = await render('github', undefined, { railpack, onDeploy });
+  await act(async () => { screen.changeTextByTestId('project-deployments.pr.number', '87'); });
+  await screen.pressByTestIdAsync('project-deployments.pr.load');
+  await screen.pressByTestIdAsync('project-deployments.pr.deploy');
+  expect(onDeploy).toHaveBeenCalledExactlyOnceWith({
+    kind: 'repository', projectSourceId: 'source-1', sourceRevision: 1, sha: headSha, pullRequestHead: { number: 87 },
+    railpack, compose: { path: '.happier/railpack.compose.json', profiles: [], services: ['web'], primaryService: 'web' },
+  });
+});
 
 describe('Deploy a pull request head without a GitHub connection (COR4B ui-61)', () => {
   it('says that connecting GitHub is the fix and opens it, instead of a retry that cannot succeed', async () => {

@@ -22018,6 +22018,7 @@ settingsSession: {
         domainFieldCheck: "Внешняя проверка",
         domainCheckHint: ({ path }: { path: string }) => `Страница, которую Happier открывает снаружи, как пользователи. Если пусто, Happier проверяет ${path} и принимает любой ответ ниже 500.`,
       domainFieldCheckStatus: "Ожидаемый HTTP-статус",
+      domainCheckPrivateAuthHint: "Если задан ожидаемый статус, GET-запрос к этому пути проверки из вашей частной сети может дойти до приложения без пароля.",
       domainRoutedOn: ({ machines }: { machines: string }) => `на ${machines}`,
         domainExists: "Этот адрес уже есть в этом окружении",
         domainCheckAgain: "Проверить снова",

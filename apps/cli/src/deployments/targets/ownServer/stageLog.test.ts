@@ -530,15 +530,15 @@ describe('operation-owned deployment stage file', () => {
         expect(JSON.stringify(captured)).not.toContain(legacySecret);
         expect(JSON.stringify(durable)).not.toContain(legacySecret);
     });
-    it('pages UTF-8 bytes including BOM, follows appends after reopen, and refuses rotation or cancellation', async () => {
+    it('pages UTF-8 bytes including BOM and a malformed byte, follows appends after reopen, and refuses rotation or cancellation', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-reader-'));
         try {
             const instance = resolveOwnServerDeploymentEnvironmentInstanceIdForHost('home', 'environment');
             const placement = { deploymentRoot, environmentInstanceId: instance, deploymentId: 'deployment',
                 machineId: 'runtime', installationId: 'installation', async assertCurrent() {} };
             const file = await openOwnServerDeploymentStageLog(placement);
-            const text = `\uFEFF${'a'.repeat(8188)}猫 after`;
-            file.appendRedacted('stdout', Buffer.from(text)); file.assertWritten();
+            const bytes = Buffer.concat([Buffer.from(`\uFEFF${'a'.repeat(8187)}`), Buffer.from([0xff]), Buffer.from('猫 after')]);
+            file.appendRedacted('stdout', bytes); file.assertWritten();
             const host = { deploymentRoot, serverId: 'home', machineId: placement.machineId, installationId: placement.installationId };
             const receipt = { deployment: { environmentId: 'environment', id: 'deployment' }, content: {
                 buildMachineId: 'historical-builder', machines: ['runtime'], ownServer: { stageLogs: [file.provenance] },
@@ -548,12 +548,14 @@ describe('operation-owned deployment stage file', () => {
                 .toMatchObject({ kind: 'unavailable' });
             expect(first.kind).toBe('page');
             if (first.kind !== 'page') throw new Error('Expected admitted stage page');
-            expect(first.page.text).toBe(`\uFEFF${'a'.repeat(8188)}`);
+            expect(first.page.text).toBe(`\uFEFF${'a'.repeat(8187)}�`);
             expect(first.page.truncated).toBe(true);
+            expect(first.page.nextCursor?.token).toBe('8191');
             const second = await readOwnServerDeploymentStageLogs(host, receipt, { cursor: first.page.nextCursor! });
             expect(second.kind).toBe('page');
             if (second.kind !== 'page') throw new Error('Expected UTF-8 continuation');
             expect(second.page.text).toBe('猫 after');
+            expect(second.page.nextCursor?.token).toBe(String(bytes.length));
             await file.close();
             const resumed = await openOwnServerDeploymentStageLog({ ...placement, expected: file.provenance });
             resumed.appendRedacted('stderr', Buffer.from(' PORT=3000 [REDACTED]\n')); await resumed.close();
@@ -562,7 +564,7 @@ describe('operation-owned deployment stage file', () => {
             const path = join(deploymentRoot, instance, 'releases', 'deployment', '.happier', 'deploy.log');
             if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
             await rename(path, `${path}.retained`);
-            await writeFile(path, text, { mode: 0o600 });
+            await writeFile(path, bytes, { mode: 0o600 });
             // Retained placement authorizes this private stage file. Its
             // inode is a cursor-rotation fact, not another persisted authority.
             const rotated = await openOwnServerDeploymentStageLog({ ...placement, expected: file.provenance });
@@ -570,7 +572,7 @@ describe('operation-owned deployment stage file', () => {
             expect(await readOwnServerDeploymentStageLogs(host, receipt, { cursor: second.page.nextCursor! }))
                 .toMatchObject({ kind: 'source-changed' });
             expect(await readOwnServerDeploymentStageLogs(host, receipt))
-                .toMatchObject({ kind: 'page', page: { text: `\uFEFF${'a'.repeat(8188)}` } });
+                .toMatchObject({ kind: 'page', page: { text: `\uFEFF${'a'.repeat(8187)}�` } });
             const cancellation = new AbortController(); cancellation.abort();
             await expect(readOwnServerDeploymentStageLogs(host, receipt, { signal: cancellation.signal })).rejects.toThrow();
             expect(await readOwnServerDeploymentStageLogs({ ...host, installationId: 'replacement' }, receipt))

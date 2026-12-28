@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { normalizeWorkspacePath } from '@/scm/workspace/workspaceExportPackaging/normalizeWorkspacePath';
 import { reviewComposeCopyStorage } from '@/workspaces/projectSetup/nativeComposeSource';
 import { rethrowDeploymentSourceAcquisitionFailure } from './deploymentFailure';
-import { projectDeploymentRailpackComposeSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { projectDeploymentRepositoryBuildSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
 import type { ActionExecutorContext, DeploymentEnvironmentCopyReviewV1 } from '@happier-dev/protocol';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -390,9 +390,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             }
             if (!sha) return refuse('deployment_source_unavailable');
             intent = { kind: 'repository', projectSourceId: sourceId, sourceRevision,
-                ...(definition.railpack !== undefined ? { railpack: definition.railpack,
-                    compose: projectDeploymentRailpackComposeSelectionV1() }
-                    : definition.compose === undefined ? {} : { compose: definition.compose }),
+                ...projectDeploymentRepositoryBuildSelectionV1(definition),
                 ...(previewHead ? { pullRequestHead: previewHead } : {}), sha };
         }
     }

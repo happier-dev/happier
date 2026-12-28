@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup, teamGroupFixture } from '@/dev/testkit';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import {
   createSecretSettingsTestHarness,
   type SecretSettingsTestHarness,
@@ -373,6 +374,28 @@ describe('Environment → Permissions: chosen people', () => {
     );
     expect(options(team)).toEqual(['managers', 'members', 'chosen']);
     await team.unmount();
+  });
+
+  it('shows distinct names for two saved groups selected from the same Team', async () => {
+    await account.dispose();
+    const teamId = 'team-a';
+    const groups = [
+      teamGroupFixture({ id: 'group-ops', teamId, name: 'Operations' }),
+      teamGroupFixture({ id: 'group-release', teamId, name: 'Release' }),
+    ];
+    const request = bindHomeDomainActionHttpRequestV1('teams.groups.list', { v: 1, teamId, archived: 'active' });
+    account = await createSecretSettingsTestHarness({ handleRequest: async (path, init) =>
+      path === request.path && init?.method === request.method ? Response.json({ items: groups, nextCursor: null }) : null });
+    const detail = manager({ owner: { kind: 'team', teamId }, deployerMode: 'chosen',
+      deployerPrincipals: groups.map(group => ({ kind: 'group', teamId, groupId: group.id })) });
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={detail as never} machineName={() => 'vps-1'}
+      editing={editing().value as never} />);
+    try {
+      await vi.waitFor(() => {
+        expect(screen.getTextContent()).toContain('Operations');
+        expect(screen.getTextContent()).toContain('Release');
+      });
+    } finally { await screen.unmount(); }
   });
 
   it('removes one chosen person through deployments.environments.update with the remaining principals', async () => {

@@ -314,18 +314,21 @@ describe('exact deployment source through the public port', () => {
             await restored.abort();
         });
     });
-    it('fetches the base PR ref and refuses a different approved SHA, advanced head, missing ref or withdrawn base access before materialization', async () => {
+    it.each([
+        { kind: 'github', displayName: 'GitHub', remoteRef: 'refs/pull/7/head' },
+        { kind: 'gitlab', displayName: 'GitLab', remoteRef: 'refs/merge-requests/7/head' },
+    ] as const)('fetches the $kind base PR ref and refuses a different approved SHA, advanced head, missing ref or withdrawn base access before materialization', async ({ kind, displayName, remoteRef }) => {
         await withCommittedSource(async source => {
             const base = join(source.sourcePath, '..', 'base.git');
             git(source.sourcePath, ['init', '--bare', '--quiet', base]);
-            const cloneUrl = 'https://github.example.test/base/project.git';
+            const cloneUrl = `https://${kind}.example.test/base/project.git`;
             git(source.sourcePath, ['remote', 'add', 'base', cloneUrl]);
             git(source.sourcePath, ['config', `url.${pathToFileURL(base).href}.insteadOf`, cloneUrl]);
-            git(source.sourcePath, ['push', 'base', `${source.commitSha}:refs/pull/7/head`]);
+            git(source.sourcePath, ['push', 'base', `${source.commitSha}:${remoteRef}`]);
             await writeFile(join(source.sourcePath, 'compose.yaml'), 'services: {web: {image: base-B}}');
             git(source.sourcePath, ['add', '.']); git(source.sourcePath, ['commit', '--quiet', '-m', 'base B']);
             const baseSha = git(source.sourcePath, ['rev-parse', 'HEAD']);
-            const repository = { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.example.test' },
+            const repository = { provider: { id: kind, kind, displayName, baseUrl: `https://${kind}.example.test` },
                 repository: { nameWithOwner: 'base/project', cloneUrl }, protocol: 'https' as const };
             let commitSha = source.commitSha;
             const port = createDeploymentSourceMaterializationPort({ registry: createDeploymentGitRegistry(), async admit() {
@@ -337,9 +340,9 @@ describe('exact deployment source through the public port', () => {
             commitSha = baseSha;
             await expect(port.materialize(request)).rejects.toMatchObject({ code: 'approval_stale' });
             commitSha = source.commitSha;
-            git(source.sourcePath, ['push', '--force', 'base', `${baseSha}:refs/pull/7/head`]);
+            git(source.sourcePath, ['push', '--force', 'base', `${baseSha}:${remoteRef}`]);
             await expect(port.materialize(request)).rejects.toMatchObject({ code: 'approval_stale' });
-            git(source.sourcePath, ['push', 'base', ':refs/pull/7/head']);
+            git(source.sourcePath, ['push', 'base', `:${remoteRef}`]);
             await expect(port.materialize(request)).rejects.toThrow();
             await rename(base, `${base}.withdrawn`);
             await expect(port.materialize(request)).rejects.toThrow();

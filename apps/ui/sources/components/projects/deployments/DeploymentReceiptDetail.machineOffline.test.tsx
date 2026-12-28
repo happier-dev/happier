@@ -58,6 +58,58 @@ describe('an outcome-unknown receipt while its Machine is not answering (PAGE-AC
   beforeEach(async () => { await homes.reset(); });
   afterEach(async () => { Modal.hideAll(); await standardCleanup(); });
 
+  it('opens the failed build log on its builder in a fleet receipt', async () => {
+    const serverId = await homes.addHome({ name: 'Fleet', serverUrl: 'https://fleet-build-log.test',
+      serverIdentityId: `srv_${'b'.repeat(32)}`, accountId: 'account-owner', currentAccount: true });
+    const scope = { serverId, accountId: 'account-owner' };
+    const base = createDeploymentReceiptDetailV1();
+    const machines = ['runtime-a', 'runtime-b'];
+    const builder = 'build-box';
+    const receipt = createDeploymentReceiptDetailV1({ deployment: { ...base.deployment, state: 'failed' },
+      content: { ...base.content, machines, buildMachineId: builder, steps: [{ id: 'build', label: 'Build image', state: 'failed' }],
+        machineResults: machines.map(machineId => ({ machineId, installationId: `${machineId}-installation`,
+          steps: [], activation: 'pending', health: 'unknown' })), failure: { code: 'deployment_failed', phase: 'build' } } });
+    receipt.content.ownServer = {
+      approvedInputBasis: {
+        v: 1, environmentId: receipt.deployment.environmentId, environmentRevision: 1,
+        targetLinkId: receipt.deployment.targetLinkId, targetLinkRevision: 1,
+        sourceIntent: { kind: 'repository', projectSourceId: 'source-app', sourceRevision: 1, sha: 'a'.repeat(40),
+          compose: { path: 'compose.yaml', profiles: [], services: ['app'] } },
+        manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+        services: ['app'], profiles: [], members: receipt.content.machineResults.map(({ machineId, installationId }) => ({ machineId, installationId })),
+        bindings: [], images: [],
+      },
+      stageLogs: [{ machineId: builder, installationId: 'build-installation', relativePath: '.happier/deploy.log',
+        steps: [{ ref: 'build', range: { start: 0, end: 27 } }] }],
+    };
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: builder, installationId: 'build-installation',
+      active: true, activeAt: Date.now(), storageMode: 'plain' })]);
+    const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['readLogs']>>(async input => ({
+      ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+        sourceRevision: 'page-1', text: 'Error: build command failed', truncated: false, nextCursor: null,
+      } },
+    }));
+    const controller = createDeploymentReadControllerV1({ scope, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: createDeploymentEnvironmentDetailV1({
+        environment: createDeploymentEnvironmentHeaderV1({ serverId }) }) }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    try {
+      const screen = await renderAccountScreen(<DeploymentReceiptDetail controller={controller} environmentId={receipt.deployment.environmentId}
+        deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}
+        accountId="account-owner" serverId={serverId} readLogs={readLogs} onBack={() => {}} rollback={null} cancel={null} deploy={null}
+        phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      await waitForHomeGovernance(() => {
+        expect(screen.getTextContent()).toContain('Error: build command failed');
+      });
+      expect(readLogs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        machineId: builder, installationId: 'build-installation', ref: 'build',
+      }));
+    } finally { controller.retire(); }
+  });
+
   it('names the offline Machine as the cause and does not lead with Roll back', async () => {
     const serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://outcome-unknown.test',
       serverIdentityId: `srv_${'a'.repeat(32)}`, accountId: 'account-owner', currentAccount: true });

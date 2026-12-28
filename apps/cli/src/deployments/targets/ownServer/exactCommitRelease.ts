@@ -11,7 +11,7 @@ import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspace
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runWithRequesterScmCommandRunner } from '@/scm/runtime';
-import { exportWorkspaceCommit, fetchWorkspaceCommitRef } from '@/scm/workspace/workspaceCommitExport';
+import { exportWorkspaceCommit, fetchWorkspacePullRequestHead } from '@/scm/workspace/workspaceCommitExport';
 import { inspectCommittedWorkspaceTargetMaterialization, materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import { buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries } from '@/scm/workspace/workspaceExportArtifacts';
 import { admitStoredComposeDefinition, type StoredComposeDefinition } from '@/workspaces/projectSetup/nativeComposeSource';
@@ -275,11 +275,11 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                         const number = admitted.pullRequestHead.number;
                         const repository = admitted.repository;
                         const cloneUrl = repository?.protocol === 'ssh' ? repository.repository.sshUrl : repository?.repository.cloneUrl;
-                        if (!Number.isSafeInteger(number) || number <= 0 || !cloneUrl) {
+                        if (!Number.isSafeInteger(number) || number <= 0 || !repository || !cloneUrl) {
                             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Base repository source is unavailable' });
                         }
-                        await runAdmittedScm(() => fetchWorkspaceCommitRef({ sourcePath: admitted.sourcePath, cloneUrl,
-                            ref: `refs/pull/${number}/head`, expectedCommitSha: admitted.commitSha,
+                        await runAdmittedScm(() => fetchWorkspacePullRequestHead({ sourcePath: admitted.sourcePath, cloneUrl,
+                            provider: repository.provider.kind, number, expectedCommitSha: admitted.commitSha,
                             registry: input.registry, signal: options?.signal }))
                             .catch(error => rethrowDeploymentSourceAcquisitionFailure(error, 'pullRequestHead'));
                         await assertCurrent();

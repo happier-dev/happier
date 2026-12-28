@@ -373,8 +373,14 @@ async function readStageLogPage(host: Readonly<{
             options?.signal?.throwIfAborted();
             let start = 0;
             if (options?.tail && !options.cursor) while (start < bytesRead && (bytes[start]! & 0xc0) === 0x80) start++;
-            const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(start, bytesRead), { stream: true });
-            const nextOffset = offset + start + Buffer.byteLength(text, 'utf8');
+            const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+            const text = decoder.decode(bytes.subarray(start, bytesRead), { stream: true });
+            let consumed = bytesRead;
+            // A flush emits one replacement only when the decoder retained an incomplete suffix.
+            if (decoder.decode() !== '') {
+                while ((bytes[--consumed]! & 0xc0) === 0x80) { /* walk back to its leading byte */ }
+            }
+            const nextOffset = offset + consumed;
             return { kind: 'page', page: { sourceRevision, text,
                 nextCursor: { sourceRevision, token: String(nextOffset) }, truncated: nextOffset < size || !!options?.tail && offset > 0 } };
         } finally { await handle.close(); }

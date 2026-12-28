@@ -21989,6 +21989,7 @@ settingsSession: {
         domainFieldCheck: "外部チェック",
         domainCheckHint: ({ path }: { path: string }) => `Happier がユーザーと同じように外部から開くページです。空欄の場合は ${path} を確認し、500 未満の応答を到達可能とみなします。`,
       domainFieldCheckStatus: "期待する HTTP ステータス",
+      domainCheckPrivateAuthHint: "期待するステータスを設定すると、プライベートネットワークからこのチェックパスへの GET リクエストはパスワードなしでアプリに到達できます。",
       domainRoutedOn: ({ machines }: { machines: string }) => `${machines} 上`,
         domainExists: "このアドレスはすでにこの環境にあります",
         domainCheckAgain: "もう一度確認",

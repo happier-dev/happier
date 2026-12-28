@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EnvironmentBindingsCommit } from './useEnvironmentSecretBindingsDraft';
 import * as React from 'react';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -117,6 +118,38 @@ describe('Environment Variables consumer draft', () => {
         await act(async () => { expect(await hook.getCurrent().save()).toMatchObject({ ok: true }); });
         expect(savedInputs[1]).toMatchObject({ expectedRevision: detail.environment.revision, providerVariables: choices,
             set: [expect.objectContaining({ name: 'APP_MODE', source: { kind: 'value', value: 'edited' } })] });
+    });
+
+    it('retries only the failed provider choice after opening the exact artifact that a partial save published', async () => {
+        const serverId = await homes.addHome({ name: 'Provider retry', serverUrl: 'https://provider-retry.test',
+            accountId: 'owner', currentAccount: true });
+        const lifetime = (await captureAccount(serverId)).accountLifetime;
+        const base = createDeploymentEnvironmentDetailV1();
+        const detail = { ...base, content: { ...base.content, bindings: [] } };
+        const preparedArtifact = { contentArtifactId: 'partial-save-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const revision = detail.environment.revision + 1;
+        const setBindings = vi.fn<EnvironmentBindingsCommit>()
+            .mockResolvedValueOnce({ ok: true, environmentId: detail.environment.id, revision, preparedArtifact,
+                providerVariables: { v: 1, persisted: true, variables: [],
+                    failures: [{ key: 'APP_MODE', code: 'provider_request_failed' }] } })
+            .mockResolvedValueOnce({ ok: true, environmentId: detail.environment.id, revision: revision + 1 });
+        const hook = await renderHook((snapshot: DeploymentReadSnapshotV1<DeploymentEnvironmentDetailV1>) =>
+            useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id, lifetime, snapshot, setBindings }),
+            { initialProps: ready(detail) });
+        const source = { kind: 'value' as const, value: 'ready' };
+        await act(async () => { hook.getCurrent().editor.setVariable({ name: 'APP_MODE', phase: 'runtime', source }); });
+        await act(async () => { hook.getCurrent().chooseProviderVariable('APP_MODE', 'useOurs'); });
+        await act(async () => { expect(await hook.getCurrent().save()).toMatchObject({ ok: true }); });
+        expect(setBindings.mock.calls[0]?.[0]).toMatchObject({ set: [expect.objectContaining({ name: 'APP_MODE', source })] });
+        const canonical = { purpose: 'variable' as const, name: 'APP_MODE', phase: 'runtime' as const, source, grantRef: grantRef(4) };
+        await hook.rerender(ready({ ...detail, environment: { ...detail.environment, ...preparedArtifact, revision },
+            content: { ...detail.content, bindings: [canonical] } }));
+        expect(hook.getCurrent().conflict).toBe(false);
+        expect(hook.getCurrent().canSave).toBe(true);
+        expect(hook.getCurrent().editor.rows[0]?.binding).toEqual(canonical);
+        await act(async () => { expect(await hook.getCurrent().save()).toMatchObject({ ok: true }); });
+        expect(setBindings.mock.calls[1]?.[0]).toMatchObject({ expectedRevision: revision, set: [], remove: [],
+            providerVariables: { useOurs: ['APP_MODE'], keepTheirs: [] } });
     });
 
     it('edits preview blueprints without reading or changing the parent bindings', async () => {

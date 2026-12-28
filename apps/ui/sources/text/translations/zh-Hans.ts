@@ -21700,6 +21700,7 @@ settingsSession: {
         domainFieldCheck: "外部检查",
         domainCheckHint: ({ path }: { path: string }) => `Happier 像用户一样从外部打开的页面。留空时，Happier 检查 ${path} 并接受任何低于 500 的响应。`,
       domainFieldCheckStatus: "预期 HTTP 状态码",
+      domainCheckPrivateAuthHint: "设置预期状态码后，从专用网络向此检查路径发送 GET 请求时，无需密码即可访问应用。",
       domainRoutedOn: ({ machines }: { machines: string }) => `在 ${machines} 上`,
         domainExists: "此地址已在该环境中",
         domainCheckAgain: "重新检查",

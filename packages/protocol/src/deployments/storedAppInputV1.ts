@@ -147,6 +147,16 @@ export const DeploymentRepositoryDefinitionV1Schema = lazyZodSchema(() => z.stri
 })));
 export type DeploymentRepositoryDefinitionV1 = z.infer<typeof DeploymentRepositoryDefinitionV1Schema>;
 
+/** Project the saved build selection onto an exact repository source, including generated Compose for Railpack. */
+export function projectDeploymentRepositoryBuildSelectionV1(
+    definition: Pick<DeploymentRepositoryDefinitionV1, 'compose' | 'railpack'>,
+): Pick<Extract<DeploymentSourceIntentV1, { kind: 'repository' }>, 'compose' | 'railpack'> {
+    if (definition.railpack !== undefined) {
+        return { railpack: definition.railpack, compose: projectDeploymentRailpackComposeSelectionV1() };
+    }
+    return definition.compose === undefined ? {} : { compose: definition.compose };
+}
+
 const deploymentFolderSelectionV1 = {
     workspaceId: id,
     includeEnvFiles: z.optional(z.literal(true)),

@@ -24491,6 +24491,7 @@ const enProjects = {
       domainFieldCheck: "Outside check",
       domainCheckHint: ({ path }: { path: string }) => `The page Happier opens from outside, the way your users reach it. Left empty, Happier checks ${path} and accepts any answer below 500.`,
       domainFieldCheckStatus: "Expected HTTP status",
+      domainCheckPrivateAuthHint: "With an expected status set, a GET to this check path from your private network can reach the app without the password.",
       domainRoutedOn: ({ machines }: { machines: string }) => `on ${machines}`,
       domainExists: "This address is already on this environment",
       domainCheckAgain: "Check again",

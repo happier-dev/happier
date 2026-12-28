@@ -1034,7 +1034,8 @@ function DomainAddForm(
               placeholder={defaultCheckPath}
             />
           </FieldItem>
-          <FieldItem label={t('projects.deployments.domainFieldCheckStatus')} style={props.phone ? undefined : styles.routePort}>
+          <FieldItem label={t('projects.deployments.domainFieldCheckStatus')} style={props.phone ? undefined : styles.routePort}
+            supportingText={props.credentials && user ? t('projects.deployments.domainCheckPrivateAuthHint') : undefined}>
             <FieldTextInput
               testID="project-deployments.environment.domains.add.checkStatus"
               value={checkStatus}

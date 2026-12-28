@@ -22183,6 +22183,7 @@ settingsSession: {
             domainFieldCheck: "Prüfung von außen",
             domainCheckHint: ({ path }: { path: string }) => `Die Seite, die Happier von außen wie deine Nutzer öffnet. Leer prüft Happier ${path} und akzeptiert jede Antwort unter 500.`,
       domainFieldCheckStatus: "Erwarteter HTTP-Status",
+      domainCheckPrivateAuthHint: "Wenn ein erwarteter Status festgelegt ist, kann eine GET-Anfrage an diesen Prüfpfad aus deinem privaten Netzwerk die App ohne Passwort erreichen.",
       domainRoutedOn: ({ machines }: { machines: string }) => `auf ${machines}`,
             domainExists: "Diese Adresse gehört schon zu dieser Umgebung",
             domainCheckAgain: "Erneut prüfen",
