@@ -10,7 +10,7 @@ import { AccountSettingsSchema, normalizeActionsSettingsV1, QualifiedConnectedAc
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { createManagedMachinePresetPreparationBindingV1, readManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed';
+import { advanceManagedMachinePresetPreparationOperationV1, createManagedMachinePresetPreparationBindingV1, readManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
@@ -24,6 +24,12 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { PLUGIN_MANIFEST } from '../../../../packages/plugins/machine-daytona/src/manifest';
 import { PLUGIN_MANIFEST as LIMA_MANIFEST } from '../../../../packages/plugins/machine-lima/src/manifest';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { CRABBOX_CONNECTION_PURPOSE, CRABBOX_CONNECTION_SERVICE } from '../../../../packages/plugins/machine-crabbox/src/machine/constants';
+import { CRABBOX_PLUGIN, CRABBOX_COORDINATOR_PROVISIONER } from '../../../../packages/plugins/machine-crabbox/src/manifest';
+import { CRABBOX_CLOUD_PREPARATION, CrabboxCloudPreparationOperationSchema } from '../../../../packages/plugins/machine-crabbox/src/machine/cloudPreparation';
+import { fixture as createCrabboxFixture, input as crabboxInput } from '../../../../packages/plugins/machine-crabbox/src/machine/cloudPreparation.testkit';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -35,14 +41,20 @@ vi.mock('undici', async importOriginal => ({ ...await importOriginal<typeof impo
 it.each([
     { prepared: true, refuseFirstDelete: false, hostState: undefined },
     { prepared: false, refuseFirstDelete: false, hostState: undefined },
+    { prepared: false, refuseFirstDelete: false, hostState: 'crabbox' as const },
     { prepared: true, refuseFirstDelete: true, hostState: undefined },
     ...(['ready-context', 'ready', 'member-ready', 'team-member-ready', 'wrong-host', 'revoked', 'replaced', 'offline', 'not_found', 'abort'] as const).map(hostState => ({
         prepared: true, refuseFirstDelete: false, hostState,
     })),
 ])('archives after native cleanup or confirmed permanent host loss and restores cold ($prepared/$refuseFirstDelete/$hostState)', async ({ prepared, refuseFirstDelete, hostState }) => {
+    const crabbox = hostState === 'crabbox'
+        ? createCrabboxFixture({ credentialStatus: 403, refuseAfterCapture: true, loseCheckpointReply: true })
+        : undefined;
+    const crabboxKit = crabbox && await createPluginTestkit({ manifest: CRABBOX_PLUGIN.manifest, module: CRABBOX_PLUGIN, services: crabbox.services });
+    if (crabbox && crabboxKit) onTestFinished(async () => { await crabboxKit.dispose(); await crabbox.dispose(); });
     const machineNative = hostState !== undefined;
     const member = hostState === 'member-ready' || hostState === 'team-member-ready';
-    const onInstalledHost = hostState === 'ready-context' || hostState === 'ready' || member || hostState === 'wrong-host';
+    const onInstalledHost = hostState === 'ready-context' || hostState === 'ready' || Boolean(crabbox) || member || hostState === 'wrong-host';
     const permanentlyGone = hostState === 'revoked' || hostState === 'replaced';
     const controller = new AbortController();
     onTestFinished(() => controller.abort());
@@ -61,14 +73,14 @@ it.each([
         const settings = AccountSettingsSchema.parse({ actionsSettingsV1: policy });
         setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
             settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(token)) });
-        const authored = await registerAuthoredAccountActionRelease(app, accountId, { includeBundledPluginIds: [LIMA_MANIFEST.id], ...(machineNative ? {} : { primary: {
+        const authored = await registerAuthoredAccountActionRelease(app, accountId, { includeBundledPluginIds: [LIMA_MANIFEST.id, ...(crabbox ? [CRABBOX_PLUGIN.manifest.id] : [])], ...(machineNative ? {} : { primary: {
             manifest: PLUGIN_MANIFEST, projectRoot: resolve(import.meta.dirname, '../../../../packages/plugins/machine-daytona'),
             entryPath: resolve(import.meta.dirname, '../../../../packages/plugins/machine-daytona/src/manifest.ts'),
             manifestExport: 'PLUGIN_MANIFEST', activateExport: 'activateAccount',
         } }) });
-        const provider = machineNative ? { pluginId: LIMA_MANIFEST.id, localId: LIMA_MANIFEST.contributes.machineProvisioners[0]!.id }
+        const provider = crabbox ? crabboxInput.launch.provider : machineNative ? { pluginId: LIMA_MANIFEST.id, localId: LIMA_MANIFEST.contributes.machineProvisioners[0]!.id }
             : { pluginId: authored.pluginId, localId: authored.manifest.contributes.machineProvisioners[0]!.id };
-        const selected = { service: { pluginId: authored.pluginId, localId: 'daytona-account' }, accountId: 'selected' };
+        const selected = { service: crabbox ? CRABBOX_CONNECTION_SERVICE : { pluginId: authored.pluginId, localId: 'daytona-account' }, accountId: 'selected' };
         const secret = 'private-archive-api-key';
         const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: selected, status: 'connected', authenticationModeId: 'token',
@@ -82,9 +94,9 @@ it.each([
         const limaChoices = { store: '/private/lima', image: 'private-image', arch: 'aarch64', vmType: 'vz',
             cpus: 2, memoryGiB: 4, diskGiB: 16, mounts: [] };
         const launch = { provider, schemaVersion: 1, name: 'Private archive base',
-            choices: machineNative ? limaChoices : { snapshot: 'original-base' },
-            credentials: machineNative ? [] : [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account: selected }] };
-        const credentialConfigurations = machineNative ? [] : [{ account: selected, revision: null }];
+            choices: crabbox ? crabboxInput.launch.choices : machineNative ? limaChoices : { snapshot: 'original-base' },
+            credentials: machineNative && !crabbox ? [] : [{ purpose: { consumer: provider, purpose: crabbox ? CRABBOX_CONNECTION_PURPOSE : 'cloud-api' }, account: selected }] };
+        const credentialConfigurations = machineNative && !crabbox ? [] : [{ account: selected, revision: null }];
         const content = { v: 1 as const, name: 'Private preset', launch, preparation: { enabled: true } };
         const artifact = { contributionRef: provider, schemaVersion: 1, value: machineNative ? {
             operationId: 'original-build', launch: { ...limaChoices, preparedBase: { operationId: 'original-build' } },
@@ -147,7 +159,10 @@ it.each([
         for (const verb of ['archive', 'restore'] as const) app.post(`/v1/machines/presets/${verb}`, async (request, reply) => {
             const body = request.body as { expectedRevision: number };
             if (body.expectedRevision !== preset.revision) return reply.code(409).send({ kind: 'conflict', currentRevision: preset.revision });
-            if (verb === 'archive') nativePresenceAtArchive.push(nativePresent);
+            if (verb === 'archive') {
+                const state = crabbox?.readNativeState();
+                nativePresenceAtArchive.push(state ? state.lease?.cleanupStatus !== 'complete' || state.checkpoint?.state !== 'deleted' : nativePresent);
+            }
             const { archivedAt: _archived, ...active } = preset;
             preset = { ...active, revision: preset.revision + 1, ...(verb === 'archive' ? { archivedAt: 100 } : {}) };
             return { kind: 'saved', preset };
@@ -196,8 +211,9 @@ it.each([
                 actionsSettingsProvider: { getActionsSettings: () => policy },
                 // The separately hosted native plugin is the boundary. Parent review,
                 // retained-image placement, private content and row settlement stay real.
-                invokeContributedAction: async ({ action }) => {
+                invokeContributedAction: async ({ action, input: argumentsBody }) => {
                     nativeRoles.push(action.localId);
+                    if (crabboxKit) return { ok: true, result: await crabboxKit.invokeAction(action.localId, PluginJsonValueV2Schema.parse(argumentsBody), { surface: 'plugin' }) };
                     if (action.localId === LIMA_MANIFEST.contributes.machineProvisioners[0]!.preparation!.actions.destroy) {
                         nativePresent = false;
                         return { ok: true, result: { kind: 'confirmed' } };
@@ -232,6 +248,55 @@ it.each([
                     }) ?? undefined,
                 } : {}),
             };
+            if (crabbox && crabboxKit) {
+                const actions = CRABBOX_COORDINATOR_PROVISIONER.preparation.actions;
+                const invoke = (action: string, body: unknown) => crabboxKit.invokeAction(action, PluginJsonValueV2Schema.parse(body), { surface: 'plugin' });
+                const interrupted = await advanceManagedMachinePresetPreparationOperationV1({
+                    operationId: 'original-crabbox-build', expectedRevision: preset.revision, machineId: 'original-prepare-host',
+                    cliIdentity: crabboxInput.cli.identity, credentialConfigurations, custody: { mode: 'plain' },
+                    composeBuild: async () => ({ input: crabboxInput }),
+                    storage: {
+                        read: async () => preset,
+                        compareAndSwap: async update => {
+                            if (update.expectedRevision !== preset.revision) return { kind: 'conflict', currentRevision: preset.revision };
+                            preset = ManagedMachinePresetV1Schema.parse({ ...preset, content: update.content, recipients: update.recipients,
+                                revision: preset.revision + 1 });
+                            return { kind: 'saved', preset };
+                        },
+                    },
+                    native: {
+                        build: async body => CRABBOX_CLOUD_PREPARATION.buildResult.parse(await invoke(actions.build, body)),
+                        inspect: async body => CRABBOX_CLOUD_PREPARATION.inspectResult.parse(await invoke(actions.inspect, body)),
+                        destroy: async body => CRABBOX_CLOUD_PREPARATION.destroyResult.parse(await invoke(actions.destroy, body)),
+                    },
+                });
+                expect(interrupted).toMatchObject({ kind: 'unknown', prepared: { status: 'building', code: 'credential_unavailable' } });
+                if (interrupted.kind !== 'unknown') throw new Error('Expected the retained Crabbox build');
+                const ref = interrupted.prepared.nativeOperationRef;
+                const { leaseId, checkpointId } = CrabboxCloudPreparationOperationSchema.parse(ref?.value);
+                expect(crabbox.readNativeState()).toMatchObject({ lease: { id: leaseId, state: 'active' }, checkpoint: { id: checkpointId, state: 'ready' } });
+                crabbox.restoreReadAccess();
+                const beforeInspect = crabbox.requests.length;
+                expect(await invoke(actions.inspect, { nativeOperation: ref })).toMatchObject({ kind: 'pending' });
+                expect(crabbox.requests.slice(beforeInspect).map(({ method }) => method)).toContain('GET');
+                expect(crabbox.requests.filter(({ method }) => method !== 'GET').map(({ method, url }) => `${method} ${new URL(url).pathname}`))
+                    .toEqual(['POST /v1/checkpoints']);
+
+                const archived = await cli.execute('machines.presets.archive', { homeId, id: preset.id, expectedRevision: preset.revision },
+                    { ...context, actionRequestId: 'archive-interrupted-crabbox-build' });
+                expect(archived, JSON.stringify({ archived, nativeRoles, homeRequests })).toMatchObject({ ok: true, result: { kind: 'saved', preset: { archivedAt: 100 } } });
+                expect(crabbox.requests.filter(({ method }) => method !== 'GET').map(({ method, url }) => `${method} ${new URL(url).pathname}`))
+                    .toEqual(['POST /v1/checkpoints', `DELETE /v1/checkpoints/${checkpointId}`, `POST /v1/leases/${leaseId}/release`]);
+                expect(nativePresenceAtArchive).toEqual([false]);
+                expect(crabbox.readNativeState()).toMatchObject({ lease: { id: leaseId, state: 'released', cleanupStatus: 'complete' },
+                    checkpoint: { id: checkpointId, state: 'deleted' } });
+                expect(crabbox.processes.map(process => process.args?.[0])).toEqual(['warmup', 'run']);
+                const opened = openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain', content: preset.content });
+                expect(opened?.prepared).toMatchObject({ operationId: 'original-crabbox-build', status: 'cancelled' });
+                expect(opened?.prepared?.nativeOperationRef).toBeUndefined();
+                expect(opened?.prepared?.artifact).toBeUndefined();
+                return;
+            }
             let archived = await cli.execute('machines.presets.archive', { homeId, id: preset.id, expectedRevision: 1 },
                 { ...context, actionRequestId: 'original-archive' });
             if (member) {
