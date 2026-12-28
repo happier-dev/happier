@@ -472,7 +472,7 @@ export function useProjectsListModel() {
             if (existing) existing.push(ref);
             else refsByMachineId.set(ref.machineId, [ref]);
         }
-        const folders = listSessionFolders(sessions).filter(folder => {
+        const folders = listSessionFolders(sessions, serverId).filter(folder => {
             const machineRefs = refsByMachineId.get(folder.machineId);
             return !machineRefs || !machineRefs.some(ref => isWorkspacePathWithinRootV1(folder.path, ref.rootPath));
         });

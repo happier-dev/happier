@@ -186,14 +186,17 @@ it.each(['ref', 'second'])('keeps %s listed as its own Project after separating 
 describe('"From your sessions" (TL-A 11-08)', () => {
     it('offers every folder a Session ran in that no checkout covers, on any Machine, and adds one through Project Open', async () => {
         storage.getState().applyMachines([createMachineFixture({ id: 'machine', activeAt: Date.now() })], true, { sourceServerId: serverId });
-        const ran = (id: string, machineId: string, path: string, updatedAt: number) =>
-            createSessionListRenderableSessionFixture({ id, updatedAt, metadata: { machineId, path } });
+        const ran = (id: string, machineId: string, path: string, updatedAt: number,
+            overrides: Parameters<typeof createSessionListRenderableSessionFixture>[0] = {}) =>
+            createSessionListRenderableSessionFixture({ id, updatedAt, metadata: { machineId, path }, ...overrides });
         await act(async () => {
             storage.setState({ sessionListRowsByServerId: { [serverId]: {
                 // Inside the person's checkout /repo: already their Project.
-                inside: ran('inside', 'machine', '/repo/packages/app', 30),
+                inside: ran('inside', 'machine', '/repo/packages/app', 30, { metadataLayoutVersion: 1 }),
                 // No SCM, so no automatic checkout: the folder alone.
-                scratch: ran('scratch', 'machine', '/tmp/forge-qa-scratch', 20),
+                scratch: ran('scratch', 'machine', '/tmp/forge-qa-scratch', 20, { metadataLayoutVersion: 1 }),
+                unavailable: ran('unavailable', 'machine', '/tmp/withdrawn', 25, { metadataLayoutVersion: 1, metadataUnavailable: true }),
+                recipient: ran('recipient', 'machine', '/tmp/shared', 24, { metadataLayoutVersion: 1, accessLevel: 'view' }),
                 // A Machine this Home no longer lists still names its folder.
                 elsewhere: ran('elsewhere', 'gone-machine', '/srv/notes', 10),
             } } });
