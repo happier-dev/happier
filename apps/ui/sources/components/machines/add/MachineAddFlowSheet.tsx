@@ -41,6 +41,7 @@ import {
 } from './machineAddFlowStore';
 import type { MachineAddPathId } from './machineAddPaths';
 import {
+  MachineAddApprovalNotice,
   MachineAddFailureNotice,
   MachineAddStepList,
   MachineArrivedCard,
@@ -135,7 +136,7 @@ export function MachineAddFlowSheet(
     }
   }, [chosen, flow.paths]);
   // A running setup or a machine that joined is always the second step's.
-  const step: Step = flow.arrived || flow.run ? 'connect' : chosenStep;
+  const step: Step = flow.arrived || flow.run?.running ? 'connect' : chosenStep;
   const host = flow.ssh.draft.host.trim();
   const thisComputer =
     flow.paths.find((path) => path.id === 'thisComputer') ?? null;
@@ -299,6 +300,7 @@ export function MachineAddFlowSheet(
   }, []);
   const arrived = flow.arrived;
   const run = flow.run;
+  const approvalPending = flow.approval.approvalPending;
   const { onUseMachine, purpose } = props;
   const { addAnother, cancel, retry } = flow;
   const primaryRef = React.useRef(primary);
@@ -319,7 +321,7 @@ export function MachineAddFlowSheet(
     !flow.remoteHomeUnavailable &&
     !(chosen === 'anotherComputer' && useLink);
   const connectSubtitle =
-    !run && chosenPath?.runs === 'command' && !commandShown
+    approvalPending || (!run && chosenPath?.runs === 'command' && !commandShown)
       ? null
       : chosen === 'ssh'
       ? run
@@ -511,6 +513,8 @@ export function MachineAddFlowSheet(
               void addAnother();
             }}
           />
+        ) : approvalPending ? (
+          flow.approval.approvalId ? <MachineAddApprovalNotice testID={`${testID}.approval`} openApproval={flow.approval.openApproval} /> : null
         ) : run ? (
           <MachineAddRunBody testID={testID} flow={flow} run={run} />
         ) : (

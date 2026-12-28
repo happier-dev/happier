@@ -498,6 +498,25 @@ describe('HubSetupSection on Home (tiles)', () => {
         expect(unknown.findByTestId('hub-setup.addMachine')).toBeTruthy();
     });
 
+    it('opens the enrolled computer’s service controls from Get set up', async () => {
+        const { getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime');
+        const { publishLocalDaemonStatus, readLocalDaemonSharedState } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+        const runner = getSystemTasksRunner();
+        const previous = readLocalDaemonSharedState(runner).status;
+        try {
+            state.dismissed = true;
+            state.machines = [createMachineFixture({ id: 'm1', active: false, daemonStateVersion: 3 })];
+            publishLocalDaemonStatus(runner, { machineId: 'm1', serviceInstalled: true, daemonRunning: false });
+            const pushed: unknown[] = [];
+            state.push = href => pushed.push(href);
+            const screen = await renderSection(undefined, undefined, undefined, true);
+            await screen.pressByTestIdAsync('hub-setup.startMachine.action');
+            expect(pushed).toEqual(['/settings/machines/this-computer']);
+        } finally {
+            publishLocalDaemonStatus(runner, previous);
+        }
+    });
+
     it('says the one step left on a computer that signed in but never ran, and how to start one that is off', async () => {
         state.dismissed = true;
         const computer = createMachineFixture({ id: 'm1', active: false, daemonState: null, daemonStateVersion: 0 });

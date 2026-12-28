@@ -5,6 +5,7 @@ import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/exec
 import { readFile, stat } from 'node:fs/promises';
 
 import { createHappierJsonExecutorFromTextRunner } from '../executors/happierJsonExecutorFromTextRunner.js';
+import { createEnrollMachineFlowExecutorFromHappierJsonExecutor } from '../executors/enrollMachineFlowExecutor.js';
 import { createSystemTasksRunner } from '../interactiveTaskKinds.js';
 import { buildRemoteBootstrapCommand } from '../ssh/remoteBootstrapCommandBuilder.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
@@ -521,6 +522,31 @@ describe('native transport through the remote bootstrap task', () => {
     });
     await expect(task.run({ params: {}, emit: () => undefined, prompt: async (request) => { prompts.push(request.kind); return { approved: false }; } })).rejects.toMatchObject({ code: 'service_reconciliation_declined' });
     expect(prompts).toEqual(['daemon.replaceRemoteBackgroundServices']);
+  });
+
+  it('returns the machine ID confirmed by the Home when the initial guest status omitted it', async () => {
+    let reads = 0;
+    const executor = {
+      runHappierJson: async (args: readonly string[]) => {
+        expect(args.slice(0, 2)).toEqual(['auth', 'status']);
+        return { ok: true, data: {
+          authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed',
+          ...(reads++ === 0 ? {} : { machineId: 'joined-machine' }),
+        } };
+      },
+      runHappierText: async () => { throw new Error('Already enrolled'); },
+    };
+    const task = createRemoteNativeBootstrapMachineTaskKind({
+      configuration: { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, serviceMode: 'none' },
+      executor,
+      readInitialAuthStatus: () => createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }).readAuthStatus(),
+      assertCurrent: async () => {},
+      installRemoteCli: async () => {},
+      approveLocalAuthRequest: async () => { throw new Error('Already enrolled'); },
+    });
+
+    await expect(task.run({ params: {}, emit: () => undefined, prompt: async () => ({ approved: false }) }))
+      .resolves.toMatchObject({ machineId: 'joined-machine' });
   });
 
   it('enrolls with buffered native exec and carries exact managed correlation in private stdin', async () => {

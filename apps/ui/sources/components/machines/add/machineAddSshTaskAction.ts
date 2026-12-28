@@ -182,7 +182,8 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                     if (host) updateMachineAddFlowDraft(draft => ({ ...draft, sshDraft: { ...buildSshCredentialsDraftFromRemoteHostConfig({
                         sshTarget: host.ssh.target, sshPort: host.ssh.port ?? null, sshAuth: host.ssh.authMode,
                         identityFilePath: form.identityFilePath, identityPrivateKey: '', password: submitted.password, sshConfigFilePath: '',
-                    }), savedHostId: host.id, enrollmentIdentity: submission.draft.enrollmentIdentity } }));
+                    }), savedHostId: host.id, savedHostExpectedRevision: submission.savedHostRevision ?? undefined,
+                    enrollmentIdentity: submission.draft.enrollmentIdentity } }));
                     beginMachineAddWatch(serverId, 'ssh');
                     return startRemoteSshBootstrapTask({ ...target(), startSpec, enrollmentIdentity: submission.draft.enrollmentIdentity }, form);
                 });

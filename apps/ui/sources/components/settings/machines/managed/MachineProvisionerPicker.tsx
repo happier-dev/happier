@@ -10,12 +10,12 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
-import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
-import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { useMachinesSettingsGroups } from '../machinesSettingsViewModel';
+import { selectPresetHomeGroups } from '../collection/useMachineAddOptions';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useMachineListForServer } from '@/sync/store/hooks';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -105,13 +105,24 @@ const NO_ACCOUNT_TARGETS: readonly QualifiedConnectedAccountPresentationTarget[]
 const NO_ACCOUNTS: ReadonlyArray<never> = [];
 
 export function MachineProvisionerPicker(props: MachineProvisionerPickerProps) {
-    useServerProfilesGeneration();
+    return props.serverId ? <MachineProvisionerCatalog key={props.serverId} {...props} />
+        : <MachineProvisionerHomeChoice {...props} />;
+}
+
+function MachineProvisionerHomeChoice(props: MachineProvisionerPickerProps) {
+    const { visibleMachineGroups } = useMachinesSettingsGroups(false);
+    const homes = selectPresetHomeGroups(visibleMachineGroups);
     const [chosenHome, setChosenHome] = React.useState('');
-    const selectedHome = props.serverId || chosenHome;
-    if (!selectedHome) return <View testID="managed-picker"><ItemGroup title={t('managedMachines.receipt.joins')}>
-        {listServerProfiles().map(home => <Item key={home.id} testID={`managed-picker.home:${home.id}`} title={resolveHomeDisplayLabel(home, home.id)} onPress={() => setChosenHome(home.id)} />)}
+    if (chosenHome && homes.some(home => home.serverId === chosenHome)) {
+        return <MachineProvisionerCatalog key={chosenHome} {...props} serverId={chosenHome} />;
+    }
+    if (chosenHome) setChosenHome('');
+    return <View testID="managed-picker"><ItemGroup title={t('managedMachines.receipt.joins')}>
+        {homes.map(home => {
+            const profileId = getServerProfileById(home.serverId)?.id ?? home.serverId;
+            return <Item key={home.serverId} testID={`managed-picker.home:${profileId}`} title={home.serverName} onPress={() => setChosenHome(home.serverId)} />;
+        })}
     </ItemGroup></View>;
-    return <MachineProvisionerCatalog key={selectedHome} {...props} serverId={selectedHome} />;
 }
 
 /**

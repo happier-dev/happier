@@ -146,14 +146,14 @@ async function installBundledMachinePlugins(cold = false) {
 
 // Controller-only empty/loading states require a settled Account catalog with
 // no offers; a missing Account answer is an availability failure instead.
-async function publishNoAccountProvisioners(serverId: string) {
+async function publishNoAccountProvisioners(serverId: string, accountId = 'owner') {
   const { vercel, lima, e2b, freestyle, maritime } = await installBundledMachinePlugins();
   const { PluginAccountAvailabilityIntentReadResponseV1Schema } = await import('@happier-dev/protocol/plugins/availability');
   const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
   const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
   onTestFinished(clearPluginAccountAvailabilityProjection);
   replacePluginAccountAvailabilityProjection({
-    scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' },
+    scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId },
     snapshot: {
       // This fixture settles Account offers, not the selected daemon's plugin census.
       availabilityCursor: 1, inventoryComplete: false, materializations: [], snapshots: [],
@@ -1630,6 +1630,7 @@ describe('provisioner picker demand', () => {
     expect(screen.root.findAll(node => node.props.accessibilityRole === 'header')
       .some(node => node.children.join('') === t('machinePresets.newPreset'))).toBe(true);
     expect(screen.findByTestId(`managed-picker.home:${homeId}`)).not.toBeNull();
+    await screen.unmount();
   });
   it('names each Home through the Home label owner, never by its address', async () => {
     const homeId = await harness.addHome({ name: 'preset-home.example:3011', serverUrl: 'https://preset-home.example:3011', serverIdentityId: 'srv_preset_home', accountId: 'owner', currentAccount: true });
@@ -2792,12 +2793,19 @@ describe('provisioner picker demand', () => {
       currentAccount: true,
     });
     await publishNoAccountProvisioners(first);
-    await harness.addHome({
+    const second = await harness.addHome({
       name: 'Other',
       serverUrl: 'https://other.example',
       serverIdentityId: 'srv_other',
       accountId: 'other',
     });
+    const signedOut = await harness.addHome({
+      name: 'Signed out',
+      serverUrl: 'https://signed-out.example',
+      serverIdentityId: 'srv_signed_out',
+      accountId: null,
+    });
+    await harness.selectHomes([first, second, signedOut]);
     await publishMachineInventoryForTest({ serverId: first, accountId: 'owner' }, [
       createControllerMachineFixture({
         id: 'build-controller',
@@ -2828,10 +2836,12 @@ describe('provisioner picker demand', () => {
       harness.requestsFor('/v1/actions/machines.provisioners.list'),
     ).toHaveLength(0);
     expect(screen.findByTestId('managed-picker.controller.chip')).toBeNull();
-    await act(async () => screen.pressByTestId(`managed-picker.home:${first}`));
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`managed-picker.home:${signedOut}`)).toBeNull());
+    expect(screen.findByTestId(`managed-picker.home:${second}`)).not.toBeNull();
+    await screen.pressByTestIdAsync(`managed-picker.home:${first}`);
     // A known controller is future execution placement, not a prerequisite or catalog authority for authoring.
     await waitForHomeGovernance(() =>
-      expect(screen.findByTestId('managed-picker.empty')).not.toBeNull(),
+      expect(screen.findByTestId('managed-picker.empty'), screen.getTextContent()).not.toBeNull(),
     );
     expect(screen.findByTestId('managed-picker.controller.chip')).toBeNull();
     expect(screen.findByTestId('managed-picker.no-controller')).toBeNull();
@@ -2841,6 +2851,15 @@ describe('provisioner picker demand', () => {
     expect(
       harness.requests.some((request) => request.path.endsWith('/acquire')),
     ).toBe(false);
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    await act(async () => { await TokenStorage.removeCredentialsForServerUrl('https://build.example', { serverId: first }); });
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId(`managed-picker.home:${first}`)).toBeNull();
+      expect(screen.findByTestId(`managed-picker.home:${second}`)).not.toBeNull();
+    });
+    await publishNoAccountProvisioners(second, 'other');
+    await screen.pressByTestIdAsync(`managed-picker.home:${second}`);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-picker.empty'), screen.getTextContent()).not.toBeNull());
     await screen.unmount();
   });
   it.each(['profile', 'portable'] as const)('keeps a named offline controller while the machine list loads for a %s Home identifier, and offers setup when nothing can manage', async (identifierKind) => {

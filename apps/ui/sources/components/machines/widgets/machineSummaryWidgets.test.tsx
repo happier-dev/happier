@@ -1317,6 +1317,30 @@ describe('Machines widget presentation', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('opens the enrolled computer’s service controls from Fleet', async () => {
+    const { router } = await import('expo-router');
+    const { getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime');
+    const { publishLocalDaemonStatus, readLocalDaemonSharedState } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+    const runner = getSystemTasksRunner();
+    const previous = readLocalDaemonSharedState(runner).status;
+    const serverId = getActiveServerSnapshot().serverId;
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+      createMachineFixture({ id: 'local-stopped', active: false, activeAt: 0, daemonStateVersion: 3 }),
+    ]);
+    publishLocalDaemonStatus(runner, { machineId: 'local-stopped', serviceInstalled: true, daemonRunning: false });
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'medium', footprint: getWidgetSizeFootprintV1('home', 'medium')! }}>
+      <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="fleet" />
+    </WidgetPresentationProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('setupOnboarding.openSetupAction'));
+      await screen.pressByTestIdAsync('fleet.empty.action');
+      expect(router.push).toHaveBeenLastCalledWith('/settings/machines/this-computer');
+    } finally {
+      await screen.unmount();
+      publishLocalDaemonStatus(runner, previous);
+    }
+  });
+
   it('updates the folded singleton name, native status and locale while Fleet stays mounted', async () => {
     const text = await import('@/text');
     const real = await import('@/text/i18n');

@@ -1301,6 +1301,7 @@ async function runRemoteMachineBootstrapRecipe({
           'daemon_service_not_ready', 'The enrolled daemon did not reach a ready state.');
       }
 
+      let machineId = flowResult.machineId;
       if (parsedRemote.homeTarget) {
         // Daemon status already reads the active Home's credential and registration owner.
         // Standalone enrollment and older daemon status replies still need auth status.
@@ -1317,12 +1318,13 @@ async function runRemoteMachineBootstrapRecipe({
             'The selected Home did not confirm the remote machine registration.',
           );
         }
-        if (flowResult.machineId && flowResult.machineId !== confirmed.machineId) {
+        if (machineId && machineId !== confirmed.machineId) {
           throw new SystemTaskExecutionError(
             'machine_identity_mismatch',
             'The selected Home confirmed a different remote machine identity.',
           );
         }
+        machineId = confirmed.machineId;
         if (
           (shouldManageService || processManaged)
           && enrolledRemoteProfileId
@@ -1344,7 +1346,7 @@ async function runRemoteMachineBootstrapRecipe({
 
         return {
           ...(flowResult.publicKey ? { publicKey: flowResult.publicKey } : {}),
-          machineId: flowResult.machineId,
+          machineId,
           ...(relayRuntime ? { relayRuntime } : {}),
         };
 }

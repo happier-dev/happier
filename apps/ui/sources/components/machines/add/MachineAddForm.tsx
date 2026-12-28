@@ -11,7 +11,6 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { OsCommandBlock } from '@/components/ui/code/blocks/OsCommandBlock';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { ThisComputerServiceNotice } from '@/components/settings/machines/localControl/ThisComputerServiceNotice';
 import { Item } from '@/components/ui/lists/Item';
@@ -27,6 +26,7 @@ import { t } from '@/text';
 import { resolveMachineAddInitialPath, type MachineAddPathId, type MachineAddRoutePath } from './machineAddPaths';
 import { readMachineAddDevice } from './useMachineAddPaths';
 import {
+    MachineAddApprovalNotice,
     MachineAddFailureNotice,
     MachineAddPaneHeader,
     MachineAddPageLeadProvider,
@@ -309,8 +309,10 @@ function MachineAddPane(props: Readonly<{
     const commandReadyToWatch = commandShown && Boolean(flow.commands?.[flow.os]);
     const pairingShown = pathId === 'anotherComputer' && (!flow.remoteHomeUnavailable || flow.commandUnavailableLinkJoins);
     React.useEffect(() => {
-        if ((commandReadyToWatch || pairingShown) && flow.watch.status === 'idle') startWatching();
-    }, [flow.watch.status, commandReadyToWatch, pairingShown, startWatching]);
+        if ((commandReadyToWatch || pairingShown) && flow.watch.status === 'idle') startWatching(pathId === 'ssh');
+    }, [flow.watch.status, commandReadyToWatch, pairingShown, pathId, startWatching]);
+    const approvalNotice = flow.approval.approvalPending && flow.approval.approvalId
+        ? <MachineAddApprovalNotice testID={`${testID}.approval`} openApproval={flow.approval.openApproval} /> : null;
     // A server's host key is asked in the trust sheet (lab af-ssh Kp), not inline; the answer goes back through the flow.
     const sshPrompt = pathId === 'ssh' && flow.run?.kind === 'ssh' ? flow.run.prompt as RemoteSshBootstrapPrompt | null : null;
     const hostKeyPrompt = sshPrompt && (sshPrompt.kind === 'ssh.trustHost' || sshPrompt.kind === 'ssh.replaceHostKey') ? sshPrompt : null;
@@ -414,6 +416,7 @@ function MachineAddPane(props: Readonly<{
                             ? t('addFlows.thisComputerRunningLead', { machine: state.kind === 'ready' ? state.machineName : t('addFlows.subjectThisComputer') })
                             : t('addFlows.thisComputerTaskLead', { machine: state.kind === 'ready' ? state.machineName : t('addFlows.pathThisComputerTitle'), home: flow.homeName })}
                     />
+                    {approvalNotice}
                     {run?.failure ? <MachineAddFailureNotice testID={`${testID}.failure`} failure={run.failure} onRetry={flow.retry} /> : null}
                     {state.kind === 'onAnotherHome' && !run ? (
                         <AttentionBanner
@@ -463,8 +466,6 @@ function MachineAddPane(props: Readonly<{
         case 'ssh': {
             const host = flow.ssh.draft.host.trim();
             const username = flow.ssh.draft.username.trim();
-            const approvalNotice = flow.approval.approvalId ? <MachineAddApprovalNotice testID={`${testID}.approval`}
-                approvalId={flow.approval.approvalId} serverId={flow.serverId} /> : null;
             if (run) {
                 const onPhone = readMachineAddDevice() === 'phone';
                 return (
@@ -713,14 +714,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
 }));
-
-function MachineAddApprovalNotice(props: Readonly<{ testID: string; approvalId: string; serverId: string }>) {
-    const router = useRouter();
-    const openApproval = () => router.push(`/inbox/approvals/${encodeURIComponent(props.approvalId)}?serverId=${encodeURIComponent(props.serverId)}` as never);
-    useCurrentUiContextLocalCommands([{ key: props.testID, title: t('approvals.details'), invoke: openApproval }]);
-    return <AttentionBanner testID={props.testID} title={t('approvals.title')} description={t('approvals.status.open')}
-        action={{ label: t('approvals.details'), onPress: openApproval }} />;
-}
 
 /** One part of a pane. On a page it owns the page edge, as a page section does; in a panel it is the pane's own column. */
 function PaneSection(props: Readonly<{

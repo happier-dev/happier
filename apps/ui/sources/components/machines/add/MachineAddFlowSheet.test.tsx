@@ -12,6 +12,12 @@ import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
 
+const host = vi.hoisted(() => ({ desktop: false }));
+vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
+  ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+  isDesktopHost: () => host.desktop,
+}));
+
 // Navigation is the app shell's boundary.
 installApprovalCommonModuleMocks({
   text: async () => vi.importActual<typeof import('@/text')>('@/text'),
@@ -47,14 +53,19 @@ async function renderSheet(
       machine: Readonly<{ machineId: string; serverId: string }>,
     ) => void;
     create?: boolean;
+    runner?: import('@/components/systemTasks/types').SystemTaskRunner;
+    wide?: boolean;
+    existingServerId?: string;
     requestedHome?: string;
   }> = {},
 ) {
-  const serverId = await harness.addHome({
+  const credentials = options.runner ? { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner', session: 'terminal-test' })).toString('base64url')}.test` } : undefined;
+  const serverId = options.existingServerId ?? await harness.addHome({
     name: options.requestedHome ?? 'fathom',
     serverUrl: `https://${options.requestedHome ?? 'fathom'}.example`,
     serverIdentityId: `srv_${options.requestedHome ?? 'fathom'}`,
     accountId: 'owner',
+    credentials,
   });
   if (options.guestCli) {
     const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
@@ -65,6 +76,7 @@ async function renderSheet(
     harness.answer(serverId, '/v1/features/authenticated', { body: features });
   }
   const { MachineAddFlowSheet } = await import('./MachineAddFlowSheet');
+  const { MachineAddFlowPage } = await import('./MachineAddFlowPage');
   const { useMachineAddFlow } = await import('./useMachineAddFlow');
   const { MachineAddSheetContent } = await import('./MachineAddSheetContent');
   const chromes: Card[] = [];
@@ -80,7 +92,9 @@ async function renderSheet(
     ) : <ConnectionSheet setChrome={props.setChrome} />;
   }
   function ConnectionSheet({ setChrome }: React.ComponentProps<typeof Sheet>) {
-    const flow = useMachineAddFlow({ startedFrom: 'picker' });
+    const flow = useMachineAddFlow({ startedFrom: 'picker', runner: options.runner });
+    if (options.wide) return <MachineAddFlowPage testID="machine-add-sheet" purpose="machine"
+      canCreate={false} flow={flow} onUseMachine={vi.fn()} />;
     return (
       <MachineAddFlowSheet
         testID="machine-add-sheet"
@@ -92,6 +106,15 @@ async function renderSheet(
         onUseMachine={options.onUseMachine ?? vi.fn()}
       />
     );
+  }
+  if (options.runner) {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+    storage.setState({ profileScope: scope, settingsScope: scope });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
   }
   // The Home link's pairing panel reads the signed-in person.
   const { AuthProvider } = await import('@/auth/context/AuthContext');
@@ -116,6 +139,49 @@ const primaryTitle = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
     .find((node) => typeof node.props.title === 'string')?.props.title;
 
 describe('Connect a machine, as a flow sheet', () => {
+  it.each(['approve', 'reject'] as const)('reviews the Connect Ask in place and handles %s', async decision => {
+    const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+    const { updateMachineAddFlowDraft } = await import('./machineAddFlowStore');
+    const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+    const { Modal } = await import('@/modal');
+    const manual = createManualSystemTaskRunner('native');
+    // Both the invoking sheet and the Inbox use the app's runner over the same OS boundary.
+    const runtime = await import('@/components/systemTasks/systemTasksRuntime');
+    vi.spyOn(runtime, 'getSystemTasksRunner').mockReturnValue(manual.runner);
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('ssh-review');
+    host.desktop = true;
+    try {
+      const { screen, serverId } = await renderSheet({ runner: manual.runner });
+      await harness.requireUiApproval(serverId, 'machines.add.ssh.start');
+      await screen.pressByTestIdAsync('machine-add-sheet.choice:ssh');
+      await act(async () => updateMachineAddFlowDraft(draft => ({
+        ...draft, sshDraft: { ...draft.sshDraft, host: 'reviewed-box', password: 'fixture-password' },
+      })));
+      await screen.pressByTestIdAsync('machine-add-sheet.primary');
+      await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
+      const approvalId = harness.artifacts(serverId).list()[0]!.id;
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-add-sheet.approval')).not.toBeNull());
+      expect(screen.findByTestId('machine-add-sheet.command')).toBeNull();
+      const starts = () => manual.bridge.start.mock.calls.filter(([spec]) => spec.kind === 'remote.ssh.bootstrapMachine.v1');
+      expect(starts()).toHaveLength(0);
+      const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+      await act(async () => screen.tree.findAllByType(AttentionBanner)
+        .find(node => node.props.testID === 'machine-add-sheet.approval')!.props.action.onPress());
+      expect(show.mock.calls.some(([config]) => config.chrome?.testID === 'approvals.in-place.modal')).toBe(true);
+      const decided = await decideApprovalAsInbox(serverId, approvalId, decision);
+      expect(decided).toMatchObject({ ok: true });
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-add-sheet.approval')).toBeNull());
+      if (decision === 'approve') {
+        await waitForHomeGovernance(() => expect(starts()[0]?.[0].params, JSON.stringify(decided))
+          .toMatchObject({ ssh: { target: 'reviewed-box' } }));
+        expect(starts()).toHaveLength(1);
+      } else {
+        expect(starts()).toHaveLength(0);
+      }
+      await screen.unmount();
+    } finally { host.desktop = false; }
+  });
+
   it('joins and selects a machine on the requested Home after leaving a draft on another Home', async () => {
     const first = await renderSheet({ requestedHome: 'first-home' });
     await first.screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');
@@ -188,6 +254,42 @@ describe('Connect a machine, as a flow sheet', () => {
     });
     await screen.unmount();
   });
+  it.each([false, true])('edits and reconnects a stopped SSH setup (wide = %s)', async (wide) => {
+    const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+    const { readMachineAddFlowDraft, updateMachineAddFlowDraft } = await import('./machineAddFlowStore');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const manual = createManualSystemTaskRunner('native');
+    host.desktop = true;
+    try {
+      const first = await renderSheet({ runner: manual.runner, wide });
+      const policy = { v: 1 as const, actions: {}, approvalWaivedSurfaces: { 'machines.add.ssh.start': ['ui' as const] } };
+      harness.answer(first.serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1: policy } }, version: 1 } });
+      storage.getState().applySettingsLocal({ actionsSettingsV1: policy });
+      await first.screen.pressByTestIdAsync('machine-add-sheet.choice:ssh');
+      const setHost = async (host: string) => act(async () => updateMachineAddFlowDraft(draft => ({
+        ...draft, sshDraft: { ...draft.sshDraft, host, password: 'fixture-password' },
+      })));
+      await setHost('original-box');
+      await first.screen.pressByTestIdAsync('machine-add-sheet.primary');
+      await waitForHomeGovernance(() => expect(readMachineAddFlowDraft().sshTask?.taskId).toBeTruthy());
+      const taskId = readMachineAddFlowDraft().sshTask!.taskId!;
+      await act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: false,
+        error: { code: 'ssh_failed', message: 'Fixture SSH failure' } }));
+      await first.screen.unmount();
+
+      const { screen, chrome } = await renderSheet({ runner: manual.runner, wide, existingServerId: first.serverId });
+      expect(primaryTitle(screen)).toBe(t('common.retry'));
+      if (wide) await screen.pressByTestIdAsync('machine-add-sheet.stepBack');
+      else await act(async () => chrome().back?.onPress());
+      expect(screen.findByTestId('machine-add-sheet.ssh-sshHostInput')).not.toBeNull();
+      await act(async () => screen.changeTextByTestId('machine-add-sheet.ssh-sshHostInput', 'edited-box'));
+      await screen.pressByTestIdAsync('machine-add-sheet.primary');
+      const starts = () => manual.bridge.start.mock.calls.filter(([spec]) => spec.kind === 'remote.ssh.bootstrapMachine.v1');
+      await waitForHomeGovernance(() => expect(starts()[1]?.[0].params).toMatchObject({ ssh: { target: 'edited-box' } }));
+      await screen.unmount();
+    } finally { host.desktop = false; }
+  });
+
   it('asks which machine should join, and the chosen way opens its fields in place', async () => {
     const { screen, chrome } = await renderSheet();
     await waitForHomeGovernance(() =>

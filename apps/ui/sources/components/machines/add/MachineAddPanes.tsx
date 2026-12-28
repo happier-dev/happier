@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
@@ -80,6 +81,12 @@ function Elapsed(props: Readonly<{ sinceMs: number }>) {
 
 /** Published docs: setting up certificate sign-in, including the files a new computer needs. */
 const MTLS_GUIDE_URL = 'https://docs.happier.dev/apps/cli#try-a-client-certificate-for-a-home-03-development';
+
+export function MachineAddApprovalNotice({ testID, openApproval }: Readonly<{ testID: string; openApproval: () => void }>) {
+    useCurrentUiContextLocalCommands([{ key: testID, title: t('approvals.details'), invoke: openApproval }]);
+    return <AttentionBanner testID={testID} title={t('approvals.title')} description={t('approvals.status.open')}
+        action={{ label: t('approvals.details'), onPress: openApproval }} />;
+}
 
 /**
  * A remote computer's CLI cannot use this device's certificate: it joins with its own files (MTLS M3).

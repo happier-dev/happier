@@ -218,7 +218,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     startThisComputer: () => void;
     resolveOnAnotherHome: (choice: 'move' | 'keep') => void;
     startSsh: () => void;
-    startWatching: () => void;
+    startWatching: (manualSsh?: boolean) => void;
     retry: () => void;
     cancel: () => Promise<boolean>;
     discard: () => Promise<boolean>;
@@ -323,10 +323,13 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         discardMachineAddFlowDraft();
         update({ ...readMachineAddFlowDraft(), serverId, path: id, os: current.os, sshDraft: current.sshDraft });
     }, [paths, serverId, update]);
-    const startWatching = React.useCallback(() => {
+    const startWatching = React.useCallback((manualSsh = false) => {
         const current = readMachineAddFlowDraft();
         if (remoteHomeUnavailable && (current.path !== 'anotherComputer' || !commandUnavailableLinkJoins)) return;
-        if (current.path && current.serverId && paths.some((candidate) => candidate.id === current.path && candidate.runs === 'command')) beginMachineAddWatch(current.serverId, current.path);
+        if (current.path && current.serverId && paths.some((candidate) => candidate.id === current.path
+            && (candidate.runs === 'command' || (manualSsh && candidate.id === 'ssh' && !current.sshTask)))) {
+            beginMachineAddWatch(current.serverId, current.path);
+        }
     }, [paths, draft.path, draft.serverId, remoteHomeUnavailable, commandUnavailableLinkJoins]);
     const startThisComputer = React.useCallback(() => {
         if (chosen?.id !== 'thisComputer' || chosen.runs !== 'task' || chosen.connectedMachineId || !profile || !isActiveHome
@@ -345,8 +348,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         if (chosen?.id !== 'ssh' || chosen.runs !== 'task' || !profile || !isActiveHome || !isSshCredentialsDraftReady(draft.sshDraft)
             || !sshActions.ready || hasRunningTask() || sshActions.approval.approvalPending) return;
         const submitted = draft.sshDraft;
-        const expectedHostRevision = hostCatalog && !hostCatalog.stale && hostCatalog.catalog.status === 'ready' && hostCatalog.catalog.cleanup !== 'pending'
-            ? hostCatalog.catalog.revision : null;
+        const expectedHostRevision = submitted.savedHostExpectedRevision ?? null;
         if (submitted.savedHostId && expectedHostRevision === null) { recordSshError(new Error('remote_host_catalog_unavailable')); return; }
         const targetInput = submitted.savedHostId ? { serverId, savedHostId: submitted.savedHostId, expectedHostRevision }
             : { serverId, host: submitted.host, username: submitted.username,
@@ -358,7 +360,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
             if (!result.ok && result.errorCode !== 'cancelled' && readMachineAddFlowDraft().sshTask === originHandle
                 && readMachineAddFlowDraft().sshDraft === submitted) recordSshError(result);
         }).catch(recordSshError);
-    }, [isActiveHome, chosen, draft.sshDraft, hostCatalog, profile, recordSshError, serverId, sshActions.execute, sshActions.ready, sshActions.approval.approvalPending]);
+    }, [isActiveHome, chosen, draft.sshDraft, profile, recordSshError, serverId, sshActions.execute, sshActions.ready, sshActions.approval.approvalPending]);
 
     const thisComputer: MachineAddThisComputer = !isActiveHome ? { kind: 'needsAuth' }
         : preflight.checking ? { kind: 'checking' }

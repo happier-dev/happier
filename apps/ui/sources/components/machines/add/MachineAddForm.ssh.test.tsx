@@ -65,7 +65,7 @@ const byId = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
   screen.tree.findAll((node) => node.props.testID === id);
 
 async function renderSsh() {
-  await harness.addHome({
+  const serverId = await harness.addHome({
     name: 'Build',
     serverUrl: 'https://ssh-pane.example',
     serverIdentityId: 'srv_ssh_pane',
@@ -87,7 +87,7 @@ async function renderSsh() {
         byId(screen, `${PANE}.facts`).length,
     ).toBeGreaterThan(0),
   );
-  return screen;
+  return { screen, serverId };
 }
 
 async function typeHost(name: string) {
@@ -114,7 +114,7 @@ describe('Over SSH', () => {
     const { t } = await import('@/text');
     const show = vi.spyOn(Modal, 'show').mockReturnValue('limit-sheet');
     host.desktop = true;
-    const screen = await renderSsh();
+    const { screen } = await renderSsh();
     const serverId = getActiveServerId();
     const plan = alwaysOnAccountPlanFixture('free');
     harness.answer(serverId, '/v1/account/plan?includeQuota=1', { body: { ...plan,
@@ -187,17 +187,21 @@ describe('Over SSH', () => {
       if (!read.ok) throw new Error('Expected SSH approval context');
       return CurrentUiContextSnapshotV1Schema.parse(read.result).commands;
     };
+    const { Modal } = await import('@/modal');
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('ssh-review');
     const inventory = await readCommands();
     expect(inventory.map(command => command.title)).toEqual([t('approvals.details')]);
     await act(async () => { expect(await executor.execute('ui.current_context.command.invoke',
       { commandId: inventory[0]!.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
     const [approval] = harness.artifacts(serverId).list();
     if (!approval) throw new Error('Expected the SSH start Ask');
-    const expectedRoute = `/inbox/approvals/${encodeURIComponent(approval.id)}?serverId=${encodeURIComponent(scopeServerId)}`;
-    expect(routerPush).toHaveBeenLastCalledWith(expectedRoute);
+    const reviews = () => show.mock.calls.filter(([config]) => config.chrome?.testID === 'approvals.in-place.modal');
+    expect(reviews()[0]?.[0].props).toMatchObject({ artifactId: approval.id, serverId: scopeServerId });
+    await act(async () => reviews()[0]?.[0].onRequestClose?.());
     await act(async () => screen.tree.findAllByType(AttentionBanner)
       .find(node => node.props.testID === `${PANE}.approval`)!.props.action.onPress());
-    expect(routerPush).toHaveBeenLastCalledWith(expectedRoute);
+    expect(reviews()).toHaveLength(2);
+    expect(routerPush).not.toHaveBeenCalled();
     await act(async () => screen.findByType(MachineAddFormWithFlow).props.flow.choosePath('anotherComputer'));
     expect(screen.findByTestId(`${PANE}.approval`)).toBeNull();
     expect(await readCommands()).toEqual([]);
@@ -287,7 +291,7 @@ describe('Over SSH', () => {
   });
   it('in the app, connects and installs directly, names where it connects from and what runs on the server, and keeps the command as a fallback', async () => {
     host.desktop = true;
-    const screen = await renderSsh();
+    const { screen, serverId } = await renderSsh();
     // The client runs SSH itself: the direct path leads, the command is not on screen yet.
     expect(byId(screen, `${PANE}.start`).length).toBeGreaterThan(0);
     expect(byId(screen, `${PANE}.command`)).toHaveLength(0);
@@ -300,16 +304,25 @@ describe('Over SSH', () => {
     );
     await typeHost('build-box');
     expect(byId(screen, `${PANE}.startReason`)).toHaveLength(0);
-    // Run it yourself reveals the same Action's command, without leaving the direct path.
+    const { readMachineAddFlowDraft } = await import('./machineAddFlowStore');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const scope = { serverId, accountId: 'owner' };
+    await act(async () => publishMachineInventoryForTest(scope, []));
+    expect(readMachineAddFlowDraft().startedAtMs).toBeNull();
+    // Run it yourself reveals the command and begins watching this Home.
     await act(async () => screen.pressByTestId(`${PANE}.runYourself`));
     await flushHookEffects({ cycles: 5 });
     expect(byId(screen, `${PANE}.command`).length).toBeGreaterThan(0);
     expect(byId(screen, `${PANE}.start`).length).toBeGreaterThan(0);
+    await act(async () => publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'manual-ssh', activeAt: Date.now() })]));
+    const { MachineAddFormWithFlow } = await import('./MachineAddForm');
+    expect(screen.findByType(MachineAddFormWithFlow).props.flow.arrived?.machineId).toBe('manual-ssh');
     await screen.unmount();
   });
 
   it('in a browser, the command is the path: no Connect from and no direct connect', async () => {
-    const screen = await renderSsh();
+    const { screen } = await renderSsh();
     expect(byId(screen, `${PANE}.start`)).toHaveLength(0);
     expect(byId(screen, `${PANE}.runYourself`)).toHaveLength(0);
     expect(byId(screen, `${PANE}.facts.connectFrom`)).toHaveLength(0);
