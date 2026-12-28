@@ -1,4 +1,5 @@
 import { act, useState } from 'react';
+import { STORAGE_TREEMAP_MIN_NODE_PX } from '@happier-dev/protocol/storage/storageV1';
 import { describe, expect, it, vi } from 'vitest';
 import { Treemap, Sunburst, layoutHappierTreemap, type HappierChartPart } from '@happier-dev/plugin-ui/components';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
@@ -35,6 +36,45 @@ function StorageChartHost({ kind }: Readonly<{ kind: 'map' | 'rings' }>) {
 }
 
 describe('storage charts through their public component entry', () => {
+  it('opens and collects only drawn map tiles, including after resizing', async () => {
+    const parts: readonly HappierChartPart[] = [
+      { key: 'large', label: 'Projects', value: 10 * 1024 * 1024, valueLabel: '10 MiB', tone: 'ink' },
+      { key: 'small', label: 'Notes', value: 10 * 1024, valueLabel: '10 KiB', tone: 'ink' },
+    ];
+    const opened: string[] = [];
+    const collected: string[] = [];
+    const map = (width: number) => <Treemap theme={theme} items={parts} width={width} height={280} minNodePx={STORAGE_TREEMAP_MIN_NODE_PX}
+      accessibilityLabel="Storage map" smallerLabel={String} reducedMotion testID="map"
+      onOpen={key => opened.push(key)} onCollect={key => collected.push(key)} />;
+    const mount = mountThroughReactNativeWeb(map(760));
+    const press = (...keys: string[]) => {
+      const chart = mount.container.querySelector('[data-testid="map"]')!;
+      for (const key of keys) {
+        act(() => { chart.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+      }
+    };
+    try {
+      press('ArrowRight', 'ArrowRight', 'Enter', ' ');
+      expect.soft(opened).toEqual(['large']);
+      expect.soft(collected).toEqual(['large']);
+
+      await mount.render(map(4096));
+      press('ArrowRight', 'Enter', ' ');
+      expect.soft(opened.at(-1)).toBe('small');
+      expect.soft(collected.at(-1)).toBe('small');
+
+      opened.length = 0;
+      collected.length = 0;
+      await mount.render(map(760));
+      press('Enter', ' ');
+      expect(opened).toEqual([]);
+      expect(collected).toEqual([]);
+      press('ArrowRight', 'Enter', ' ');
+      expect(opened).toEqual(['large']);
+      expect(collected).toEqual(['large']);
+    } finally { mount.unmount(); }
+  });
+
   it('opens the same folded group with arrows/Enter and a pointer on its drawn tile', () => {
     const foldedItems: readonly HappierChartPart[] = [
       { key: 'large', label: 'Large', value: 96, valueLabel: '96 MB', tone: 'ink' },
