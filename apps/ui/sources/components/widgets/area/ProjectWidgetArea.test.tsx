@@ -224,7 +224,7 @@ it('opens a foreign-Home Source dashboard as that Home viewer and refuses its re
   } finally { await disconnect(); await homes.dispose(); }
 });
 
-it.each(['about', 'controls', 'size'] as const)('uses the addressed Home for widget %s while another Home is active', async (flow) => {
+it.each(['about', 'Home removal', 'controls', 'size'] as const)('uses the addressed Home for widget %s while another Home is active', async (flow) => {
   const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'release-health', name: 'Release health',
     body: { kind: 'builtin', id: 'project_about' }, inputs: { fields: [{ path: 'label', title: 'Label', widget: 'text' }] },
     inputSchema: { type: 'object', properties: { label: { type: 'string' } }, additionalProperties: false },
@@ -256,7 +256,7 @@ it.each(['about', 'controls', 'size'] as const)('uses the addressed Home for wid
       owner: { kind: 'project', projectId: projectRef.projectKey, layoutId: 'named' } };
     const layout: WidgetAreaLayoutV1 = { v: 1, surface, name: 'Addressed dashboard', items: [
       { kind: 'widget', area: 'main', instance: { v: 1, id: 'builtin-about', definition: { kind: 'builtin', id: 'project_about' }, bindings: {} } },
-      { kind: 'widget', area: 'main', instance: { v: 1, id: 'release', definition: flow === 'about'
+      { kind: 'widget', area: 'main', instance: { v: 1, id: 'release', definition: flow === 'about' || flow === 'Home removal'
         ? { kind: 'inline', definition } : { kind: 'artifact', artifactId: definition.id }, bindings: {} } },
     ] };
     const gridSurface: WidgetSurfaceRefV1 = { serverId, accountId: surface.accountId,
@@ -290,7 +290,7 @@ it.each(['about', 'controls', 'size'] as const)('uses the addressed Home for wid
     await vi.waitFor(() => expect(hook.getCurrent().dashboards.state).toMatchObject({
       status: 'ready', dashboards: expect.arrayContaining([expect.objectContaining({ name: 'Addressed dashboard', surface })]),
     }));
-    const { ProjectOverviewDocument } = await import('@/components/projects/detail/ProjectOverviewWidgets');
+    const { ProjectOverviewDocument, ProjectOverviewWidgets } = await import('@/components/projects/detail/ProjectOverviewWidgets');
     const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
     const { WidgetAboutPanel } = await import('@/components/widgets/definitions/WidgetAboutPanel');
     const binding = hook.getCurrent().binding;
@@ -302,7 +302,9 @@ it.each(['about', 'controls', 'size'] as const)('uses the addressed Home for wid
         authority: binding.port!.accountLifetime, context: gridContext });
       return <WidgetArea port={port} context={gridContext} geometry="grid" title="Usage" surfaceName="Usage" testID="usage-grid" />;
     }
-    const overview = flow === 'size' ? <UsageGrid />
+    const overview = flow === 'size' ? <UsageGrid /> : flow === 'Home removal'
+      ? <ProjectOverviewWidgets workspaceRef={projectRef} activeRootPath="/repo" projectName="Project"
+          layoutId="named" bar={<React.Fragment />} onSelectDashboard={() => {}} />
       : <ProjectOverviewDocument port={binding.port!} context={binding.context} projectName="Project" />;
     const screen = await renderScreen(overview);
     const prefix = flow === 'size' ? 'usage-grid' : 'project-overview-main';
@@ -310,7 +312,41 @@ it.each(['about', 'controls', 'size'] as const)('uses the addressed Home for wid
       .find(node => node.props.overflowTriggerTestID === `${prefix}.widget.${id}.menuTrigger`)?.props.actions ?? [];
     const select = (view: typeof screen, id: string, action: string) => actions(view, id)
       .find((entry: { id: string }) => entry.id === action);
-    if (flow === 'about') {
+    if (flow === 'Home removal') {
+      const project = homes.homes.project!;
+      const { removeServerProfile, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+      const openAbout = async () => {
+        await vi.waitFor(() => expect(select(screen, 'release', 'about')?.onPress).toBeTypeOf('function'));
+        await act(async () => select(screen, 'release', 'about').onPress());
+        await vi.waitFor(() => expect(screen.findAllByType(WidgetAboutPanel)[0]?.props.definition?.name).toBe(definition.name));
+      };
+      await openAbout();
+      const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+      const { probeServerReadiness } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+      setRuntimeFetch(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.origin === new URL(project.serverUrl).origin) throw new TypeError('Failed to fetch');
+        return homes.fetch(input, init);
+      });
+      try {
+        await act(async () => {
+          await expect(probeServerReadiness({ endpoint: project.serverUrl, token: null }))
+            .resolves.toMatchObject({ status: 'server_unreachable' });
+        });
+        expect(screen.findAllByType(WidgetAboutPanel)[0]?.props.definition?.name).toBe(definition.name);
+
+        await act(async () => removeServerProfile(project.profileId));
+        await vi.waitFor(() => expect(screen.findAllByType(WidgetAboutPanel)).toHaveLength(0));
+      } finally {
+        setRuntimeFetch(homes.fetch);
+      }
+      await act(async () => {
+        await upsertServerProfile({ serverUrl: project.serverUrl });
+      });
+      await openAbout();
+      expect(artifacts.readPlainBody(id)).toBe(layoutBody);
+      await screen.unmount();
+    } else if (flow === 'about') {
       await vi.waitFor(() => expect(select(screen, 'release', 'about')?.onPress).toBeTypeOf('function'));
       await act(async () => select(screen, 'release', 'about').onPress());
       await vi.waitFor(() => expect(screen.findAllByType(WidgetAboutPanel)[0]?.props.definition?.name).toBe(definition.name));

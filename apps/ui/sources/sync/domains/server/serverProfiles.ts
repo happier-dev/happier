@@ -240,11 +240,21 @@ function ensureWebPersistedStateObserver(): void {
     if (!eventTarget || typeof eventTarget.addEventListener !== 'function') return;
     webPersistedStateObserverInstalled = true;
     eventTarget.addEventListener('storage', (event: StorageEvent) => {
-        if (event.key !== `${storageId()}:${STATE_KEY}` && event.key !== `${storageId()}:${HOME_DESCRIPTOR_CACHE_KEY}`) return;
+        const key = event.key === `${storageId()}:${STATE_KEY}` ? STATE_KEY
+            : event.key === `${storageId()}:${HOME_DESCRIPTOR_CACHE_KEY}` ? HOME_DESCRIPTOR_CACHE_KEY : null;
+        if (!key) return;
 
-        const previousState = persistedStateParseCache?.state ?? null;
+        const cached = persistedStateParseCache;
         const previousSnapshot = activeServerSnapshotCache;
         const nextState = readPersistedState();
+
+        // A read can advance the cache before this event arrives, even if a later write
+        // has since landed. Compare from before the event; publish from current storage.
+        const cachedValue = key === STATE_KEY ? cached?.raw : cached?.observationsRaw;
+        const previousState = event.newValue !== undefined && event.oldValue !== event.newValue
+            && event.oldValue !== (cachedValue ?? null)
+            ? readPersistedState({ key, oldValue: event.oldValue })
+            : cached?.state ?? null;
 
         const serversChanged = !previousState
             || JSON.stringify(previousState.servers) !== JSON.stringify(nextState.servers);
@@ -1375,6 +1385,7 @@ function cacheProfileState(
     base: Required<PersistedServerState>,
     observationsRaw: string | undefined,
     managedHomeUrl: string | undefined,
+    remember: boolean,
 ): Required<PersistedServerState> {
     const previous = persistedStateParseCache;
     const observations = previous && previous.observationsRaw === observationsRaw
@@ -1403,13 +1414,16 @@ function cacheProfileState(
         servers[id] = projected;
     }
     const state = servers === base.servers ? base : { ...base, servers };
-    persistedStateParseCache = { raw, managedHomeUrl, base, observationsRaw, observations, state };
+    if (remember) persistedStateParseCache = { raw, managedHomeUrl, base, observationsRaw, observations, state };
     return state;
 }
 
-function readPersistedState(): Required<PersistedServerState> {
+function readPersistedState(previous?: Readonly<{
+    key: typeof STATE_KEY | typeof HOME_DESCRIPTOR_CACHE_KEY;
+    oldValue: string | null;
+}>): Required<PersistedServerState> {
     const storage = getPersistedStateStorage();
-    const raw = storage.getString(STATE_KEY);
+    const raw = previous?.key === STATE_KEY ? previous.oldValue : storage.getString(STATE_KEY);
     if (!raw) {
         const seeded = applyRuntimeSeedPolicy({});
         return {
@@ -1421,12 +1435,14 @@ function readPersistedState(): Required<PersistedServerState> {
             homeViewStateInitialized: false,
         };
     }
-    const observationsRaw = storage.getString(HOME_DESCRIPTOR_CACHE_KEY);
+    const observationsRaw = previous?.key === HOME_DESCRIPTOR_CACHE_KEY
+        ? previous.oldValue ?? undefined
+        : storage.getString(HOME_DESCRIPTOR_CACHE_KEY);
     const organizationPolicy = readOrganizationPolicy();
     const managedHomeUrl = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.home?.url : undefined;
     if (persistedStateParseCache?.raw === raw && persistedStateParseCache.managedHomeUrl === managedHomeUrl) {
         if (persistedStateParseCache.observationsRaw === observationsRaw) return persistedStateParseCache.state;
-        return cacheProfileState(raw, persistedStateParseCache.base, observationsRaw, managedHomeUrl);
+        return cacheProfileState(raw, persistedStateParseCache.base, observationsRaw, managedHomeUrl, !previous);
     }
 
     try {
@@ -1509,7 +1525,7 @@ function readPersistedState(): Required<PersistedServerState> {
         // Cache even a not-yet-persisted canonical projection: mounted external-store
         // readers require stable identity for unchanged bytes. Reads stay side-effect
         // free; the next explicit mutation persists it under the existing write lock.
-        return cacheProfileState(raw, state, observationsRaw, managedHomeUrl);
+        return cacheProfileState(raw, state, observationsRaw, managedHomeUrl, !previous);
     } catch (error) {
         if (error instanceof ServerProfilesPersistenceError) throw error;
         const seeded = applyRuntimeSeedPolicy({});

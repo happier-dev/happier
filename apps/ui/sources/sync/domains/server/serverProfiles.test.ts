@@ -24,7 +24,8 @@ function stubWebRuntime(
     options: Readonly<{ locks?: boolean }> = {},
 ) {
     const store = new Map<string, string>();
-    const storageListeners = new Set<(event: { key: string | null }) => void>();
+    type StorageChange = Pick<StorageEvent, 'key'> & Partial<Pick<StorageEvent, 'oldValue' | 'newValue'>>;
+    const storageListeners = new Set<(event: StorageChange) => void>();
     const storage = {
         getItem: (k: string) => store.get(k) ?? null,
         setItem: (k: string, v: string) => void store.set(k, String(v)),
@@ -43,10 +44,10 @@ function stubWebRuntime(
     vi.stubGlobal('window', {
         location: { origin, hostname },
         localStorage: storage,
-        addEventListener: (type: string, listener: (event: { key: string | null }) => void) => {
+        addEventListener: (type: string, listener: (event: StorageChange) => void) => {
             if (type === 'storage') storageListeners.add(listener);
         },
-        removeEventListener: (type: string, listener: (event: { key: string | null }) => void) => {
+        removeEventListener: (type: string, listener: (event: StorageChange) => void) => {
             if (type === 'storage') storageListeners.delete(listener);
         },
     });
@@ -68,8 +69,9 @@ function stubWebRuntime(
     }
     return {
         store,
-        emitStorage: (key: string | null) => {
-            for (const listener of storageListeners) listener({ key });
+        emitStorage: (key: string | null, oldValue?: string | null, newValue = key === null ? null : store.get(key) ?? null) => {
+            const event = oldValue === undefined ? { key } : { key, oldValue, newValue };
+            for (const listener of storageListeners) listener(event);
         },
     };
 }
@@ -2956,6 +2958,105 @@ describe('serverProfiles', () => {
         expect(profiles.getActiveServerSnapshot()).toBe(activeBeforeRename);
         expect(profiles.getActiveServerId()).toBe(tab.id);
         for (const unsubscribe of unsubscribers) unsubscribe();
+    });
+
+    it.each([false, true])('publishes Home removal and re-add to the other tab (read before delivery: %s)', async (readBeforeDelivery) => {
+        const scope = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
+        const web = stubWebRuntime('https://origin.example.test');
+        const writingTab = await importSeparateInstance();
+        const home = await writingTab.upsertServerProfile({ serverUrl: 'https://removed.example.test', name: 'Removable Home' });
+        const observingTab = await importSeparateInstance();
+        expect(observingTab.getServerProfileById(home.id)?.id).toBe(home.id);
+
+        const observed: Array<string | undefined> = [];
+        const unsubscribe = observingTab.subscribeServerProfiles(() => {
+            observed.push(observingTab.getServerProfileById(home.id)?.id);
+        });
+        const key = `${scopedStorageId('server-profiles', scope)}:server-state-v1`;
+        try {
+            const beforeRemoval = web.store.get(key) ?? null;
+            await writingTab.removeServerProfile(home.id);
+            if (readBeforeDelivery) expect(observingTab.getServerProfileById(home.id)).toBeNull();
+            web.emitStorage(key, beforeRemoval);
+
+            const beforeReadd = web.store.get(key) ?? null;
+            const readded = await writingTab.upsertServerProfile({ serverUrl: home.serverUrl, name: home.name });
+            if (readBeforeDelivery) expect(observingTab.getServerProfileById(readded.id)?.id).toBe(readded.id);
+            web.emitStorage(key, beforeReadd);
+            expect(readded.id).toBe(home.id);
+            expect(observed).toEqual([undefined, home.id]);
+        } finally {
+            unsubscribe();
+        }
+    });
+
+    it.each([false, true])('publishes a queued Home removal after two storage writes (also read the second: %s)', async readSecondWrite => {
+        const scope = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
+        const web = stubWebRuntime('https://origin.example.test');
+        const writingTab = await importSeparateInstance();
+        const home = await writingTab.upsertServerProfile({ serverUrl: 'https://removed.example.test', name: 'Removable Home' });
+        const activeId = writingTab.getActiveServerId();
+        await writingTab.setActiveServerId(activeId, { scope: 'device' });
+        const observingTab = await importSeparateInstance();
+        expect(observingTab.getServerProfileById(home.id)?.id).toBe(home.id);
+
+        const histories: Array<{ hasHome: boolean; activeId: string }> = [];
+        const endpoints: Array<string | undefined> = [];
+        const activeChanged = vi.fn();
+        const viewChanged = vi.fn();
+        const stops = [
+            observingTab.subscribeServerProfiles(() => histories.push({
+                hasHome: observingTab.getServerProfileById(home.id) !== null,
+                activeId: observingTab.getActiveServerId(),
+            })),
+            observingTab.subscribeAccountServiceEndpoint(endpoint => endpoints.push(endpoint?.url)),
+            observingTab.subscribeActiveServer(activeChanged),
+            observingTab.subscribeHomeViewState(viewChanged),
+        ];
+        const key = `${scopedStorageId('server-profiles', scope)}:server-state-v1`;
+        const persisted = () => web.store.get(key) ?? null;
+        const remoteEndpoint = 'https://accounts-other-tab.example.test';
+        try {
+            const beforeRemoval = persisted();
+            await writingTab.removeServerProfile(home.id);
+            expect(observingTab.getServerProfileById(home.id)).toBeNull();
+            const removal = persisted();
+            await writingTab.setAccountServiceEndpoint({ url: remoteEndpoint, source: 'user' });
+            const afterSecondWrite = persisted();
+            expect(afterSecondWrite).not.toBe(removal);
+            if (readSecondWrite) expect(observingTab.getAccountServiceEndpointSnapshot()?.url).toBe(remoteEndpoint);
+            expect(histories).toEqual([]);
+
+            web.emitStorage(key, beforeRemoval, removal);
+            expect.soft(histories).toEqual([{ hasHome: false, activeId }]);
+            web.emitStorage(key, removal, afterSecondWrite);
+            expect.soft(histories).toEqual([{ hasHome: false, activeId }]);
+            expect.soft(endpoints).toEqual([remoteEndpoint, remoteEndpoint]);
+
+            // Replay the original event. Its old bytes are a comparison basis; readers still see current storage.
+            web.emitStorage(key, beforeRemoval, removal);
+            expect.soft(histories).toEqual([{ hasHome: false, activeId }, { hasHome: false, activeId }]);
+            expect.soft(endpoints).toEqual([remoteEndpoint, remoteEndpoint, remoteEndpoint]);
+
+            const localEndpoint = 'https://accounts-this-tab.example.test';
+            await observingTab.setAccountServiceEndpoint({ url: localEndpoint, source: 'user' });
+            expect.soft(endpoints.at(-1)).toBe(localEndpoint);
+            expect.soft(endpoints).toHaveLength(4);
+            expect.soft(histories).toHaveLength(2);
+            expect(viewChanged).not.toHaveBeenCalled();
+            // Browsers do not echo local writes. Simulate an echo to exercise the observer against them.
+            web.emitStorage(key, afterSecondWrite, persisted());
+            expect(endpoints.slice(-2)).toEqual([localEndpoint, localEndpoint]);
+            expect(observingTab.getAccountServiceEndpointSnapshot()?.url).toBe(localEndpoint);
+            expect(observingTab.getServerProfileById(home.id)).toBeNull();
+            expect.soft(histories).toHaveLength(2);
+            expect(activeChanged).not.toHaveBeenCalled();
+            expect(viewChanged).not.toHaveBeenCalled();
+        } finally {
+            stops.forEach(stop => stop());
+        }
     });
 
     it('publishes a changed descriptor from another tab without publishing a Home view change', async () => {
