@@ -74,10 +74,11 @@ export function useComparisonReviewDraft(params: Readonly<{
         const retainCapturedComparison = () => {
             if (capturedComparisonId) params.setActionInput(previous => ({ ...previous, comparisonId: capturedComparisonId }));
         };
+        const instructions = typeof submission.input.instructions === 'string' ? submission.input.instructions : submission.instructions;
         const comparison = await startReviewOfComparison({ ...params.comparisonReview,
             comparisonId: pinnedComparisonId ?? capturedComparisonId,
             sessionId: params.sessionId, machineId: params.machineId, serverId: params.serverId, plan,
-            instructions: submission.instructions.trim() || t('reviewWalkthrough.dialog.defaultInstructions'),
+            instructions: instructions.trim() || t('reviewWalkthrough.dialog.defaultInstructions'),
             launchInput: submission.input,
             start: async input => {
                 capturedComparisonId = typeof input.comparisonId === 'string' ? input.comparisonId : null;

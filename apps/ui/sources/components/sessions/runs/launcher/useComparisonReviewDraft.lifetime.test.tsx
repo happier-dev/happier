@@ -34,6 +34,7 @@ import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesVie
 installSessionFilesViewBoundaries();
 await prepareSessionFilesViewTestkit();
 const { buildReviewStartWorkflowDraftSeed } = await import('./reviewStartWorkflowDraft');
+const { compileReviewLauncherInput } = await import('./reviewLauncherSelection');
 const { useComparisonReviewDraft } = await import('./useComparisonReviewDraft');
 const { useReviewEngineInventory } = await import('./useReviewEngineInventory');
 const { useExecutionRunLaunchContext } = await import('./useExecutionRunLaunchContext');
@@ -517,6 +518,23 @@ describe('comparison review controller — real readiness and admission lifetime
         expect(seed.draft?.blocks).toContainEqual(expect.objectContaining({
             kind: 'action', input: expect.objectContaining({ comparisonId: { kind: 'literal', value: SELECTED_COMPARISON_ID } }),
         }));
+    });
+
+    it('sends a single review step’s focus when starting from a comparison', async () => {
+        const { controller, admission } = await setup();
+        await ready(controller);
+        const input = compileReviewLauncherInput({
+            ...controller.getCurrent().actionInput,
+            steps: [{ kind: 'review', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Check the migration' }],
+        }, 'Inspect these changes', null);
+        const { pending, waitForStart } = await submit(controller, input);
+        try {
+            await waitForStart();
+            expect(reviewStarts[0]?.input).toMatchObject({ instructions: 'Check the migration' });
+        } finally {
+            await act(async () => admission.resolve({ runId: 'review-run', callId: 'review-call', sidechainId: 'review-call' }));
+            await pending;
+        }
     });
 
     it('accepts a delayed valid admission once while its controller is mounted', async () => {
