@@ -7,6 +7,7 @@ export type SaplingDiffStats = Readonly<{
 export function parseGitPatchDiffStats(diff: string): ReadonlyMap<string, SaplingDiffStats> {
     const stats = new Map<string, { pendingAdded: number; pendingRemoved: number; isBinary: boolean }>();
     let currentPath: string | null = null;
+    let inHunk = false;
 
     const ensure = (path: string) => {
         const existing = stats.get(path);
@@ -19,6 +20,7 @@ export function parseGitPatchDiffStats(diff: string): ReadonlyMap<string, Saplin
     const lines = diff.split(/\r?\n/g);
     for (const line of lines) {
         if (line.startsWith('diff --git ')) {
+            inHunk = false;
             const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
             currentPath = match ? (match[2] || match[1] || null) : null;
             if (currentPath) ensure(currentPath);
@@ -32,12 +34,14 @@ export function parseGitPatchDiffStats(diff: string): ReadonlyMap<string, Saplin
             continue;
         }
 
-        if (!line) continue;
+        if (line.startsWith('@@ -')) {
+            inHunk = true;
+            continue;
+        }
+        if (!inHunk) continue;
+
         const first = line[0];
         if (first !== '+' && first !== '-') continue;
-
-        // Skip diff headers.
-        if (line.startsWith('+++') || line.startsWith('---')) continue;
 
         const entry = ensure(currentPath);
         if (entry.isBinary) continue;
