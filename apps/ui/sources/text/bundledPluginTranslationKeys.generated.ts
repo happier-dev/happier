@@ -356,6 +356,12 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.alerts.turnOff'
     | 'machineServices.healthSetup.checkName'
     | 'machineServices.healthSetup.checkName.placeholder'
+    | 'machineServices.healthSetup.contributed.boolean.false'
+    | 'machineServices.healthSetup.contributed.boolean.true'
+    | 'machineServices.healthSetup.contributed.type.boolean'
+    | 'machineServices.healthSetup.contributed.type.number'
+    | 'machineServices.healthSetup.contributed.type.text'
+    | 'machineServices.healthSetup.contributed.valueType'
     | 'machineServices.healthSetup.duration.fifteenMinutes'
     | 'machineServices.healthSetup.duration.fiveMinutes'
     | 'machineServices.healthSetup.duration.hour'
@@ -11272,6 +11278,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.promptUnavailable'
     | 'plugins.triage.surface.session.rejected.existingSession'
     | 'plugins.triage.surface.session.rejected.orchestration'
+    | 'plugins.triage.surface.session.rejected.orchestrationRequiresComputer'
     | 'plugins.triage.surface.session.rejected.preparedWorkspace'
     | 'plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch'
     | 'plugins.triage.surface.session.rejected.referenceOnly'
@@ -12165,6 +12172,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.alerts.turnOff",
   "machineServices.healthSetup.checkName",
   "machineServices.healthSetup.checkName.placeholder",
+  "machineServices.healthSetup.contributed.boolean.false",
+  "machineServices.healthSetup.contributed.boolean.true",
+  "machineServices.healthSetup.contributed.type.boolean",
+  "machineServices.healthSetup.contributed.type.number",
+  "machineServices.healthSetup.contributed.type.text",
+  "machineServices.healthSetup.contributed.valueType",
   "machineServices.healthSetup.duration.fifteenMinutes",
   "machineServices.healthSetup.duration.fiveMinutes",
   "machineServices.healthSetup.duration.hour",
@@ -23081,6 +23094,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.promptUnavailable",
   "plugins.triage.surface.session.rejected.existingSession",
   "plugins.triage.surface.session.rejected.orchestration",
+  "plugins.triage.surface.session.rejected.orchestrationRequiresComputer",
   "plugins.triage.surface.session.rejected.preparedWorkspace",
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch",
   "plugins.triage.surface.session.rejected.referenceOnly",
