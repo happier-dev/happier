@@ -3,7 +3,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { buildRemoteSshBootstrapFormStateFromSshConfig, resolveRemoteSshBootstrapFormState } from '@/components/onboarding/checklists/remoteSsh/resolveRemoteSshBootstrapFormState';
 import { startAdmittedRemoteHostSystemTask } from '@/components/settings/remoteHosts/remoteHostTaskOperations';
 import { createDefaultSshCredentialsDraft } from '@/components/ssh/sshCredentialsDraft';
-import { resolveRemoteRelayCompletionUrl, startRemoteSshBootstrapTask } from '@/components/systemTasks/remoteSshBootstrap/remoteSshBootstrapTask';
+import { adoptCreatedPersonalHome, startRemoteSshBootstrapTask } from '@/components/systemTasks/remoteSshBootstrap/remoteSshBootstrapTask';
 import { createSshSystemTaskPromptContinuation } from '@/components/systemTasks/ssh/answerSshSystemTaskPrompt';
 import type { RemoteSshBootstrapFormState } from '@/components/systemTasks/remoteSshBootstrap/useRemoteSshBootstrapTask';
 import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
@@ -66,6 +66,8 @@ export function createPersonalHomeCreateAction(account: LazyActionAccountContext
         if (settled.status === 'unavailable') return fail(settled.reason);
         if (settled.status !== 'completed') return settled;
         if (!settled.result.ok) return fail(settled.result.error.code);
-        return { status: 'created', address: resolveRemoteRelayCompletionUrl(settled.result) };
+        await adoptCreatedPersonalHome(settled.result, 'host' in input ? input.host : undefined);
+        // The Home's main address is its server's own loopback: nothing to hand out.
+        return { status: 'created', address: null };
     };
 }

@@ -34,7 +34,6 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
         channel?: PublicReleaseRingLabel;
         mode?: 'user' | 'system';
     }>;
-    pairDevice?: boolean;
     enrollInvokingClient?: boolean;
     personalHomeRelocation?: Readonly<{
         operationId: string;
@@ -88,7 +87,6 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
                     },
                 }
                 : {}),
-            ...(params.pairDevice !== undefined ? { pairDevice: params.pairDevice } : {}),
             ...(params.enrollInvokingClient !== undefined
                 ? { enrollInvokingClient: params.enrollInvokingClient }
                 : {}),

@@ -45,7 +45,6 @@ export type RelayAccessConfigFieldsStepProps = Readonly<{
     target?: RelayAccessTaskTarget;
     runWithTarget?: RelayAccessControlOptions['runWithTarget'];
     remoteHost?: RelayAccessControlOptions['remoteHost'];
-    onShareUrlChange?: (shareUrl: string | null) => void;
     onWizardPrimaryChange?: (state: RelayAccessWizardPrimaryState | null) => void;
     onRequestAdvance?: () => void;
 }>;
@@ -93,7 +92,6 @@ export const RelayAccessConfigFieldsStep = React.memo(function RelayAccessConfig
         providerId: props.definition.providerId,
         upstreamUrl: props.upstreamUrl,
         serverProfileId: props.serverProfileId,
-        onShareUrlChange: props.onShareUrlChange,
         onWizardPrimaryChange: props.onWizardPrimaryChange,
         onRequestAdvance: props.onRequestAdvance,
         isSaveNeeded: needsSave,

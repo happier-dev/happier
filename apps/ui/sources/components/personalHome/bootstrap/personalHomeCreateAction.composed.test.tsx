@@ -111,7 +111,7 @@ describe('Personal Home creation on the answering desktop', () => {
         });
         expect(confirm).toHaveBeenCalledOnce();
         expect(starts).toEqual([expect.objectContaining({ kind: 'remote.ssh.manageHost.v1', params: expect.objectContaining({
-            action: 'personalHome.create', ssh, pairDevice: true, enrollInvokingClient: true,
+            action: 'personalHome.create', ssh, enrollInvokingClient: true,
         }) })]);
     });
 });

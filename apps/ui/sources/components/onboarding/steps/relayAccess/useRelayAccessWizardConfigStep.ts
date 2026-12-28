@@ -18,7 +18,6 @@ export type UseRelayAccessWizardConfigStepParams = Readonly<{
     providerId: RelayAccessProviderId;
     upstreamUrl?: string | null;
     serverProfileId?: string | null;
-    onShareUrlChange?: (shareUrl: string | null) => void;
     onWizardPrimaryChange?: (state: RelayAccessWizardPrimaryState | null) => void;
     onRequestAdvance?: () => void;
     isSaveNeeded: boolean;
@@ -46,7 +45,6 @@ export function useRelayAccessWizardConfigStep(params: UseRelayAccessWizardConfi
         onWizardPrimaryChange,
         providerId,
         serverProfileId,
-        onShareUrlChange,
         upstreamUrl,
     } = params;
     const [advanceAfterSaveRequested, setAdvanceAfterSaveRequested] = React.useState(false);
@@ -93,7 +91,6 @@ export function useRelayAccessWizardConfigStep(params: UseRelayAccessWizardConfi
             return;
         }
         const shareUrl = snapshot.status?.shareUrl ?? null;
-        onShareUrlChange?.(shareUrl);
         if (serverProfileId) {
             fireAndForget(setServerProfileShareableUrl(serverProfileId, shareUrl, {
                 validatedAgainstServerUrl: upstreamUrl ?? null,
@@ -103,7 +100,7 @@ export function useRelayAccessWizardConfigStep(params: UseRelayAccessWizardConfi
         fireAndForget(setActiveShareableServerUrl(shareUrl, {
             validatedAgainstServerUrl: upstreamUrl ?? null,
         }), { tag: 'useRelayAccessWizardConfigStep.persistActiveShareableUrl' });
-    }, [control.snapshot, onShareUrlChange, serverProfileId, upstreamUrl]);
+    }, [control.snapshot, serverProfileId, upstreamUrl]);
 
     React.useEffect(() => {
         if (!advanceAfterSaveRequested) return;

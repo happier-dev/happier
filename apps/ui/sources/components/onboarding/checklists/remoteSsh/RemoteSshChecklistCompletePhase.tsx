@@ -13,7 +13,6 @@ export type RemoteSshChecklistCompletePhaseProps = Readonly<{
     copy: RemoteSshChecklistCopy;
     planItems: readonly PlanChecklistItem[];
     selectedIds: readonly string[];
-    completionRelayUrl: string | null;
     /** False when a host draws this phase's title and subtitle in its own head (the Add a Home sheet). */
     showHeading?: boolean;
 }>;
@@ -36,9 +35,7 @@ export const RemoteSshChecklistCompletePhase = React.memo(function RemoteSshChec
             {props.showHeading === false ? null : <View style={styles.heading}>
                 <Text style={styles.title}>{props.copy.completeTitle}</Text>
                 <Text style={styles.subtitle}>
-                    {props.completionRelayUrl
-                        ? `${props.copy.completeSubtitle} ${props.completionRelayUrl}`
-                        : props.copy.completeSubtitle}
+                    {props.copy.completeSubtitle}
                 </Text>
             </View>}
 

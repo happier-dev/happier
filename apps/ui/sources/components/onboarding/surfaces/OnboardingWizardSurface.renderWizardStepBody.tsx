@@ -101,7 +101,6 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     relayAccessTarget: RelayAccessTaskTarget;
     runWithRelayAccessTarget?: RelayAccessControlOptions['runWithTarget'];
     relayAccessRemoteHost?: RelayAccessControlOptions['remoteHost'];
-    onRelayAccessShareUrlChange: (shareUrl: string | null) => void;
 
     onWizardPrimaryChange: (next: WizardPrimaryOverride | null) => void;
     onWizardBackChange: (next: WizardBackOverride | null) => void;
@@ -257,7 +256,6 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                     runWithTarget={params.runWithRelayAccessTarget}
                     remoteHost={params.relayAccessRemoteHost}
                     presentation="wizard"
-                    onShareUrlChange={params.onRelayAccessShareUrlChange}
                     onWizardPrimaryChange={params.onWizardPrimaryChange}
                     onRequestAdvance={params.onRelayAccessAdvance}
                     onWizardSelectedProviderIdChange={params.onRelayAccessProviderIdChange}

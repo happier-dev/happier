@@ -9,7 +9,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
 import { prepareRemoteHostSaveInContext, saveRemoteHostInContext, type RemoteHostMutationResult } from '@/sync/api/account/apiRemoteHostCatalog';
 
-type Completion = Readonly<{ machineId: string | null; relayRuntimeUrl: string | null }>;
+/** `home`: the Home this set-up made, already saved on this device. */
+type Completion = Readonly<{ machineId: string | null; relayRuntimeUrl: string | null; home?: ServerProfile | null }>;
 export type RemoteHostCompletionPersistResult = Readonly<{ ok: true; hostId: string; revision: number;
     localOverrides?: 'saved' | 'pending' | 'retired' }>
     | Extract<RemoteHostMutationResult, { ok: false }>;
@@ -21,6 +22,7 @@ type SavedCompletionParams = Readonly<{
 
 async function adoptDiscoveredRelayHome(completion: Completion, signal?: AbortSignal): Promise<ServerProfile | null> {
     signal?.throwIfAborted();
+    if (completion.home) return completion.home;
     const url = completion.relayRuntimeUrl;
     // A device-local transport address is not a published remote Home. Use
     // the same URL classification as the completion caller, then the sole

@@ -1,3 +1,4 @@
+import { createdSshHomeDescriptor } from '@/dev/testkit/harness/personalHomeOverSshHost';
 import { createBuiltinRelayAccessSelection as relaySelection } from '@happier-dev/cli-common/relayAccess/catalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -510,9 +511,8 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     const setupTaskId = bridge.taskIds[setupIndex];
     await waitForHomeGovernance(() => expect(bridge.listeners.has(setupTaskId)).toBe(true));
     await act(async () => { bridge.listeners.get(setupTaskId)?.onResult({ protocolVersion: 1, taskId: setupTaskId, ok: true,
-        data: { machineId: 'completed-machine', relayRuntime: { relayUrl: issued.serverUrl } } }); });
+        data: { machineId: 'completed-machine', personalHome: { descriptor: createdSshHomeDescriptor } } }); });
     await waitForHomeGovernance(() => expect(screen.findByTestId('onboarding-wizard-server-home.ssh-complete-checklist')).not.toBeNull());
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(issued.serverUrl));
     await act(async () => { controller.current?.goToStep('relay_access'); });
     await waitForHomeGovernance(() => expect(screen.findByTestId('settings.server.relayAccess.choice:lan')).not.toBeNull());
     await screen.pressByTestIdAsync('settings.server.relayAccess.choice:lan');

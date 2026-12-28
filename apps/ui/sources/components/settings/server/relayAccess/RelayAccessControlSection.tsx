@@ -76,7 +76,6 @@ function readRelayAccessPromptUrl(snapshot: ReturnType<typeof readLatestSystemTa
 export type RelayAccessControlSectionProps = Readonly<{
     testID?: string;
     runner?: SystemTaskRunner;
-    onShareUrlChange?: (shareUrl: string | null) => void;
     serverProfileId?: string | null;
     upstreamUrl?: string | null;
     remoteHost?: RelayAccessControlOptions['remoteHost'];
@@ -207,10 +206,6 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
         if (presentation !== 'wizard') return;
         props.onWizardSelectedProviderIdChange?.(selectedProviderId);
     }, [presentation, props.onWizardSelectedProviderIdChange, selectedProviderId]);
-
-    React.useEffect(() => {
-        props.onShareUrlChange?.(resolvedShareUrl);
-    }, [props.onShareUrlChange, resolvedShareUrl]);
 
     const relayAccessChannel = React.useMemo<AccessChannel>(() => {
         const providerId = resolvedProviderId ?? selectedProviderId;

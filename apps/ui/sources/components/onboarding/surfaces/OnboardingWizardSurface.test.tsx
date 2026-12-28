@@ -1,3 +1,4 @@
+import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { parseRelayAccessConfig, readBuiltinRelayAccessProviderId, type RelayAccessConfig } from '@happier-dev/cli-common/relayAccess/catalog';
 import React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
@@ -24,6 +25,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createdSshHomeDescriptor } from '@/dev/testkit/harness/personalHomeOverSshHost';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -708,12 +710,13 @@ describe('OnboardingWizardSurface', () => {
     const enterRemoteRelayAccess = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
         await pressOnboarding(screen, 'onboarding-wizard-relay:remoteComputer');
         await pressOnboarding(screen, 'onboarding-wizard-primary');
+        const home = await profiles.adoptHomeProfile({ descriptor: HomeConnectionDescriptorV1Schema.parse(createdSshHomeDescriptor), source: 'manual', descriptorAuthority: 'current_connection_observation' });
         const checklist = screen.findByType(RemoteSshChecklistStep as never);
         const props = checklist.props as React.ComponentProps<typeof RemoteSshChecklistStep>;
         await act(async () => {
             await props.onCompleted?.({
                 machineId: 'remote-machine',
-                relayRuntimeUrl: 'https://remote-relay.example.test',
+                home,
                 relayAccessTarget: { kind: 'ssh', ssh: { target: 'root@remote.example.test', auth: 'agent' } },
                 mode: 'remoteRelayHost',
             });
@@ -788,7 +791,7 @@ describe('OnboardingWizardSurface', () => {
         expect(nextProps?.onWizardSelectedProviderIdChange).toBe(firstProps?.onWizardSelectedProviderIdChange);
         expect(nextProps?.onWizardRequestProviderDetails).toBe(firstProps?.onWizardRequestProviderDetails);
         expect(screen.findByType(LocalRelayAccessControlSection as never).props.wizardSelectedProviderId).toBe('cloudflareNamed');
-        expect((nextProps as { serverProfileId?: unknown } | null)?.serverProfileId).toBeNull();
+        expect(nextProps).toMatchObject({ serverProfileId: expect.any(String) });
 
         const localRelayAccessSection = screen.findByType(LocalRelayAccessControlSection as never) as unknown as {
             props: React.ComponentProps<typeof LocalRelayAccessControlSection>;
@@ -2401,93 +2404,6 @@ describe('OnboardingWizardSurface', () => {
         await vi.waitFor(() => expect(screen.findByTestId('add-home.open-home')).toBeTruthy());
         expectFocusedHome(homeUrl);
         expect(attempts).toBe(2);
-    });
-
-    it.each(['onboarding-wizard-primary', 'onboarding-wizard-skip'])('opens a Home made over SSH at its chosen address, filled in, after relay access (%s)', async (leave) => {
-        const upstream = 'https://remote-relay.example.test';
-        const shareUrl = 'https://remote-share.example.test';
-        const serverIdentityId = 'srv_installed_remote';
-        const request = runtimeFetchMock.getMockImplementation()!;
-        runtimeFetchMock.mockImplementation((input, init) => String(input) === `${shareUrl}/v1/features`
-            ? Promise.resolve(Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } })))
-            : request(input, init));
-        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-        const screen = await renderScreen(
-            React.createElement(OnboardingWizardSurface, {
-                layout: 'portrait',
-                isDesktopShell: true,
-                initialStepId: 'relay_select',
-                authEntryOptions: baseAuthOptions,
-            }),
-        );
-
-        const remoteRow = screen.findByTestId('onboarding-wizard-relay:remoteComputer')!;
-        await act(async () => {
-            await remoteRow.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const continueToPlanButton = screen.findByTestId('onboarding-wizard-primary')!;
-        await act(async () => {
-            await continueToPlanButton.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const remoteChecklistProps = screen.findByType(RemoteSshChecklistStep as never)?.props as {
-            onCompleted?: (payload: {
-                machineId: string | null;
-                relayRuntimeUrl: string | null;
-                relayAccessTarget?: {
-                    kind: 'ssh';
-                    ssh: {
-                        target: string;
-                        auth: 'agent' | 'keyfile' | 'password';
-                    };
-                } | null;
-                mode: string;
-            }) => void;
-            onRequestAdvance?: () => void;
-        } | undefined;
-
-        await act(async () => {
-            remoteChecklistProps?.onCompleted?.({
-                machineId: 'mach-remote',
-                relayRuntimeUrl: upstream,
-                relayAccessTarget: {
-                    kind: 'ssh',
-                    ssh: {
-                        target: 'root@remote.example.test',
-                        auth: 'agent',
-                    },
-                },
-                mode: 'remoteRelayHost',
-            });
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-        expect(profiles.listServerProfiles().some((profile) => profile.serverUrl === upstream)).toBe(false);
-
-        await act(async () => {
-            screen.findByType(RemoteSshChecklistStep as never).props.onRequestAdvance?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        await vi.waitFor(() => expect(screen.findByType(LocalRelayAccessControlSection as never)).toBeTruthy());
-        await act(async () => {
-            (screen.findByType(LocalRelayAccessControlSection as never)?.props as { onShareUrlChange?: (value: string | null) => void } | null)
-                ?.onShareUrlChange?.(shareUrl);
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        await pressOnboarding(screen, leave);
-
-        expect(getOnboardingStepId(screen)).toBe('connect_home');
-        expect(screen.findByTestId('already-use-happier.home-address')?.props.value).toBe(shareUrl);
-        expect(profiles.listServerProfiles().some((profile) => profile.serverUrl === shareUrl)).toBe(false);
-
-        await pressOnboarding(screen, 'already-use-happier.home-connect');
-        await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).toBeTruthy());
-        expect(profiles.listServerProfiles().find((profile) => profile.serverUrl === shareUrl)?.serverIdentityId).toBe(serverIdentityId);
-        expect(getPendingSetupIntent()).toBeNull();
     });
 
     it('shows the relay footer hint when Happier Cloud is selected', async () => {

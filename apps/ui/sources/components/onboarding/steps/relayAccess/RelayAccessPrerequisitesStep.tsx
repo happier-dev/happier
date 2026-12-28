@@ -17,7 +17,6 @@ export type RelayAccessPrerequisitesStepProps = Readonly<{
     target?: RelayAccessTaskTarget;
     runWithTarget?: RelayAccessControlOptions['runWithTarget'];
     remoteHost?: RelayAccessControlOptions['remoteHost'];
-    onShareUrlChange?: (shareUrl: string | null) => void;
     onWizardPrimaryChange?: (state: RelayAccessWizardPrimaryState | null) => void;
     onRequestAdvance?: () => void;
 }>;

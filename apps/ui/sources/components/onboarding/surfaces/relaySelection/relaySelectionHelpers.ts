@@ -125,20 +125,3 @@ export function buildDefaultRelaySelection(options: Readonly<{ preselectCurrentH
         locked: false,
     };
 }
-
-export function resolveRelaySwitchUrl(params: Readonly<{
-    relayRuntimeUrl: string | null;
-    relayAccessShareUrl: string | null;
-    relayAccessTarget: RelayAccessTaskTarget | null;
-}>): string | null {
-    const relayRuntimeUrlRaw = typeof params.relayRuntimeUrl === 'string' ? params.relayRuntimeUrl.trim() : '';
-    const relayRuntimeUrl = relayRuntimeUrlRaw ? (normalizeServerUrl(relayRuntimeUrlRaw) ?? relayRuntimeUrlRaw) : '';
-    const relayAccessShareUrlRaw = typeof params.relayAccessShareUrl === 'string' ? params.relayAccessShareUrl.trim() : '';
-    const relayAccessShareUrl = relayAccessShareUrlRaw ? (normalizeServerUrl(relayAccessShareUrlRaw) ?? relayAccessShareUrlRaw) : '';
-
-    if (params.relayAccessTarget?.kind === 'ssh' && relayAccessShareUrl) {
-        return relayAccessShareUrl;
-    }
-
-    return relayRuntimeUrl || null;
-}

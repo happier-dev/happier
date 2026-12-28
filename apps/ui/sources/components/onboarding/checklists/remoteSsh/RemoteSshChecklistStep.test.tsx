@@ -1,3 +1,4 @@
+import { createdSshHomeDescriptor } from '@/dev/testkit/harness/personalHomeOverSshHost';
 import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystemTaskRunner';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -16,9 +17,8 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
 import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
-import type { RelayAccessTaskTarget } from '@happier-dev/cli-common/systemTasks';
 
-import type { RemoteSshChecklistMode } from './types';
+import type { RemoteSshCompletion } from './RemoteSshChecklistStep';
 
 const featureGateState = vi.hoisted(() => ({
     managementEnabled: true,
@@ -618,7 +618,6 @@ describe('RemoteSshChecklistStep', () => {
             params: {
                 action: 'personalHome.create',
                 relayRuntime: { mode: 'user' },
-                pairDevice: true,
                 enrollInvokingClient: true,
                 ssh: { target: 'dev@example.test', auth: 'agent' },
             },
@@ -633,7 +632,7 @@ describe('RemoteSshChecklistStep', () => {
         expect(screen.findByTestId('remote-ssh-step-execution')).toBeTruthy();
     });
 
-    it('prefers the explicit public relay URL when completing remote relay hosting', async () => {
+    it('hands on the Home it made, saved as that server described it', async () => {
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',
@@ -644,109 +643,13 @@ describe('RemoteSshChecklistStep', () => {
                 result: {
                     ok: true,
                     data: {
-                        relayRuntime: {
-                            relayUrl: 'http://127.0.0.1:53288',
-                        },
+                        action: 'personalHome.create',
+                        personalHome: { canonicalServerUrl: createdSshHomeDescriptor.canonicalServerUrl, descriptor: createdSshHomeDescriptor },
                     },
                 },
             } as any,
         });
-        const completed: Array<{
-            machineId: string | null;
-            relayRuntimeUrl: string | null;
-            relayAccessTarget: RelayAccessTaskTarget | null;
-            mode: RemoteSshChecklistMode;
-        }> = [];
-        let primary: { onPress: (() => void) | (() => Promise<void>); disabled: boolean } | null = null;
-
-        const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
-            testID: 'remote-ssh-step',
-            mode: 'remoteRelayHost',
-            relayUrl: 'https://relay.example.test',
-            publicRelayUrl: 'https://public-relay.example.test',
-            runner: runnerHarness.runner,
-            initialDraft: {
-                username: 'dev',
-                host: 'example.test',
-            },
-            onCompleted: (payload) => {
-                completed.push(payload);
-            },
-            onWizardPrimaryChange: (state) => {
-                primary = state as any;
-            },
-        }));
-
-        const requirePrimary = () => {
-            if (!primary) {
-                throw new Error('Expected wizard primary override');
-            }
-            return primary;
-        };
-
-        await act(async () => {
-            await (requirePrimary().onPress as any)?.();
-        });
-        await flushHookEffects({ cycles: 3, turns: 3 });
-        await act(async () => {
-            await (requirePrimary().onPress as any)?.();
-        });
-        await flushHookEffects({ cycles: 3, turns: 3 });
-
-        expect(completed).toEqual([
-            expect.objectContaining({
-                relayRuntimeUrl: 'https://public-relay.example.test',
-                relayAccessTarget: {
-                    kind: 'ssh',
-                    ssh: {
-                        target: 'dev@example.test',
-                        auth: 'agent',
-                    },
-                },
-            }),
-        ]);
-        const profiles = await import('@/sync/domains/server/serverProfiles');
-        expect(profiles.listServerProfiles().filter(
-            (profile) => profile.serverUrl === 'https://public-relay.example.test',
-        )).toEqual([
-            expect.objectContaining({
-                canonicalServerUrl: 'https://public-relay.example.test',
-                source: 'manual',
-            }),
-        ]);
-        const completeStatusSlot = screen.findByTestId('remote-ssh-step-complete-checklist-row-install_relay_runtime-status-slot');
-        if (!completeStatusSlot) {
-            throw new Error('Expected remote SSH completion status slot');
-        }
-        expect(screen.findByTestId('remote-ssh-step-complete-checklist-row-install_relay_runtime')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('https://public-relay.example.test');
-        expect(screen.getTextContent()).not.toContain('http://127.0.0.1:53288');
-    });
-
-    it('does not emit a loopback relay URL when remote relay hosting only discovers a local bind URL', async () => {
-        const runnerHarness = createRunner({
-            snapshot: {
-                status: 'running',
-                currentStepId: 'relay.runtime.install',
-                latestMessage: 'Done',
-                awaitingInput: false,
-                events: [],
-                result: {
-                    ok: true,
-                    data: {
-                        relayRuntime: {
-                            relayUrl: 'http://127.0.0.1:53288',
-                        },
-                    },
-                },
-            } as any,
-        });
-        const completed: Array<{
-            machineId: string | null;
-            relayRuntimeUrl: string | null;
-            relayAccessTarget: RelayAccessTaskTarget | null;
-            mode: RemoteSshChecklistMode;
-        }> = [];
+        const completed: RemoteSshCompletion[] = [];
         let primary: { onPress: (() => void) | (() => Promise<void>); disabled: boolean } | null = null;
 
         const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
@@ -784,10 +687,11 @@ describe('RemoteSshChecklistStep', () => {
 
         expect(completed).toEqual([
             expect.objectContaining({
-                relayRuntimeUrl: null,
+                home: expect.objectContaining({ name: 'example.test', homeConnectionDescriptor: createdSshHomeDescriptor }),
+                relayAccessTarget: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'agent' } },
             }),
         ]);
-        expect(screen.getTextContent()).not.toContain('127.0.0.1:53288');
+        expect(screen.getTextContent()).not.toContain('127.0.0.1');
     });
 
     it('uses wizard chrome actions for SSH password prompts', async () => {

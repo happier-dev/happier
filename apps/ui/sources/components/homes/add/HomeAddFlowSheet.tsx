@@ -204,8 +204,11 @@ export function HomeAddFlowSheet(
   const primaryDisabled = slots.primary?.disabled === true;
   const primaryLoading = slots.primary?.loading === true;
   const sshChosen = step === 'where' && chosen === 'server_home.ssh';
+  // A Home just set up had no address page before its sign-in, so there is none to go back to.
+  const signInHasPrevious =
+    flow.pane.pane === 'home_sign_in' && flow.pane.address !== undefined;
   const hasBack =
-    step === 'sign_in' ||
+    (step === 'sign_in' && signInHasPrevious) ||
     (step === 'set_up' &&
       slots.setupBack !== null &&
       !slots.setupBack.hidden &&
@@ -266,12 +269,12 @@ export function HomeAddFlowSheet(
   const flowBack = React.useMemo(
     (): ModalCardFlowBack | undefined =>
       // Back holds still while the step's primary is running (a sign-in in flight).
-      step === 'sign_in'
+      step === 'sign_in' && signInHasPrevious
         ? { onPress: back, testID: `${testID}.back`, disabled: primaryLoading }
         : step === 'set_up' && setupBackPress
           ? { onPress: setupBackPress, testID: `${testID}.back`, disabled: primaryLoading }
           : undefined,
-    [back, primaryLoading, setupBackPress, step, testID],
+    [back, primaryLoading, setupBackPress, signInHasPrevious, step, testID],
   );
 
   // The Home by its name, which its answer can still bring; an unnamed Home by its host.

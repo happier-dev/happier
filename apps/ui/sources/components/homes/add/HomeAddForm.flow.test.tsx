@@ -6,6 +6,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { createdSshHomeDescriptor, createPersonalHomeOverSshHost } from '@/dev/testkit/harness/personalHomeOverSshHost';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import type { CustomModalChromeConfig } from '@/modal/types';
 
@@ -17,6 +18,9 @@ vi.mock(
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
 );
 // The Home's HTTP answers are the system boundary; the flow, the connect owner and the sign-in pane are real.
+// One setup runner serves the whole file; it talks to the simulated desktop.
+vi.hoisted(() => { process.env.EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE = 'tauri'; });
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/system/runtimeFetch')>()),
   runtimeFetch: network.fetch,
@@ -242,6 +246,38 @@ describe('Add a Home as a flow sheet', () => {
       expect(field('sshUsernameInput')!.props.value).toBe('dev');
       expect(screen.findByTestId('add-home-sheet.choice:direct')).not.toBeNull();
     }
+    await screen.unmount();
+  });
+
+  it('goes on to sign in to the Home it made over SSH, saved as that server described it', async () => {
+    const host = createPersonalHomeOverSshHost();
+    vi.stubGlobal('isTauri', true);
+    vi.stubGlobal('__TAURI_INTERNALS__', host.internals);
+    const chromes: Card[] = [];
+    const { HomeAddForm } = await import('./HomeAddForm');
+    const screen = await renderScreen(
+      <AuthProvider initialCredentials={null}>
+        <ModalChromeHost onChrome={(chrome) => { if (chrome?.kind === 'card') chromes.push(chrome); }}>
+          {(setChrome) => <HomeAddForm layout="flow" testID="add-home-sheet" setChrome={setChrome} initialPath="direct" onClose={vi.fn()} />}
+        </ModalChromeHost>
+      </AuthProvider>,
+    );
+    const field = (name: string) => screen.findAllByTestId(`add-home-sheet.serverHome.ssh-ssh-${name}`).find((node) => typeof node.props.onChangeText === 'function');
+    await screen.pressByTestIdAsync('add-home-sheet.choice:server_home.ssh');
+    await vi.waitFor(() => expect(field('sshHostInput')).toBeTruthy());
+    await act(async () => { field('sshUsernameInput')!.props.onChangeText('dev'); });
+    await act(async () => { field('sshHostInput')!.props.onChangeText('devbox'); });
+    await screen.pressByTestIdAsync('add-home-sheet.primary');
+    await screen.pressByTestIdAsync('add-home-sheet.primary');
+
+    await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).not.toBeNull());
+    expect(host.setups()).toEqual([expect.objectContaining({ params: expect.not.objectContaining({ pairDevice: true }) })]);
+    expect(chromes.at(-1)).toMatchObject({ screenKey: 'sign_in', title: 'How will you sign in to devbox?' });
+    expect(chromes.at(-1)?.back).toBeUndefined();
+    const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
+    expect(listServerProfiles().filter((home) => home.serverIdentityId === createdSshHomeDescriptor.homeServerIdentityId)).toEqual([
+      expect.objectContaining({ name: 'devbox', homeConnectionDescriptor: createdSshHomeDescriptor }),
+    ]);
     await screen.unmount();
   });
 

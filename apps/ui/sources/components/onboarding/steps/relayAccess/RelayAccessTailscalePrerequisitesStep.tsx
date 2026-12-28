@@ -15,7 +15,6 @@ export type RelayAccessTailscalePrerequisitesStepProps = Readonly<{
     target?: RelayAccessTaskTarget;
     runWithTarget?: RelayAccessControlOptions['runWithTarget'];
     remoteHost?: RelayAccessControlOptions['remoteHost'];
-    onShareUrlChange?: (shareUrl: string | null) => void;
     onWizardPrimaryChange?: (state: Readonly<{
         label: string;
         disabled: boolean;
@@ -36,7 +35,6 @@ export const RelayAccessTailscalePrerequisitesStep = React.memo(function RelayAc
             target={props.target}
             runWithTarget={props.runWithTarget}
             remoteHost={props.remoteHost}
-            onShareUrlChange={props.onShareUrlChange}
             forcedProviderId={props.providerId}
             showProviderChoices={false}
             allowWizardDetailsRedirect={false}

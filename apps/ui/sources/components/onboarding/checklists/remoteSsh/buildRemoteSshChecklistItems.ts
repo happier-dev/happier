@@ -58,7 +58,7 @@ export function buildRemoteSshChecklistItems(params: Readonly<{
             selected: true,
             disabled: true,
             optional: false,
-            stepIds: ['personal_home.create', 'personal_home.pair_device'],
+            stepIds: ['personal_home.create'],
             details: copy.installRelayRuntimeDetails,
         }]
         : [];

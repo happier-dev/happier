@@ -1,9 +1,10 @@
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
+import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { SystemTaskRunState, SystemTaskRunner } from '../types';
 import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
-import { isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
+import { adoptHomeProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { buildRemoteSshManageHostSystemTaskSpec } from '../specs/remoteSsh/buildRemoteSshManageHostSystemTaskSpec';
 import { buildRemoteSshBootstrapMachineSystemTaskSpec, type RemoteSshPromptResolution } from './buildRemoteSshBootstrapMachineSystemTaskSpec';
 import type { RemoteSshBootstrapFormState, RemoteSshBootstrapPrompt } from './useRemoteSshBootstrapTask';
@@ -16,15 +17,19 @@ export type RemoteSshTaskTarget = Readonly<{
     startSpec?: (spec: SystemTaskSpec) => Promise<string>;
 }>;
 
-export function resolveRemoteRelayCompletionUrl(result: SystemTaskResult | null | undefined, publicRelayUrl?: string | null): string | null {
+/**
+ * Saves the Personal Home a finished set-up over SSH made, as that server described it. Its main address is that
+ * server's own loopback, so the description is what reaches it from here. Null when the task made no Home.
+ */
+export async function adoptCreatedPersonalHome(result: SystemTaskResult | null | undefined, suggestedName?: string): Promise<ServerProfile | null> {
     const data = result?.ok ? result.data : null;
-    const relayRuntime = data && typeof data === 'object' && 'relayRuntime' in data ? data.relayRuntime : null;
-    const relayUrl = relayRuntime && typeof relayRuntime === 'object' && 'relayUrl' in relayRuntime ? relayRuntime.relayUrl : null;
-    for (const value of [publicRelayUrl, relayUrl]) {
-        const address = typeof value === 'string' ? value.trim() : '';
-        if (address && !isLoopbackServerUrl(address)) return address;
-    }
-    return null;
+    const personalHome = data && typeof data === 'object' && 'personalHome' in data ? data.personalHome : null;
+    if (!personalHome || typeof personalHome !== 'object' || !('descriptor' in personalHome)) return null;
+    return await adoptHomeProfile({
+        descriptor: HomeConnectionDescriptorV1Schema.parse(personalHome.descriptor),
+        source: 'manual', preserveUserLabel: true, descriptorAuthority: 'current_connection_observation',
+        ...(suggestedName ? { suggestedName } : {}),
+    });
 }
 
 /** One imperative task producer for the hook and the Action client. */
@@ -36,7 +41,7 @@ export async function startRemoteSshBootstrapTask(options: RemoteSshTaskTarget, 
     const startSpec = options.startSpec ?? ((spec: SystemTaskSpec) => options.runner.start(spec));
     return startSpec(options.intent === 'personalHome.create'
         ? buildRemoteSshManageHostSystemTaskSpec({ ...ssh, action: 'personalHome.create', channel,
-            relayRuntime: { channel, mode: 'user' }, pairDevice: true, enrollInvokingClient: true, serviceMode: 'none' })
+            relayRuntime: { channel, mode: 'user' }, enrollInvokingClient: true, serviceMode: 'none' })
         : buildRemoteSshBootstrapMachineSystemTaskSpec({ ...ssh, relayUrl: options.relayUrl, webappUrl: options.webappUrl,
             publicRelayUrl: options.publicRelayUrl, homeTarget: options.homeTarget, serviceMode: options.serviceMode,
             enrollmentIdentity: options.enrollmentIdentity,
