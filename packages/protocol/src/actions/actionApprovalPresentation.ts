@@ -490,8 +490,8 @@ function describeApprovalOperandReference(path: string, value: unknown, inputTyp
   if (savedSecret) return savedSecret;
   // A Home identity reads by the Home's name, like a `serverId` key.
   if (path === 'homeId') return { kind: 'home', id: value.trim() };
-  // A Machine id names a Machine on every Action (`machineId`, `executionTarget.machineId`).
-  if (leaf === 'machineId') return { kind: 'machine', id: value };
+  // A Machine id names a Machine on every Action (`machineId`, `executionTarget.machineId`, a handoff's `targetMachineId`).
+  if (leaf === 'machineId' || leaf === 'targetMachineId') return { kind: 'machine', id: value };
   return inputType && 'hostType' in inputType && inputType.hostType === 'session'
     ? { kind: 'session' as const, id: value.trim() }
     : describeApprovalKeyReference(leaf, value);
@@ -542,7 +542,7 @@ function describeActionSpecificApprovalReference(actionId: string, field: Action
     if (input.kind === 'mcp_server') return { kind: 'mcpServer', id: value };
   }
   if (actionId.startsWith('workspace.sync.')) {
-    if (field.path === 'controllerMachineId' || field.path === 'targetMachineId') return { kind: 'machine', id: value };
+    if (field.path === 'controllerMachineId') return { kind: 'machine', id: value };
     if (field.path === 'relationshipId') return { kind: 'workspaceSyncRelationship', id: value };
     if (field.path === 'sourceWorkspaceRefId') return { kind: 'workspace', id: value };
   }

@@ -137,6 +137,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Context": "projects.pages.context",
   "Created at ms": "actionPresentation.fieldLabels.Created at",
   "Profile": "roles.settings.launchProfileTitle",
+  "Target machine": "settingsAgents.targetMachineTitle",
   "Updated at ms": "actionPresentation.fieldLabels.Updated at",
   "Workflow trigger set": "actionPresentation.fieldLabels.Saved Workflow trigger set",
   "Answers its workers’ questions": "settingsCoordination.answersWorkerQuestions",

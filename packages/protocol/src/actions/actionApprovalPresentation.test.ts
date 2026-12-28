@@ -1921,6 +1921,14 @@ it('keeps the Project Setup review digest compatible with the loaded Machine sum
   expect(computeActionReviewDigestV1(actionId, uiReview)).toBe(computeActionReviewDigestV1(actionId, machineReview));
 });
 
+it('reads the computer a Session is handed off to by reference', () => {
+  const { rows } = describeApprovalActionFields({ actionId: 'session.handoff',
+    actionArgs: { sessionId: 'session-1', targetMachineId: 'machine-2', targetPath: '/home/me/copy' } });
+  expect(rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: 'targetMachineId', reference: { kind: 'machine', id: 'machine-2' } }),
+  ]));
+});
+
 describe('workspace sync approval operands', () => {
   it.each([
     'workspace.sync.relationship.disable',
