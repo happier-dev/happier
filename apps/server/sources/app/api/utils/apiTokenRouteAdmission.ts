@@ -177,7 +177,7 @@ export async function admitRestrictedMachineActionRoute(
                 || !scope || !creation.success || creation.data.homeId !== scope.homeId) return false;
             if (scope.managedEnrollment) {
                 if (creation.data.controller || creation.data.managedId !== scope.managedEnrollment.managedId) return false;
-            } else if (!creation.data.controller || creation.data.inPlace) return false;
+            } else if (!creation.data.controller) return false;
         }
         if (request.url !== "/v1/sessions" || !body || body.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
             || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field) || stepRunId !== undefined
