@@ -746,6 +746,17 @@ export function readCurrentManagedMachineInventoryMachines(
     enrolledMachineId?: string,
     managedId?: string,
 ): readonly ManagedMachineV1[] | undefined {
+    return readInventoryMachines(scope, homeId, executeAction, enrolledMachineId, managedId, false);
+}
+
+function readInventoryMachines(
+    scope: ServerAccountScope,
+    homeId: string,
+    executeAction: InventoryExecute,
+    enrolledMachineId: string | undefined,
+    managedId: string | undefined,
+    requireLatestHomeChange: boolean,
+): readonly ManagedMachineV1[] | undefined {
     const resolvedServerId = resolveServerProfileScopeIdForIdentifier(scope.serverId) || scope.serverId;
     const demand = demandedInventories.get(inventoryExecuteFor(executeAction));
     if (!demand) return undefined;
@@ -753,7 +764,8 @@ export function readCurrentManagedMachineInventoryMachines(
     const reader = demand.readers.get(key);
     if (reader?.isCurrent()) {
         const entry = reader.get();
-        if (entry.status === 'ready' && entry.accountId === scope.accountId && entry.homeId === homeId) {
+        if (entry.status === 'ready' && entry.accountId === scope.accountId && entry.homeId === homeId
+            && (!requireLatestHomeChange || reader.getObservedChange() === (demand.changes.get(resolvedServerId) ?? 0))) {
             return entry.machines;
         }
         return undefined;
@@ -776,6 +788,35 @@ export function readCurrentManagedMachineInventoryMachines(
         }
     }
     return undefined;
+}
+
+/** A click can borrow one inventory read without keeping a view mounted or waiting for approval UI. */
+export async function readManagedMachineInventoryOnce(
+    lifetime: ServerAccountScopeLifetime,
+    homeId: string,
+): Promise<readonly ManagedMachineV1[] | undefined> {
+    const { scope } = lifetime;
+    if (!lifetime.isCurrent() || getServerProfileById(scope.serverId)?.serverIdentityId !== homeId) return undefined;
+    const cached = readInventoryMachines(scope, homeId, execute, undefined, undefined, true);
+    if (cached) return cached;
+    const reader = getInventoryReader(scope.serverId, scope.accountId, homeId, undefined, false, execute);
+    let release: (() => void) | undefined;
+    let retirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | undefined;
+    try {
+        return await new Promise<readonly ManagedMachineV1[] | undefined>((resolve) => {
+            retirement = lifetime.onRetire(() => resolve(undefined));
+            release = reader.subscribe(lifetime, () => {
+                if (reader.get().approval) resolve(undefined);
+            });
+            if (reader.get().approval) return;
+            void Promise.resolve(reader.refresh()).then(() => resolve(lifetime.isCurrent()
+                ? readInventoryMachines(scope, homeId, execute, undefined, undefined, true)
+                : undefined));
+        });
+    } finally {
+        retirement?.dispose();
+        release?.();
+    }
 }
 
 registerCurrentManagedMachineInventoryReader((scope, homeId) => readCurrentManagedMachineInventoryMachines(scope, homeId));

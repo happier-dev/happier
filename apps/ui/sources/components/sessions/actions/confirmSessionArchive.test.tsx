@@ -96,6 +96,7 @@ describe('archive confirmation scope', () => {
         ]);
         vi.mocked(Modal.show).mockClear();
         const pending = confirmSessionArchive({ leadSessionId: 'lead', serverId: 'home-a' });
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
         const shown = vi.mocked(Modal.show).mock.calls[0]![0] as unknown as { props: { reportCount: number; onResolve: (r: { confirmed: boolean; alsoArchiveReports: boolean }) => void } };
         expect(shown.props.reportCount).toBe(1);
         shown.props.onResolve({ confirmed: false, alsoArchiveReports: false });
@@ -111,6 +112,7 @@ describe('archive confirmation scope', () => {
         getStorage().setState({ sessionListRowsByServerId: { 'home-a': { child: buildSessionListRenderableFromSession(child) } } });
         vi.mocked(Modal.show).mockClear();
         const pending = confirmSessionArchive({ leadSessionId: 'lead', serverId: 'home-a' });
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
         const shown = vi.mocked(Modal.show).mock.calls[0]![0] as unknown as { props: { reportCount: number; onResolve: (r: { confirmed: boolean; alsoArchiveReports: boolean }) => void } };
         expect(shown.props.reportCount).toBe(1);
         shown.props.onResolve({ confirmed: false, alsoArchiveReports: false });

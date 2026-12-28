@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
+    captureSessionBulkArchiveTargets,
     executeSessionBulkAction,
     SESSION_BULK_ACTION_IDS,
     type SessionBulkActionExecutionContext,
@@ -253,10 +254,12 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         targetSnapshot: readonly SessionBulkActionTarget[] = selectedTargets,
         executionContext?: PreparedBulkAction['executionContext'],
     ) => {
-        if (!selectionActions) return;
+        if (!selectionActions || cancelStateRef.current) return;
         setConfirmAction(null);
         setActionResult(null);
-        const targets = [...targetSnapshot];
+        const targets = action.id === SESSION_BULK_ACTION_IDS.archive
+            ? captureSessionBulkArchiveTargets(targetSnapshot)
+            : [...targetSnapshot];
         cancelStateRef.current = { cancelled: false };
         setRunningAction({
             actionId: action.id,
@@ -264,6 +267,16 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
             progress: createInitialProgress(targets.length),
         });
         try {
+            if (action.id === SESSION_BULK_ACTION_IDS.archive) {
+                const { describeSessionManagedEnds, needsSessionManagedArchiveConfirmation, readSelectedSessionManagedEnds } =
+                    await import('@/components/sessions/actions/sessionManagedEndPresentation');
+                const ends = await readSelectedSessionManagedEnds(targets.filter(target => target.archived !== true && target.canArchive === true));
+                if (cancelStateRef.current.cancelled) return;
+                if (needsSessionManagedArchiveConfirmation(ends) && !await Modal.confirm(
+                    title, describeSessionManagedEnds(ends).join('\n\n'),
+                    { cancelText: t('common.cancel'), confirmText: t('sessionInfo.archive'), destructive: true },
+                )) return;
+            }
             const nextResult = await executeSessionBulkAction({
                 action,
                 targets,

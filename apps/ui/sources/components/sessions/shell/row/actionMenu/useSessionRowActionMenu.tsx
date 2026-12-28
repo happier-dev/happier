@@ -188,7 +188,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     );
     const pluginActions = useSessionRowPluginActions({ serverId: target.serverId, sessionId: target.sessionId,
         open: params.menuOpen === true });
-    const archivePending = useSessionArchivePending(normalizeSessionAddress(target.serverId, target.sessionId));
+    const archiveOperationPending = useSessionArchivePending(normalizeSessionAddress(target.serverId, target.sessionId));
     const { presets: reminderPresets, select: selectReminder } = useSessionReminderMenu();
     const applyTagToggle = React.useCallback((tagId: string) => {
         params.onSetTags?.([tagId], params.activeTags.includes(tagId) ? 'remove' : 'add');
@@ -216,25 +216,19 @@ export function useSessionRowActionMenu(params: Readonly<{
         });
     });
 
-    const alsoArchiveReportsRef = React.useRef(false);
-    const [archivingSession, performArchiveMutation] = useHappyAction(async () => {
+    const [archivingSession, confirmArchiveSession] = useHappyAction(async () => {
+        const confirmation = await confirmSessionArchive({ leadSessionId: target.sessionId, serverId: target.serverId, lead: target.session });
+        if (!confirmation.confirmed) return;
         const context = { hideInactiveSessions: params.hideInactiveSessions };
-        const alsoArchiveReports = alsoArchiveReportsRef.current;
-        alsoArchiveReportsRef.current = false;
         await executeSessionAction({
             actionId: SESSION_ACTION_ARCHIVE_ID,
             target,
-            input: { alsoArchiveReports },
+            input: { alsoArchiveReports: confirmation.alsoArchiveReports },
             context,
         });
     });
 
-    const confirmArchiveSession = React.useCallback(async () => {
-        const confirmation = await confirmSessionArchive({ leadSessionId: target.sessionId, serverId: target.serverId });
-        if (!confirmation.confirmed) return;
-        alsoArchiveReportsRef.current = confirmation.alsoArchiveReports;
-        performArchiveMutation();
-    }, [performArchiveMutation, target.serverId, target.sessionId]);
+    const archivePending = archiveOperationPending || archivingSession;
 
     const handleRenameSession = React.useCallback(async () => {
         const newName = await Modal.prompt(
@@ -294,22 +288,14 @@ export function useSessionRowActionMenu(params: Readonly<{
         }
     }, [target]);
 
-    const [deletingSession, performDeleteMutation] = useHappyAction(async (deleteTarget: SessionActionTarget) => {
+    const [deletingSession, handleDeleteSession] = useHappyAction(async () => {
+        if (!await confirmSessionDelete({ target })) return;
         await executeSessionAction({
             actionId: SESSION_ACTION_DELETE_ID,
-            target: deleteTarget,
+            target,
             context: { confirmed: true },
         });
     });
-    const handleDeleteSession = React.useCallback(async () => {
-        const deleteTarget = target;
-        try {
-            const confirmed = await confirmSessionDelete({ target: deleteTarget });
-            if (confirmed) await performDeleteMutation(deleteTarget);
-        } catch (error) {
-            showActionError(error);
-        }
-    }, [performDeleteMutation, target]);
 
     const settle = React.useCallback(async () => {
         presentActionExecutionResult(await runSessionMenuTriage({ verb: 'settle' }, target));
@@ -497,13 +483,13 @@ export function useSessionRowActionMenu(params: Readonly<{
                 performStopMutation();
                 return;
             case SESSION_ACTION_ARCHIVE_ID:
-                await confirmArchiveSession();
+                confirmArchiveSession();
                 return;
             case SESSION_ACTION_UNARCHIVE_ID:
                 await handleUnarchiveSession();
                 return;
             case SESSION_ACTION_DELETE_ID:
-                await handleDeleteSession();
+                handleDeleteSession();
                 return;
             case SESSION_ACTION_WORK_OPEN_ID:
             case SESSION_ACTION_TALK_ID:
@@ -630,6 +616,6 @@ export function useSessionRowActionMenu(params: Readonly<{
         handleMoreMenuSelect,
         contextMenuItems,
         handleContextMenuSelect,
-        mutatingSession: stoppingSession || archivingSession || deletingSession || archivePending,
+        mutatingSession: stoppingSession || deletingSession || archivePending,
     };
 }

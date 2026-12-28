@@ -5,7 +5,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
-import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
+import { deleteOwnedSession, deleteRetiredAccountSessionsInTx } from '@/app/session/delete/deleteOwnedSession';
 import { bindManagedCreationScopeRetentionInTx, validateManagedCreationBirthInTx } from './managedCreationBirth';
 import { cancelWorkflowRun } from '@/app/workflows/workflowRunService';
 import tweetnacl from 'tweetnacl';
@@ -321,6 +321,57 @@ describe('creation scope retention at the real archive owner', () => {
         expect(await db.automation.count({ where: { accountId: creator.id } })).toBe(0);
     });
 
+    it.each([
+        ['delete', 'direct'],
+        ['stop', 'direct'],
+        ['keep', 'direct'],
+        ['delete', 'archived'],
+        ['delete', 'account erasure'],
+    ] as const)('ends an enrolled Session with %s on deletion (%s)', async (effect, deletion) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        const source = { kind: 'session' as const, sessionId: randomUUID() };
+        const scope = effect === 'keep' ? undefined : { effect, source };
+        const row = await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: owner.id, enrolledMachineId: guest.id,
+            admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: owner.id,
+                ...(scope ? { creationScopeRetention: scope } : {}) },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            allocation: 'bound', creationState: 'active', desired: 'start',
+            resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+        } });
+        const createSession = (id: string) => db.session.create({ data: {
+            id, accountId: owner.id, managedCreationId: row.id, tag: id, metadata: '{}', encryptionMode: 'plain',
+        } });
+        await createSession(source.sessionId);
+        const other = await createSession(randomUUID());
+        const readMachine = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
+        const deleteSession = (sessionId: string) => deleteOwnedSession({ reason: 'user_request', ownerAccountId: owner.id, sessionId });
+
+        expect(await deleteSession(other.id)).toEqual({ ok: true });
+        expect((await readMachine()).intentRevision).toBe(row.intentRevision);
+        const remaining = await createSession(randomUUID());
+        const archivedAt = deletion === 'archived' ? new Date() : null;
+        if (archivedAt) {
+            await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: source.sessionId, wasArchived: false, archivedAt }));
+        }
+        if (deletion === 'account erasure') {
+            await inTx(tx => deleteRetiredAccountSessionsInTx(tx, {
+                accountId: owner.id, sessionIds: [source.sessionId], scopedLifecycleSessionIds: [],
+            }));
+        } else {
+            expect(await deleteSession(source.sessionId)).toEqual({ ok: true });
+        }
+        expect(await db.session.findUnique({ where: { id: source.sessionId } })).toBeNull();
+        expect(await db.session.findUnique({ where: { id: remaining.id }, select: { archivedAt: true } })).toEqual({ archivedAt: null });
+        const ended = scope && deletion !== 'account erasure';
+        const machine = await readMachine();
+        expect(machine.intentRevision).toBe(row.intentRevision + (ended ? 1 : 0));
+        expect(machine.retention).toEqual(ended ? { kind: 'unused', effect, afterMs: 0 } : { kind: 'until-delete' });
+        expect(machine.creationScopeRetention).toEqual(ended ? { ...scope, endedAt: archivedAt?.getTime() ?? expect.any(Number) } : scope);
+    });
+
     it.each(['stop', 'delete'] as const)('reopening cancels the source-ended %s policy and preserves submitted native settlement', async effect => {
         const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
         const sourceId = randomUUID();
@@ -477,6 +528,7 @@ describe('creation scope retention at the real archive owner', () => {
             guest: { keys: tweetnacl.SignKeyPair; machineId: string; installationId: string },
             managedId: string,
             decision: { kind: 'idle'; since: number; confirmedAt: number },
+            expectedRevision = 0,
         ): ManagedCommittedIdleEvidenceV1 => {
             const context = {
                 actorAccountId: custodian.id,
@@ -486,7 +538,7 @@ describe('creation scope retention at the real archive owner', () => {
                 role: 'manage' as const,
                 encryptionMode: 'plain' as const,
             };
-            const managedTarget = { homeId, managedId, expectedRevision: 0, controller: controllerRef };
+            const managedTarget = { homeId, managedId, expectedRevision, controller: controllerRef };
             const method = `${guest.machineId}:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`;
             return {
                 context,
@@ -596,6 +648,38 @@ describe('creation scope retention at the real archive owner', () => {
             cleanup: null,
             archivedAt: null,
         });
+
+        // The signed idle handoff uses the enrolled Machine and the revision published after deleting the Session.
+        for (const effect of ['stop', 'delete'] as const) {
+            const guest = await makeGuest();
+            const sessionId = randomUUID();
+            const row = await db.managedMachine.create({ data: {
+                homeId, custodianAccountId: custodian.id, enrolledMachineId: guest.machineId,
+                controllerMachineId: controller.id, controllerInstallationId: controllerRef.installationId,
+                admittedActionRequestId: randomUUID(),
+                admittedInput: { enrollmentAccountId: custodian.id, creationScopeRetention: { effect, source: { kind: 'session', sessionId } } },
+                launch, resource, allocation: 'bound', creationState: 'active', desired: 'start',
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } });
+            await db.session.create({ data: { id: sessionId, accountId: custodian.id, tag: sessionId,
+                metadata: '{}', encryptionMode: 'plain', managedCreationId: row.id } });
+            expect(await deleteOwnedSession({ reason: 'user_request', ownerAccountId: custodian.id, sessionId })).toEqual({ ok: true });
+            expect(await db.session.findUnique({ where: { id: sessionId } })).toBeNull();
+            const ended = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+            const decision = { kind: 'idle' as const, since: 1_000, confirmedAt: 61_000 };
+            const input = {
+                homeId, managedId: row.id, expectedIntentRevision: ended.intentRevision, requestId: randomUUID(),
+                controller: controllerRef, purpose: { kind: 'retention' as const,
+                    evidence: signIdleEvidence(guest, row.id, decision, ended.intentRevision) },
+            };
+            await expect(prepareManagedPolicy({ custodianAccountId: custodian.id, input })).resolves.toMatchObject({
+                machine: { id: row.id, desired: effect, desiredWhen: 'now' },
+            });
+            await expect(admitManagedPolicy({ custodianAccountId: custodian.id, input })).resolves.toMatchObject({
+                machine: { id: row.id, desired: effect, desiredWhen: 'now', intentRevision: ended.intentRevision + 1 },
+                replayed: false,
+            });
+        }
 
         // 2) Unenrolled resource-bound rows: ended session with unused(afterMs: 0, delete) admits delete; until-delete refuses permission_denied.
         const scope = { effect: 'delete' as const, source: { kind: 'session' as const, sessionId: randomUUID() } };

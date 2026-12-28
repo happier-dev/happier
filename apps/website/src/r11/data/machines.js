@@ -176,10 +176,10 @@ const PLACES = [
     where: 'Runs on team-build · Hetzner', href: '#topology', pick: 'team', more: 'See a shared server on the map',
   },
   {
-    id: 'cloud', icon: 'cloud', title: 'Cloud sandboxes', short: 'Start on Send, gone on archive',
-    text: 'A fresh cloud sandbox starts when you press Send and is deleted when you archive. Nothing runs while you draft.',
+    id: 'cloud', icon: 'cloud', title: 'Cloud sandboxes', short: 'Start on Send, clean up when done',
+    text: 'A fresh cloud sandbox starts when you press Send. Choose whether to keep, stop or delete it when you archive or delete the session. Nothing runs while you draft.',
     facts: ['Costs nothing while you write your prompt', 'Ready a few moments after you press Send', 'Vercel, E2B, Daytona, Upstash Box and more'],
-    host: { mark: 'vercel', name: 'Vercel Sandbox', sub: 'Created for this session' }, box: 'Cloud sandbox · deleted when you archive',
+    host: { mark: 'vercel', name: 'Vercel Sandbox', sub: 'Created for this session' }, box: 'Cloud sandbox · delete when the session ends',
     sessions: [['Claude', 'Try the Postgres 17 migration', 'Running']],
     where: 'Runs in a new Vercel Sandbox', href: '#topology', pick: 'cloud', more: 'See a cloud sandbox on the map',
   },
@@ -268,8 +268,8 @@ const LZ_PROMPT = 'Fix the flaky checkout test and open a PR';
 const LZ_LINE = {
   draft: `${mark('vercel', 13)}<span>Vercel Sandbox · created when you send. <b>Nothing exists yet, so nothing is billed.</b></span>`,
   create: `${mark('vercel', 13)}<span>Creating ${LZ_MACHINE}. <b>Vercel starts billing once it exists.</b></span>`,
-  exists: `${mark('vercel', 13)}<span><b>${LZ_MACHINE} exists · Vercel bills it from 10:42.</b> Archive the session and it is deleted.</span>`,
-  ready: `${mark('vercel', 13)}<span><b>${LZ_MACHINE} running · billed by Vercel since 10:42.</b> Archive the session: it and its disk are deleted, and the bill stops.</span>`,
+  exists: `${mark('vercel', 13)}<span><b>${LZ_MACHINE} exists · Vercel bills it from 10:42.</b> Archive or delete the session to end the sandbox when it is unused.</span>`,
+  ready: `${mark('vercel', 13)}<span><b>${LZ_MACHINE} running · billed by Vercel since 10:42.</b> Archive or delete the session. Once the sandbox is unused, it and its disk are deleted and the bill stops.</span>`,
 };
 
 const lzStepHTML = (label, k) => `<li class="ms-lz__st" data-k="${k}"><span class="ms-lz__sti" aria-hidden="true">${spin}${icon('check', 13)}</span><span class="ms-lz__stt">${esc(label)}</span><small class="tnum" data-lz-meta="${k}"></small></li>`;
@@ -298,7 +298,7 @@ const lazyStartHTML = () => `<div class="ms-lz" data-lazy data-phase="draft" dat
           <p class="ms-lz__pq">Vercel Sandbox · Node 22 preset</p>
           <ol class="ms-lz__steps">${LZ_STEPS.map(lzStepHTML).join('')}</ol>
           <p class="ms-lz__pb">Your message waits here until ${LZ_MACHINE} joins.</p>
-          <div class="ms-lz__arch"><b>When this session is archived</b>${seg(['Keep', 'Stop', 'Delete'], 2)}<small>Then it and its disk are deleted, and the bill stops.</small></div>
+          <div class="ms-lz__arch"><b>When you archive or delete this session</b>${seg(['Keep', 'Stop', 'Delete'], 2)}<small>Once the sandbox is unused, it and its disk are deleted and the bill stops.</small></div>
         </div>
         <span class="ms-lz__badge">${spin}<span data-lz-badge>${esc(LZ_STEPS[0])}</span>${icon('chevD', 13)}</span>
       </div>
@@ -351,7 +351,7 @@ function mountLazyStart(sec) {
     clearInterval(tick);
     root.dataset.phase = 'ready';
     setLine('ready');
-    announce(`${LZ_MACHINE} is ready. The session started and Claude is working; Vercel bills the sandbox until you archive the session.`);
+    announce(`${LZ_MACHINE} is ready. The session started and Claude is working. Archive or delete the session to remove the sandbox when it is unused and end billing for it.`);
   };
 
   const run = () => {
@@ -835,7 +835,7 @@ export default {
           title: 'Keep bots and automations in sandboxes while you code directly',
           text: 'Each machine has one Isolation page with three choices: sessions you start, sessions started by messages from bots and channels, and sessions started by workflows. Code directly on your laptop while every bot or overnight workflow runs in a fresh Docker sandbox or a kept Lima VM. The machine itself enforces the choice, so it holds whether work starts from your desktop, your phone, the terminal or voice.',
           points: [
-            'New sandbox each time (removed when you archive) or one kept sandbox, so installs and caches carry over',
+            'New sandbox each time (removed once unused after you archive or delete its session) or one kept sandbox, so installs and caches carry over',
             'Docker, Lima or Lume missing? The page says so and installs it in one press',
             'The agent’s own sandbox inside yours stays off unless you turn it on',
             'Need it on the real machine once? People who manage it can pick Run directly this time when they start a session themselves',
@@ -907,7 +907,7 @@ export default {
       id: 'lazy-start',
       eyebrow: 'CLOUD SANDBOXES ON DEMAND',
       title: 'A cloud sandbox costs nothing until you press Send',
-      lede: 'Picking a cloud sandbox reserves nothing while you write. Choose a repository and branch in Code, then press Send: Happier creates the sandbox, prepares a separate worktree and runs the preset’s setup. Archive the session to delete the sandbox.',
+      lede: 'Picking a cloud sandbox reserves nothing while you write. Choose a repository and branch in Code, then press Send: Happier creates the sandbox, prepares a separate worktree and runs the preset’s setup. Choose Delete and the sandbox is removed once unused after you archive or delete its session.',
       html: lazyStartHTML(),
       mount: mountLazyStart,
     },

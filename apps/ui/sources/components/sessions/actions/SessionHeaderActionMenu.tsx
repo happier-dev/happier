@@ -10,6 +10,7 @@ import { useDeleteBotTemplate } from '@/components/sessions/bots/templates/useDe
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionActionId } from './sessionActionTypes';
 import { useSessionActionNavigation } from '@/hooks/session/useSessionActionNavigation';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { confirmSessionDelete } from './confirmSessionDelete';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { buildSessionReminderMenuItem } from '@/components/sessions/shell/row/actionMenu/buildSessionRowActionMenuItems';
@@ -769,6 +770,34 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const tasksFolded = React.useContext(SessionHeaderOptionalEntriesFoldedContext);
   const headerTaskLinks = useSessionHeaderTaskLinks();
   const taskLinks = tasksFolded ? headerTaskLinks : NO_SESSION_HEADER_TASK_LINKS;
+  const handleActionError = (error: unknown) => showSessionHeaderActionError(error,
+    props.commandsOnly ? getSessionName(session, sessionServerId) : undefined);
+  const [confirmingArchive, archiveSession] = useHappyAction(async () => {
+    try {
+      const confirmation = await confirmSessionArchive({
+        leadSessionId: props.sessionId, serverId: sessionServerId ?? null, lead: sessionActionTarget.session,
+      });
+      if (confirmation.confirmed) {
+        await executeSessionAction({
+          actionId: SESSION_ACTION_ARCHIVE_ID, target: sessionActionTarget,
+          input: { alsoArchiveReports: confirmation.alsoArchiveReports },
+        });
+      }
+    } catch (error) {
+      handleActionError(error);
+    }
+  });
+  const [, deleteSession] = useHappyAction(async () => {
+    try {
+      if (!await confirmSessionDelete({ target: sessionActionTarget })) return;
+      const result = await executeSessionAction({
+        actionId: SESSION_ACTION_DELETE_ID, target: sessionActionTarget, context: { confirmed: true },
+      });
+      if (result !== false) navigateAfterDelete();
+    } catch (error) {
+      handleActionError(error);
+    }
+  });
   const actions = React.useMemo(() => {
     if (!actionsPresented) return NO_MENU_ROWS;
     const actionItems: DropdownMenuItem[] = listUiActionSpecsForPlacement('session_action_menu')
@@ -901,7 +930,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         iconColor: theme.colors.chrome.header.foreground,
         accountToolCalls,
         followDefaults,
-        archivePending,
+        archivePending: archivePending || confirmingArchive,
       });
       if (item) push(getSessionActionMetadata(actionId)?.group ?? 'session', item);
       if (item && actionId === SESSION_ACTION_TOOL_CALLS_MENU_ID) pushDensity();
@@ -1001,6 +1030,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     customColorPickerLoading,
     theme,
     archivePending,
+    confirmingArchive,
     collaborationAttentionLabel,
     props.destinationsInMenu,
     props.collaborationHeader,
@@ -1044,8 +1074,6 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     taskLinks,
     theme.colors.chrome.header.foreground,
   ]);
-  const handleActionError = (error: unknown) => showSessionHeaderActionError(error,
-    props.commandsOnly ? getSessionName(session, sessionServerId) : undefined);
   const select = (actionId: string, selection?: DropdownMenuSelection) => {
     if (actionId === 'header.refreshTranscript' && showRefreshTranscript) {
       setOpen(false);
@@ -1256,22 +1284,16 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
             return;
           }
           if (actionId === SESSION_ACTION_DELETE_ID) {
-            if (!await confirmSessionDelete({ target: sessionActionTarget })) return;
-            const result = await executeSessionAction({ actionId, target: sessionActionTarget,
-              context: { confirmed: true } });
-            if (result !== false) navigateAfterDelete();
+            deleteSession();
             return;
           }
-          let alsoArchiveReports = false;
           if (actionId === SESSION_ACTION_ARCHIVE_ID) {
-            const confirmation = await confirmSessionArchive({ leadSessionId: props.sessionId, serverId: sessionServerId ?? null });
-            if (!confirmation.confirmed) return;
-            alsoArchiveReports = confirmation.alsoArchiveReports;
+            archiveSession();
+            return;
           }
           await executeSessionAction({
             actionId: actionId as SessionActionId,
             target: sessionActionTarget,
-            ...(actionId === SESSION_ACTION_ARCHIVE_ID ? { input: { alsoArchiveReports } } : {}),
             ...(actionId === 'ui.session.follow'
               ? { context: { operations: { openFollowEditor: followEditor.openEditor } } }
               : {}),

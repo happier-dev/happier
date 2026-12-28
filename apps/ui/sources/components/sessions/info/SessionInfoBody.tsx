@@ -818,11 +818,15 @@ function SessionInfoContent({
     handleStopAndMaybeArchive,
   );
 
-  const [archivingSession, performArchive] = useHappyAction(async (alsoArchiveReports: boolean) => {
+  const [archivingSession, handleArchiveSession] = useHappyAction(async () => {
+    const confirmation = await confirmSessionArchive({
+      leadSessionId: sessionActionTarget.sessionId, serverId: sessionActionTarget.serverId ?? null, lead: sessionActionTarget.session,
+    });
+    if (!confirmation.confirmed) return;
     await executeSessionAction({
       actionId: SESSION_ACTION_ARCHIVE_ID,
       target: sessionActionTarget,
-      input: { alsoArchiveReports },
+      input: { alsoArchiveReports: confirmation.alsoArchiveReports },
       context: { hideInactiveSessions },
     });
   });
@@ -918,13 +922,16 @@ function SessionInfoContent({
   const [handingOffSession, performHandoff] =
     useHappyAction(handleHandoffAction);
 
-  const handleArchiveSession = React.useCallback(async () => {
-    const confirmation = await confirmSessionArchive({ leadSessionId: sessionActionTarget.sessionId, serverId: sessionActionTarget.serverId ?? null });
-    if (!confirmation.confirmed) return;
-    await performArchive(confirmation.alsoArchiveReports);
-  }, [performArchive, sessionActionTarget.serverId, sessionActionTarget.sessionId]);
-
-  const [deletingSession, performDelete] = useHappyAction(async (target: typeof sessionActionTarget) => {
+  const [deletingSession, handleDeleteSession] = useHappyAction(async () => {
+    const target = sessionActionTarget;
+    const confirmed = await confirmSessionDelete({
+      target,
+      metadata,
+      machineOnline: currentExecutionMachinePresence.reachability === 'unknown'
+        ? null : currentExecutionMachinePresence.reachability === 'reachable',
+      machineLabel: currentExecutionMachineLabel ?? metadata?.host ?? null,
+    });
+    if (!confirmed) return;
     const result = await executeSessionAction({
       actionId: SESSION_ACTION_DELETE_ID,
       target,
@@ -932,19 +939,6 @@ function SessionInfoContent({
     });
     if (result !== false) handleExitAfterSessionMutation();
   });
-
-  const handleDeleteSession = React.useCallback(async () => {
-    const deleteTarget = sessionActionTarget;
-    const confirmed = await confirmSessionDelete({
-      target: deleteTarget,
-      metadata,
-      machineOnline: currentExecutionMachinePresence.reachability === 'unknown'
-        ? null : currentExecutionMachinePresence.reachability === 'reachable',
-      machineLabel: currentExecutionMachineLabel ?? metadata?.host ?? null,
-    });
-    if (!confirmed) return;
-    await performDelete(deleteTarget);
-  }, [currentExecutionMachinePresence.reachability, currentExecutionMachineLabel, metadata, performDelete, sessionActionTarget]);
 
   const [, handleRenameSession] = useHappyAction(async () => {
     if (!canRenameSession) return;

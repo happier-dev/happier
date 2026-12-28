@@ -428,17 +428,21 @@ async function executeStopAction(params: Readonly<{
     });
 }
 
-async function executeArchiveAction(params: Readonly<{
-    targets: readonly SessionBulkActionTarget[];
-    context: SessionBulkActionExecutionContext;
-}>): Promise<SessionBulkActionExecutionResult> {
+export function captureSessionBulkArchiveTargets(targets: readonly SessionBulkActionTarget[]): readonly SessionBulkActionTarget[] {
     // Capture every Home before runTasksWithLimit can await an earlier target.
     const activeServerId = getActiveServerSnapshot().serverId;
-    const targets = params.targets.map(target => {
+    return targets.map(target => {
         const address = normalizeSessionAddress(target.serverId === undefined ? activeServerId : target.serverId, target.sessionId);
         const captured = address ? resolveSessionArchiveAddress(address) : null;
         return captured ? { ...target, serverId: captured.serverId } : target;
     });
+}
+
+async function executeArchiveAction(params: Readonly<{
+    targets: readonly SessionBulkActionTarget[];
+    context: SessionBulkActionExecutionContext;
+}>): Promise<SessionBulkActionExecutionResult> {
+    const targets = captureSessionBulkArchiveTargets(params.targets);
     const archiveSession = requireOperation(params.context.archiveSession, 'archiveSession');
     const stopSession = params.context.stopSession;
     const stopSessionAndMaybeArchive = params.context.stopSessionAndMaybeArchive;

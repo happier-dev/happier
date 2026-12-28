@@ -75,7 +75,7 @@ async function archiveSessionTriage(target: SessionTriageTarget): Promise<Action
     }) : null;
     const actionTarget = target.actionTarget ?? (stored ? createSessionActionTarget({ session: stored.session, serverId: stored.serverId }) : null);
     if (!actionTarget) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
-    const confirmation = await confirmSessionArchive({ leadSessionId: target.sessionId, serverId: target.serverId ?? null });
+    const confirmation = await confirmSessionArchive({ leadSessionId: target.sessionId, serverId: target.serverId ?? null, lead: actionTarget.session });
     if (!confirmation.confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
     const result = await executeSessionAction({ actionId: SESSION_ACTION_ARCHIVE_ID, target: actionTarget,
         input: { alsoArchiveReports: confirmation.alsoArchiveReports },

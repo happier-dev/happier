@@ -182,6 +182,7 @@ import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { compareSessionFolderWorkspaceRefs, readSessionListHeaderProjectRef, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { buildSessionSectionGroupKey, projectSessionFolderSubtreeMembership, resolveSessionSectionProjects } from '@/sync/domains/session/organization/sections';
 import { isSessionListQueryHomeCoverageComplete } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
@@ -2118,17 +2119,24 @@ export function useSessionListViewStateFromPaneState(
         });
     }, [getAvailableOrganizationMutationScope, organizationListViewState, renderedListItems, runOrganizationMutation, sectionByGroupKey]);
 
-    const handleArchiveSection = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>) => {
+    const organizationListViewStateRef = React.useRef(organizationListViewState);
+    organizationListViewStateRef.current = organizationListViewState;
+    // Section headers receive this handler: it stays the same between list renders.
+    const archiveSection = React.useCallback(async (item: Extract<SessionListIndexItem, { type: 'header' }>) => {
         const sectionId = item.folderId;
         const serverId = item.serverId ?? item.workspace?.serverId;
         if (!sectionId || !serverId) return;
-        const count = sectionFactsByGroupKey.get(buildSessionSectionGroupKey({ serverId, sectionId }))?.memberCount;
-        runOrganizationMutation(async () => {
+        const address = { serverId, sectionId };
+        const count = sectionFactsByGroupKey.get(buildSessionSectionGroupKey(address))?.memberCount;
+        try {
             const scope = await getAvailableOrganizationMutationScope(serverId);
-            if (!await confirmSessionFolderArchive(item.title, count)) return;
+            if (!await confirmSessionFolderArchive(count, { address, viewState: organizationListViewStateRef.current })) return;
             presentSessionSectionArchiveOutcome(await archiveSessionSection({ scope, sectionId }));
-        });
-    }, [getAvailableOrganizationMutationScope, runOrganizationMutation, sectionFactsByGroupKey]);
+        } catch (error) {
+            presentSessionFolderWriteFailure(error);
+        }
+    }, [getAvailableOrganizationMutationScope, sectionFactsByGroupKey]);
+    const [, handleArchiveSection] = useHappyAction(archiveSection);
 
     const sessionFoldersSignature = React.useMemo(
         () => buildSessionFoldersSignature(availableSessionFoldersV1),

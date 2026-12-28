@@ -192,7 +192,7 @@ export async function hasOwnBrokerComputerInTx(tx: Tx, run: Readonly<{ id: strin
 /** Session/Run owners emit or withdraw their end; submitted native effects retain their settlement owner. */
 export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     managedId: string | null; accountId: string; source: ManagedMachineBirthSourceV1; endedAt: number | null;
-    sessionDeleted?: true;
+    accountErasure?: boolean;
 }>): Promise<void> {
     if (!input.managedId) return;
     // Serialize the admission write with birth and merge in any earlier controller update.
@@ -219,8 +219,9 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
             accountId: input.accountId, managedCreationId: row.id, archivedAt: null },
             select: { id: true } });
     const reopen = input.source.kind === 'session' && input.endedAt === null && resourceBoundSessionEnded;
-    const endsCreationScope = !input.sessionDeleted || admission.acquisitionMode === 'resource-bound';
-    const changedScope = endsCreationScope && scope && sameManagedInput(scope.source, input.source)
+    // Account erasure owns enrolled resource disposition and preserves the resource-bound release path.
+    const changedScope = (!input.accountErasure || admission.acquisitionMode === 'resource-bound')
+        && scope && sameManagedInput(scope.source, input.source)
         && (input.endedAt === null ? scope.endedAt !== undefined : scope.endedAt === undefined)
         ? scope : undefined;
     if (!release && !reopen && !changedScope) return;

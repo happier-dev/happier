@@ -65,11 +65,12 @@ describe('Folder removal confirmation', () => {
 
     it('never asks to archive Sessions until their count is known', async () => {
         confirm.mockResolvedValueOnce(true);
-        expect(await confirmSessionFolderArchive('Hotfixes', undefined)).toBe(false);
+        const section = { address: hotfixes.address, viewState: buildSessionOrganizationListViewState({ serverId: 'home', projection: null }) };
+        expect(await confirmSessionFolderArchive(undefined, section)).toBe(false);
         expect(confirm).not.toHaveBeenCalled();
         expect(alert.mock.lastCall?.[1]).toMatch(/session count.+try again/i);
 
-        expect(await confirmSessionFolderArchive('Hotfixes', 3)).toBe(true);
+        expect(await confirmSessionFolderArchive(3, section)).toBe(true);
         expect(confirm.mock.lastCall?.[1]).toMatch(/3 sessions.+subfolders/i);
     });
 

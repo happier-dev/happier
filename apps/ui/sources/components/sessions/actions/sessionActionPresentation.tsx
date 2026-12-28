@@ -33,9 +33,9 @@ export function resolveSessionDeleteWarning(input: Readonly<{
     metadata: unknown;
     machineOnline: boolean | null;
     defaultWarning: string;
-    offlineManagedWarning: string;
+    offlineManagedWarning?: string;
 }>): string {
-    return input.machineOnline === false && readSessionDirectoryKind(input.metadata) === 'managed'
+    return input.offlineManagedWarning && input.machineOnline === false && readSessionDirectoryKind(input.metadata) === 'managed'
         ? `${input.defaultWarning}\n\n${input.offlineManagedWarning}`
         : input.defaultWarning;
 }

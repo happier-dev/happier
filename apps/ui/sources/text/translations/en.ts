@@ -12461,11 +12461,11 @@ const enServer = {
       `inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })}`,
     inactiveSessionCloudCopies: 'cloud copies of inactive sessions',
     deleteInactiveSessionsDays: ({ count }: { count: number }) =>
-      `Deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })}.`,
+      `Deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })}. A computer made for a session then follows its own Stop or Delete setting.`,
     deleteOlderThanDays: ({ count }: { count: number }) =>
       `Deletes data after ${count} ${plural({ count, singular: 'day', plural: 'days' })}.`,
     sessionNotice: ({ count }: { count: number }) =>
-      `This Home deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })} of inactivity.`,
+      `This Home deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })} of inactivity. A computer made for a session then follows its own Stop or Delete setting.`,
     sessions: 'Sessions',
     reviews: 'Reviews',
     sidechainMessages: 'Subagent transcripts',
@@ -12878,6 +12878,11 @@ const enSessionInfo = {
   archive: 'Archive',
   archiveSession: 'Archive Session',
   archiveSessionConfirm: 'Are you sure you want to archive this session?',
+  endsComputerDelete: ({ name }: { name: string }) => `The computer ${name} and the files on it are deleted once the computer has been idle long enough.`,
+  endsComputersDelete: ({ name }: { name: string }) => `The computers ${name} and their files are deleted once each computer has been idle long enough.`,
+  endsComputerStop: ({ name }: { name: string }) => `The computer ${name} stops once it has been idle long enough.`,
+  endsComputersStop: ({ name }: { name: string }) => `The computers ${name} stop once each computer has been idle long enough.`,
+  computerEndSetting: 'If a computer was made for this session, it follows the setting you chose for it.',
   workspaceTitle: 'Workspace',
   workspaceLabel: 'Workspace',
   linkWorkspaceTitle: 'Link this workspace',

@@ -299,6 +299,7 @@ cannot represent cloud-copy removal, message-level, or usage-event policies. Hap
 - Sidechain transcript retention uses server ingestion timestamps and deletes only wholly expired sidechains; it does not decrypt message content.
 - Account change retention can advance the server `changesFloor`. After old account changes are pruned, very old `/v2/changes` cursors can become invalid and return `410 cursor-gone`.
 - Retention deletes are permanent. There is no built-in quarantine or archive stage before deletion.
+- A computer made for a session then follows its own Stop or Delete setting.
 - Like any timestamp-based cleanup system, retention depends on accurate server time and correct stored timestamps. If you manually corrupt timestamps in the database or run with a badly wrong system clock, the policy can make wrong decisions.
 
 ## Keep-forever example

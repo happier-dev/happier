@@ -233,7 +233,7 @@ describe('managed guest grants and controller Manage', () => {
                 const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId! } });
                 await bindManagedCreationScopeRetentionInTx(tx, row, agentSession);
                 await applyManagedCreationScopeEndInTx(tx, { managedId: managedId!, accountId: creator.id,
-                    source: agentSession, endedAt: Date.now(), sessionDeleted: true });
+                    source: agentSession, endedAt: Date.now() });
             });
             expect((await readSandbox()).retention).toEqual({ kind: 'until-delete' });
 
