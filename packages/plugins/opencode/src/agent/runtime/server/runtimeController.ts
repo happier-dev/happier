@@ -928,6 +928,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     providerSessionError: unknown | null;
     providerSessionErrorProviderId: string | null;
     executionSucceeded?: true;
+    v1PromptConsumedByCompaction?: true;
   }>;
 
   const EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT: AssistantHistoryProjectionResult = {
@@ -1145,6 +1146,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (error != null && !terminalAssistant?.text && (currentTurnAssistantMessages.length === 0
         || compactions?.summaryErrors.has(providerUserMessageId) || asRecord(error)?.name === 'ContextOverflowError')) {
         return { ...EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT, providerSessionError: error };
+      }
+      if (!terminalAssistant && compactions?.directlyCompletedPrompts.has(providerUserMessageId)) {
+        // After interrupted compaction the new user message can parent the summary instead of an answer.
+        return { ...EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT, v1PromptConsumedByCompaction: true };
       }
     }
     if (!executionFailed && !terminalAssistant) {
@@ -1432,12 +1437,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const acceptedAtMs = state.currentTurnPromptAcceptedAtMs;
       const assistantGraceExpired = acceptedAtMs !== null
         && Date.now() - acceptedAtMs >= 60_000;
+      const consumedByCompaction = historyProjection.v1PromptConsumedByCompaction === true;
       const terminalWithoutText = historyProjection.emptyTerminalAssistantMessageCount > 0
         || historyProjection.currentTurnAssistantWithPartsCount > 0;
       if (
         providerIsIdle
         && noLiveProviderWork
-        && (terminalWithoutText || currentTurnPermissionRejected || assistantGraceExpired)
+        && (consumedByCompaction || terminalWithoutText || currentTurnPermissionRejected || assistantGraceExpired)
       ) {
         if (currentTurnPermissionRejected) {
           if (state.activeTurnId) await settleCancelledTurn(state.activeTurnId, 'providerInterrupted');
@@ -1448,9 +1454,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
         if (!turnId) return;
         const emittedAtMs = Date.now();
-        const message = terminalWithoutText
-          ? 'OpenCode completed without publishing assistant text.'
-          : 'OpenCode did not publish assistant text before the completion grace expired.';
+        const message = consumedByCompaction
+          ? 'OpenCode finished compacting instead of answering. Send the message again.'
+          : terminalWithoutText
+            ? 'OpenCode completed without publishing assistant text.'
+            : 'OpenCode did not publish assistant text before the completion grace expired.';
         const issue = buildOpenCodeRuntimeIssue({
           code: 'opencode_empty_provider_response',
           source: 'agent_session_error',

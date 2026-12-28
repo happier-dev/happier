@@ -89,3 +89,55 @@ describe.each([['Session', openSession], ['Run', startRun]] as const)('attached 
     }
   }, 'attached-healthy'), 20_000);
 });
+
+it('fails a reopened OpenCode 1 turn that only finishes compaction and accepts a manual resend', () => withOpenCodeEngine(async engine => {
+  const { vendor } = engine;
+  const initial = await openSession(engine, 'First message');
+  let reopened: Awaited<ReturnType<typeof openSession>> | undefined;
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    await vendor.say('Ready.');
+    await vendor.finishTurn();
+    expect(await initial.outcome()).toEqual(completed);
+
+    const message = 'MSGC';
+    const conversation = reopened = await initial.reopen(message);
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    expect(vendor.prompts[1]?.conversation).toBe(vendor.prompts[0]?.conversation);
+
+    // oc1-compact-cut.wire.jsonl:238–254. The new user message is the direct parent
+    // of the summary, then the provider goes idle without an ordinary assistant answer.
+    const now = Date.now();
+    const info = {
+      id: '$assistant', sessionID: '$conversation', parentID: '$user', role: 'assistant',
+      mode: 'compaction', agent: 'compaction', summary: true,
+    };
+    await vendor.replay!([
+      { type: 'message.updated', properties: { info: { ...info, time: { created: now } } } },
+      { type: 'message.part.updated', properties: { part: {
+        id: 'prt_summary', sessionID: '$conversation', messageID: '$assistant', type: 'text',
+        text: 'Internal summary', time: { start: now, end: now + 1 },
+      } } },
+      { type: 'message.updated', properties: { info: {
+        ...info, time: { created: now, completed: now + 2 }, finish: 'stop',
+      } } },
+      { type: 'session.compacted', properties: { sessionID: '$conversation' } },
+      { type: 'session.status', properties: { sessionID: '$conversation', status: { type: 'idle' } } },
+      { type: 'session.idle', properties: { sessionID: '$conversation' } },
+    ]);
+    await vi.waitFor(() => expect(conversation.readOutcomes()).toEqual([
+      { status: 'failed', reason: expect.stringMatching(/send.*again/i) },
+    ]));
+    expect(vendor.prompts).toHaveLength(2);
+    expect(conversation.shown()).not.toContain('Internal summary');
+
+    await conversation.send(message);
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+    await vendor.say('Resend answered.');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(completed);
+    expect(conversation.shown()).toContain('Resend answered.');
+  } finally {
+    await (reopened ?? initial).dispose();
+  }
+}, 'attached-healthy'));
