@@ -1665,6 +1665,8 @@ subset. The host rejects parent/child file conflicts, case or Unicode aliases,
 control characters, NTFS alternate-stream syntax, and reserved device names
 before it opens staging or network resources.
 
+In 0.3 development builds, the daemon offers built-in embedding presets and separately configured providers for Memory. Plugin `feature-extraction` packs are unavailable for installation because Memory has no way to load their installed files.
+
 The host independently checks installed-plugin trust and source digest, signature/authenticity evidence, enablement and revocation, scoped `network` grants, license acceptance, resource limits, runtime compatibility, redirects/DNS destinations, and downloaded bytes. A manifest cannot grant itself any of those facts. Required and final download origins must remain within the plugin's existing scoped network authority; model-license acceptance is a separate user decision when the declared license requires it.
 
 This family can add data for an inference family already compiled into Happier. It cannot register a voice provider, connection factory, protocol parser, transcript mapper, credential callback, native module, daemon worker, codec, server adapter, UI callback, or executable inference engine. Use the existing generic `contributes.settings` for plugin-local host-rendered settings and the existing documented voice hook ids for lifecycle/transcript observation; there is no `voiceSettings` family.

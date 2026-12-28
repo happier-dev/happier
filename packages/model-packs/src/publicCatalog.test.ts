@@ -808,6 +808,53 @@ describe('public voice model-pack host admission', () => {
       .toMatchObject({ status: 'incompatible', reason });
   });
 
+  it('reports platform incompatibility before asking for license acceptance', () => {
+    const { manifest } = contribution();
+    const gated = contribution({
+      manifest: {
+        ...manifest,
+        runtime: { ...manifest.runtime, platforms: ['linux'] },
+        license: { ...manifest.license, requiresAcceptance: true, text: 'Example model license terms.' },
+      },
+    });
+
+    expect(admitVoiceModelPackContributionV1({ source: source(), contribution: gated, host: { ...daemonHost, platform: 'linux' } }))
+      .toMatchObject({ status: 'blocked', reason: 'license_acceptance_required' });
+    expect(admitVoiceModelPackContributionV1({ source: source(), contribution: gated, host: daemonHost }))
+      .toMatchObject({ status: 'incompatible', reason: 'platform_unsupported' });
+  });
+
+  it('does not offer plugin embedding packs without a consumer for their installed files', () => {
+    const { manifest } = contribution();
+    const embedding = contribution({
+      id: 'example-embedding',
+      task: 'feature-extraction',
+      manifest: {
+        ...manifest,
+        kind: 'transformers_onnx',
+        runtime: {
+          family: 'transformers_onnx',
+          abiVersion: 1,
+          minHostVersion: '1.2.0',
+          platforms: ['darwin'],
+          architectures: ['arm64'],
+          artifacts: {
+            model: { type: 'file', path: 'model.onnx' },
+            config: { type: 'file', path: 'config.json' },
+            tokenizer: { type: 'file', path: 'tokenizer.json' },
+          },
+        },
+        files: ['model.onnx', 'config.json', 'tokenizer.json'].map(path => ({
+          path, url: `https://models.example.test/embedding/${path}`, sha256: 'a'.repeat(64), sizeBytes: 1024,
+        })),
+      },
+    });
+    const host = { ...daemonHost, runtimeFamilies: { ...daemonHost.runtimeFamilies, transformers_onnx: { abiVersion: 1 } } };
+
+    expect(admitVoiceModelPackContributionV1({ source: source(), contribution: embedding, host }))
+      .toMatchObject({ status: 'incompatible' });
+  });
+
   it('marks disabled plugin packs orphaned', () => {
     expect(admitVoiceModelPackContributionV1({ source: source({ enabled: false }), contribution: contribution(), host: daemonHost }))
       .toMatchObject({ status: 'orphaned', reason: 'plugin_disabled' });

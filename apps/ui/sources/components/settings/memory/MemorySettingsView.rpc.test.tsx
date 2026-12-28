@@ -13,6 +13,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 import { MemorySettingsV1Schema } from '@happier-dev/protocol/memory/memorySettings';
+import { resolveMemoryEmbeddingsConfig } from '@happier-dev/protocol/memory/resolveMemoryEmbeddingsConfig';
 import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -492,6 +493,33 @@ describe('MemorySettingsView', () => {
         const call = machineRpcSpy.mock.calls.find((c) => c?.[0]?.method === 'daemon.memory.settings.set');
         expect(call?.[0]?.payload?.embeddings?.mode).toBe('preset');
         expect(call?.[0]?.payload?.embeddings?.presetId).toBe('long_context');
+    });
+
+    it('waits for a provider choice when Custom is selected for the first time', async () => {
+        let persisted = MemorySettingsV1Schema.parse({ v: 1, enabled: true, indexMode: 'deep' });
+        installMemoryRpc({
+            settingsGet: () => persisted,
+            settingsSet: ({ payload }) => {
+                persisted = MemorySettingsV1Schema.parse(payload);
+                return persisted;
+            },
+        });
+
+        const screen = await renderSettledMemorySettingsView();
+        const modeMenu = findDropdownMenu(screen, props => {
+            const trigger = props.itemTrigger as { itemProps?: { testID?: string } } | undefined;
+            return trigger?.itemProps?.testID === 'memory-settings-embeddings-mode';
+        });
+        expect(modeMenu).toBeDefined();
+        await act(async () => { modeMenu!.props.onSelect?.('custom'); });
+
+        expect(persisted.embeddings.mode).toBe('custom');
+        expect(resolveMemoryEmbeddingsConfig(persisted.embeddings).provider).toBeNull();
+        expect(findTypedField(screen, 'memory-settings-embeddings-local-model')).toBeUndefined();
+
+        await chooseSegment(screen, 'openai_compatible');
+        expect(resolveMemoryEmbeddingsConfig(persisted.embeddings).provider?.kind).toBe('openai_compatible');
+        expect(findTypedField(screen, 'memory-settings-embeddings-openai-base-url')).toBeDefined();
     });
 
     it('saves dimensions at the upper bound and keeps a refused draft visible', async () => {

@@ -427,16 +427,6 @@ export function admitVoiceModelPackContributionV1(params: Readonly<{
   if (contribution.executionHosts.includes('native_device')) {
     return result('incompatible', 'declared_execution_host_unsupported');
   }
-  if (!licenseAccepted(
-    identity,
-    contribution,
-    common.artifactBinding,
-    params.licenseScope,
-    params.acceptedLicense,
-  )) {
-    return result('blocked', 'license_acceptance_required');
-  }
-
   if (!contribution.executionHosts.includes(params.host.executionHost)) {
     return result('incompatible', 'execution_host_unsupported');
   }
@@ -452,5 +442,16 @@ export function admitVoiceModelPackContributionV1(params: Readonly<{
   const runtime = params.host.runtimeFamilies[manifest.runtime.family];
   if (!runtime) return result('incompatible', 'runtime_family_unsupported');
   if (runtime.abiVersion !== manifest.runtime.abiVersion) return result('incompatible', 'runtime_abi_mismatch');
+  // Memory can acquire built-in presets, but has no consumer for installed plugin embedding packs.
+  if (contribution.task === 'feature-extraction') return result('incompatible', 'runtime_task_unsupported');
+  if (!licenseAccepted(
+    identity,
+    contribution,
+    common.artifactBinding,
+    params.licenseScope,
+    params.acceptedLicense,
+  )) {
+    return result('blocked', 'license_acceptance_required');
+  }
   return result('available', null);
 }

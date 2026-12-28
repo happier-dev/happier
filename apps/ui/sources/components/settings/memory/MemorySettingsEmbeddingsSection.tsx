@@ -128,9 +128,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                         return;
                     }
                     if (id === 'custom') {
-                        void updateEmbeddings(current => ({
-                            ...current, mode: 'custom', custom: current.custom ?? DEFAULT_LOCAL_EMBEDDINGS_CUSTOM_CONFIG,
-                        }));
+                        void updateEmbeddings(current => ({ ...current, mode: 'custom' }));
                         return;
                     }
                     const presetId = id.replace('preset:', '') as MemorySettingsV1['embeddings']['presetId'];
@@ -146,7 +144,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                         testIDPrefix="memory-settings-embeddings-provider"
                         title={t(MEMORY_SETTINGS.settings.embeddingsProvider.titleKey)}
                         subtitleLines={0}
-                        value={customProvider?.kind ?? 'local_transformers'}
+                        value={customProvider?.kind ?? null}
                         options={[
                             {
                                 id: 'local_transformers',

@@ -355,10 +355,16 @@ describe('buildModelCatalogRows', () => {
     });
   });
 
-  it('keeps a failed install visible after the daemon reports the pack absent', () => {
+  it.each([
+    { installState: 'not_installed', lastError: null, canRemove: false },
+    { installState: 'error', lastError: 'inference_install_interrupted', canRemove: true },
+    { installState: 'installed', lastError: null, canRemove: true },
+  ] as const)('keeps Retry after a failed install and offers removal only where useful ($installState)', ({
+    installState, lastError, canRemove,
+  }) => {
     const sttPack = listModelPackCatalogEntries('stt_sherpa')[0]!.packId;
     const row = buildModelCatalogRows({
-      statuses: [status(sttPack, { installState: 'not_installed' })],
+      statuses: [status(sttPack, { installState, lastError })],
       actionError: { packId: sttPack, operation: 'install', message: 'model loader failed' },
       selectedSttPackId: null,
       selectedTtsPackId: null,
@@ -367,7 +373,7 @@ describe('buildModelCatalogRows', () => {
     expect(row.state).toBe('error');
     expect(row.lastError).toBe('model loader failed');
     expect(row.canInstall).toBe(true);
-    expect(row.canRemove).toBe(true);
+    expect(row.canRemove).toBe(canRemove);
   });
 
   it('maps every row to an uninstallable unknown state when the daemon status is unavailable', () => {
