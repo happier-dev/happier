@@ -3,6 +3,8 @@ import { createInactiveUsageLimitRecoveryCheckOwner } from '@/daemon/connectedSe
 import { applyDaemonUsageLimitRecoveryMutation } from '@/daemon/connectedServices/usageLimitRecovery/applyDaemonUsageLimitRecoveryMutation';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
+import { createSessionUsageLimitRecoveryRuntime } from './createSessionUsageLimitRecoveryRuntime';
+import type { Metadata } from '@/api/types';
 
 import type { Credentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -316,6 +318,47 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
     });
     expect(callLiveSessionRpc).not.toHaveBeenCalled();
     expect(stageUsageLimitRecoveryMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { active: true, profileId: 'last-member' },
+    { active: false, profileId: 'last-member' },
+    { active: false, profileId: null },
+  ])('does not arm a generic wait before the pool report is linked (%j)', async ({ active, profileId }) => {
+    const base = createUsageLimitIssue();
+    const issue = {
+      ...base,
+      usageLimit: {
+        ...base.usageLimit, recoverability: 'switch_account' as const,
+        connectedService: { serviceId: 'happier.agent.codex/openai-codex', groupId: 'pool', profileId },
+      },
+    };
+    const credentials = createCredentials();
+    const rawSession = createRawSession({ active, latestTurnStatus: 'failed', lastRuntimeIssue: issue });
+    let metadata = createMetadata();
+    const runtime = createSessionUsageLimitRecoveryRuntime({
+      sessionId: rawSession.id,
+      currentMachineId: 'machine-local',
+      getMetadata: () => metadata as Metadata,
+      updateMetadata: async update => { metadata = update(metadata as Metadata); },
+      readContext: async () => ({ credentials, rawSession, metadata, mode: 'plain', ctx: null }),
+      runRequest: async operation => await operation(),
+      getAccountSettings: () => null,
+      nowMs: () => issue.occurredAt,
+    });
+    try {
+      const request = { sessionId: rawSession.id };
+      const result = await routeSessionUsageLimitRecoveryWaitResumeEnable({
+        token: credentials.token, credentials, sessionId: rawSession.id, rawSession, metadata,
+        currentMachineId: 'machine-local', mode: 'plain', ctx: null, request,
+        stageUsageLimitRecoveryMutation: async mutation => { metadata = applyDaemonUsageLimitRecoveryMutation(metadata, mutation); },
+        callLiveSessionRpc: () => runtime.controls.enableUsageLimitWaitResume(request),
+      });
+      expect.soft(metadata.sessionUsageLimitRecoveryV1).toBeUndefined();
+      expect(result).toMatchObject({ ok: false, errorCode: active
+        ? 'usage_limit_issue_unavailable'
+        : 'session_usage_limit_recovery_control_inactive' });
+    } finally { runtime.dispose(); }
   });
 
   it('arms inactive local wait-resume from the latest usage-limit issue without live session RPC', async () => {
@@ -670,52 +713,6 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       metadata: { sessionUsageLimitRecoveryV1: { resumePromptMode: 'off' } },
     });
     expect(loadGroupPolicy).toHaveBeenCalledTimes(1);
-  });
-
-  it('preserves group-scoped recovery identity even when the latest issue omits profileId', async () => {
-    const result = await routeSessionUsageLimitRecoveryWaitResumeEnable({
-      token: 'token',
-      credentials: createCredentials(),
-      sessionId: 'sess_1',
-      rawSession: createRawSession({
-        latestTurnStatus: 'failed',
-        lastRuntimeIssue: {
-          ...createUsageLimitIssue(),
-          usageLimit: {
-            ...createUsageLimitIssue().usageLimit,
-            connectedService: {
-              serviceId: 'openai-codex',
-              groupId: 'codex-main',
-              profileId: null,
-            },
-          },
-        },
-      }),
-      metadata: createMetadata(),
-      currentMachineId: 'machine-local',
-      ctx: null,
-      mode: 'plain',
-      stageUsageLimitRecoveryMutation,
-      request: { sessionId: 'sess_1' },
-      callLiveSessionRpc: vi.fn(),
-      resolveAdapter: vi.fn(),
-    });
-
-    expect(result).toMatchObject({
-      ok: true,
-      status: 'waiting',
-      sessionId: 'sess_1',
-    });
-    expect((result as Record<string, unknown>).metadata).toMatchObject({
-      sessionUsageLimitRecoveryV1: {
-        selectedAuth: {
-          kind: 'group',
-          serviceId: 'happier.agent.codex/openai-codex',
-          groupId: 'codex-main',
-          profileId: null,
-        },
-      },
-    });
   });
 
   it('terminally cancels inactive local wait-resume metadata with the exact attempt identity', async () => {

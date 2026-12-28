@@ -29,6 +29,8 @@ export function buildRecoveryIntentFromUsageLimitIssue(params: RecoveryIntentOpt
   const selectedAuth = resolveUsageLimitRecoverySelectedAuthFromIssue({ issue,
     defaultNativeServiceId: params.defaultNativeServiceId,
     connectedServices: params.connectedServices ?? null }) ?? { kind: 'native' as const };
+  // Pool waits come from the daemon's runtime-auth attempt, which tracks every member's availability.
+  if (selectedAuth.kind === 'group') return null;
   const timing = deriveUsageLimitRecoveryTiming({ occurredAtMs: issue.occurredAt,
     resetAtMs: issue.usageLimit.resetAtMs, retryAfterMs: issue.usageLimit.retryAfterMs,
     allWindows: issue.usageLimit.allWindows });
