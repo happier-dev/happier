@@ -12,6 +12,7 @@ import type { PermissionRespondRpcResult } from '@/agent/permissions/BasePermiss
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { getDaemonRuntimeContributionRegistry } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
@@ -228,7 +229,12 @@ export interface EngineConversation {
 }
 
 function readAgent(engine: SimulatedEngine) {
-  const declared = readAgentCatalogSnapshot().agentDefinitionsById.get(engine.agentId as never);
+  const active = readAgentCatalogSnapshot();
+  // Authored Home fixtures retire their catalog to an empty projection. The
+  // simulated vendor still represents the bundled Agent in that case.
+  const contributions = active.agentDefinitionsById.has(engine.agentId as never)
+    ? active : getDaemonRuntimeContributionRegistry();
+  const declared = contributions.agentDefinitionsById.get(engine.agentId as never);
   if (!declared?.pluginId) throw new Error(`Agent '${engine.agentId}' is not in the catalog`);
   const { pluginId } = declared;
   const agent = declared.catalogEntry && (engine.cliSessionCommand || engine.connectedAccountLaunch) ? {
@@ -239,7 +245,7 @@ function readAgent(engine: SimulatedEngine) {
         connectedAccountLaunch: engine.connectedAccountLaunch, hostAccess: declared.hostAccess, isCurrent: () => true }) : {}),
     },
   } : declared;
-  return { agent, pluginId, backend: projectEngineRuntimeContributionFromAgent(agent, agent.id) };
+  return { agent, pluginId, backend: projectEngineRuntimeContributionFromAgent(agent, agent.id), contributions };
 }
 
 /** A configured Agent starts from the definition that came with the start; no Account is signed in here. */
