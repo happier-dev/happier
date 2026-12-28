@@ -112,6 +112,8 @@ describe('native log viewer authority withdrawal', () => {
     });
 
     it('counts arrivals while reading above the tail, resumes latest, and reveals loaded context from Find', async () => {
+        const revealed: number[] = [];
+        const onRevealLine = (line: ForgeCiLogLineV1) => { revealed.push(line.number); };
         const { useNativeLogViewer } = await import('./useMachineServiceLogViewer');
         const { createNativeLogView } = await import('./MachineServiceLogs');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -124,7 +126,7 @@ describe('native log viewer authority withdrawal', () => {
         const hook = await renderHook(({ text, sourceKey }: { text: string; sourceKey: string }) => {
             const { binding } = useServerCredentialAccountScopeBinding(serverId);
             const model = useNativeLogViewer({ first: React.useMemo(() => first(text), [text]), read, accountLifetime: binding, reference: null,
-                sourceKey, active: true, fileName: 'worker.log', view, surfaceId: 'busy-log', containsFocus, isInputFocused });
+                sourceKey, active: true, fileName: 'worker.log', view, surfaceId: 'busy-log', containsFocus, isInputFocused, onRevealLine });
             return { ...model, accountLifetime: binding };
         }, { initialProps: { text: 'before\nneedle\nafter', sourceKey: 'source' } });
         await vi.waitFor(() => expect(hook.getCurrent().accountLifetime?.isCurrent()).toBe(true));
@@ -159,6 +161,22 @@ describe('native log viewer authority withdrawal', () => {
         await act(async () => hook.getCurrent().viewer!.find.setQuery('new two'));
         await act(async () => { hook.getCurrent().navigation.showContext({ before: 1, after: 1 }); });
         expect(hook.getCurrent().navigation.contextWindow).toEqual({ startLine: 4, endLine: 5 });
+        const twoHits = 'before\nneedle needle\nafter\nnew one\nnew two';
+        await hook.rerender({ text: twoHits, sourceKey: 'source' });
+        await act(async () => {
+            const find = hook.getCurrent().viewer!.find;
+            find.setQuery('needle');
+            find.step(1);
+        });
+        expect(hook.getCurrent().viewer!.find.status).toMatchObject({ current: 2, total: 2 });
+        const beforeAppend = revealed.length;
+        await hook.rerender({ text: `${twoHits}\narrival`, sourceKey: 'source' });
+        const viewer = hook.getCurrent().viewer!;
+        expect(viewer.find.status).toMatchObject({ current: 2, total: 2 });
+        expect(viewer.getLineRanges(viewer.index.lines[1]!.id)).toEqual([
+            { start: 0, end: 6, current: false }, { start: 7, end: 13, current: true },
+        ]);
+        expect(revealed).toHaveLength(beforeAppend);
         await hook.rerender({ text: 'replacement', sourceKey: 'other-source' });
         expect(hook.getCurrent().navigation.newLineCount).toBe(0);
         expect(hook.getCurrent().navigation.contextWindow).toBeNull();
