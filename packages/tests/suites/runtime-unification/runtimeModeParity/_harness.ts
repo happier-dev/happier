@@ -1,6 +1,4 @@
-import { applyTerminalRemoteLaunchGating } from '../../../../../apps/cli/src/agent/runtime/mode/switching/launchGating';
 import { resolvePendingQueueHandoff } from '../../../../../apps/cli/src/agent/runtime/mode/switching/pendingQueueHandoffOrchestrator';
-import { resolveTerminalRemoteSwitchRequestTarget } from '../../../../../apps/cli/src/agent/runtime/mode/switching/switchTarget';
 import { normalizeRuntimeModeParitySnapshot, type NormalizedRuntimeModeParitySnapshot } from './_normalize';
 
 export type RuntimeMode = 'terminal' | 'remote';
@@ -12,7 +10,6 @@ export type RuntimeModeSwitchReason =
   | 'host_recovery';
 
 type BackendId = 'codex' | 'claude';
-type TerminalRemoteStartingMode = 'local' | 'remote';
 type PendingQueueIntent = 'queue' | 'switch_now' | 'force_send_now';
 type PendingQueueMode = 'terminal' | 'remote';
 type TerminalTopology = 'exclusive' | 'shared' | null;
@@ -33,11 +30,6 @@ export type RuntimeModeParityScenario = Readonly<{
   providerSessionId: string;
   sessionId: string;
   nowMs: number;
-  launch: Readonly<{
-    startingMode: TerminalRemoteStartingMode;
-    support: Readonly<{ ok: true } | { ok: false; reason: string }>;
-  }>;
-  switchRequest: unknown;
   pendingQueue: Readonly<{
     currentMode: PendingQueueMode;
     remoteTurnInFlight: boolean;
@@ -61,21 +53,8 @@ export type RuntimeModeParityCapture = Readonly<{
     to: RuntimeMode;
     reason: RuntimeModeSwitchReason;
   }>;
-  launch: ReturnType<typeof applyTerminalRemoteLaunchGating<string>>;
-  switchTarget: ReturnType<typeof resolveTerminalRemoteSwitchRequestTarget>;
   pendingQueue: ReturnType<typeof resolvePendingQueueHandoff>;
   queueOutcome: 'none' | 'preserved' | 'materialized' | 'handoff_requested';
-  agentStateRuntimeSlice: Readonly<{
-    runtimeMode: RuntimeMode;
-    controlledByUser: boolean;
-    localControl: Readonly<{
-      attached: boolean;
-      topology: 'exclusive';
-      remoteWritable: boolean;
-      canAttach: boolean;
-      canDetach: boolean;
-    }>;
-  }>;
 }>;
 
 function resolveQueueOutcome(actionType: string): RuntimeModeParityCapture['queueOutcome'] {
@@ -93,26 +72,7 @@ function resolveQueueOutcome(actionType: string): RuntimeModeParityCapture['queu
   }
 }
 
-function createAgentStateRuntimeSlice(nextMode: RuntimeMode): RuntimeModeParityCapture['agentStateRuntimeSlice'] {
-  return {
-    runtimeMode: nextMode,
-    controlledByUser: nextMode === 'terminal',
-    localControl: {
-      attached: nextMode === 'terminal',
-      topology: 'exclusive',
-      remoteWritable: nextMode === 'remote',
-      canAttach: nextMode === 'remote',
-      canDetach: nextMode === 'terminal',
-    },
-  };
-}
-
 export function captureOrchestratorPath(scenario: RuntimeModeParityScenario): RuntimeModeParityCapture {
-  const launch = applyTerminalRemoteLaunchGating({
-    startingMode: scenario.launch.startingMode,
-    support: scenario.launch.support,
-  });
-  const switchTarget = resolveTerminalRemoteSwitchRequestTarget(scenario.switchRequest);
   const pendingQueue = resolvePendingQueueHandoff({
     currentMode: scenario.pendingQueue.currentMode,
     remoteTurnInFlight: scenario.pendingQueue.remoteTurnInFlight,
@@ -137,11 +97,8 @@ export function captureOrchestratorPath(scenario: RuntimeModeParityScenario): Ru
       to: scenario.to,
       reason: scenario.reason,
     },
-    launch,
-    switchTarget,
     pendingQueue,
     queueOutcome: resolveQueueOutcome(pendingQueue.action.type),
-    agentStateRuntimeSlice: createAgentStateRuntimeSlice(scenario.to),
   };
 }
 

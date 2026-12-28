@@ -10,8 +10,6 @@ type ExpectedCaptureParams = Readonly<{
   from: RuntimeModeParityScenario['from'];
   to: RuntimeModeParityScenario['to'];
   reason: RuntimeModeParityScenario['reason'];
-  launch: NormalizedRuntimeModeParitySnapshot;
-  switchTarget: 'local' | 'remote';
   pendingQueue: NormalizedRuntimeModeParitySnapshot;
   queueOutcome: 'none' | 'preserved' | 'materialized' | 'handoff_requested';
 }>;
@@ -27,21 +25,8 @@ function expectedCapture(params: ExpectedCaptureParams): NormalizedRuntimeModePa
       to: params.to,
       reason: params.reason,
     },
-    launch: params.launch,
-    switchTarget: params.switchTarget,
     pendingQueue: params.pendingQueue,
     queueOutcome: params.queueOutcome,
-    agentStateRuntimeSlice: {
-      runtimeMode: params.to,
-      controlledByUser: params.to === 'terminal',
-      localControl: {
-        attached: params.to === 'terminal',
-        topology: 'exclusive',
-        remoteWritable: params.to === 'remote',
-        canAttach: params.to === 'remote',
-        canDetach: params.to === 'terminal',
-      },
-    },
   };
 }
 
@@ -93,8 +78,6 @@ const codexTerminalToRemoteUserRequest: RuntimeModeParityScenario = {
   providerSessionId: 'codex-provider-session-1',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_222_000,
-  launch: { startingMode: 'local', support: { ok: true } },
-  switchRequest: { to: 'remote', reason: 'user_request' },
   pendingQueue: {
     currentMode: 'terminal',
     remoteTurnInFlight: false,
@@ -111,8 +94,6 @@ const codexTerminalToRemoteUserRequest: RuntimeModeParityScenario = {
     from: 'terminal',
     to: 'remote',
     reason: 'user_request',
-    launch: { mode: 'local' },
-    switchTarget: 'remote',
     pendingQueue: gracefulHandoffStatus('switch_now', 1),
     queueOutcome: 'handoff_requested',
   }),
@@ -128,8 +109,6 @@ const codexTerminalToRemoteIncomingUiMessage: RuntimeModeParityScenario = {
   providerSessionId: 'codex-provider-session-2',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_223_000,
-  launch: { startingMode: 'local', support: { ok: true } },
-  switchRequest: { to: 'remote', reason: 'incoming_ui_message' },
   pendingQueue: {
     currentMode: 'terminal',
     remoteTurnInFlight: false,
@@ -146,8 +125,6 @@ const codexTerminalToRemoteIncomingUiMessage: RuntimeModeParityScenario = {
     from: 'terminal',
     to: 'remote',
     reason: 'incoming_ui_message',
-    launch: { mode: 'local' },
-    switchTarget: 'remote',
     pendingQueue: gracefulHandoffStatus('pending_queue_after_terminal_boundary', 2),
     queueOutcome: 'handoff_requested',
   }),
@@ -163,8 +140,6 @@ const codexTerminalToRemoteRemoteTakeover: RuntimeModeParityScenario = {
   providerSessionId: 'codex-provider-session-3',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_224_000,
-  launch: { startingMode: 'local', support: { ok: true } },
-  switchRequest: { to: 'remote', reason: 'remote_takeover' },
   pendingQueue: {
     currentMode: 'terminal',
     remoteTurnInFlight: false,
@@ -181,8 +156,6 @@ const codexTerminalToRemoteRemoteTakeover: RuntimeModeParityScenario = {
     from: 'terminal',
     to: 'remote',
     reason: 'remote_takeover',
-    launch: { mode: 'local' },
-    switchTarget: 'remote',
     pendingQueue: {
       action: {
         type: 'cancel_terminal_turn_then_handoff',
@@ -212,8 +185,6 @@ const codexRemoteToTerminalUserRequest: RuntimeModeParityScenario = {
   providerSessionId: 'codex-provider-session-4',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_225_000,
-  launch: { startingMode: 'remote', support: { ok: true } },
-  switchRequest: { to: 'local', reason: 'user_request' },
   pendingQueue: {
     currentMode: 'remote',
     remoteTurnInFlight: false,
@@ -230,8 +201,6 @@ const codexRemoteToTerminalUserRequest: RuntimeModeParityScenario = {
     from: 'remote',
     to: 'terminal',
     reason: 'user_request',
-    launch: { mode: 'remote' },
-    switchTarget: 'local',
     pendingQueue: noPendingStatus(),
     queueOutcome: 'none',
   }),
@@ -247,8 +216,6 @@ const codexRemoteToTerminalIncomingUiMessage: RuntimeModeParityScenario = {
   providerSessionId: 'codex-provider-session-5',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_226_000,
-  launch: { startingMode: 'remote', support: { ok: true } },
-  switchRequest: { to: 'local', reason: 'incoming_ui_message' },
   pendingQueue: {
     currentMode: 'remote',
     remoteTurnInFlight: false,
@@ -265,8 +232,6 @@ const codexRemoteToTerminalIncomingUiMessage: RuntimeModeParityScenario = {
     from: 'remote',
     to: 'terminal',
     reason: 'incoming_ui_message',
-    launch: { mode: 'remote' },
-    switchTarget: 'local',
     pendingQueue: noPendingStatus(),
     queueOutcome: 'none',
   }),
@@ -282,8 +247,6 @@ const codexRemoteToTerminalHostRecovery: RuntimeModeParityScenario = {
   providerSessionId: 'codex-provider-session-6',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_227_000,
-  launch: { startingMode: 'remote', support: { ok: true } },
-  switchRequest: { to: 'local', reason: 'host_recovery' },
   pendingQueue: {
     currentMode: 'remote',
     remoteTurnInFlight: false,
@@ -300,15 +263,13 @@ const codexRemoteToTerminalHostRecovery: RuntimeModeParityScenario = {
     from: 'remote',
     to: 'terminal',
     reason: 'host_recovery',
-    launch: { mode: 'remote' },
-    switchTarget: 'local',
     pendingQueue: noPendingStatus(),
     queueOutcome: 'none',
   }),
 };
 
-const codexRemoteQueuePreservedWhileTurnInflight: RuntimeModeParityScenario = {
-  id: 'codex.remoteQueue.preservedWhileTurnInflight',
+const codexRemoteQueueChecksHomeWhileTurnInFlight: RuntimeModeParityScenario = {
+  id: 'codex.remoteQueue.checksHomeWhileTurnInFlight',
   backendId: 'codex',
   captureKind: 'pin-only',
   from: 'remote',
@@ -317,8 +278,6 @@ const codexRemoteQueuePreservedWhileTurnInflight: RuntimeModeParityScenario = {
   providerSessionId: 'codex-provider-session-7',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_228_000,
-  launch: { startingMode: 'remote', support: { ok: true } },
-  switchRequest: { to: 'remote', reason: 'incoming_ui_message' },
   pendingQueue: {
     currentMode: 'remote',
     remoteTurnInFlight: true,
@@ -329,29 +288,27 @@ const codexRemoteQueuePreservedWhileTurnInflight: RuntimeModeParityScenario = {
     intent: 'queue',
   },
   expected: expectedCapture({
-    id: 'codex.remoteQueue.preservedWhileTurnInflight',
+    id: 'codex.remoteQueue.checksHomeWhileTurnInFlight',
     backendId: 'codex',
     providerSessionId: 'codex-provider-session-7',
     from: 'remote',
     to: 'remote',
     reason: 'incoming_ui_message',
-    launch: { mode: 'remote' },
-    switchTarget: 'remote',
     pendingQueue: {
-      action: { type: 'defer_until_terminal_turn_finishes' },
+      action: { type: 'materialize_remote_pending' },
       status: {
         v: 1,
-        status: 'deferred_until_terminal_turn_finishes',
+        status: 'none',
         pendingCount: 3,
         updatedAtMs: 0,
       },
     },
-    queueOutcome: 'preserved',
+    queueOutcome: 'materialized',
   }),
 };
 
-const codexLaunchDeniedFallsBackToRemote: RuntimeModeParityScenario = {
-  id: 'codex.launchDenied.fallsBackToRemote',
+const codexTerminalQueueEmptyWithResumeUnavailable: RuntimeModeParityScenario = {
+  id: 'codex.terminalQueue.emptyWithResumeUnavailable',
   backendId: 'codex',
   captureKind: 'pin-only',
   from: 'terminal',
@@ -360,8 +317,6 @@ const codexLaunchDeniedFallsBackToRemote: RuntimeModeParityScenario = {
   providerSessionId: 'codex-provider-session-8',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_229_000,
-  launch: { startingMode: 'local', support: { ok: false, reason: 'terminal_support_unavailable' } },
-  switchRequest: { to: 'remote', reason: 'terminal_unavailable' },
   pendingQueue: {
     currentMode: 'terminal',
     remoteTurnInFlight: false,
@@ -373,14 +328,12 @@ const codexLaunchDeniedFallsBackToRemote: RuntimeModeParityScenario = {
     intent: 'switch_now',
   },
   expected: expectedCapture({
-    id: 'codex.launchDenied.fallsBackToRemote',
+    id: 'codex.terminalQueue.emptyWithResumeUnavailable',
     backendId: 'codex',
     providerSessionId: 'codex-provider-session-8',
     from: 'terminal',
     to: 'remote',
     reason: 'terminal_unavailable',
-    launch: { mode: 'remote', fallback: { reason: 'terminal_support_unavailable' } },
-    switchTarget: 'remote',
     pendingQueue: noPendingStatus(),
     queueOutcome: 'none',
   }),
@@ -396,8 +349,6 @@ const claudeTerminalToRemoteUserRequest: RuntimeModeParityScenario = {
   providerSessionId: 'claude-provider-session-1',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_230_000,
-  launch: { startingMode: 'local', support: { ok: true } },
-  switchRequest: { to: 'remote', reason: 'user_request' },
   pendingQueue: {
     currentMode: 'terminal',
     remoteTurnInFlight: false,
@@ -414,8 +365,6 @@ const claudeTerminalToRemoteUserRequest: RuntimeModeParityScenario = {
     from: 'terminal',
     to: 'remote',
     reason: 'user_request',
-    launch: { mode: 'local' },
-    switchTarget: 'remote',
     pendingQueue: gracefulHandoffStatus('switch_now', 1),
     queueOutcome: 'handoff_requested',
   }),
@@ -431,8 +380,6 @@ const claudeRemoteToTerminalUserRequest: RuntimeModeParityScenario = {
   providerSessionId: 'claude-provider-session-2',
   sessionId: SESSION_ID,
   nowMs: 1_781_111_231_000,
-  launch: { startingMode: 'remote', support: { ok: true } },
-  switchRequest: { to: 'local', reason: 'user_request' },
   pendingQueue: {
     currentMode: 'remote',
     remoteTurnInFlight: false,
@@ -449,8 +396,6 @@ const claudeRemoteToTerminalUserRequest: RuntimeModeParityScenario = {
     from: 'remote',
     to: 'terminal',
     reason: 'user_request',
-    launch: { mode: 'remote' },
-    switchTarget: 'local',
     pendingQueue: noPendingStatus(),
     queueOutcome: 'none',
   }),
@@ -463,8 +408,8 @@ export const runtimeModeParityScenarios = [
   codexRemoteToTerminalUserRequest,
   codexRemoteToTerminalIncomingUiMessage,
   codexRemoteToTerminalHostRecovery,
-  codexRemoteQueuePreservedWhileTurnInflight,
-  codexLaunchDeniedFallsBackToRemote,
+  codexRemoteQueueChecksHomeWhileTurnInFlight,
+  codexTerminalQueueEmptyWithResumeUnavailable,
   claudeTerminalToRemoteUserRequest,
   claudeRemoteToTerminalUserRequest,
 ] as const satisfies readonly RuntimeModeParityScenario[];

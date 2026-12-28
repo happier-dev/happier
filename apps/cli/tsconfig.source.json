@@ -59,8 +59,6 @@
     "src/agent/runtime/mode/switching/confirmDiscardBeforeSwitch.ts",
     "src/agent/runtime/mode/switching/discardPendingBeforeSwitch.ts",
     "src/agent/runtime/mode/switching/discardQueuedAndPendingForSwitch.ts",
-    "src/agent/runtime/mode/switching/launchGating.ts",
-    "src/agent/runtime/mode/switching/switchTarget.ts",
     "src/agent/runtime/readTextFileTail.ts",
     "src/agent/runtime/registry/backendSurfaceAvailability.ts",
     "src/agent/runtime/registry/engineRegistry/connectedAccounts.testkit.ts",

@@ -389,8 +389,6 @@
     "src/agent/runtime/mode/switching/__tests__/confirmDiscardBeforeSwitch.test.ts",
     "src/agent/runtime/mode/switching/__tests__/discardPendingBeforeSwitch.test.ts",
     "src/agent/runtime/mode/switching/__tests__/discardQueuedAndPendingForSwitch.test.ts",
-    "src/agent/runtime/mode/switching/__tests__/launchGating.test.ts",
-    "src/agent/runtime/mode/switching/__tests__/switchTarget.test.ts",
     "src/agent/runtime/mode/switching/createSwitchState.test.ts",
     "src/agent/runtime/mode/switching/pendingQueueHandoffOrchestrator.test.ts",
     "src/agent/runtime/modeMessageQueue.structuredIsolation.test.ts",
