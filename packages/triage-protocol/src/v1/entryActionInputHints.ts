@@ -33,7 +33,9 @@ export const triageReviewedHeadInputDescriptionV1 =
 
 export const triageReviewPublicationPlanInputDescriptionV1 =
     'Use the reviewed baseSha and headSha from observation.outcome.snapshot.reviewRevision in entries/reobserve-v1. '
-    + 'Build target from localRef, the configured instance’s source (pluginId/localId) and account, and the provider named by this Action. '
+    + 'Build target from localRef, the configured instance’s source (pluginId/localId), and the provider named by this Action. '
+    + 'If instance.binding contains account, set target.configuredAccountId to instance.binding.account.accountId. '
+    + 'If instance.binding contains service, set target.nativeService to instance.binding.service. '
     + 'Use reviews.list to identify the review and reviews.comments.list or reviews.comments.get for the selected proposals. '
     + 'Each entry uses the proposal id as happierCommentId and serverRevision as expectedServerRevision, with its anchor, snapshot and publication body. '
     + 'Set the verdict to the requested review decision.';
