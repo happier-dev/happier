@@ -170,6 +170,7 @@ describe('createClaudeNativeRuntime', () => {
     };
     const session = createClaudeNativeSessionRuntimeFromOperations({
       ...native.runtime, promptCustody: 'unified_terminal', beginProviderTurn, sendProviderTurnPrompt,
+      publishInitialSteerStatus() {},
       setOnPromptAcceptedByProvider() {},
       setOnPromptTerminallyRejectedBeforeProvider() {},
       setOnPromptDeliveryOutcome() {},
@@ -3034,6 +3035,7 @@ describe('createClaudeNativeRuntime', () => {
       openSession: () => ({
         ...native.runtime,
         promptCustody: 'unified_terminal' as const,
+        publishInitialSteerStatus() {},
         async sendProviderTurnPrompt() {
           return { kind: 'custody_observed' as const };
         },
@@ -3074,6 +3076,7 @@ describe('createClaudeNativeRuntime', () => {
       openSession: () => ({
         ...native.runtime,
         promptCustody: 'unified_terminal' as const,
+        publishInitialSteerStatus() {},
         beginProviderTurn(turnId?: string) {
           native.publish({
             kind: 'turn-start',
@@ -3141,6 +3144,7 @@ describe('createClaudeNativeRuntime', () => {
       openSession: () => ({
         ...native.runtime,
         promptCustody: 'unified_terminal' as const,
+        publishInitialSteerStatus() {},
         async sendProviderTurnPrompt() {
           return { kind: 'custody_observed' as const };
         },

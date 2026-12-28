@@ -25,10 +25,7 @@ type PublishedSteerReason = 'unsafe_window' | 'user_terminal_draft' | 'turn_sett
  *   turn-truth owner, no second turn-state source;
  * - publishes changed states immediately and de-duplicates identical observations;
  * - stamps `inFlightSteerStateAt` so the UI can ignore stale snapshots;
- * - when `inFlightConfigApplySupported` is enabled (lane Q: the TUI runtime-control gate is ON),
- *   publishes that STATIC capability immediately at creation — the UI's "Apply & steer now" gate
- *   is fail-closed on this bit, so it must land before the first steer snapshot — and folds it
- *   into every later capability write so concurrent agent-state writers cannot clobber it.
+ * - includes the runtime's configuration-apply support in every snapshot.
  */
 export function createClaudeUnifiedSteerCapabilityPublisher(opts: Readonly<{
   publishStatus: AgentSessionRuntimeContext['session']['services']['activeInput']['publishStatus'];
@@ -86,12 +83,6 @@ export function createClaudeUnifiedSteerCapabilityPublisher(opts: Readonly<{
       pendingInputInterruptAndRunLocalId,
       pendingInputInterruptAndRunStateAt,
     });
-  }
-
-  // The UI can learn the static capability before the first native observation.
-  // Retain that publication so an identical first observation keeps its timestamp.
-  if (configApplySupported) {
-    write(lastAvailability, 'turn_settling');
   }
 
   return {

@@ -67,6 +67,7 @@ type TerminalVendor = SimulatedVendor & {
   delayNextInterrupt(): void;
   emitInterrupt(promptId: string): Promise<void>;
   queueTerminalPrompt(text: string, busyPromptId: string): Promise<void>;
+  submitTerminalPrompt(text: string): Promise<void>;
   beforeNextPrompt(action: (writeRow: (payload: Record<string, unknown>) => Promise<void>) => Promise<void>): void;
   emitStop(promptId: string, lastAssistantMessage?: string): Promise<void>;
   stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
@@ -381,6 +382,13 @@ const withTerminal = (
       async queueTerminalPrompt(text, busyPromptId) {
         await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: busyPromptId });
         await row({ type: 'queue-operation', operation: 'enqueue', content: text });
+      },
+      async submitTerminalPrompt(text) {
+        await startup;
+        const promptId = randomUUID();
+        generating = true;
+        await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: promptId });
+        await row({ type: 'user', promptId, message: { role: 'user', content: text } });
       },
       beforeNextPrompt(action) { beforeNextPrompt = action; },
       async emitStop(promptId, lastAssistantMessage) {
@@ -1567,6 +1575,41 @@ it('carries the choice from the native tool result into the existing Claude ques
       });
     } finally { await session.dispose(); }
   }, true));
+
+it.each(['App', 'terminal and back'] as const)('publishes live steer controls to the App during Claude generation via %s', presentation =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, null);
+    const readCapabilities = () => session.readAppTranscriptSources().agentState.capabilities;
+    try {
+      await session.openTerminal();
+      await vi.waitFor(() => expect(readCapabilities()).toMatchObject({
+        inFlightSteerSupported: true,
+        inFlightSteerAvailable: false,
+      }));
+      if (presentation === 'terminal and back') {
+        await vendor.submitTerminalPrompt('Keep working');
+      } else {
+        const sent = session.send('Keep working');
+        void sent.catch(() => undefined);
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        vendor.setGenerating(true);
+      }
+      await vi.waitFor(() => {
+        expect(session.working).toBe(true);
+        expect(readCapabilities()).toMatchObject({
+          inFlightSteerSupported: true,
+          inFlightSteerAvailable: true,
+        });
+      });
+      vendor.setGenerating(false);
+      await vendor.finishTurn();
+      await vi.waitFor(() => expect(readCapabilities()).toMatchObject({
+        inFlightSteerSupported: true,
+        inFlightSteerAvailable: false,
+      }));
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
 
 it.each(['add to turn', 'steer now'] as const)('accepts %s while only the terminal spinner is moving', choice =>
   withTerminal(async engine => {

@@ -523,6 +523,7 @@ export type ClaudeUnifiedTerminalNativeRuntime = ClaudeRuntimeTurnOperations & R
   refreshSkills: NonNullable<AgentSessionRuntime['refreshSkills']>;
   prepareTerminalPresentation: NonNullable<AgentSessionRuntime['prepareTerminalPresentation']>;
   promptCustody: 'unified_terminal';
+  publishInitialSteerStatus(): void;
   observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
   retirePendingInputs(localIds: readonly string[], turnId: string): void;
   subscribeEffectiveModel: ClaudeEffectiveModelEvidenceSubscription;
@@ -1839,8 +1840,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   let userDraftEpisodeStartedAtMs: number | null = null;
   let userDraftEscalated = false;
   // Seam A: publish live steer availability (+reason) into agentState.capabilities so the UI's
-  // delivery decision can stop pretending a non-steerable send was delivered. Fed by the
-  // steer-window decisions inside observeCurrentReadiness; controller-independent.
+  // delivery decision can share the terminal's steer window.
   const steerCapabilityPublisher = createClaudeUnifiedSteerCapabilityPublisher({
     publishStatus: params.activeInput?.publishStatus ?? (() => undefined),
     logger: params.ctx.logger,
@@ -1949,6 +1949,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
       rememberAcceptedNativePrompt(acceptance.acceptanceEvidenceId);
       state.turnInFlight = true;
       settlePromptDeliveryTerminal(input);
+      if (acceptance.acceptedAs !== 'in_flight_steer') {
+        await observeActiveTurnSteerWindow();
+      }
     },
     onPendingDeliveryDelayed: () => {
       void publishSessionEvent({
@@ -2816,6 +2819,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     state.terminalOriginTurnInFlight = false;
     state.lastTurnFailure = null;
     lastTurnProgressPublishedAtMs = null;
+    steerCapabilityPublisher.publish({ available: false, reason: 'unsafe_window' });
   }
 
   function readPromptText(value: string | null | undefined): string | null {
@@ -3023,6 +3027,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     state.terminalOriginTurnInFlight = false;
     state.lastTurnFailure = null;
     lastTurnProgressPublishedAtMs = null;
+    steerCapabilityPublisher.publish({ available: false, reason: 'unsafe_window' });
     rejectTurnCompletionWaiters(new Error(detail));
   }
 
@@ -3337,6 +3342,21 @@ export function createClaudeUnifiedTerminalTurnOperations(
     if (isCanonicalTurnActive()) {
       ensureStaleTurnWake();
     }
+  }
+
+  async function observeActiveTurnSteerWindow(): Promise<void> {
+    const { handle, activeTurnId } = state;
+    if (!params.activeInput || !handle || !activeTurnId || !isCanonicalTurnActive()) return;
+    const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
+    if (!inputState || state.disposed || state.handle !== handle || state.activeTurnId !== activeTurnId
+      || !isCanonicalTurnActive()) return;
+    const screen = parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor });
+    const available = (inputState.stable || (screen.generating && screen.composerContent === ''))
+      && !isClaudeComposerCaptureStyleUnavailablePlaceholderCandidate(inputState.currentInput, screen)
+      && resolveClaudeScreenInFlightSteerVeto(screen) === null;
+    steerCapabilityPublisher.publish(available
+      ? { available: true, reason: null }
+      : { available: false, reason: 'unsafe_window' });
   }
 
   async function observeCurrentReadiness(): Promise<void> {
@@ -4059,6 +4079,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
       return { kind: 'managed_terminal', handle: await prepareManagedTerminal() };
     },
     promptCustody: 'unified_terminal',
+    publishInitialSteerStatus() {
+      steerCapabilityPublisher.publish({ available: false, reason: 'unsafe_window' });
+    },
     retirePendingInputs(localIds, turnId) {
       const retired = arbiter.retirePendingInputs(localIds);
       for (const input of retired) settlePromptDeliveryTerminal(input);
@@ -4742,6 +4765,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
           ...(observation.turnId ? { agentTurnId: observation.turnId } : {}),
           source: observation.source,
         });
+        if (state.handle && state.activeTurnId && (
+          state.activeTurnId !== runningTurnId
+          || (observation.source === 'transcript' && openedByPrompt?.turnId === state.activeTurnId
+            && openedByPrompt.promptId === observation.acceptanceEvidenceId)
+        )) {
+          // A native submit hook can precede the composer repaint. The ordered user row
+          // observes the same turn again once Claude takes the input into its transcript.
+          await observeActiveTurnSteerWindow();
+        }
         return;
       }
       if (observation.type === 'compaction_started') {

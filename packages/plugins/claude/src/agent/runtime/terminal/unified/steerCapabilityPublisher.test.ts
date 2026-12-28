@@ -151,7 +151,7 @@ describe('createClaudeUnifiedSteerCapabilityPublisher (Seam A)', () => {
     publisher.dispose();
   });
 
-  it('publishes the static inFlightConfigApplySupported capability at creation when enabled (lane Q)', () => {
+  it('includes configuration apply support in the initial idle snapshot when enabled', () => {
     const captured = capture();
     let active = false;
     let now = 1234;
@@ -163,7 +163,7 @@ describe('createClaudeUnifiedSteerCapabilityPublisher (Seam A)', () => {
       inFlightConfigApplySupported: true,
     });
 
-    // Static capability lands immediately — the UI gate must open before the first steer snapshot.
+    publisher.publish({ available: false, reason: 'unsafe_window' });
     expect(captured.writes).toBe(1);
     expect(captured.current().inFlightConfigurationApplySupported).toBe(true);
 

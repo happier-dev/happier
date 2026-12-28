@@ -155,6 +155,7 @@ function isClaudeEventFromAnotherTurn(
 type ClaudeNativePromptCustodyOperations =
   | Readonly<{
     promptCustody: 'unified_terminal';
+    publishInitialSteerStatus: ClaudeUnifiedTerminalNativeRuntime['publishInitialSteerStatus'];
     retirePendingInputs(localIds: readonly string[], turnId: string): void;
     setOnPromptAcceptedByProvider: ClaudeUnifiedTerminalNativeRuntime['setOnPromptAcceptedByProvider'];
     setOnPromptTerminallyRejectedBeforeProvider: (
@@ -996,6 +997,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           };
     },
   });
+  unifiedPromptAcceptanceOperations?.publishInitialSteerStatus();
   operations.setSteerAvailabilityListener?.((steerAvailable) => {
     try {
       context.session.services.activeInput.publishStatus({
