@@ -1042,9 +1042,10 @@ function normalizeRawMessageFromRaw(
                 const pending = ownPermission?.status === 'pending' ? ownPermission : null;
                 const choices = pending ? NativePermissionChoicesV1Schema.safeParse(pending.nativeChoices) : null;
                 const availability = pending ? getNativePermissionChoiceAvailabilityListSchema().safeParse(pending.nativeChoiceAvailability) : null;
+                const turnId = typeof ownPermission?.turnId === 'string' ? ownPermission.turnId : undefined;
                 const link = typeof ownPermission?.toolCallId === 'string' && ownPermission.toolCallId
-                    && typeof ownPermission.turnId === 'string' && ownPermission.turnId
-                    ? { toolCallId: ownPermission.toolCallId, turnId: ownPermission.turnId } : {};
+                    && (turnId || structuredSidechain.sidechainId)
+                    ? { toolCallId: ownPermission.toolCallId, ...(turnId ? { turnId } : {}) } : {};
                 const permission = outcome ? { status: outcome, ...(decision ? { decision } : {}), ...link } : pending && choices?.success ? {
                     status: 'pending' as const,
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),

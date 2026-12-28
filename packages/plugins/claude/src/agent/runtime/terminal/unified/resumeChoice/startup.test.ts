@@ -762,7 +762,7 @@ describe('createClaudeUnifiedResumeChoiceStartupHandler', () => {
       signal = options?.signal;
       return pendingDecisionUntilAbort<Readonly<{ decision: 'approved' }>>(signal);
     });
-    const port = createFakeControlPort({ captures: [] });
+    const port = createFakeControlPort({ captures: [IDLE_COMPOSER] });
     const handler = createClaudeUnifiedResumeChoiceStartupHandler({
       ctx: createContext(requestDecision),
       sessionId: 'session-1',

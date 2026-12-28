@@ -29,7 +29,7 @@ import {
   CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE,
   CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID,
 } from '../constants.js';
-import type { ClaudeScreenState } from '../screenState.js';
+import { isClaudeScreenReadyForInput, type ClaudeScreenState } from '../screenState.js';
 import { answerClaudeUnifiedRegisteredDialog } from '../tuiControls/dialogAnswer.js';
 import { captureScreenState } from '../tuiControls/controlRuntime.js';
 import {
@@ -77,7 +77,7 @@ type NativePrompt = {
   responseLocation: 'app_and_terminal' | 'terminal_only';
   questionAnswerState: ClaudeNativeQuestionAnswerState;
   observedAnswers?: unknown;
-  observedApproved?: boolean;
+  observedDecision?: 'approved' | 'denied' | 'abort';
 };
 
 type NativeToolHook = {
@@ -133,7 +133,8 @@ function buildNativeTerminalPermissionChoices(
   for (const [index, option] of dialog.options.entries()) {
     const feedback = presentation?.feedback?.optionIndex === index;
     const approved = !feedback && /^Yes\b/u.test(option.label);
-    const persistent = /^Yes, and don[\u2019']t ask again for: .+$/u.test(option.label)
+    const projectBash = dialog.toolName === 'Bash' && /^Yes, and always allow access to .+ from this project$/u.test(option.label);
+    const persistent = projectBash || /^Yes, and don[\u2019']t ask again for: .+$/u.test(option.label)
       || option.label === 'Yes, and keep allowing any reads outside the working directories'
       || option.label === 'No, and block reads outside the working directories from now on';
     const once = option.label === 'Yes' || option.label === 'No' || /ask again next time/u.test(option.label);
@@ -297,33 +298,35 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
     return normalizeNativeAskUserQuestionAnswers(questionsFor(prompt), actual) ?? undefined;
   };
   const settleNativePrompt = async (prompt: NativePrompt): Promise<void> => {
-    if (prompt.observedApproved === undefined || pendingNativePrompt !== prompt || !pendingRequestId) return;
+    if (prompt.observedDecision === undefined || pendingNativePrompt !== prompt || !pendingRequestId) return;
     const settle = params.ctx.sessions.current.permissions.settleObservedDecision;
     if (!settle) throw new Error('claude_native_prompt_settlement_unavailable');
-    const answers = prompt.observedApproved ? observedStructuredAnswers(prompt) : undefined;
+    const answers = prompt.observedDecision === 'approved' ? observedStructuredAnswers(prompt) : undefined;
     await settle({ requestId: pendingRequestId, source: CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE,
-      decision: prompt.observedApproved ? 'approved' : 'abort',
+      decision: prompt.observedDecision,
       ...(answers ? { answers } : {}),
     });
   };
-  const retireNativeTool = async (toolUseId: string, approved: boolean, answers?: unknown): Promise<void> => {
+  const retireNativeTool = async (toolUseId: string, decision: NonNullable<NativePrompt['observedDecision']>, answers?: unknown): Promise<void> => {
     const hook = nativeToolHooks.get(toolUseId);
     const prompt = nativePromptForTool(toolUseId);
+    const toolName = prompt?.toolName ?? hook?.data.tool_name ?? hook?.data.toolName;
+    const observedDecision = decision === 'denied' && typeof toolName === 'string' && isAskUserQuestionToolName(toolName)
+      ? 'abort' : decision;
     if (!prompt && hook?.appPermissionPending === true) {
-      const toolName = hook.data.tool_name ?? hook.data.toolName;
       const settle = params.ctx.sessions.current.permissions.settleObservedDecision;
       if (typeof toolName === 'string') {
         if (!settle) throw new Error('claude_native_prompt_settlement_unavailable');
         await settle({ requestId: toolUseId,
           source: isAskUserQuestionToolName(toolName) ? CLAUDE_NATIVE_QUESTION_REQUEST_SOURCE
             : allowsClaudeNativeSessionPersistence(toolName) ? NATIVE_TOOL_APPROVAL_REQUEST_SOURCE : NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
-          decision: approved ? 'approved' : isAskUserQuestionToolName(toolName) ? 'abort' : 'denied',
+          decision: observedDecision,
         });
       }
     }
     nativeToolHooks.delete(toolUseId);
     if (!prompt) return;
-    prompt.observedApproved = approved;
+    prompt.observedDecision = observedDecision;
     if (answers !== undefined) prompt.observedAnswers = answers;
     if (applyingDecision) {
       // The provider observation must reach the host before verification finishes.
@@ -392,7 +395,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
         const toolName = prompt?.toolName ?? hook?.data.tool_name ?? hook?.data.toolName;
         if (typeof toolName === 'string') await params.onNativeToolApproved?.(toolName);
       }
-      await retireNativeTool(id, true, readObject(data.tool_response ?? data.toolResponse)?.answers);
+      await retireNativeTool(id, 'approved', readObject(data.tool_response ?? data.toolResponse)?.answers);
     } else if (event === 'Stop' || event === 'StopFailure' || event === 'SessionEnd' || event === 'UserPromptSubmit') {
       for (const [toolUseId, hook] of nativeToolHooks) {
         if (hook.appPermissionPending) hook.activeForInference = false;
@@ -420,9 +423,10 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
         const toolName = prompt?.toolName ?? hook?.data.tool_name ?? hook?.data.toolName;
         if (typeof toolName === 'string') await params.onNativeToolApproved?.(toolName);
       }
-      await retireNativeTool(block.tool_use_id, permissionDecision === 'accept'
-        || (permissionDecision !== 'reject' && row.toolDenialKind !== 'user-rejected' && block.is_error !== true),
-      readObject(row.toolUseResult)?.answers);
+      const rejected = permissionDecision === 'reject' || row.toolDenialKind === 'user-rejected';
+      const decision = permissionDecision === 'accept' ? 'approved'
+        : rejected ? 'denied' : block.is_error === true ? 'abort' : 'approved';
+      await retireNativeTool(block.tool_use_id, decision, readObject(row.toolUseResult)?.answers);
     }
   };
 
@@ -499,7 +503,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
       .update(`${runtimeInstanceId}\0${identity}`, 'utf8')
       .digest('hex')
       .slice(0, 24);
-    const requestId = dialog.kind === 'native' && dialog.dialogId === 'ask_user_question'
+    const requestId = dialog.kind === 'native'
       ? dialog.occurrenceId : `${params.sessionId}:claude-dialog:${digest}`;
     const nativePermission = dialog.kind === 'native' && dialog.dialogId === 'tool_permission' ? dialog : null;
     const nativeChoices = nativePermission?.nativeChoices;
@@ -560,7 +564,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
       provider: CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID,
       source: CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE,
       requestId,
-      toolCallId: requestId,
+      ...(dialog.kind === 'native' ? { toolCallId: dialog.occurrenceId } : {}),
       toolName: nativePermission ? nativePermission.toolName : 'AskUserQuestion',
       input: nativePermission ? { ...readObject(nativePermission.toolInput), description: nativePermission.question }
         : buildClaudeUnifiedDialogQuestionInput(dialog),
@@ -585,7 +589,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
         } finally {
           applyingDecision = false;
           const prompt = pendingNativePrompt;
-          if (prompt?.observedApproved !== undefined && nativePrompt === prompt) nativePrompt = null;
+          if (prompt?.observedDecision !== undefined && nativePrompt === prompt) nativePrompt = null;
         }
       },
     }).then(async (result) => {
@@ -679,7 +683,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
       if (disposed) return 'unhandled';
 
       let dialog = resolveDialog(screen);
-      if (!dialog && nativePrompt) {
+      if (!dialog && nativePrompt && !pendingRequest) {
         const interval = Math.max(1, params.verifyPollIntervalMs ?? DEFAULT_CLAUDE_TUI_CONTROL_TIMINGS.verifyPollIntervalMs);
         const polls = Math.max(1, Math.ceil((params.verifyPollTimeoutMs ?? DEFAULT_CLAUDE_TUI_CONTROL_TIMINGS.verifyPollTimeoutMs) / interval));
         for (let poll = 0; poll < polls && !dialog; poll += 1) {
@@ -695,19 +699,18 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
       if (disposed) return 'unhandled';
       if (nativePrompt?.responseLocation === 'terminal_only') return 'unhandled';
       if (!dialog) {
-        if (nativePrompt) return pendingRequest ? 'waiting_for_user' : 'unhandled';
         if (pendingRequest) {
+          // Correlated native permissions settle from the tool result or hook.
+          // Returning to the composer can precede that observation.
+          if (pendingNativePrompt || !isClaudeScreenReadyForInput(screen)) return 'waiting_for_user';
+          const request = pendingRequest;
+          const prompt = nativePrompt;
           await params.wait(params.settleMs);
           const recaptured = await captureScreenState(params.port);
-          if (recaptured.kind !== 'state') return 'waiting_for_user';
-          const recapturedDialog = resolveClaudeUnifiedVisibleDialog(recaptured.state);
-          if (
-            recapturedDialog
-            && pendingIdentity === getClaudeUnifiedDialogIdentity(recapturedDialog)
-          ) {
-            return 'waiting_for_user';
-          }
+          if (pendingRequest !== request || nativePrompt !== prompt) return 'waiting_for_user';
+          if (recaptured.kind !== 'state' || !isClaudeScreenReadyForInput(recaptured.state)) return 'waiting_for_user';
           if (!await cancelPending()) return 'waiting_for_user';
+          if (nativePrompt === prompt) nativePrompt = null;
         }
         closedIdentity = null;
         return 'unhandled';

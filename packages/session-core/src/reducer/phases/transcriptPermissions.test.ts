@@ -44,6 +44,23 @@ describe('permission rows in the transcript', () => {
         }
     });
 
+    it.each(['same batch', 'settlement first', 'call first'])('applies a Run refusal to its own call (%s)', order => {
+        const originalCall = call(2);
+        const otherCall = row(3, { type: 'tool-call', callId: 'write', name: 'Write', input: { file_path: 'b.txt' }, sidechainId: 'other' });
+        const refusal = row(4, { type: 'tool-call', callId: 'run-request', id: 'permission-request:run-request:200:settled',
+            name: 'Write', input: {}, sidechainId: 'task',
+            permission: { id: 'run-request', status: 'denied', decision: 'denied', toolCallId: 'write' } });
+        const batches = order === 'same batch' ? [[originalCall, otherCall, refusal]]
+            : order === 'settlement first' ? [[otherCall, refusal], [originalCall]] : [[originalCall, otherCall], [refusal]];
+        const state = createReducer();
+        for (const batch of batches) reducer(state, batch);
+        expect(toolRows(projectSidechainMessages(state, 'task'))).toMatchObject([
+            { id: 'write', input: { file_path: 'a.txt' }, permission: { status: 'denied', decision: 'denied' } },
+        ]);
+        expect(toolRows(projectSidechainMessages(state, 'other'))).toMatchObject([{ id: 'write', input: { file_path: 'b.txt' } }]);
+        expect(toolRows(projectSidechainMessages(state, 'other'))[0]!.permission).toBeUndefined();
+    });
+
     it('settle a subagent call that arrived after its request', () => {
         const [root] = apply([[task(1)], [pending(2)], [call(3)], [settled(4)]]).filter(message => message.tool.id === 'task');
         expect(root!.children).toMatchObject([{ tool: { id: 'write', permission: { status: 'approved' } } }]);

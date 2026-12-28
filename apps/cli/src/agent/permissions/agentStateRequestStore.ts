@@ -1996,16 +1996,19 @@ export class AgentStateRequestStore {
      */
     private publishPermissionTranscript(requestId: string, request: AgentStateRequestEntry | AgentStateCompletedEntry): void {
         const session = this.session;
-        if (!session?.enqueueAgentMessageCommitted || request.sidechainId
-            || readRunScopedExecutionPermissionRequestIdentity(requestId)) return;
-        const { source, nativeChoices, turnId, toolCallId, createdAt, tool } = request;
-        const link = toolCallId && turnId ? { toolCallId, turnId } : {};
+        if (!session?.enqueueAgentMessageCommitted) return;
+        const { source, nativeChoices, turnId, sidechainId, toolCallId, createdAt, tool } = request;
         if (!nativeChoices || typeof createdAt !== 'number') return;
 
         const completed = 'status' in request ? request : undefined;
+        // A shared Run transcript can show why its visible call did not execute.
+        const scopedRefusal = sidechainId && toolCallId && completed?.status === 'denied' && completed.decision === 'denied';
+        if (!scopedRefusal && (sidechainId || readRunScopedExecutionPermissionRequestIdentity(requestId))) return;
+        const link = toolCallId && (turnId || scopedRefusal) ? { toolCallId, ...(turnId ? { turnId } : {}) } : {};
         const localId = `permission-request:${requestId}:${createdAt}:${completed ? 'settled' : 'pending'}`;
         const body: ACPMessageData = {
             type: 'tool-call', callId: requestId, id: localId, name: tool,
+            ...(scopedRefusal ? { sidechainId } : {}),
             input: completed ? {} : readOfferedToolInput(tool, request.arguments),
             permission: completed
                 ? { id: requestId, status: completed.status, ...link, ...(completed.decision ? { decision: completed.decision } : {}) }

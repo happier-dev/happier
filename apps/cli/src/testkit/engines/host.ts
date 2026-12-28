@@ -318,6 +318,13 @@ export function createRunParentSession(engine: SimulatedEngine, flush?: () => Pr
     overrides: { bindAgentStateRequestStore: value => { store = value; }, getAgentStateRequestStore: () => store,
       rpcHandlerManager: rpc as never,
       enqueueAgentMessageCommitted: write,
+      ...(engine.sessionPlan?.externalSessionHostOperations ? {
+        fetchCommittedTranscriptLocalIdBaseline: async () => ({ complete: true,
+          localIds: new Set(transcript.flatMap(row => {
+            const localId = Array.isArray(row) ? row[2]?.localId : undefined;
+            return typeof localId === 'string' ? [localId] : [];
+          })) }),
+      } : {}),
       sendAgentSessionMediaCommitted: (provider, request) => commitSessionMediaForTranscript({
         sessionId, workingDirectory: engine.cwd, provider, request,
         enqueueAgent: write, enqueueUser: session.enqueueUserTextMessageCommitted, clearAssistantSnapshot: () => {},
@@ -685,8 +692,11 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
       nativeAgentSessionProjection: configured.sessionProjection, nativeAgentAcpRuntimeDefinition: configured.runtimeDefinition,
       resolveNativeAgentAcpHostLaunch: configured.resolveHostLaunch } : {}),
     createNativeAgentInvocationServices: services(engine),
+    ...(engine.sessionPlan?.externalSessionHostOperations
+      ? { externalSessionHostOperations: engine.sessionPlan.externalSessionHostOperations } : {}),
     nativeAgentRuntimeIdentity: { pluginId, pluginVersion: '0.0.0', agentId: agent.id,
       localAgentId: agent.identity?.localId ?? agent.id, occurrenceId: 'engine-test', isCurrent: () => true,
+      sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName: pluginId } },
       ...(runtimeAuthority ? { runtimeAuthority } : {}) },
   });
   if (!engineAdapter) throw new Error(`The host cannot run Agent '${engine.agentId}'`);
@@ -805,7 +815,8 @@ export async function startRun(
       },
     } } : {}),
     ...(session && permissionHandler ? { getPermissionRequestStore: readAskStore, sessionInteractionHost: {
-      session, machineId, permissionHandler, readAppliedChildSelection: async () => ({ status: 'applied' as const,
+      session, machineId, permissionHandler, readOwnerAccountCredentials: async () => makeCredentials(accountId),
+      readAppliedChildSelection: async () => ({ status: 'applied' as const,
         backendTarget: { kind: 'builtInAgent' as const, agentId: agent.id }, modelId: engine.model, connectedServices: null }),
     } } : {}),
     resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),

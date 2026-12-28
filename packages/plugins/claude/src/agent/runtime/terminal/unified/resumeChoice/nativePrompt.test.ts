@@ -53,7 +53,7 @@ describe('native occurrences through the generalized Claude dialog owner', () =>
       ' Do you want to overwrite probe.md?', ' ❯ 1. Yes',
       '   2. ' + label, '   3. No', ' ↑ 66 more lines', ' Esc to cancel · Tab to amend',
     ].join('\n');
-    const h = createHarness([screen]);
+    const h = createHarness([IDLE]);
     try {
       await h.handler.observeSessionHook({ hook_event_name: 'ClaudeNativePrompt', session_id: 'native',
         tool_use_id: 'write-1', tool_name: 'Write', tool_input: { file_path: '/tmp/write-approval-probe/outside/probe.md' },
@@ -62,6 +62,10 @@ describe('native occurrences through the generalized Claude dialog owner', () =>
       if (suffix === 'unknown') {
         expect(h.pending[0]?.request.nativeChoices).toBeUndefined();
         expect(h.pending[0]?.request.input).toMatchObject({ happierDialog: { action: 'open_terminal' } });
+        expect(await h.handler.handle(parseClaudeScreenState('  ↑ 66 more lines'))).toBe('waiting_for_user');
+        expect(h.port.captureCount()).toBe(0);
+        expect(await h.handler.handle(parseClaudeScreenState(IDLE))).toBe('unhandled');
+        expect(h.handler.hasPendingUserAction()).toBe(false);
         return;
       }
       expect(h.pending[0]?.request.nativeChoices?.choices).toMatchObject([

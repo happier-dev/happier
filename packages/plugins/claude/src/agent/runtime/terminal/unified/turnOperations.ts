@@ -135,6 +135,7 @@ import {
   resolveClaudeScreenInFlightSteerVeto,
 } from './screenState.js';
 import { createClaudeUnifiedProviderTranscriptPublisher, isClaudeUnifiedPrimaryTranscriptRow, projectClaudeTranscriptRowToProviderPayload } from './providerTranscript.js';
+import { isClaudeInterruptionMark, readClaudeTranscriptMessageText } from '../../../transcripts/visibility.js';
 import {
   createClaudeUnifiedGoalRuntime,
 } from './goalRuntime.js';
@@ -975,7 +976,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
             ...(manualCompactionId ? { compactionId: manualCompactionId, trigger: 'manual' as const } : {}) }, historical === true, publishHistorical);
         }
       }
-      if (!observation.historicalReplay) await resumeChoiceStartupHandler?.observeTranscript(row);
+      if (!observation.historicalReplay) {
+        await resumeChoiceStartupHandler?.observeTranscript(row);
+        if (primary && row.type === 'user' && resumeChoiceStartupHandler?.hasPendingUserAction()) {
+          const text = readClaudeTranscriptMessageText(row);
+          if (text && isClaudeInterruptionMark(text)) await probeVisibleDialogOnce();
+        }
+      }
       // Replay pages already display ordinary tool results; only task projections are runtime-owned there.
       const taskLifecycle = readClaudeTaskLifecycleEnvelope(row);
       const orderedTaskResult = isClaudeTaskLifecycleResultEnvelope(taskLifecycle);
@@ -3742,7 +3749,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
     if (!isCurrent()) return true;
     if (!inputState || !inputState.stable) return false;
     const screen = parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor });
-    if (!hasClaudeUnifiedVisibleDialog(screen) && !resumeChoiceStartupHandler?.hasNativePrompt()) return true;
+    if (!hasClaudeUnifiedVisibleDialog(screen) && !resumeChoiceStartupHandler?.hasNativePrompt()
+      && !resumeChoiceStartupHandler?.hasPendingUserAction()) return true;
     // Reuse the Lane 1 resolver as the probe — no second prober. Published / handled / awaiting-user
     // all count as resolved (the tail stops); an `unhandled` recognized dialog (latched or owned but
     // not published) keeps the bounded re-arm going.

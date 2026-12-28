@@ -28,6 +28,7 @@ import {
 import { CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID } from '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/types';
 import { createFakeControlPort } from '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/fakeControlPort';
 import { createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import * as hostServiceOwners from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionHostServiceOwners';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
 import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginExternalSessionsAdapter';
 import type { ExternalSessionHostOperationPort } from '@/session/external/hostOperationOwner';
@@ -38,7 +39,8 @@ import { isTerminalComposerDraftBlockedEvent } from '../../../../ui/sources/comp
 import { readRuntimeIssueMessageMeta } from '../../../../ui/sources/components/sessions/transcript/events/runtimeIssueMessage';
 import { pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTranscript } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
-import { openSession, type EngineConversation } from './host';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { createRunParentSession, openSession, startRun, type EngineConversation } from './host';
 import { describeEngine } from './engineContract';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
@@ -72,7 +74,7 @@ type TerminalVendor = SimulatedVendor & {
   readQuestionSubmissions(): number;
   showBashPermission(screen: string, command: string): Promise<{
     requestId: string;
-    complete(approved: boolean): Promise<void>;
+    complete(decision: 'yes' | 'no' | 'stop'): Promise<void>;
   }>;
   readTerminalKeys(): readonly string[];
 };
@@ -316,19 +318,32 @@ const withTerminal = (
       readQuestionSubmissions: () => questionSubmissions,
       readTerminalKeys: () => control.sentKeys.slice(),
       async showBashPermission(screen, command) {
+        await startup;
         await input;
         const requestId = randomUUID();
         const tool = { ...scope(), tool_name: 'Bash', tool_input: { command }, permission_mode: permissionMode };
         await hook({ hook_event_name: 'PreToolUse', ...tool, tool_use_id: requestId });
+        await row({ type: 'assistant', message: { role: 'assistant', content: [
+          { type: 'tool_use', id: requestId, name: 'Bash', input: tool.tool_input },
+        ], stop_reason: 'tool_use' } });
         permissionScreen = screen;
         await hooks?.onPermissionHook?.({ hook_event_name: 'PermissionRequest', ...tool },
           { signal: new AbortController().signal });
         return {
           requestId,
-          async complete(approved) {
+          async complete(decision) {
             permissionScreen = undefined;
-            if (approved) {
+            if (decision === 'yes') {
               await hook({ hook_event_name: 'PostToolUse', ...tool, tool_use_id: requestId, tool_response: { stdout: 'SOURCE_PERMISSION_REPROMPT_671' } });
+            } else if (decision === 'no') {
+              await row({ type: 'user', toolUseResult: 'User rejected tool use', toolDenialKind: 'user-rejected',
+                toolDenialBeforeRun: true, toolDenialByPerson: true, message: { role: 'user', content: [
+                  { type: 'tool_result', tool_use_id: requestId, is_error: true,
+                    content: "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed." },
+                ] } });
+              await row({ type: 'user', rowSource: 'harness', message: { role: 'user', content: [
+                { type: 'text', text: '[Request interrupted by user for tool use]' },
+              ] } });
             } else {
               await hook({ hook_event_name: 'Stop', stop_hook_active: false });
             }
@@ -1058,7 +1073,7 @@ it.each([true, false])('records a Bash permission resolved in Claude (approved: 
       });
       const keysBeforeDecision = vendor.readTerminalKeys();
 
-      await complete(approved);
+      await complete(approved ? 'yes' : 'stop');
 
       await vi.waitFor(() => {
         const { requests, completedRequests } = session.readAppTranscriptSources().agentState;
@@ -1072,6 +1087,59 @@ it.each([true, false])('records a Bash permission resolved in Claude (approved: 
       expect(vendor.readTerminalKeys()).toEqual(keysBeforeDecision);
     } finally { await session.dispose(); }
   }, true, 'app_and_terminal'));
+
+it.each(['Session', 'attached kept Run'])('settles Claude 2.1.358 Bash No without a Stop hook in the %s', surface =>
+  withTerminal(async engine => {
+    const screen = await readFile(new URL(
+      '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.358-bash-permission.txt',
+      import.meta.url,
+    ), 'utf8');
+    const text = 'Create the test marker';
+    const createOwners = hostServiceOwners.createNativeAgentSessionHostServiceOwners;
+    // The attached Run builds its own service owners. Substitute the same native
+    // process and file-follow boundaries as the Session engine harness.
+    const host = surface === 'Session' ? null : vi.spyOn(hostServiceOwners, 'createNativeAgentSessionHostServiceOwners')
+      .mockImplementation(params => ({ ...createOwners(params), ...engine.sessionOwners }));
+    let conversation: EngineConversation | undefined;
+    try {
+      const current = conversation = surface === 'Session'
+        ? await openSession(engine, text)
+        : await startRun(engine, text, { attached: createRunParentSession(engine), ioMode: 'streaming' });
+      await vi.waitFor(() => expect(engine.vendor.running, 'unified terminal must be running').toBe(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const { requestId, complete } = await engine.vendor.showBashPermission(screen, 'touch termno-test-marker');
+      const [publishedId] = await vi.waitFor(() => {
+        expect(current.openAsks).toBe(1);
+        return Object.keys(current.pendingAsks);
+      });
+      const published = current.pendingAsks[publishedId!];
+      await complete('no');
+
+      await vi.waitFor(() => expect(current.openAsks).toBe(0));
+      expect(published?.nativeChoices).toMatchObject({ requirementId: requestId, choices: [
+        { decision: 'approved', scope: 'once' },
+        { decision: 'approved', scope: 'localPersistent' },
+        { decision: 'approved', scope: 'session' },
+        { decision: 'denied', scope: 'once' },
+      ] });
+      await vi.waitFor(() => {
+        const { rows, agentState, sidechainId } = current.readAppTranscriptSources();
+        expect(agentState.completedRequests?.[publishedId!]).toMatchObject({ status: 'denied', decision: 'denied' });
+        if (surface === 'attached kept Run') expect(sidechainId).toBeTruthy();
+        for (const visibleAgentState of [agentState, {}]) {
+          const state = createReducer();
+          const { messages } = reducer(state, rows, visibleAgentState, [], { mainHistoryStartLoaded: true });
+          const transcript = sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+          expect(transcript.filter(row => row.kind === 'tool-call' && row.tool.name === 'Bash')).toMatchObject([{
+            tool: { id: requestId, input: { command: 'touch termno-test-marker' },
+              permission: { status: 'denied', decision: 'denied' } },
+          }]);
+        }
+      });
+    } finally {
+      try { await conversation?.dispose(); } finally { host?.mockRestore(); }
+    }
+  }, true, 'app_and_terminal', false, true));
 
 it('carries the choice from the native tool result into the existing Claude question row', () =>
   withTerminal(async engine => {

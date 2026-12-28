@@ -46,9 +46,15 @@ function applyLinkedPermission(
             : state.toolIdToMessageId.get(key);
         return id ? state.messages.get(id) : undefined;
     };
-    const call = findRow(callKey);
+    const call = findRow(callKey) ?? (sidechainId ? findRow(toolCallId) : undefined);
     const requestRow = callKey === permission.id ? undefined : findRow(permission.id);
-    const matchesScope = (row: ReducerMessage | undefined) => sidechainId || row?.meta?.runtimeTurnId === turnId;
+    const matchesScope = (row: ReducerMessage | undefined) => {
+        if (sidechainId || row?.meta?.runtimeTurnId === turnId) return true;
+        // A replayed native tool is addressed by its occurrence in place of a host turn.
+        return row?.tool?.id === toolCallId && row.meta?.source === 'runtime'
+            && (row.meta.runtimeEventKind === 'tool-call' || row.meta.runtimeEventKind === 'tool-result')
+            && row.meta.runtimeTurnId === toolCallId;
+    };
     // Keep an already displayed request addressable even when a reused vendor id points elsewhere.
     const message = requestRow?.tool?.permission?.id === permission.id && matchesScope(requestRow)
         ? requestRow
@@ -79,7 +85,8 @@ function applyLinkedPermission(
     // Reserve the vendor's scoped row for a later call when possible. A conflicting row
     // keeps its own identity, and this request is displayed and answered under its request id.
     const toolIds = sidechainId ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
-    const projectionId = toolIds.has(callKey) ? permission.id : callKey;
+    const placeholderKey = sidechainId && !fromAgentState ? toolCallId : callKey;
+    const projectionId = (sidechainId ? findRow(placeholderKey) : toolIds.has(placeholderKey)) ? permission.id : placeholderKey;
     const id = allocateId();
     const messageCreatedAt = completed?.createdAt ?? createdAt;
     const row: ReducerMessage = {
@@ -147,6 +154,30 @@ function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermiss
         tool.state = 'completed';
         tool.completedAt = options.createdAt;
         tool.result = 'Approved';
+    }
+    return true;
+}
+
+export function applySidechainTranscriptPermission(
+    state: ReducerState,
+    sidechainId: string,
+    msg: TracedMessage,
+    content: Extract<Extract<TracedMessage, { role: 'agent' }>['content'][number], { type: 'tool-call' }>,
+    changed: Set<string>,
+    allocateId: () => string,
+): boolean {
+    const permission = content.permission;
+    if (!permission?.toolCallId || permission.status !== 'denied') return false;
+    if (applyLinkedPermission(state, {
+        sidechainId,
+        toolCallId: permission.toolCallId,
+        permission: { id: content.id, ...permission },
+        name: content.name,
+        input: content.input,
+        createdAt: msg.createdAt,
+        completedFallback: () => ({ createdAt: msg.createdAt, result: undefined }),
+    }, changed, allocateId, false)) {
+        markSidechainParentsChanged(state, sidechainId, changed);
     }
     return true;
 }

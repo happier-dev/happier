@@ -159,7 +159,8 @@ export async function requestNativePermissionDecision(params: Readonly<{
   const { request } = params;
   const toolName = request.toolName?.trim();
   if (!toolName) return permissionUnavailable('plugin_session_permission_tool_unavailable');
-  const requestId = request.toolCallId?.trim() || request.requestId?.trim()
+  const toolCallId = request.toolCallId?.trim();
+  const requestId = toolCallId || request.requestId?.trim()
     || `plugin-session-permission:${randomUUID()}`;
   const acknowledgeDecisionApplication = request.nativeChoices || params.buildNativeChoices
     ? createNativePermissionDecisionApplication(params) : params.acknowledgeDecisionApplication;
@@ -167,6 +168,7 @@ export async function requestNativePermissionDecision(params: Readonly<{
     request.input ?? Object.freeze({}), {
       owner: params.owner,
       ...params.permissionContext,
+      ...(toolCallId ? { toolCallId } : {}),
       ...(request.requireExplicitApproval === true ? { requireExplicitApproval: 'provider' } : {}),
       ...(isAgentStructuredQuestionToolName(toolName)
         ? { origin: 'host_occurrence_question' as const, lifetime: 'occurrence' as const } : {}),

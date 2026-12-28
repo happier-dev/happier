@@ -6751,7 +6751,16 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       currentInput: currentScreen,
       observedAt: Date.now(),
     }));
-    terminalHost.service.controlPort = vi.fn(async () => createFakeControlPort({ captures: [] }));
+    const control = createFakeControlPort({ captures: [] });
+    terminalHost.service.controlPort = vi.fn(async () => ({
+      ...control,
+      async captureScreen() {
+        const captured = await control.captureScreen();
+        return captured.status === 'captured'
+          ? { ...captured, capture: { ...captured.capture, text: currentScreen } }
+          : captured;
+      },
+    }));
     const requestDecision = vi.fn((_request: unknown, options?: Readonly<{ signal?: AbortSignal }>) => new Promise((_, reject) => {
       options?.signal?.addEventListener('abort', () => reject(new Error('generic dialog decision aborted')));
     }));
