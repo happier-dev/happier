@@ -3,7 +3,7 @@ import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protoco
 import { createUiStartToolServerReader, prepareUiWorkflowStartContentOmissions, readUiStartGitIdentity } from '@/sync/ops/actions/readUiStartContentOmissions';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import type { Metadata } from '@happier-dev/session-core/state';
+import type { CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
 import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -714,13 +714,7 @@ export type MovedSessionStart = Readonly<{
     onSecretsSent?(secrets: SessionSentSecretsV1): void;
 }>;
 
-/** An encrypted start of a new Session that goes on from a copy of this person's other Session there. It gets its own id and key. */
-export type CopiedSessionStart = Readonly<{
-    /** Absent when the copy starts before the first message: then there is nothing to go on from. */
-    recap?: NonNullable<RestrictedSessionStartValuesV1['recap']>;
-    /** Where the copy comes from, for its person's own devices alone. */
-    ownerMetadata: Pick<Metadata, 'forkV1' | 'forkInitialPromptV1'>;
-}>;
+export type { CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 
 // Placement is published only after the receiving daemon accepts the start.
 function acceptedMove(sessionId: string): ActionExecuteResult {

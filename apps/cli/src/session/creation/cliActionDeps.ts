@@ -467,21 +467,24 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const providerSelection = input.configuration?.providerSessionResume;
       const retainedProviderId = readRetainedProviderSessionIdV1(providerSelection);
       const needsTargetAction = cloudSelection !== undefined && params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId;
+      const copiedStart = params.copiedSessionStart;
+      const copiesSession = copiedStart && copiedStart.requestId === input.context?.actionRequestId ? copiedStart.copy : undefined;
       if (!continuation && input.admittedInput && params.credentials
         && params.credentials.credentialProvenance !== 'api_token'
         && isSameActionHomeId(input.admittedInput.executionTarget.serverId)
-        && (reviewedOpinionSpawn || params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId)) {
+        && (copiesSession || reviewedOpinionSpawn || params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId)) {
         const { resolveLiveDaemonControlTargetForServer } = await import("@/daemon/multiDaemon");
         const localDaemon = reviewedOpinionSpawn ? null
           : await resolveLiveDaemonControlTargetForServer(projectHomeId).catch(() => null);
         const ownsRequestedMachine = localDaemon?.accountId === readAccountIdFromToken(params.credentials.token)
           && localDaemon?.machineId === input.executionTarget.machineId;
-        if (needsTargetAction || !ownsRequestedMachine) {
+        if (copiesSession || needsTargetAction || !ownsRequestedMachine) {
           try {
             const { dispatchRequesterSessionSpawnNewRpc } = await import("@/session/transport/rpc/machineRpc");
             const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: params.credentials, input: input.admittedInput,
               context: input.context, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
-              ...(needsTargetAction ? { requireTargetAction: true } : {}),
+              ...(needsTargetAction || copiesSession ? { requireTargetAction: true } : {}),
+              ...(copiesSession ? { copiesSession } : {}),
               ...(params.followAdmittedStartSignIn ? { followAdmittedStartSignIn: params.followAdmittedStartSignIn } : {}),
               serverIdentityId: params.serverIdentityId ?? input.context?.serverIdentityId,
               ...(poolAuthoring && !input.context?.externalActionExecutionAuthorization
@@ -499,7 +502,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           }
         }
       }
-      if (needsTargetAction) return incompatibleSessionSpawnTarget('session_spawn_protocol_unavailable');
+      if (needsTargetAction || copiesSession) return incompatibleSessionSpawnTarget('session_spawn_protocol_unavailable');
       const preparedPreset = await readPreparedPresetPlacement(input.context);
       if (preparedPreset?.placement.kind === 'remote') {
         const context = input.context;

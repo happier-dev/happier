@@ -199,6 +199,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
   /** The target must admit the original Action input before it is lowered to a launch request. */
   requireTargetAction?: true;
+  copiesSession?: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').CopiedSessionStart;
   /** Pool launches require the real daemon Account-group owner, even on a Machine the Account owns. */
   poolAuthoring?: SessionSpawnNewActionAuthoringInputV2;
   followAdmittedStartSignIn?: CliActionDepsParams['followAdmittedStartSignIn'];
@@ -270,6 +271,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
         // This person's new computer reads the same answer at the Home.
         ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk, actionId: 'session.spawn_new' as const } } : {}) } } : invocation } : {}),
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
+    ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
     ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
     ...(params.context?.authority ? { authority: params.context.authority } : {}),
     ...(signal ? { signal } : {}) }).finally(() => endSignIn?.());

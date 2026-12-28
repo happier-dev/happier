@@ -22,7 +22,7 @@ import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
-import { listRestrictedStartProviderSessionGrantsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, type CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
@@ -1073,6 +1073,10 @@ type OriginalAccountActionInput = Readonly<{
   startsWithoutSignIn?: true;
   /** Re-enter the Account executor before mint when original CLI ingress owns the invocation. */
   runRestrictedSpawnWithBeforeActions?: () => Promise<ActionExecuteResult>;
+  /** Account CLI continuation for a replay fork refused on a Full scoped receiver. */
+  copyGuestReplay?: (machineId: string) => Promise<ActionExecuteResult>;
+  /** Private operand of this child start, carried only to the scoped seal. */
+  copiesSession?: CopiedSessionStart;
   /** Host provenance retained inside the existing installation-bound private box. */
   invocation?: ExternalActionRequesterInvocationV1;
   /** The requesting CLI owns any Ask after Home admits this exact guest command. */
@@ -1948,6 +1952,7 @@ async function prepareOriginalAccountAction(
   if (foreignDirectSpawn && !spawnInstallation?.accessClass) return fail('requester_account_material_unavailable');
   const restrictedSpawn = spawnInstallation?.access?.sessionStart === 'scoped' || spawnInstallation !== null && input.startsWithoutSignIn === true;
   const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
+  if (input.copiesSession && !encryptedRestrictedSpawn) return fail('target_unavailable');
   const encryptedForeignReview = foreign && mode.mode === 'e2ee' && input.actionId === 'review.start';
   // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
   const reviewRun = foreign && !workflow && mode.mode === 'e2ee' ? readReviewRunRequestV1(input.actionId, input.input) : null;
@@ -1991,7 +1996,9 @@ async function prepareOriginalAccountAction(
         bringsSignIn: encryptedRestrictedSpawn && foreign && spawnInstallation?.accessClass === 'full' && !input.startsWithoutSignIn,
         ...(input.signal ? { signal: input.signal } : {}) }));
       if (!prepared.ok) return prepared;
-      restrictedStart = prepared;
+      restrictedStart = input.copiesSession?.recap
+        ? { ...prepared, startValues: { ...prepared.startValues, recap: input.copiesSession.recap } }
+        : prepared;
       if (sessionInput.data.memoryEnabled === undefined) {
         const memorySetting = sessionInput.data.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
         requesterMemoryDefault = (await prepared.readRequesterAccountSettings())?.[memorySetting];
@@ -2399,6 +2406,10 @@ async function prepareOriginalAccountAction(
       && (workflow || !bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
         accessClass: installedPublication.accessClass, credential: kind,
         authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority, caller, surface }))) {
+      const copyGuestReplay = input.copyGuestReplay;
+      if (copyGuestReplay && foreign && machine && installedPublication.accessClass === 'full') {
+        return { deliver: () => copyGuestReplay(machine.id) };
+      }
       // Without the person's account the Run asks its Session, which says what to choose there.
       if (bringsAccount && !reviewRun) return null;
       return { ...refuseActionOnSessionWithoutRequesterSignInV1(), error: input.actionId === SESSION_OPEN_ACTION_ID_V1
@@ -2612,7 +2623,8 @@ async function prepareOriginalAccountAction(
             initialSessionRolesV1: input.invocation?.admittedSessionRolesV1,
             ...(requesterMemoryDefault === undefined ? {} : { memoryEnabled: requesterMemoryDefault }) }),
             // The person's own devices read here which accounts to lend again.
-            ...(startConnectedServices ? { connectedServices: startConnectedServices } : {}) }, agentState: null,
+            ...(startConnectedServices ? { connectedServices: startConnectedServices } : {}),
+            ...input.copiesSession?.ownerMetadata }, agentState: null,
           writePolicy: account.admittedWritePolicy,
           encryptionKey: key.encryptionKey, encryptionVariant: key.encryptionVariant,
         });

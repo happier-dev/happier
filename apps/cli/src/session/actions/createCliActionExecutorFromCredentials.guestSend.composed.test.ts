@@ -17,14 +17,19 @@ import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/manage
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import { openExternalActionInvocationTransportKeyV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -32,7 +37,7 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
+import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
@@ -137,8 +142,14 @@ it.each([
   { mode: 'plain', held: false, scenario: 'reads the reply for a plain Account' },
   { mode: 'e2ee', held: false, scenario: 'reads the reply for an encrypted Account' },
   { mode: 'e2ee', held: true, scenario: 'explains the held Session to Send and Open' },
+  { mode: 'e2ee', held: false, scenario: 'forks a running Session with Replay', forkMode: 'running' },
+  { mode: 'e2ee', held: false, scenario: 'forks a stopped Session with Replay', forkMode: 'stopped' },
+  { mode: 'e2ee', held: false, scenario: 'refuses a replay fork with Restricted access', forkMode: 'restricted' },
+  { mode: 'e2ee', held: false, scenario: 'uses the native fork action on its own Machine', forkMode: 'own' },
 ] as const)(
-  'a paired computer on someone else’s Machine $scenario', async ({ mode, held }) => {
+  'a paired computer on someone else’s Machine $scenario', async scenario => {
+    const { mode, held } = scenario;
+    const forkMode = 'forkMode' in scenario ? scenario.forkMode : undefined;
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-send-' }, async () => {
       const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine', installationId = 'owner-installation';
       const key = tweetnacl.sign.keyPair();
@@ -146,22 +157,29 @@ it.each([
       const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5', localId = 'guest-input', turnId = 'accepted-turn', answerId = 'answer-message';
       const secret = new Uint8Array(32).fill(1);
       const material = { type: 'legacy' as const, secret };
-      // Pairing stores a terminal sign-in.
+      const provenance = forkMode
+        ? { v: 1, kind: 'account', authority: 'present_user' }
+        : { v: 1, kind: 'terminal', authority: 'account_automation' };
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 4,
-        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+        provenance })).toString('base64url')}.signature`;
       const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: mode === 'e2ee' ? material : null };
+      const sourceKey = forkMode ? await createResourceDataKey({ suite: 'self', purpose: 'session', credentials: { token, encryption: material }, mode: 'e2ee' }) : null;
+      const sourceEncryption = sourceKey?.mode === 'e2ee' ? { encryptionVariant: 'dataKey' as const, encryptionKey: sourceKey.dataKey }
+        : { encryptionVariant: 'legacy' as const, encryptionKey: secret };
       const contentKeyFingerprint = mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
       const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         credentials, accountEncryptionMode: mode, storedContentMode: mode,
-        ...(mode === 'e2ee' ? { encryptionVariant: 'legacy' as const, encryptionKey: secret } : {}),
-        metadata: { machineId, path: '/repo', lifecycleState: 'running' }, agentState: null });
+        ...(mode === 'e2ee' ? sourceEncryption : {}),
+        metadata: { machineId, path: '/repo', lifecycleState: 'running', ...(forkMode ? { flavor: 'opencode' } : {}) }, agentState: null });
       const machineKey = mode === 'e2ee' ? await createResourceDataKey({ suite: 'legacy', purpose: 'machine', credentials: { token, encryption: material }, mode }) : null;
       const session = { ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: mode, metadataLayoutVersion: 1,
-        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, machineId, dataEncryptionKey: null };
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, machineId,
+        dataEncryptionKey: sourceKey?.mode === 'e2ee' ? sourceKey.dataEncryptionKey : null,
+        ...(forkMode ? { seq: 2 } : {}) };
       const row = (id: string, seq: number, payload: object, messageLocalId: string | null = null) => ({ id, seq, localId: messageLocalId,
         createdAt: 1, updatedAt: 1, content: mode === 'plain' ? { t: 'plain', v: payload }
-          : { t: 'encrypted', c: encryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, payload }) } });
+          : { t: 'encrypted', c: encryptSessionPayload({ ctx: sourceEncryption, payload }) } });
       const inputPath = `/v2/sessions/${sessionId}/messages/by-local-id/${localId}`;
       let accepted = false;
       let disposition = 'observing';
@@ -198,14 +216,18 @@ it.each([
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint, ...(mode === 'e2ee' ? { pqEnrollmentAvailable: true } : {}) } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
+        if (forkMode && pathname === '/v1/account/profile') return { status: 200, data: { id: 'guest' } };
+        if (forkMode && (pathname === '/v1/account/entity-rows/connected-accounts/purposes'
+          || pathname === '/v1/account/entity-rows/prompt-library')) return { status: 200, data: { status: 'absent' } };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
         if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !machineOff, presenceProtocolVersion: 1, kind: 'persistent',
           storageMode: mode, dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : null, revokedAt: null,
           replacedByMachineId: null, managedMachineRef: null, installationId,
-          ...machineRowKeysFixture(key, installationId), accessClass: 'full',
+          ...machineRowKeysFixture(key, installationId), accessClass: forkMode === 'restricted' ? 'restricted' : 'full',
           // The Home's answer for a Machine that runs this person's Sessions without their sign-in.
-          access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: mode, accessState: 'ready',
-            ...(startsWithoutSignIn ? { sessionStart: 'scoped' } : {}) } } } };
+          access: { custodian: { accountId: forkMode === 'own' ? 'guest' : 'owner', displayName: 'Owner' },
+            role: forkMode === 'own' ? 'manage' : 'use', resourceMode: mode, accessState: 'ready',
+            ...(startsWithoutSignIn && forkMode !== 'own' ? { sessionStart: 'scoped' } : {}) } } } };
         if (pathname.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
         if (pathname === inputPath) {
           if (!accepted) throw notFound('Message not found');
@@ -229,8 +251,51 @@ it.each([
         const { pathname } = new URL(String(url), home);
         const otherSignIn = answerOtherComputerSignIn(String(url), body, config as { headers?: unknown });
         if (otherSignIn) return otherSignIn;
+        if (forkMode && pathname === '/v1/account/project-rows/list') {
+          return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
+        }
         if (pathname.startsWith('/v1/actions/')) {
           signedActions.push(pathname);
+          if (pathname === '/v1/actions/session.spawn_new/execution-authorization') {
+            const prepared = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const { envelope } = prepared;
+            return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
+              v: 1, token: 'signed-child-start',
+              installationRecipient: { ...installationRecipientAnswerFixture(key, installationId), accessClass: 'full' },
+              binding: { accountId: 'guest', custodianAccountId: 'owner', accountEncryptionMode: 'e2ee',
+                admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 4 },
+                serverIdentityId, machineId, installationId, actionId: 'session.spawn_new', requestId: envelope.requestId,
+                target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(envelope.v === 2 ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+                restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: prepared.restrictedSpawnBeforeActionSelection,
+                sealsRequesterSignIn: true },
+            }) };
+          }
+          if (pathname === '/v1/actions/session.spawn_new') {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the encrypted child start');
+            const opened = openManagedControllerActionCodecV1({ authorization: executionAuthorization,
+              machineId, installationId, serverIdentityId, installationXWing: installationXWingFixture(key.secretKey),
+              includeInvocation: true });
+            if (!opened?.restrictedSessionBirth) throw new Error('Expected the guest-owned child birth');
+            expect(opened.restrictedSessionBirth.credentials?.token).toBe(createOtherComputerSignInToken('guest', machineId));
+            expect(opened.startValues?.recap).toMatchObject({ copies: { sessionId, upToSeqInclusive: 2,
+              sessionKeyDigest: digestScopedSessionKey(sessionId, sourceEncryption.encryptionKey) } });
+            expect(decodeBase64(opened.restrictedSessionBirth.sessionDataKey)).not.toEqual(sourceEncryption.encryptionKey);
+            const childOwner = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material,
+              envelope: opened.restrictedSessionBirth.ownerMetadata });
+            expect(childOwner).toMatchObject({ ok: true, ownerMetadata: { history: { forkV1: {
+              parentSessionId: sessionId, parentCutoffSeqInclusive: 2, strategy: 'replay',
+            } } } });
+            expect(JSON.stringify(body)).not.toContain(sessionId);
+            const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            return { status: 200, data: prepareExternalActionResponseV2({ request: envelope, binding, material: opened.material,
+              executedMachineId: machineId, randomBytes: tweetnacl.randomBytes,
+              execution: { ok: true, result: { type: 'success', disposition: 'created',
+                sessionId: opened.restrictedSessionBirth.sessionId, executionTarget: { serverId: serverIdentityId, machineId },
+                organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } },
+            }).response };
+          }
           const runAction = answerKeptRunAction({ pathname, body, sessionId, hostUp: session.active, machineOff, mode,
             signIn: 'terminal', tokenEpoch: 4, custodianAccountId: 'owner', serverIdentityId, machineId, installationId, key,
             recordRunResume: () => routed.push({ method: `${sessionId}:${EXECUTION_RUN_ENSURE_ACTION_ID_V1}`, hostUp: session.active }) });
@@ -259,14 +324,26 @@ it.each([
         throw notFound('not found');
       });
       vi.stubGlobal('fetch', async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
-      const answerCall = (event: string, payload: unknown) => {
+      const answerCall = async (event: string, payload: unknown) => {
         if (event !== 'rpc-call') return { ok: true };
-        routed.push({ method: Reflect.get(Object(payload), 'method'), hostUp: session.active });
+        const method = Reflect.get(Object(payload), 'method');
+        routed.push({ method, hostUp: session.active });
+        if (forkMode && machineKey?.mode === 'e2ee' && method === `${machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
+          const content = { mode: 'e2ee' as const, cipher: {
+            encryptRaw: async (value: unknown) => encodeBase64(encrypt(machineKey.dataKey, 'dataKey', value)),
+            decryptRaw: async (value: string) => decrypt(machineKey.dataKey, 'dataKey', decodeBase64(value)),
+          } };
+          const decoded = await socketRpcCodec.decodeRequestParams(content, Reflect.get(Object(payload), 'params'), method);
+          expect(decoded.params).toMatchObject({ directory: { kind: 'path', path: '/repo' } });
+          return { ok: true, result: await socketRpcCodec.encodeResponse(content, {
+            ok: true, directory: '/repo', directoryKind: 'path', directoryCreationRequired: false, checkout: null,
+          }, decoded.callId) };
+        }
         return { ok: false, error: 'test_host_answered', errorCode: 'test_host_answered' };
       };
       network.connect = () => {
         const socket = createApiSessionSocketStub({ emitWithAck: answerCall, emit: (event, [payload, reply]) => {
-          if (typeof reply === 'function') reply(answerCall(event, payload));
+          if (typeof reply === 'function') void answerCall(event, payload).then(reply);
         } });
         sockets.add(socket);
         return socket;
@@ -277,6 +354,25 @@ it.each([
         serverId: configuration.activeServerId, serverIdentityId, serverApiUrl: home,
         actionsSettingsProvider: { getActionsSettings: () => actionsSettings,
           getAccountSettings: () => accountSettingsParse({ actionsSettingsV1: actionsSettings }) } });
+      if (forkMode) {
+        session.active = forkMode !== 'stopped';
+        const forked = await executor.execute('session.fork',
+          { sessionId, forkPoint: { type: 'latest' }, strategy: 'replay' },
+          { surface: 'cli', authority: 'present_user' });
+        if (forkMode === 'restricted') {
+          expect(forked).toMatchObject({ ok: false });
+          expect(signedActions).toEqual([]);
+          return;
+        }
+        if (forkMode === 'own') {
+          expect(forked).toMatchObject({ ok: false, errorCode: 'project_transport_unavailable' });
+          expect(signedActions).toEqual(['/v1/actions/session.fork']);
+          return;
+        }
+        expect(forked, JSON.stringify({ forked, signedActions, unexpected, routed })).toMatchObject({ ok: true, result: { childSessionId: expect.any(String) } });
+        expect(signedActions).toEqual(['/v1/actions/session.spawn_new/execution-authorization', '/v1/actions/session.spawn_new']);
+        return;
+      }
       if (held) {
         // Home holds an inactive Full Session after its Account sign-in has been withdrawn.
         const person = { surface: 'cli', authority: 'present_user' } as const;

@@ -4,9 +4,8 @@ import { isSessionStartOutcomeUnknownV1 } from '@happier-dev/protocol/sessions/c
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
-import { FIRST_PROMPT_FORK_STRATEGY, readSessionInheritedTranscriptEdge } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import { projectCopiedSessionStart, projectSessionStartRecap } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -142,10 +141,8 @@ export async function moveSessionByRecap(input: Readonly<{
     const missing = directory ? await input.checkFolder(targetMachineId, { kind: 'path', path: directory }) : null;
     if (missing) return missing;
     const maxSeedChars = input.settings.sessionReplayMaxSeedChars;
-    const recap = {
-        ...(maxSeedChars === undefined ? {} : { maxSeedChars }),
-        ...(metadata.sessionRollbackRangesV1 ? { sessionRollbackRangesV1: metadata.sessionRollbackRangesV1 } : {}),
-        ...(readSessionInheritedTranscriptEdge(metadata.forkV1) ? { beganAsFork: true as const } : {}),
+    const recapSource = {
+        maxSeedChars, sessionRollbackRangesV1: metadata.sessionRollbackRangesV1, forkV1: metadata.forkV1,
     };
     const done = { ok: true as const, result: { handoffId: requestId, workspace: { kind: 'none' as const },
         status: { handoffId: requestId, status: 'completed' as const, phase: 'finalizing' as const, recoveryActions: [] } } };
@@ -154,19 +151,19 @@ export async function moveSessionByRecap(input: Readonly<{
         const { upToSeqInclusive, firstPrompt, draft } = copy;
         const dataKey = firstPrompt ? null : await input.readDataKey();
         if (!firstPrompt && !dataKey) return failure('content_unavailable');
-        const createdAtMs = Date.now();
+        const copiesSession = projectCopiedSessionStart({
+            ...recapSource, sessionId: session.id, upToSeqInclusive, requestId, createdAtMs: Date.now(), draft,
+            ...(dataKey ? { firstPrompt: false, dataKey } : { firstPrompt: true }),
+        });
         const started = await input.startThere(
             await projectMovedSessionStart({ session, target: { serverId, machineId: targetMachineId }, directory, requestId }),
-            { copiesSession: { ...(dataKey ? { recap: { ...recap, copies: { sessionId: session.id, upToSeqInclusive,
-                sessionKeyDigest: digestScopedSessionKey(session.id, dataKey) } } } : {}), ownerMetadata: {
-                forkV1: { v: 1, parentSessionId: session.id, parentCutoffSeqInclusive: upToSeqInclusive, createdAtMs,
-                    strategy: firstPrompt ? FIRST_PROMPT_FORK_STRATEGY : 'replay', requestId },
-                ...(draft ? { forkInitialPromptV1: { v: 1, createdAtMs, ...draft } } : {}) } } });
+            { copiesSession });
         if (!started.ok) return started;
         // Without its id nobody can open the copy, or say that there is none.
         return started.sessionId ? { ...done, copySessionId: started.sessionId } : failure('outcome_unknown');
     }
 
+    const recap = projectSessionStartRecap(recapSource);
     const moved = await projectMovedSessionStart({ session, target: { serverId, machineId: targetMachineId }, directory, requestId });
     if (moved.start.agentTarget) {
         const refusal = await input.checkAgent(targetMachineId, moved.start.agentTarget);

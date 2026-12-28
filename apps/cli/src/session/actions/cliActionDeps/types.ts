@@ -406,6 +406,10 @@ export type CliActionDepsParams = Readonly<{
       projectCreationFailure?: (error: unknown) => import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1;
     }>;
   acquireSessionIsolationSandbox?: SessionIsolationSandboxAcquisition;
+  copiedSessionStart?: Readonly<{
+    requestId: string;
+    copy: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').CopiedSessionStart;
+  }>;
   /** Answers the sign-in of the computer that another person's computer makes for this admitted start. The result ends it. */
   followAdmittedStartSignIn?: (requestId: string, context: ActionExecutorContext) => () => void;
   acquireWorkflowPlacement?: ActionExecutorDeps['acquireWorkflowPlacement'];

@@ -18,6 +18,8 @@ import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, r
   type AdmittedPresetSecretBindingsV1, type SavedSecretReferenceV1, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { HappierReplayWritableMaxSeedCharsSchema } from '../replaySeedBudget.js';
 import { SessionRollbackRangesV1Schema } from '../metadata/sessionRollbackRangesV1.js';
+import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
+import { FIRST_PROMPT_FORK_STRATEGY, readSessionInheritedTranscriptEdge } from '../metadata/sessionForkV1.js';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
 import { listRequesterRoleIdsV1, RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
@@ -222,6 +224,47 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
     credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),
 }));
 export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedSessionStartValuesV1Schema>>;
+
+type SessionRecap = NonNullable<RestrictedSessionStartValuesV1['recap']>;
+type RecapSource = Readonly<{
+  maxSeedChars?: number;
+  sessionRollbackRangesV1?: SessionRecap['sessionRollbackRangesV1'];
+  forkV1?: unknown;
+}>;
+
+export function projectSessionStartRecap(source: RecapSource): SessionRecap {
+  const { maxSeedChars, sessionRollbackRangesV1 } = source;
+  return {
+    ...(maxSeedChars === undefined ? {} : { maxSeedChars }),
+    ...(sessionRollbackRangesV1 ? { sessionRollbackRangesV1 } : {}),
+    ...(readSessionInheritedTranscriptEdge(source.forkV1) ? { beganAsFork: true } : {}),
+  };
+}
+
+/** The private operand of a scoped child start. The copy gets its own id and key. */
+export type CopiedSessionStart = ReturnType<typeof projectCopiedSessionStart>;
+
+export function projectCopiedSessionStart(source: RecapSource & Readonly<{
+  sessionId: string;
+  upToSeqInclusive: number;
+  requestId: string;
+  createdAtMs: number;
+  draft?: Readonly<{ text: string; sourceMessageId?: string }>;
+}> & (Readonly<{ firstPrompt: true }> | Readonly<{ firstPrompt: false; dataKey: Uint8Array }>)) {
+  const { sessionId, upToSeqInclusive, requestId, createdAtMs, firstPrompt, draft } = source;
+  const recap: SessionRecap | undefined = firstPrompt ? undefined : {
+    ...projectSessionStartRecap(source),
+    copies: { sessionId, upToSeqInclusive, sessionKeyDigest: digestScopedSessionKey(sessionId, source.dataKey) },
+  };
+  return {
+    ...(recap ? { recap } : {}),
+    ownerMetadata: {
+      forkV1: { v: 1 as const, parentSessionId: sessionId, parentCutoffSeqInclusive: upToSeqInclusive, createdAtMs,
+        strategy: firstPrompt ? FIRST_PROMPT_FORK_STRATEGY : 'replay', requestId },
+      ...(draft ? { forkInitialPromptV1: { v: 1 as const, createdAtMs, ...draft } } : {}),
+    },
+  };
+}
 
 /** A readable start carries one Role and tool-server names, with no sealed handoff data. */
 export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => RestrictedSessionStartValuesV1Schema.check(
