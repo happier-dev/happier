@@ -34,6 +34,7 @@ import {
     commitMachineContentRootToCredentials,
     commitMachineRecoverySignIn,
     hasStoredSessionCredentialProvenance,
+    preserveStoredCredentialsHostContext,
     readAccountE2eeCustody,
     type AccountEncryptionCredentials,
     type StoredCredentials,
@@ -101,8 +102,8 @@ async function deriveCredentialRecipientKey(encryption: AccountEncryptionCredent
 
 /**
  * Consume an exact enrolled-Account wake. All credentials and installation keys are local to the daemon.
- * A computer that just received the Account key only saves it: the daemon that asked still runs with the sign-in it
- * started with, so a fresh daemon confirms the key and the Home hands out no work before that.
+ * Publish the installation binding when the Account key is saved. The fresh daemon still confirms key custody
+ * before the Home hands it work.
  * Returns whether the Home has this computer's confirmation.
  */
 export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonly<{
@@ -217,7 +218,24 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
         try {
             signal.throwIfAborted();
             if (!await commitMachineContentRootToCredentials(scope.serverId, credentials, root)) return false;
-            if (credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return false;
+            const encryption = credentials.encryption;
+            if (encryption.type === 'dataKey' && !encryption.contentRoot) {
+                try {
+                    signal.throwIfAborted();
+                    await runWithServerHttpBaseUrl(scope.serverHttpBaseUrl, async () => {
+                        const { ApiClient } = await import('@/api/api');
+                        const api = await ApiClient.create(preserveStoredCredentialsHostContext(credentials, {
+                            ...credentials, encryption: { ...encryption, contentRoot: root },
+                        }));
+                        await api.getOrCreateMachine({ machineId: installation.machineId,
+                            receivedKeyFor: { homeId: scope.homeId, installation: installation.identity },
+                            timeoutMs: configuration.sessionControlHttpTimeoutMs });
+                    });
+                } catch {
+                    logger.warnLocalFile('[AUTH] Machine installation binding was not refreshed after receiving the Account key');
+                }
+                return false;
+            }
             const delivery = state.slot.sealed.delivery;
             return await transport.write({ op: 'acknowledge', delivery,
                 installationSignature: encodeBase64(signEd25519Message(

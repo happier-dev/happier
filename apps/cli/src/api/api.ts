@@ -1799,14 +1799,16 @@ export class ApiClient {
 
   async getOrCreateMachine(opts: {
     machineId: string,
-    metadata: MachineMetadata,
     daemonState?: DaemonState,
     timeoutMs?: number,
     registrationIdentity?: MachineRegistrationIdentity,
     managedEnrollment?: MachineEnrollmentCorrelationV1,
     rePairInstallation?: MachineInstallationIdentityV1,
     publishInstallationKeySelfBinding?: true,
-  }): Promise<Machine> {
+  } & ({ metadata: MachineMetadata; receivedKeyFor?: never } | {
+    metadata?: never;
+    receivedKeyFor: Readonly<{ homeId: string; installation: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'> }>;
+  })): Promise<Machine> {
     // Registration reads this Machine's own row before and after the write; a row still sealed to a replaced key
     // borrows the recovery history once for both.
     const history = createRecoverySelectedResealHistoryReader(() => readCliAccountPredecessorHistory({ credentials: this.credential }));
@@ -1815,12 +1817,13 @@ export class ApiClient {
   }
 
   private async registerMachine(opts: Parameters<ApiClient['getOrCreateMachine']>[0], history: ResourceDataKeyHistory): Promise<Machine> {
+    const receivedKeyFor = opts.receivedKeyFor;
     const timeoutMs = typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
       ? Math.floor(opts.timeoutMs)
       : 60_000;
     const restrictedScope = readRestrictedMachineCredentialScope(this.credential.token);
     if (restrictedScope !== undefined) {
-      if (opts.managedEnrollment || opts.rePairInstallation) throw new MachineContentKeyUnavailableError(opts.machineId);
+      if (opts.managedEnrollment || opts.rePairInstallation || receivedKeyFor) throw new MachineContentKeyUnavailableError(opts.machineId);
       return this.getRestrictedMachine(opts.machineId, restrictedScope, AbortSignal.timeout(timeoutMs));
     }
     const managedEnrollment = opts.managedEnrollment
@@ -1847,6 +1850,11 @@ export class ApiClient {
     const registrationServerUrl = resolveServerHttpBaseUrl();
     const registrationCredentials = this.credential;
     let incumbentRow = managedBootstrap ? null : await this.readPublishedMachineRow(opts.machineId);
+    if (receivedKeyFor && (machineStorageMode !== 'e2ee' || !incumbentRow?.metadata
+      || incumbentRow.installationId !== receivedKeyFor.installation.installationId
+      || incumbentRow.installationPublicKey !== encodeBase64(decodeBase64(receivedKeyFor.installation.publicKey, 'base64url')))) {
+      throw new MachineContentKeyUnavailableError(opts.machineId);
+    }
     if (incumbentRow?.replacementSource === 'manual' && incumbentRow.replacedByMachineId) {
       // The retired Machine keeps its historical content, including its original encryption mode.
       throw new MachineReplacedError(opts.machineId, incumbentRow.replacedByMachineId, true);
@@ -1901,17 +1909,22 @@ export class ApiClient {
       ? MachineRegistrationIdentitySchema.parse(opts.registrationIdentity)
       : await this.resolveMachineRegistrationIdentity(opts.machineId, pin, opts.rePairInstallation);
     const initialMetadata = devcontainerChild ? { ...(incumbent?.metadata ?? opts.metadata), devcontainerChild } : opts.metadata;
-    const metadata = parseMachinePublishedMetadataV1({
+    const metadata = receivedKeyFor ? null : parseMachinePublishedMetadataV1({
       ...initialMetadata,
       ...(registrationIdentity ? { installationPublicKey: registrationIdentity.installationPublicKey } : {}),
     });
     const machinesUrl = `${resolveServerHttpBaseUrl()}/v1/machines`;
-    const installationKeySelfBindingV1 = opts.publishInstallationKeySelfBinding
+    if (receivedKeyFor && (registrationIdentity?.installationId !== receivedKeyFor.installation.installationId
+      || registrationIdentity.installationPublicKey !== receivedKeyFor.installation.publicKey || registrationIdentity.replacesMachineId)) {
+      throw new MachineContentKeyUnavailableError(opts.machineId);
+    }
+    const installationKeySelfBindingV1 = (opts.publishInstallationKeySelfBinding || receivedKeyFor)
       && machineStorageMode === 'e2ee' && registrationIdentity && !opts.registrationIdentity && !opts.rePairInstallation
       ? await this.prepareOwnMachineInstallationKeySelfBinding({
         machineId: opts.machineId, registrationIdentity, incumbent: incumbentRow?.installationKeySelfBindingV1,
-        serverId: registrationServerId, serverUrl: registrationServerUrl,
+        serverId: registrationServerId, serverUrl: registrationServerUrl, expectedHomeId: receivedKeyFor?.homeId,
       }) : undefined;
+    if (receivedKeyFor && !installationKeySelfBindingV1 && incumbent) return incumbent;
 
     // Registration material is prepared against the earlier Account mode. Recheck
     // current Home authority before transmitting it, even with live socket custody.
@@ -1925,7 +1938,7 @@ export class ApiClient {
       }
       if (registrationMode !== accountMode) throw new MachineContentKeyUnavailableError(opts.machineId);
     }
-    if ((recipientCurrentness || opts.publishInstallationKeySelfBinding)
+    if ((recipientCurrentness || opts.publishInstallationKeySelfBinding || receivedKeyFor)
       && (configuration.activeServerId !== registrationServerId || resolveServerHttpBaseUrl() !== registrationServerUrl)) {
       throw new MachineContentKeyUnavailableError(opts.machineId);
     }
@@ -2146,6 +2159,7 @@ export class ApiClient {
     incumbent?: string;
     serverId: string;
     serverUrl: string;
+    expectedHomeId?: string;
   }>): Promise<string | undefined> {
     const installationXWingPublicKey = input.registrationIdentity.installationXWingPublicKey;
     if (!installationXWingPublicKey) return undefined;
@@ -2162,6 +2176,7 @@ export class ApiClient {
     if (!accountId || !contentRoot || !matchesServer()) return undefined;
     const homeId = await this.readRegistrationHomeId(input.serverId, input.serverUrl, credential.token);
     if (!homeId) warnUnpublished('Home identity', 'machine_installation_key_binding_home_identity_unavailable');
+    if (input.expectedHomeId !== undefined && homeId !== input.expectedHomeId) throw new MachineContentKeyUnavailableError(input.machineId);
     if (!homeId || !matchesServer()) return undefined;
     const target = {
       homeId, accountId, machineId: input.machineId, installationId: input.registrationIdentity.installationId,
