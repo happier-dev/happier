@@ -18,6 +18,7 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 const { useWorkspaceFileTransfers } = await import('@/hooks/workspaces/transfers/useWorkspaceFileTransfers');
 const { TransferFinalizeRecoveryModal } = await import('@/components/transfers/recovery/TransferFinalizeRecoveryModal');
 const { Modal } = await import('@/modal');
+const { describeUploadFailure } = await import('@/components/transfers/describeUploadFailure');
 const originalModalShow = vi.mocked(Modal.show).getMockImplementation();
 
 describe('useWorkspaceFileTransfers upload pipeline', () => {
@@ -47,13 +48,16 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
     }
 
     function observeRecoveryPrompt() {
-        const prompt = createDeferred<(action: TransferFinalizeRecoveryAction) => void>();
+        const prompt = createDeferred<(action: TransferFinalizeRecoveryAction | null) => void>();
         vi.mocked(Modal.show).mockImplementation(config => {
             if (config.component === TransferFinalizeRecoveryModal) {
                 // Modal presentation is the UI boundary; the continuation and its retry stay real.
                 const onResolve: unknown = Reflect.get(config.props ?? {}, 'onResolve');
                 if (typeof onResolve !== 'function') throw new Error('Recovery prompt has no public choice handler');
-                prompt.resolve(action => onResolve(action));
+                prompt.resolve(action => {
+                    if (action) onResolve(action);
+                    else config.onRequestClose?.();
+                });
                 return 'workspace-upload-recovery';
             }
             if (!originalModalShow) throw new Error('Missing canonical Modal presentation fixture');
@@ -274,6 +278,32 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
             bytes: new TextEncoder().encode('hello'), finalized: true, aborted: false, finalizeAttempts: 2,
         }));
         expect(hook.getCurrent().uploadState).toEqual({ status: 'done', totalFiles: 1, totalBytes: 5 });
+    });
+
+    it.each([
+        { action: 'discard_staged', reason: 'discarded', notice: 'transferRecovery.discarded · files.transfers.failureReasons.unconfirmed', attempts: 1 },
+        { action: 'retry_finalize', reason: 'stagingUnavailable', notice: 'transferRecovery.unavailable · files.transfers.failureReasons.unconfirmed', attempts: 2 },
+        { action: null, reason: 'unconfirmed', notice: 'files.transfers.uploadFailed · files.transfers.failureReasons.unconfirmed', attempts: 1 },
+    ] as const)('reports $reason after the finalize recovery prompt', async ({ action, reason, notice, attempts }) => {
+        harness.requireNextUploadFinalizeRecovery();
+        const prompt = observeRecoveryPrompt();
+        const hook = await renderTransfers();
+
+        await act(async () => {
+            const pending = hook.getCurrent().startUploads(uploadInput());
+            const choose = await prompt;
+            if (action === 'retry_finalize') harness.failNextUploadFinalize();
+            choose(action);
+            await expect(pending).resolves.toMatchObject({ ok: false });
+        });
+
+        expect(harness.uploads[0]).toMatchObject({
+            aborted: action === 'discard_staged', finalized: false, finalizeAttempts: attempts,
+        });
+        const state = hook.getCurrent().uploadState;
+        expect(state).toMatchObject({ status: 'error', reason });
+        if (state.status !== 'error') throw new Error('Expected the transfer notice');
+        expect(describeUploadFailure(state.reason, 'test machine', state.details)).toBe(notice);
     });
 
     it('blocks a fresh upload while finalize recovery is in flight', async () => {

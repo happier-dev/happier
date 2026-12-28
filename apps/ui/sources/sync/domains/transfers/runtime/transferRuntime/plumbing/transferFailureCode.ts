@@ -2,11 +2,10 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { isMachineStoppedAnsweringError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
-import {
-    DIRECT_IMPORT_FINALIZE_OUTCOME_INDETERMINATE_ERROR_CODE,
-    DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
-    TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE,
-} from './directTransferImportClient';
+import { isDirectImportTerminalFinalizeErrorCode } from './directTransferImportClient';
+
+export const STAGED_UPLOAD_DISCARDED_ERROR_CODE = 'staged_upload_discarded';
+export const STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE = 'staged_upload_unavailable';
 
 /**
  * The typed code a thrown transfer error keeps when a layer flattens it into a failure response: its own, else the
@@ -29,7 +28,7 @@ export function readTransferFailureCode(error: unknown): string | undefined {
 export type TransferFailureReason =
     | 'unreachable' | 'carrierUnavailable' | 'carrierInterrupted' | 'declined' | 'accessRefused' | 'teamSignIn'
     | 'updateRequired' | 'executionUnavailable' | 'permission' | 'tooLarge' | 'sourceUnavailable' | 'sessionUnavailable'
-    | 'targetUnavailable' | 'unconfirmed' | 'other';
+    | 'targetUnavailable' | 'discarded' | 'stagingUnavailable' | 'unconfirmed' | 'other';
 
 const REACHABILITY_CODES: ReadonlySet<string> = new Set([
     MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE, 'server_unreachable', 'home_unreachable',
@@ -44,8 +43,6 @@ const PERMISSION_CODES: ReadonlySet<string> = new Set(['permission_denied', 'EAC
 // An acknowledgement that never arrived, or a finalize the Machine may have committed: the result is not known.
 const UNCONFIRMED_CODES: ReadonlySet<string> = new Set([
     'outcome_uncertain', 'outcome_unknown', 'action_outcome_unknown', 'approval_execution_outcome_unknown', 'indeterminate',
-    DIRECT_IMPORT_FINALIZE_OUTCOME_INDETERMINATE_ERROR_CODE, DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
-    TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE,
 ]);
 const TOO_LARGE_CODE = /too_large|max_bytes|quota_exceeded/i;
 
@@ -70,6 +67,8 @@ export function classifyTransferFailure(failure: Readonly<{ errorCode?: string |
     if (code === RPC_ERROR_CODES.UPDATE_REQUIRED || code === 'daemon_upgrade_required') return 'updateRequired';
     if (code === 'agent_isolation_unavailable') return 'executionUnavailable';
     if (PERMISSION_CODES.has(code)) return 'permission';
-    if (UNCONFIRMED_CODES.has(code)) return 'unconfirmed';
+    if (code === STAGED_UPLOAD_DISCARDED_ERROR_CODE) return 'discarded';
+    if (code === STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE) return 'stagingUnavailable';
+    if (UNCONFIRMED_CODES.has(code) || isDirectImportTerminalFinalizeErrorCode(code)) return 'unconfirmed';
     return TOO_LARGE_CODE.test(code) ? 'tooLarge' : 'other';
 }

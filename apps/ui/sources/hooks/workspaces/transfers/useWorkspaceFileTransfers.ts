@@ -21,7 +21,7 @@ import { shareNativeCacheFile, type NativeCacheFileSink } from '@/sync/runtime/f
 import { type WebDownloadFileSink } from './webDownloadFileSink';
 import { createPlatformDownloadFileSink } from '@/sync/runtime/files/platformDownloadFileSink';
 import { resolveWebDownloadMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
-import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
+import { recoverStagedUpload } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { WorkspaceFileUploadFinalizeResponse } from '@/sync/domains/transfers/runtime/transferRuntime/families/workspaceFileTransfers';
@@ -637,25 +637,7 @@ export function useWorkspaceFileTransfers(params: Readonly<{
 
                         if (isTransferFinalizeRecoveryFailure<WorkspaceFileUploadFinalizeResponse>(result)) {
                             setCurrentUploadState({ status: 'error', error: result.error, reason: 'unconfirmed' });
-                            const recoveryResult = await runTransferFinalizeRecovery({
-                                recovery: result.recovery,
-                                signal: controller.signal,
-                                title: t('transferRecovery.title'),
-                                message: t('transferRecovery.message'),
-                            });
-                            if (recoveryResult?.status === 'finalized') {
-                                result = recoveryResult.response;
-                            } else {
-                                result = {
-                                    success: false,
-                                    errorCode: result.errorCode,
-                                    error: recoveryResult?.status === 'unavailable'
-                                        ? t('transferRecovery.unavailable')
-                                        : recoveryResult?.status === 'discarded'
-                                            ? t('transferRecovery.discarded')
-                                            : result.error,
-                                };
-                            }
+                            result = await recoverStagedUpload(result, controller.signal);
                         }
 
                         if (result.success !== true) {

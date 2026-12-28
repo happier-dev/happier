@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { renderHook } from '@/dev/testkit';
+import { createDeferred, renderHook } from '@/dev/testkit';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -111,6 +111,90 @@ describe('useAttachmentDraftManager (attachments.uploads)', () => {
             expect(hook.getCurrent().getDraftsSnapshot()[0]).toMatchObject({ status: 'uploaded', error: undefined, errorCode: undefined });
             expect(hook.getCurrent().agentInputAttachments[0]).toMatchObject({ status: 'uploaded', errorCode: undefined });
             expect(projectAgentInputAttachmentRowItem(hook.getCurrent().agentInputAttachments[0]!)).not.toHaveProperty('errorCode');
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { outcome: 'discarded', notice: 'transferRecovery.discarded · files.transfers.failureReasons.unconfirmed' },
+        { outcome: 'unavailable', notice: 'transferRecovery.unavailable · files.transfers.failureReasons.unconfirmed' },
+        { outcome: 'closed', notice: 'files.transfers.uploadFailed · files.transfers.failureReasons.unconfirmed' },
+        { outcome: 'unusable receipt', notice: 'files.transfers.uploadFailed · files.transfers.failureReasons.unconfirmed' },
+    ] as const)('shows $outcome on the Session attachment after recovery', async ({ outcome, notice }) => {
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { Modal } = await import('@/modal');
+        const { TransferFinalizeRecoveryModal } = await import('@/components/transfers/recovery/TransferFinalizeRecoveryModal');
+        const { DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE, TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } =
+            await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferImportClient');
+        const { STAGED_UPLOAD_DISCARDED_ERROR_CODE, STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE } =
+            await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferFailureCode');
+        const errorCode = {
+            discarded: STAGED_UPLOAD_DISCARDED_ERROR_CODE,
+            unavailable: STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE,
+            closed: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE,
+            'unusable receipt': DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
+        }[outcome];
+        const { uploadAttachmentDraftsToSession } = await import('./uploadAttachmentDraftsToSession');
+        const { useAttachmentDraftManager } = await import('./useAttachmentDraftManager');
+        const choose = createDeferred<() => void>();
+        vi.mocked(Modal.show).mockImplementationOnce(config => {
+            expect(config.component).toBe(TransferFinalizeRecoveryModal);
+            const resolve: unknown = Reflect.get(config.props ?? {}, 'onResolve');
+            if (typeof resolve !== 'function') throw new Error('Missing recovery action handler');
+            choose.resolve(() => {
+                if (outcome === 'closed') config.onRequestClose?.();
+                else resolve(outcome === 'discarded' ? 'discard_staged' : 'retry_finalize');
+            });
+            return 'session-attachment-finalize-recovery';
+        });
+
+        let finalizeAttempts = 0;
+        const call = vi.fn(async (method: string, request: unknown): Promise<unknown> => {
+            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
+                return { success: true, uploadId: 'staged-attachment', chunkSizeBytes: 3, expiresAt: 1234 };
+            }
+            expect(request).toMatchObject({ uploadId: 'staged-attachment' });
+            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK || method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT) {
+                return { success: true };
+            }
+            if (method !== RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) throw new Error('Unexpected Session RPC');
+            finalizeAttempts += 1;
+            if (finalizeAttempts === 1) {
+                return { success: false, errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE, error: 'Needs recovery' };
+            }
+            if (outcome === 'unusable receipt') {
+                return { success: true, path: '.uploads/file.txt', sizeBytes: 3, sha256: 'digest' };
+            }
+            return { success: false, error: 'The staged upload has expired' };
+        });
+
+        const hook = await renderHook(() => useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024 }));
+        try {
+            await act(async () => { hook.getCurrent().addWebFiles([], { sources: [{ kind: 'memory',
+                name: 'file.txt', bytes: new Uint8Array([1, 2, 3]) }] }); });
+            await act(async () => {
+                const pending = uploadAttachmentDraftsToSession({
+                    sessionId: 's1',
+                    transferContext: { kind: 'sessionBound', sessionId: 's1',
+                        call: async <T,>(method: string, request: unknown): Promise<T> => await call(method, request) as T },
+                    config: { uploadLocation: 'workspace', workspaceRelativeDir: '.uploads',
+                        vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 },
+                    drafts: hook.getCurrent().getDraftsSnapshot(),
+                    messageLocalId: 'message-a',
+                    applyDraftPatch: (id, patch) => hook.getCurrent().applyDraftPatch(id, patch),
+                });
+                const rejection = expect(pending).rejects.toMatchObject({ message: notice, rpcErrorCode: errorCode });
+                (await choose.promise)();
+                await rejection;
+            });
+            expect(hook.getCurrent().agentInputAttachments[0]).toMatchObject({ status: 'error', error: notice });
+            const methods = [RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
+                RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE];
+            expect(call.mock.calls.map(([method]) => method)).toEqual([
+                ...methods,
+                ...(outcome === 'closed' ? [] : [
+                    outcome === 'discarded' ? RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT : RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE,
+                ]),
+            ]);
         } finally { await hook.unmount(); }
     });
 

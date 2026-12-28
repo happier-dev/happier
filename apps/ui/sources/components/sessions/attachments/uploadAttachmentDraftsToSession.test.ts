@@ -6,22 +6,26 @@ import type { AttachmentDraft } from './attachmentDraftModel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { t } from '@/text';
 
+import { Modal } from '@/modal';
+import { TransferFinalizeRecoveryModal } from '@/components/transfers/recovery/TransferFinalizeRecoveryModal';
+import {
+    createTransferFinalizeRecovery,
+    settleTransferFinalizeRecovery,
+} from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferFinalizeRecovery';
+import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferImportClient';
+
 const sessionAttachmentsUploadFileSpy = vi.hoisted(() => vi.fn());
-const runTransferFinalizeRecoveryMock = vi.hoisted(() => vi.fn());
 const issuedHandle = { v: 1 as const, sessionId: 's1', id: 'issued-file' };
 
 vi.mock('@/sync/domains/transfers/ops/uploadSessionAttachment', () => ({
     sessionAttachmentsUploadFile: (args: unknown) => sessionAttachmentsUploadFileSpy(args),
 }));
 
-vi.mock('@/components/transfers/recovery/runTransferFinalizeRecovery', () => ({
-    runTransferFinalizeRecovery: (...args: unknown[]) => runTransferFinalizeRecoveryMock(...args),
-}));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 describe('uploadAttachmentDraftsToSession', () => {
     beforeEach(() => {
         sessionAttachmentsUploadFileSpy.mockReset();
-        runTransferFinalizeRecoveryMock.mockReset();
     });
 
     it.each([undefined, { v: 1 as const, sessionId: 'other-session', id: 'old-issued' }])(
@@ -418,29 +422,29 @@ describe('uploadAttachmentDraftsToSession', () => {
     });
 
     it('finishes the exact staged attachment without reading or uploading it again', async () => {
-        const { uploadAttachmentDraftsToSession } = await import('./uploadAttachmentDraftsToSession');
-        const recovery = {
-            kind: 'transfer_finalize_recovery' as const,
-            expiresAt: Date.now() + 60_000,
-            actions: ['retry_finalize', 'discard_staged'] as const,
-            isActionable: () => true,
-            invoke: vi.fn(),
+        const response = {
+            success: true as const,
+            path: '.happier/uploads/messages/m1/readme.md',
+            sizeBytes: 12,
+            sha256: 'sha256',
+            attachmentHandle: issuedHandle,
         };
         sessionAttachmentsUploadFileSpy.mockResolvedValueOnce({
             success: false,
             error: 'Finalize recovery is required',
-            errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED',
-            recovery,
+            errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE,
+            recovery: createTransferFinalizeRecovery({
+                expiresAt: Date.now() + 60_000,
+                retryFinalize: async () => settleTransferFinalizeRecovery({ status: 'finalized', response }),
+                discard: async () => settleTransferFinalizeRecovery({ status: 'discarded' }),
+            }),
         });
-        runTransferFinalizeRecoveryMock.mockResolvedValueOnce({
-            status: 'finalized',
-            response: {
-                success: true,
-                path: '.happier/uploads/messages/m1/readme.md',
-                sizeBytes: 12,
-                sha256: 'sha256',
-                attachmentHandle: issuedHandle,
-            },
+        vi.mocked(Modal.show).mockImplementationOnce(config => {
+            expect(config.component).toBe(TransferFinalizeRecoveryModal);
+            const onResolve: unknown = Reflect.get(config.props ?? {}, 'onResolve');
+            if (typeof onResolve !== 'function') throw new Error('Missing recovery action handler');
+            onResolve('retry_finalize');
+            return 'attachment-upload-recovery';
         });
 
         const result = await uploadAttachmentDraftsToSession({
@@ -469,7 +473,7 @@ describe('uploadAttachmentDraftsToSession', () => {
 
         expect(result.uploaded).toHaveLength(1);
         expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledTimes(1);
-        expect(runTransferFinalizeRecoveryMock).toHaveBeenCalledWith(expect.objectContaining({ recovery }));
+        expect(result.uploaded[0]).toMatchObject({ path: response.path, attachmentHandle: issuedHandle });
     });
 
     it('awaits the owner checkpoint for each uploaded draft before starting the next file', async () => {

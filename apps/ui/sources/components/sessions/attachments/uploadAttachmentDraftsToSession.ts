@@ -10,7 +10,7 @@ import { sessionAttachmentsUploadFile } from '@/sync/domains/transfers/ops/uploa
 import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import { readRpcErrorCode, RpcError } from '@/sync/runtime/rpcErrors';
 import { randomUUID } from '@/platform/randomUUID';
-import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
+import { recoverStagedUpload } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { classifyTransferFailure, observeTransferOperation, readTransferFailureCode } from '@/sync/domains/transfers/runtime/transferRuntime';
@@ -173,11 +173,7 @@ async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: Attachme
             onProgress: progress => args.applyDraftPatch(draft.id, { uploadProgress: progress }, draft.source),
         });
         if (isTransferFinalizeRecoveryFailure<SessionAttachmentsUploadFinalizeResponse>(result)) {
-            const recovery = await runTransferFinalizeRecovery({ recovery: result.recovery, signal: args.signal,
-                title: t('transferRecovery.title'), message: t('transferRecovery.message') });
-            result = recovery?.status === 'finalized' ? recovery.response : { success: false,
-                error: recovery?.status === 'unavailable' ? t('transferRecovery.unavailable')
-                    : recovery?.status === 'discarded' ? t('transferRecovery.discarded') : result.error };
+            result = await recoverStagedUpload(result, args.signal);
         }
         if (!result.success) return result;
         const issuedHandle = SessionAttachmentHandleV1Schema.safeParse(result.attachmentHandle);

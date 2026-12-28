@@ -14,7 +14,10 @@ import {
     settleTransferFinalizeRecovery,
     type TransferFinalizeRecoveryFailure,
 } from '../plumbing/directTransferFinalizeRecovery';
-import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '../plumbing/directTransferImportClient';
+import {
+    DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
+    TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE,
+} from '../plumbing/directTransferImportClient';
 
 export type SessionAttachmentTransferContext = Readonly<{
     kind: 'sessionBound';
@@ -94,7 +97,11 @@ export async function uploadDaemonSessionAttachmentFromReader(params: SessionAtt
             if (response.success) {
                 const parsed = SessionAttachmentHandleV1Schema.safeParse(response.attachmentHandle);
                 if (!parsed.success || parsed.data.sessionId !== context.sessionId) {
-                    return { success: false, error: 'Upload finalized without a valid Session attachment handle' };
+                    return {
+                        success: false,
+                        error: 'Upload finalized without a valid Session attachment handle',
+                        errorCode: DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
+                    };
                 }
                 return { ...response, attachmentHandle: parsed.data };
             }
@@ -116,7 +123,9 @@ export async function uploadDaemonSessionAttachmentFromReader(params: SessionAtt
                             const retried = await readFinalizeResponse(request, signal);
                             if (retried.success) return settleTransferFinalizeRecovery({ status: 'finalized', response: retried });
                             if (retried.errorCode === TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE) return retainTransferFinalizeRecovery({ status: 'recovery_required', error: retried.error });
-                            return settleTransferFinalizeRecovery({ status: 'unavailable', reason: 'session_unavailable', error: retried.error });
+                            const reason = retried.errorCode === DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE
+                                ? 'result_unusable' : 'session_unavailable';
+                            return settleTransferFinalizeRecovery({ status: 'unavailable', reason, error: retried.error });
                         } catch (error) {
                             return retainTransferFinalizeRecovery({ status: 'unavailable', reason: 'session_unavailable', error: error instanceof Error ? error.message : 'Session attachment scope is unavailable' });
                         }

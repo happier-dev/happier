@@ -1,8 +1,18 @@
 import { Modal } from '@/modal';
+import { t } from '@/text';
+import {
+    STAGED_UPLOAD_DISCARDED_ERROR_CODE,
+    STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE,
+} from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferFailureCode';
+import {
+    DIRECT_IMPORT_FINALIZE_OUTCOME_INDETERMINATE_ERROR_CODE,
+    DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
+} from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferImportClient';
 import type {
     TransferFinalizeRecoveryAction,
     TransferFinalizeRecoveryActionResult,
     TransferFinalizeRecoveryContinuation,
+    TransferFinalizeRecoveryFailure,
 } from '@/sync/domains/transfers/runtime/transferRuntime';
 
 import { TransferFinalizeRecoveryModal } from './TransferFinalizeRecoveryModal';
@@ -81,4 +91,30 @@ export async function runTransferFinalizeRecovery<TResponse>(params: Readonly<{
         if (!params.recovery.isActionable()) return result;
     }
     return null;
+}
+
+export async function recoverStagedUpload<TResponse>(
+    failure: TransferFinalizeRecoveryFailure<TResponse>,
+    signal?: AbortSignal | null,
+) {
+    const outcome = await runTransferFinalizeRecovery({
+        recovery: failure.recovery,
+        title: t('transferRecovery.title'),
+        message: t('transferRecovery.message'),
+        signal,
+    });
+    if (outcome?.status === 'finalized') return outcome.response;
+    if (outcome?.status === 'discarded') {
+        return { success: false as const, error: t('transferRecovery.discarded'), errorCode: STAGED_UPLOAD_DISCARDED_ERROR_CODE };
+    }
+    if (outcome?.status === 'unavailable') {
+        if (outcome.reason === 'result_unusable') {
+            return { success: false as const, error: outcome.error, errorCode: DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE };
+        }
+        if (outcome.reason === 'outcome_indeterminate') {
+            return { success: false as const, error: outcome.error, errorCode: DIRECT_IMPORT_FINALIZE_OUTCOME_INDETERMINATE_ERROR_CODE };
+        }
+        return { success: false as const, error: t('transferRecovery.unavailable'), errorCode: STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE };
+    }
+    return { success: false as const, error: failure.error, errorCode: failure.errorCode };
 }
