@@ -73,7 +73,7 @@ describe('Add Home offers this computer a scoped connection', () => {
             await act(async () => { connected = hook.getCurrent().onConnected(added); });
             await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledWith(expect.objectContaining({
                 kind: 'daemon.service.status.v1', params: expect.objectContaining({ relayUrl: added.serverUrl }),
-            })));
+            })), { timeout: 20_000 }); // The first case loads the check's code here.
             const taskId = 'personal-home-task-1';
             manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data: {
                 serviceInstalled: aligned || accountMismatch, daemonRunning: aligned || accountMismatch,
