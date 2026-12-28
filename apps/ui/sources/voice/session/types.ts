@@ -114,6 +114,8 @@ export type VoiceSessionSnapshot = Readonly<{
   inputToComposer?: boolean;
   canHoldToTalk?: boolean;
   micMuted?: boolean;
+  /** The lifecycle can accept a mute choice while replacing this connection. */
+  canMuteWhileConnecting?: boolean;
   /** A held turn has the microphone open now, whatever `micMuted` says about the call. */
   inputHeld?: boolean;
   errorCode?: string;
@@ -163,7 +165,7 @@ export type VoiceAdapterController = Readonly<{
     requestedTargetSessionAddress: SessionAddress | null;
     initialContext?: string;
     textOnly?: boolean;
-    /** Opens the conversation with the microphone closed: the person is holding to talk, or typing. */
+    /** Opens capture muted for push-to-talk, typing, or a call replacement. Read at capture preparation. */
     startMuted?: boolean;
   }>): Promise<void>;
   stop(input: Readonly<{ sessionId: string; reason?: 'continued_elsewhere'; signal?: AbortSignal }>): Promise<void>;

@@ -1943,7 +1943,7 @@ export async function toggleLocalVoiceTurn(
   conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection,
   onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void,
   onAgentSelection?: VoiceAgentSelectionObserver,
-  startMuted?: boolean,
+  startMuted?: boolean | (() => boolean | undefined),
 ): Promise<void> {
   const initialSettings = storage.getState().settings as any;
   if (!isLocalVoiceProviderSelected(initialSettings)) {
@@ -2159,7 +2159,7 @@ export async function toggleLocalVoiceTurn(
     }
     const operation = startLocalVoiceCapture({
       sessionId: controlSessionId,
-      startMuted,
+      startMuted: typeof startMuted === 'function' ? startMuted() : startMuted,
       ...(currentUiContext ? { currentUiContext } : {}),
     }).finally(() => {
       if (inFlight === operation) inFlight = null;

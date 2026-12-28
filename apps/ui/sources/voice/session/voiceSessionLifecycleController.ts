@@ -78,6 +78,7 @@ export type VoiceSessionLifecycleController = Readonly<{
 }>;
 
 type PendingAdapterSwitch = Readonly<{
+    muteChoice: MuteChoice;
     conversationSelection?: VoiceConversationSelection;
     sourceAdapterId: string;
     sessionId: string;
@@ -95,6 +96,7 @@ type StartingAdapter = {
     requestedTargetSessionAddress: SessionAddress | null;
     expectedSnapshotSessionId: string;
     observedActiveTransition: boolean;
+    muteOwner?: MuteAttemptOwner;
 };
 
 type VoiceRecoveryBinding = Readonly<{
@@ -107,15 +109,28 @@ type VoiceRecoveryBinding = Readonly<{
     failure?: VoiceMachineError;
 }>;
 
+type MuteChoice = {
+    userMuted: boolean;
+    userRevision: number;
+};
+
 type MuteAttemptOwner = {
     adapter: VoiceAdapterController;
     sessionId: string;
-    userMuted: boolean;
+    choice: MuteChoice;
     appliedMuted: boolean;
-    userRevision: number;
     suspensions: Set<object>;
     tail: Promise<void>;
 };
+
+function createMuteAttemptOwner(
+    adapter: VoiceAdapterController,
+    sessionId: string,
+    choice: MuteChoice,
+    appliedMuted: boolean,
+): MuteAttemptOwner {
+    return { adapter, sessionId, choice, appliedMuted, suspensions: new Set(), tail: Promise.resolve() };
+}
 
 function createDisconnectedSnapshot(micMuted?: boolean): VoiceSessionSnapshot {
     return {
@@ -201,7 +216,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
     // a session id, including when two Homes contain that same id.
     let recoveryBinding: VoiceRecoveryBinding | null = null;
     // Requested Start while the preceding explicit Stop still owns physical cleanup.
-    let pendingStart: VoiceRecoveryBinding | null = null;
+    let pendingStart: (VoiceRecoveryBinding & { muteChoice?: MuteChoice }) | null = null;
     let retirementFailure: VoiceSessionSnapshot | null = null;
     let retiringAttempt = deps?.retiringAttempt ?? null;
     let publishedSnapshot = retiringAttempt ? createDisconnectedSnapshot() : getVoiceSessionSnapshot();
@@ -339,16 +354,21 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         startAttempt = createStartingAdapter(adapter, sessionId, requestedTargetSessionAddress),
         conversationSelection?: VoiceConversationSelection,
         startMuted?: boolean,
+        muteChoice?: MuteChoice,
     ): Promise<void> => {
         heldInput = null;
         const ownedSessionId = startAttempt.expectedSnapshotSessionId;
+        const replacementMuteOwner = muteChoice
+            ? createMuteAttemptOwner(adapter, ownedSessionId, muteChoice, muteChoice.userMuted)
+            : null;
+        if (replacementMuteOwner) startAttempt.muteOwner = replacementMuteOwner;
         const recoveryTarget = captureVoiceAttemptRecoveryTarget(
             resolveVoiceAdapterSurfaceCapabilities(adapter.id, storage.getState().settings.voice),
             requestedTargetSessionAddress,
         );
         let attemptBinding: VoiceRecoveryBinding = {
             providerId: adapter.id, sessionId: ownedSessionId,
-            requestedTargetSessionAddress, recoveryTarget, conversationSelection, startMuted,
+            requestedTargetSessionAddress, recoveryTarget, conversationSelection, startMuted: muteChoice?.userMuted ?? startMuted,
         };
         const canUpdateAttemptBinding = () => !disposed && startingAdapter === startAttempt
             && recoveryBinding === attemptBinding && configuredProviderId === adapter.id
@@ -373,12 +393,23 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 pendingAdapterSwitch = { ...pending, conversationSelection: selection };
             }
         };
+        const startInput = {
+            sessionId, requestedTargetSessionAddress, onConversationSelection,
+            ...(conversationSelection ? { conversationSelection } : {}),
+            ...(adapter.engineKind !== 'realtime' ? { onAgentSelection } : {}),
+            get startMuted() {
+                if (!replacementMuteOwner) return startMuted;
+                const muted = replacementMuteOwner.choice.userMuted || replacementMuteOwner.suspensions.size > 0;
+                replacementMuteOwner.appliedMuted = muted;
+                return muted;
+            },
+        };
         if (adapter.engineKind !== 'realtime') {
             recoveryBinding = attemptBinding;
             ensureAttemptConnectivityLease(adapter, ownedSessionId, requestedTargetSessionAddress);
             startingAdapter = startAttempt;
             try {
-                await adapter.start({ sessionId, requestedTargetSessionAddress, ...(conversationSelection ? { conversationSelection } : {}), ...(startMuted ? { startMuted } : {}), onConversationSelection, onAgentSelection });
+                await adapter.start(startInput);
                 if (getRegistry().get(adapter.id) !== adapter) {
                     // Registration withdrawal is a synchronous authority
                     // boundary. A provider that finishes setup afterwards
@@ -426,7 +457,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         retiredAttemptStopStarted = false;
         startingAdapter = startAttempt;
         try {
-            await adapter.start({ sessionId, requestedTargetSessionAddress, ...(conversationSelection ? { conversationSelection } : {}), ...(startMuted ? { startMuted } : {}), onConversationSelection });
+            await adapter.start(startInput);
             if (getRegistry().get(adapter.id) !== adapter) {
                 await stopAdapter(adapter, ownedSessionId);
                 return;
@@ -584,15 +615,10 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             return current;
         }
         const muted = owned.snapshot.micMuted === true;
-        const replacement: MuteAttemptOwner = {
-            adapter: owned.adapter,
-            sessionId,
-            userMuted: muted,
-            appliedMuted: muted,
-            userRevision: 0,
-            suspensions: new Set(),
-            tail: Promise.resolve(),
-        };
+        const startingMuteOwner = startingAdapter?.muteOwner;
+        const replacement = startingMuteOwner?.adapter === owned.adapter && startingMuteOwner.sessionId === sessionId
+            ? startingMuteOwner
+            : createMuteAttemptOwner(owned.adapter, sessionId, { userMuted: muted, userRevision: 0 }, muted);
         muteAttemptOwner = replacement;
         return replacement;
     };
@@ -607,7 +633,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             ) {
                 return false;
             }
-            const effectiveMuted = owner.userMuted || owner.suspensions.size > 0;
+            const effectiveMuted = owner.choice.userMuted || owner.suspensions.size > 0;
             // A hold can temporarily open capture even while user Mute remains true.
             // Retire that admission before the unchanged-policy fast path as well.
             if (effectiveMuted) {
@@ -745,6 +771,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                     return;
                 }
                 pendingAdapterSwitch = {
+                    muteChoice: pending.muteChoice,
                     sourceAdapterId: targetAdapter.id,
                     conversationSelection: recoveryBinding?.conversationSelection,
                     sessionId: pending.sessionId,
@@ -799,6 +826,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 void startConfiguredAdapter(
                     pending.requestedTargetSessionAddress,
                     targetAdapterId === pending.sourceAdapterId ? pending.conversationSelection : undefined,
+                    undefined,
+                    pending.muteChoice,
                 ).catch(() => {}).finally(() => { publishSnapshot(); });
                 return;
             }
@@ -819,6 +848,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 pending.requestedTargetSessionAddress,
                 undefined,
                 targetAdapterId === pending.sourceAdapterId ? pending.conversationSelection : undefined,
+                undefined,
+                pending.muteChoice,
             )
                 .catch(() => {
                     // A failed target start must not leave a dangling pending
@@ -863,6 +894,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         }
 
         pendingAdapterSwitch = {
+            muteChoice: resolveMuteAttemptOwner({ adapter: sourceAdapter, snapshot: publishedSnapshot }).choice,
             sourceAdapterId: publishedSnapshot.adapterId,
             sessionId: publishedSnapshot.sessionId,
             requestedTargetSessionAddress:
@@ -888,6 +920,18 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         }
         const previousSnapshot = publishedSnapshot;
         publishedSnapshot = computeSnapshot();
+        const startAttempt = startingAdapter;
+        const replacementMuteOwner = startAttempt?.muteOwner;
+        if (publishedSnapshot.status === 'connecting' && publishedSnapshot.canStop) {
+            const choice = pendingStart?.muteChoice ?? (
+                replacementMuteOwner && replacementMuteOwner.adapter.id === publishedSnapshot.adapterId
+                && replacementMuteOwner.sessionId === publishedSnapshot.sessionId
+                    ? replacementMuteOwner.choice : undefined
+            );
+            if (choice) {
+                publishedSnapshot = { ...publishedSnapshot, canMuteWhileConnecting: true, micMuted: choice.userMuted };
+            }
+        }
         if (recoveryBinding?.providerId === publishedSnapshot.adapterId
             && recoveryBinding.sessionId === publishedSnapshot.sessionId
             && (publishedSnapshot.canStop || canDismissVoiceSessionFailedAttempt(publishedSnapshot))) {
@@ -902,7 +946,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         if (publishedSnapshot.status === 'disconnected' || publishedSnapshot.canStop !== true) {
             if (muteAttemptOwner && recoveryBinding?.providerId === muteAttemptOwner.adapter.id
                 && recoveryBinding.sessionId === muteAttemptOwner.sessionId) {
-                recoveryBinding = { ...recoveryBinding, startMuted: muteAttemptOwner.userMuted };
+                recoveryBinding = { ...recoveryBinding, startMuted: muteAttemptOwner.choice.userMuted };
             }
             // Retry keeps the person's mute choice. Native suspension leases end with this attempt.
             muteAttemptOwner = null;
@@ -914,7 +958,6 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 releaseAttemptConnectivityLease();
             }
         }
-        const startAttempt = startingAdapter;
         if (
             startAttempt
             && publishedSnapshot.adapterId === startAttempt.adapter.id
@@ -922,6 +965,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             && publishedSnapshot.canStop === true
         ) {
             startAttempt.observedActiveTransition = true;
+            if (replacementMuteOwner) muteAttemptOwner = replacementMuteOwner;
         }
         const admission = realtimeCaptureAdmission;
         if (admission) {
@@ -1014,7 +1058,12 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         return null;
     };
 
-    const startConfiguredAdapter = async (requestedTargetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean): Promise<void> => {
+    const startConfiguredAdapter = async (
+        requestedTargetSessionAddress: SessionAddress | null,
+        conversationSelection?: VoiceConversationSelection,
+        startMuted?: boolean,
+        muteChoice?: MuteChoice,
+    ): Promise<void> => {
         const sessionId = requestedTargetSessionAddress?.sessionId ?? '';
         let adapter = resolveConfiguredAdapter();
         const providerId = configuredProviderId;
@@ -1032,7 +1081,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         const activation = !failure && !adapter && providerId && providerId !== 'off'
             ? getCurrentAppShellVoiceProviderActivation(providerId) ?? deps?.activateProvider?.(providerId) : null;
         if (activation && providerId && providerId !== 'off') {
-            const request: VoiceRecoveryBinding = { providerId, conversationSelection, startMuted,
+            const request = { providerId, conversationSelection, startMuted, muteChoice,
                 sessionId: sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID, requestedTargetSessionAddress };
             pendingStart = request;
             publishSnapshot();
@@ -1049,6 +1098,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             pendingStart = null;
             adapter = resolveConfiguredAdapter();
         }
+        startMuted = muteChoice?.userMuted ?? startMuted;
         if (failure || !adapter) {
             /*
              * A selected provider whose adapter is absent from the registry —
@@ -1098,7 +1148,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         }
         const startAttempt = createStartingAdapter(adapter, sessionId, requestedTargetSessionAddress);
         try {
-            await startAdapter(adapter, sessionId, requestedTargetSessionAddress, startAttempt, conversationSelection, startMuted);
+            await startAdapter(adapter, sessionId, requestedTargetSessionAddress, startAttempt, conversationSelection, startMuted, muteChoice);
         } catch (error) {
             const settledSnapshot = publishedSnapshot;
             const isCurrentPublishedFailure = configuredProviderId === adapter.id
@@ -1136,7 +1186,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         if (!pendingStart) return false;
         const request = pendingStart;
         pendingStart = null;
-        recoveryBinding = request;
+        const { muteChoice, ...binding } = request;
+        recoveryBinding = muteChoice ? { ...binding, startMuted: muteChoice.userMuted } : request;
         retirementFailure = null;
         deps?.cancelRetiringAttempt?.();
         for (const stop of adapterStopPromises.values()) {
@@ -1547,6 +1598,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
              * exact attempt before constructing its replacement.
              */
             pendingAdapterSwitch = {
+                muteChoice: resolveMuteAttemptOwner(owned).choice,
                 sourceAdapterId: owned.adapter.id,
                 conversationSelection: recoveryBinding?.conversationSelection,
                 sessionId: owned.snapshot.sessionId,
@@ -1566,20 +1618,32 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         setMuted: async (sessionId, muted) => {
             if (disposed) return;
             const owned = resolveOwnedAdapter();
-            if (!owned || owned.snapshot.sessionId !== sessionId) return;
+            if (!owned || owned.snapshot.sessionId !== sessionId) {
+                const choice = pendingStart?.sessionId === sessionId ? pendingStart.muteChoice
+                    : startingAdapter?.expectedSnapshotSessionId === sessionId ? startingAdapter.muteOwner?.choice
+                    : pendingAdapterSwitch?.sessionId === sessionId ? pendingAdapterSwitch.muteChoice : undefined;
+                if (choice) {
+                    choice.userRevision++;
+                    choice.userMuted = muted;
+                    publishSnapshot();
+                }
+                return;
+            }
             const owner = resolveMuteAttemptOwner(owned);
-            const previousMuted = owner.userMuted;
-            const revision = owner.userRevision + 1;
-            owner.userRevision = revision;
-            owner.userMuted = muted;
+            const { choice } = owner;
+            const previousMuted = choice.userMuted;
+            const revision = ++choice.userRevision;
+            choice.userMuted = muted;
+            if (publishedSnapshot.canMuteWhileConnecting) publishSnapshot();
             try {
                 await applyMuteAttemptOwner(owner);
             } catch (error) {
                 // A rejected request must not become latent desired state that
                 // a later reconnect silently applies. Preserve a newer user
                 // choice and otherwise restore the last acknowledged intent.
-                if (muteAttemptOwner === owner && owner.userRevision === revision) {
-                    owner.userMuted = previousMuted;
+                if (muteAttemptOwner === owner && choice.userRevision === revision) {
+                    choice.userMuted = previousMuted;
+                    if (publishedSnapshot.canMuteWhileConnecting) publishSnapshot();
                 }
                 throw error;
             }

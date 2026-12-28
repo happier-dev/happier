@@ -129,7 +129,10 @@ function createAdapter(params: Readonly<{
     };
 }
 
-async function createActualLifecycle(input: Readonly<{ currentUiContext?: boolean }> = {}) {
+async function createActualLifecycle(input: Readonly<{
+    currentUiContext?: boolean;
+    activation?: { isRegistered: () => boolean; activate: (providerId: string) => Promise<void> };
+}> = {}) {
     setPlatformOs('web');
     const { createOpenAiVoiceRuntimeEnvironment } = await import('@/dev/testkit/harness/openAiVoiceRuntime');
     const { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
@@ -171,18 +174,31 @@ async function createActualLifecycle(input: Readonly<{ currentUiContext?: boolea
     }
     const audioContext = new TestVoiceAudioContext();
     const audioContexts: InstanceType<typeof TestVoiceAudioContext>[] = [];
-    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => {
+    const attachedTracks: Array<{ track: MediaStreamTrack; enabledOnAttach: boolean }> = [];
+    const browser = installVoiceWebRtcBrowserBoundary({ onCreatePeer: peer => {
+        peer.addTrack.mockImplementation((track: MediaStreamTrack) => {
+            attachedTracks.push({ track, enabledOnAttach: track.enabled });
+        });
+    }, createAudioContext: () => {
         const context = audioContexts.length === 0 ? audioContext : new TestVoiceAudioContext();
         audioContexts.push(context);
         return context as unknown as AudioContext;
     } });
     const runtime = await environment.createRuntime(browser, { ...(currentUiContext.current ? { currentUiContext: currentUiContext.current } : {}) });
     const captureAdmission = createVoiceCaptureAdmissionController();
-    const lifecycle = createVoiceSessionLifecycleController({ captureAdmission });
+    const { getVoiceAdapterRegistry } = await import('./voiceAdapterRegistry');
+    const activation = input.activation;
+    const lifecycle = createVoiceSessionLifecycleController({ captureAdmission, ...(activation ? {
+        activateProvider: activation.activate,
+        getRegistry: () => {
+            const registry = getVoiceAdapterRegistry();
+            return { ...registry, get: (id: string) => id !== OPENAI_PROVIDER_ID || activation.isRegistered() ? registry.get(id) : null };
+        },
+    } : {}) });
     lifecycle.setConfiguredProviderId(OPENAI_PROVIDER_ID);
     const target = { serverId: getActiveServerSnapshot().serverId, sessionId: runtime.historySessionId };
     return {
-        environment, browser, runtime, audioContext, captureAdmission, lifecycle, target,
+        environment, browser, runtime, audioContext, captureAdmission, lifecycle, target, attachedTracks,
         async start(global = false) {
             const peerIndex = browser.peers.length;
             const starting = lifecycle.toggle(global ? null : target);
@@ -1176,11 +1192,15 @@ describe('createVoiceSessionLifecycleController', () => {
         const reconnectPeer = new TestVoiceWebRtcPeer();
         try {
             await fixture.start();
+            await fixture.lifecycle.setMuted(fixture.runtime.historySessionId, true);
+            const enabledOnAttach: boolean[] = [];
+            reconnectPeer.addTrack.mockImplementation((track: MediaStreamTrack) => { enabledOnAttach.push(track.enabled); });
             stubVoiceWebRtcPeerConstructor(() => reconnectPeer);
             fixture.browser.peer.connectionState = 'failed';
             fixture.browser.peer.dispatchEvent(new Event('connectionstatechange'));
             await reconnectPeer.dataChannelCreated;
             expect(reconnectPeer.createDataChannel).toHaveBeenCalledWith('oai-events');
+            expect(enabledOnAttach).toEqual([false]);
             const retry = fixture.lifecycle.retry('another-visible-session');
             reconnectPeer.channel.open();
             await retry;
@@ -1236,6 +1256,7 @@ describe('createVoiceSessionLifecycleController', () => {
             expect(toolsAt(0)).toEqual([]);
             await setMode('on_demand');
             await finishRestart(2);
+            expect(fixture.attachedTracks.map(track => track.enabledOnAttach)).toEqual([true, true]);
             expect(toolsAt(1)).toEqual(expect.arrayContaining([...currentUiToolNames]));
             expect(fixture.browser.peers[0]?.connectionState).toBe('closed');
             const incumbent = fixture.browser.peer;
@@ -1244,11 +1265,78 @@ describe('createVoiceSessionLifecycleController', () => {
             expect(fixture.browser.peers).toHaveLength(2);
             expect(incumbent.connectionState).not.toBe('closed');
             expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+            const sessionId = fixture.runtime.historySessionId;
+            await fixture.lifecycle.setMuted(sessionId, true);
+            expect(fixture.browser.micTrack.enabled).toBe(false);
             await setMode('off');
-            await finishRestart(3);
-            expect(toolsAt(2)).toEqual([]);
+            const firstReplacement = await fixture.browser.peerCreated(2);
+            await firstReplacement.dataChannelCreated;
             expect(incumbent.connectionState).toBe('closed');
+            expect(fixture.attachedTracks[2]?.enabledOnAttach).toBe(false);
+            expect(fixture.browser.micTrack.enabled).toBe(false);
+            const { projectVoiceAttemptControlSnapshot } = await import('@/components/voice/attempt/projectVoiceAttemptControlSnapshot');
+            expect(projectVoiceAttemptControlSnapshot({ snapshot: fixture.lifecycle.getSnapshot(), capturing: false,
+                startAdmitted: false, hasRecovery: false, setupOffered: false })).toMatchObject({ canMute: true, muted: true });
+
+            // Both presses arrive before the channel is ready. The last choice
+            // must also survive the next change of the tool catalog.
+            await fixture.lifecycle.setMuted(sessionId, false);
+            expect(fixture.browser.micTrack.enabled).toBe(true);
+            await fixture.lifecycle.setMuted(sessionId, true);
+            expect(fixture.browser.micTrack.enabled).toBe(false);
+            await setMode('on_demand');
+            await finishRestart(4);
+            expect(firstReplacement.connectionState).toBe('closed');
+            expect(toolsAt(3)).toEqual(expect.arrayContaining([...currentUiToolNames]));
+            expect(fixture.attachedTracks.map(track => track.enabledOnAttach)).toEqual([true, true, false, false]);
+            expect(fixture.attachedTracks.slice(0, -1).every(({ track }) => track.readyState === 'ended')).toBe(true);
+            expect(fixture.browser.micTrack.enabled).toBe(false);
+            await fixture.lifecycle.setMuted(sessionId, false);
+            expect(fixture.browser.micTrack.enabled).toBe(true);
         } finally { await fixture.dispose(); }
+    });
+
+    it('applies the last mute press at the microphone when replacement waits for provider activation', async () => {
+        const registering = createDeferred<void>();
+        const releaseRegistration = createDeferred<void>();
+        let registered = true;
+        const fixture = await createActualLifecycle({
+            currentUiContext: true,
+            activation: {
+                isRegistered: () => registered,
+                activate: async () => {
+                    registering.resolve();
+                    await releaseRegistration.promise;
+                    registered = true;
+                },
+            },
+        });
+        try {
+            fixture.lifecycle.setCurrentUiContextToolSetEnabled(true);
+            await fixture.start();
+            const { historySessionId } = fixture.runtime;
+            await fixture.lifecycle.setMuted(historySessionId, true);
+            const voice = storage.getState().settings.voice;
+            await fixture.environment.configureVoice({ ...voice, privacy: { ...voice.privacy, currentUiContextMode: 'off' } });
+            fixture.lifecycle.setCurrentUiContextToolSetEnabled(false);
+            registered = false;
+            await registering.promise;
+            expect(fixture.browser.peers[0]?.connectionState).toBe('closed');
+            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'connecting', canMuteWhileConnecting: true, micMuted: true });
+            await fixture.lifecycle.setMuted(historySessionId, false);
+            expect(fixture.lifecycle.getSnapshot().micMuted).toBe(false);
+            await fixture.lifecycle.setMuted(historySessionId, true);
+            releaseRegistration.resolve();
+            const replacement = await fixture.browser.peerCreated(1);
+            await replacement.dataChannelCreated;
+            expect(fixture.attachedTracks.map(track => track.enabledOnAttach)).toEqual([true, false]);
+            replacement.channel.open();
+            await waitForTestEvent(fixture.lifecycle.subscribe, () => fixture.lifecycle.getSnapshot(), snapshot => snapshot.status === 'connected');
+            expect(fixture.browser.micTrack.enabled).toBe(false);
+        } finally {
+            releaseRegistration.resolve();
+            await fixture.dispose();
+        }
     });
 
     it('restarts a realtime provider-switch target when current-UI disclosure changes while it connects', async () => {
@@ -1270,6 +1358,7 @@ describe('createVoiceSessionLifecycleController', () => {
             String(getActionSpec('ui.current_context.command.invoke').bindings?.voiceClientToolName ?? '').trim(),
         ]);
         const targetToolSetsSeenByProvider: string[][] = [];
+        const targetStartMuted: (boolean | undefined)[] = [];
         const targetFirstStart = createDeferred<void>();
         let targetStarts = 0;
         let sourceSnapshot: VoiceSessionSnapshot = {
@@ -1316,8 +1405,9 @@ describe('createVoiceSessionLifecycleController', () => {
         const targetAdapter: VoiceAdapterController = {
             id: 'realtime-target',
             engineKind: 'realtime',
-            start: vi.fn(async ({ sessionId }) => {
+            start: vi.fn(async ({ sessionId, startMuted }) => {
                 targetStarts += 1;
+                targetStartMuted.push(startMuted);
                 targetToolSetsSeenByProvider.push(
                     hostLease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
                         .map((tool) => tool.name)
@@ -1390,6 +1480,7 @@ describe('createVoiceSessionLifecycleController', () => {
             setMode('on_demand');
             controller.setCurrentUiContextToolSetEnabled(true);
             controller.setConfiguredProviderId(sourceAdapter.id);
+            await controller.setMuted('voice-session', true);
             controller.setConfiguredProviderId(targetAdapter.id);
             await vi.waitFor(() => expect(targetAdapter.start).toHaveBeenCalledTimes(1));
 
@@ -1402,6 +1493,7 @@ describe('createVoiceSessionLifecycleController', () => {
                 ['readCurrentUiContext', 'invokeCurrentUiCommand'],
                 [],
             ]);
+            expect(targetStartMuted).toEqual([true, true]);
         } finally {
             targetFirstStart.resolve();
             await controller.dispose();
@@ -2140,6 +2232,8 @@ describe('createVoiceSessionLifecycleController', () => {
                     expect(controller.getSnapshot().sessionId).toBe(controlSessionId);
                     expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(captureStarts + 1);
                     expect(localVoiceSpeechOutputBoundary.fileRecording.stop).toHaveBeenCalledTimes(captureStops + 1);
+                    if (!controlSessionId) throw new Error('Local Voice control session missing');
+                    await controller.setMuted(controlSessionId, true);
                     setMode(restoredMode);
                     await waitForLocalVoiceBoundaryEvent('agent-start', 3);
                     await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
@@ -2148,10 +2242,10 @@ describe('createVoiceSessionLifecycleController', () => {
                         ?.conversationSessionAddress).toEqual(conversationAddress);
                     expect(seeds()[2]?.disabledActionIds ?? []).not.toEqual(expect.arrayContaining(currentUiActionIds));
                     expect(localVoiceAgentRpc.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(2);
-                    expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(captureStarts + 2);
+                    expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(captureStarts + 1);
                     expect(localVoiceSpeechOutputBoundary.fileRecording.stop).toHaveBeenCalledTimes(captureStops + 2);
                     expect(controller.getSnapshot()).toMatchObject({ adapterId: 'local_conversation', sessionId: controlSessionId,
-                        status: 'connected', canStop: true });
+                        status: 'connected', canStop: true, micMuted: true });
                     expect(localVoiceAgentRpc.readRetainedRun()?.status).toBe('running');
                 } finally { await controller.dispose(); }
             },

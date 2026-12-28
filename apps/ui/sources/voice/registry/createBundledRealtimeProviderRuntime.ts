@@ -1960,7 +1960,10 @@ export function createBundledRealtimeProviderRuntime(
         code: 'voice_runtime_generation_revoked',
       });
     }
-    const startAttempt = { onConversationSelection: input.onConversationSelection, startMuted: input.startMuted };
+    const startAttempt = {
+      onConversationSelection: input.onConversationSelection,
+      get startMuted() { return input.startMuted; },
+    };
     activeStartAttempt = startAttempt;
     startOutcomeNamed = false;
     recordedTranscriptDrops.clear();

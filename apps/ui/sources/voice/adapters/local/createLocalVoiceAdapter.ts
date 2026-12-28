@@ -68,7 +68,7 @@ export function createLocalVoiceAdapter(
       opts.conversationSelection,
       opts.onConversationSelection,
       opts.onAgentSelection,
-      opts.startMuted,
+      () => opts.startMuted,
     );
   };
 

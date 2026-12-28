@@ -879,6 +879,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         sessionStatus?.statusText,
         sessionStatus?.actionRequiredReason,
         snap.canStop,
+        snap.canMuteWhileConnecting,
         snap.canCommitInput,
         snap.inputEndsOnSilence,
         snap.inputToComposer,

@@ -58,7 +58,7 @@ export type LocalVoiceRuntimeController = Readonly<{
     conversationSelection?: VoiceConversationSelection,
     onConversationSelection?: (selection: VoiceConversationSelection) => void,
     onAgentSelection?: VoiceAgentSelectionObserver,
-    startMuted?: boolean,
+    startMuted?: Parameters<LocalVoiceEngineModule['toggleLocalVoiceTurn']>[6],
   ) => Promise<void>;
 }>;
 
