@@ -40,6 +40,8 @@ export type SideQuestionStatus = Readonly<{
   dismissStops: boolean;
   /** The Run owner's typed cause, passed through unchanged. */
   failure: SideQuestionFailure | null;
+  /** A failed header read, with its typed cause when the reader returned one. */
+  readFailure?: SideQuestionFailure | null;
 }>;
 
 function resolvePhase(read: SideQuestionRunRead | null): SideQuestionPhase {
@@ -80,10 +82,12 @@ export function resolveSideQuestionStatus(
         : phase === 'answered' && presentation.unread
           ? 'unread'
           : 'question';
+  const failedRunRead = phase === 'failed' && !presentation.refusal && !read?.run;
   return {
     phase,
     mark,
     dismissStops: phase === 'running',
-    failure: phase === 'failed' && !presentation.refusal ? (read?.run?.error ?? read?.readFailure ?? null) : null,
+    failure: phase === 'failed' && !presentation.refusal ? (read?.run?.error ?? null) : null,
+    ...(failedRunRead ? { readFailure: read?.readFailure ?? null } : {}),
   };
 }

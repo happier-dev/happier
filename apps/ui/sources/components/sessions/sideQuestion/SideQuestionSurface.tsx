@@ -421,6 +421,7 @@ function SideQuestionBody(
       return;
     }
     if (next === 'change_runner') return changeRunner();
+    if (sideQuestion.retryRead) return sideQuestion.retryRead();
     setFixing(true);
     fireAndForget(sideQuestion.askAgain().finally(() => setFixing(false)), { tag: 'sideQuestion.askAgain' });
   };

@@ -87,6 +87,7 @@ export type SessionSideQuestionRun = SideQuestionPresentation & Readonly<{
   stop: () => void;
   /** Asks the same question again (a stopped, failed or unreachable Run); the question is kept. */
   askAgain: () => Promise<void>;
+  retryRead?: () => void;
   /** Appends the answer, or only `selectedText` when text in the answer was selected, then collapses to the chip. */
   addToMessage: (answer: string, selectedText?: string) => void;
   /** Resolves to a typed failure sentence, or null once the Run became a side chat. */
@@ -407,6 +408,7 @@ export function useSessionSideQuestion(
   );
 
   const runState = readRun ?? null;
+  const retryRead = status.readFailure !== undefined ? headers.owner?.retryFailed : undefined;
   const open = state.presentation === 'open';
   const runControlFailure = controlFailure && controlFailure.runId === runId ? controlFailure.message : null;
   const runPrivateAnswer = privateAnswer && privateAnswer.runId === runId ? privateAnswer : null;
@@ -427,6 +429,7 @@ export function useSessionSideQuestion(
             setOpen,
             stop,
             askAgain,
+            retryRead,
             dismiss,
             registerCollapseMotion,
             addToMessage,
@@ -447,6 +450,7 @@ export function useSessionSideQuestion(
       registerCollapseMotion,
       refusal,
       retry,
+      retryRead,
       run,
       runControlFailure,
       runPrivateAnswer,

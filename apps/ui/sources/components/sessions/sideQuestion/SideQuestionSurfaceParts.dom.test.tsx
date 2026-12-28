@@ -461,6 +461,7 @@ describe('bare /btw in a hosted Session on a fresh device', () => {
 
   it.each([
     { scenario: 'recalls the newest question and answer', accountId: asker, outcome: 'reopen' },
+    { scenario: 'keeps the saved answer and retries an unreadable Run header', accountId: asker, outcome: 'read-failed' },
     { scenario: 'keeps the field when the only Run was promoted', accountId: asker, outcome: 'promoted' },
     { scenario: 'refuses a different Account without looking for an older Run', accountId: reader, outcome: 'foreign' },
     { scenario: 'keeps the field if the Run list is unreachable', accountId: asker, outcome: 'offline' },
@@ -483,6 +484,7 @@ describe('bare /btw in a hosted Session on a fresh device', () => {
     const runs = outcome === 'promoted' ? [latest] : [older, latest];
     const chainRequests: string[] = [];
     const listRequested = vi.fn();
+    let headerReadable = outcome !== 'read-failed';
     const alert = vi.fn();
     const execute = vi.fn();
     let releaseList!: () => void;
@@ -490,6 +492,8 @@ describe('bare /btw in a hosted Session on a fresh device', () => {
     const listReply = new Promise<void>(resolve => { releaseList = resolve; });
     const chainReply = new Promise<void>(resolve => { releaseChain = resolve; });
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+    const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const restoreActionLoader = await installRealActionExecutorModuleLoader();
     try {
       await homes.reset();
       const serverId = await homes.addHome({ name: 'Recall Home', serverUrl, accountId });
@@ -500,10 +504,17 @@ describe('bare /btw in a hosted Session on a fresh device', () => {
           configureConnectedServerSocketBoundary(socket);
           socket.emitWithAck = async (event: string, payload: unknown) => {
             if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object'
-                || !('method' in payload) || payload.method !== sessionId + ':execution.run.list') {
+                || !('method' in payload)
+                || (payload.method !== sessionId + ':execution.run.list' && payload.method !== sessionId + ':execution.run.get')) {
               return { ok: false, errorCode: 'test_read_not_served', error: 'Test read unavailable' };
             }
-            if (!('params' in payload)) throw new Error('Missing Run list parameters');
+            if (!('params' in payload)) throw new Error('Missing Run read parameters');
+            if (payload.method === sessionId + ':execution.run.get') {
+              if (!headerReadable) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+              const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+              expect(request.params).toMatchObject({ runId: latest.runId });
+              return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, { run: latest }, request.callId) };
+            }
             listRequested();
             await listReply;
             if (outcome === 'offline') return { ok: false, errorCode: 'rpc_timeout', error: 'Session host did not answer' };
@@ -598,10 +609,21 @@ describe('bare /btw in a hosted Session on a fresh device', () => {
         await vi.waitFor(() => expect(
           storage.getState().sessionMessages[sessionId]?.reducerState.sidechains.get(latest.sidechainId),
         ).toEqual([expect.objectContaining({ text: answer, meta: { [SIDE_QUESTION_TRANSCRIPT_META_KEY]: latestRef } })]));
-        if (outcome === 'reopen') {
+        if (outcome === 'reopen' || outcome === 'read-failed') {
           await vi.waitFor(() => expect(body()?.textContent).toContain(answer));
           expect(body()?.textContent).toContain(question);
           expect(input()).toBeNull();
+          if (outcome === 'read-failed') {
+            const { t } = await import('@/text');
+            await vi.waitFor(() => expect(body()?.textContent).toContain(t('workflows.readState.storageBody')));
+            expect(body()?.textContent).not.toContain(t('runs.runDetails.failedWithoutCause'));
+            headerReadable = true;
+            const retry = body()?.querySelector<HTMLButtonElement>('[data-testid="session-side-question-fix-try_again"]');
+            expect(retry).toBeTruthy();
+            await act(async () => retry!.click());
+          }
+          await vi.waitFor(() => expect(body()?.querySelector('[data-testid="session-side-question-continue"]')).toBeTruthy());
+          expect(body()?.textContent).toContain(answer);
         } else {
           expect(input()?.value).toBe(outcome === 'edited' ? 'My new question' : '');
           expect(document.body.textContent).not.toContain(question);
@@ -621,6 +643,7 @@ describe('bare /btw in a hosted Session on a fresh device', () => {
       await act(async () => root.unmount());
       root = createRoot(container);
       await connection?.dispose();
+      restoreActionLoader();
       await homes.reset();
       storage.setState(previous);
     }
