@@ -7,6 +7,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 // The App's sync runtime is the boundary; these rows only ask it for their Sessions.
 vi.mock('@/sync/sync', () => ({ sync: { hydrateSessionListRows: async () => {} } }));
@@ -17,6 +18,7 @@ import {
   DiscussionParticipantsPopover,
   DiscussionRosterFaces,
   resolveDiscussionOwnerTransferAvatar,
+  summarizeDiscussionRoster,
 } from './DiscussionParticipantsPopover';
 
 describe('resolveDiscussionOwnerTransferAvatar', () => {
@@ -40,6 +42,14 @@ describe('resolveDiscussionOwnerTransferAvatar', () => {
   });
 });
 
+it('says the Team reads a Discussion only when the Team itself was invited', () => {
+  const teamReads = (principal: PrincipalRefV1) => summarizeDiscussionRoster(DiscussionParticipantsListResponseV1Schema.parse({
+    discussionId: 'thread', ownerAccountId: 'owner', access: 'owner', participants: [],
+    grants: [{ principal, accessLevel: 'view', createdByAccountId: 'owner', createdAt: 1, display: { name: null } }],
+  })).inherited;
+  expect(teamReads({ kind: 'team', teamId: 'team' })).toBe(true);
+  expect(teamReads({ kind: 'group', teamId: 'team', groupId: 'group' })).toBe(false);
+});
 
 it.each(['session', 'shared model'])('makes the private participant Agent mark neutral in an open Discussion roster (%s)', async (kind) => {
   const previous = storage.getState();

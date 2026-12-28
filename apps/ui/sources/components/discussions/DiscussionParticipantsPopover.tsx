@@ -122,7 +122,7 @@ const styles = StyleSheet.create((theme) => ({
 export type DiscussionRosterFacts = Readonly<{
   peopleCount: number;
   agentCount: number;
-  /** A Team or Group grant: readers beyond the people invited by name. */
+  /** The Team itself was invited, so everybody in it reads along. An invited Group is not the whole Team. */
   inherited: boolean;
 }>;
 
@@ -245,7 +245,7 @@ export function summarizeDiscussionRoster(
   for (const grant of roster.grants) {
     if (grant.principal.kind === 'account')
       invited.add(grant.principal.accountId);
-    else inherited = true;
+    else if (grant.principal.kind === 'team') inherited = true;
   }
   return {
     peopleCount: invited.size,
