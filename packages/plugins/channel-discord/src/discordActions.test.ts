@@ -415,6 +415,7 @@ describe('Discord Channels provider Actions', () => {
       sourceInstanceId: 'discord:application:application-1:channel:4242',
       sourceConfig: { v: 1, applicationId: 'application-1', channelId: '4242' },
       displayLabel: '#general',
+      webhookDelivery: 'disabled',
     });
   });
 

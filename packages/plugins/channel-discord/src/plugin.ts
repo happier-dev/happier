@@ -499,12 +499,8 @@ function createDiscordPlugin() {
             // Anybody in the chat can write to it; Happier's allowed people are for conversations, not for this Event.
             strangersCanWrite: true,
             sourceContractVersion: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
-            // Discord observes through its own long-lived Gateway session. It
-            // has no ordered provider pull checkpoint, so `checkpointedPull`
-            // would falsely claim checkpoint coverage the Gateway cannot
-            // deliver (an unresumable session reports a history gap).
-            supportedObservationTransports: ['socket', 'durablePush'],
-            webhookContributionRef: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_HOME_GATEWAY_WEBHOOK_ID },
+            // Personal Workflow Events use the bot's Gateway session. The Home webhook belongs to Channels.
+            supportedObservationTransports: ['socket'],
             sourceConfigSchema: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA,
             setupActionRef: {
               pluginId: DISCORD_PLUGIN_ID,

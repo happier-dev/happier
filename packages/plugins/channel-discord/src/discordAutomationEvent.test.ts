@@ -27,7 +27,7 @@ function readManifestEvent() {
 }
 
 describe('Discord Automation Event contribution', () => {
-  it('declares the Event once Channels durably owns its obligation lifecycle', () => {
+  it('offers only live socket delivery when authoring a Discord Workflow Event', () => {
     const setup = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID);
     expect(setup).toMatchObject({ dangerLevel: 'safe', readOnly: true });
     expect(setup?.confirmation).toBeUndefined();
@@ -39,7 +39,7 @@ describe('Discord Automation Event contribution', () => {
         source: {
           strangersCanWrite: true,
           sourceContractVersion: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
-          supportedObservationTransports: ['socket', 'durablePush'],
+          supportedObservationTransports: ['socket'],
           setupActionRef: {
             pluginId: DISCORD_PLUGIN_ID,
             localId: DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID,
@@ -47,6 +47,7 @@ describe('Discord Automation Event contribution', () => {
         },
       },
     });
+    expect(readManifestEvent()).not.toHaveProperty('automation.source.webhookContributionRef');
     const actions = PLUGIN_MANIFEST.contributes.actions ?? [];
     expect(actions.find((action) => action.id === DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID)?.surfaces)
       .toEqual(expect.arrayContaining(['ui', 'plugin', 'agent', 'mcp', 'cli']));
