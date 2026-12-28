@@ -85,8 +85,8 @@ type WorkflowsActionExecution2 = undefined | {
         capabilitySelection?: ActionDtoShape_940fc17e6cfa5b93;
         initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
         codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
-        runtimeDescriptorV1?: ActionDtoShape_3d421b8f01ed9ca7;
         acpSessionModeId?: null | string | undefined;
+        runtimeDescriptorV1?: ActionDtoShape_3d421b8f01ed9ca7;
     };
     turnId?: string | undefined;
     providerResumeIdentity?: undefined | ActionDtoShape_09711cecb89ef9b4;

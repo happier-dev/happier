@@ -48,6 +48,7 @@ export type ConnectedServicesConfigurationActionInputById = {
         savedSecretName?: string | undefined;
     };
     readonly "connectedServices.authentication.completeOAuth": {
+        attemptId: string;
         completion: {
             code: string;
             callbackUrl: string;
@@ -63,7 +64,6 @@ export type ConnectedServicesConfigurationActionInputById = {
             state: string;
             iss?: string | undefined;
         };
-        attemptId: string;
     };
     readonly "connectedServices.authentication.pollDevice": {
         attemptId: string;
