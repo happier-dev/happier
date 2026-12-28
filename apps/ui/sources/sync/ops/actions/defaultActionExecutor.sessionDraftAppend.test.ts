@@ -614,6 +614,36 @@ describe('Session draft append through the real Action executor', () => {
             { kind: 'session', sessionId: 'lead' })?.document)).toEqual(discussionSource);
         expect(readComposerPresentationSnapshot({ kind: 'session', sessionId: 'lead' })?.text).toBe('Visible draft');
         expect(storage.getState().profileScope).toEqual(visibleScope);
+
+        const { DesktopActivityOverlayRuntimeShared } = await import('@/activity/adapters/desktop/runtime/DesktopActivityOverlayRuntime.shared');
+        const { executeDesktopActivityOverlayAction, watchDesktopActivityOverlaySessionDraft } =
+            await import('@/activity/adapters/desktop/runtime/desktopActivityOverlayActions');
+        await renderScreen(React.createElement(DesktopActivityOverlayRuntimeShared));
+        const snapshots: Array<{ revision: number; text: string } | null> = [];
+        const target = { ...destinationScope, sessionId: 'lead' };
+        const watch = async () => {
+            native.label = 'activity_overlay';
+            return watchDesktopActivityOverlaySessionDraft(target, snapshot => { snapshots.push(snapshot); });
+        };
+        let stop = await watch();
+        try {
+            expect(snapshots.at(-1)?.text).toBe('Destination draft\n\nCross Home selection');
+            native.label = 'activity_overlay';
+            const result = await executeDesktopActivityOverlayAction({ ...destinationScope,
+                request: buildUiActionDispatchRequestV1({ actionId: 'composer.transaction.apply',
+                    input: { scope: destinationScope, ref: { kind: 'session', sessionId: target.sessionId },
+                        transaction: { expectedRevision: snapshots.at(-1)!.revision,
+                            operations: [{ kind: 'text.set', text: 'Edited in the overlay' }] } },
+                    context: { surface: 'ui', authority: 'present_user' } }) });
+            expect(result).toMatchObject({ ok: true, result: { status: 'applied' } });
+            expect(snapshots.at(-1)?.text).toBe('Edited in the overlay');
+            await stop();
+            snapshots.length = 0;
+            stop = await watch();
+            expect(snapshots.at(-1)?.text).toBe('Edited in the overlay');
+            expect(readComposerPresentationSnapshot({ kind: 'session', sessionId: 'lead' })?.text).toBe('Visible draft');
+            expect(storage.getState().profileScope).toEqual(visibleScope);
+        } finally { await stop(); }
     });
 
     it('refuses a retired captured Account without appending under its replacement credentials', async () => {

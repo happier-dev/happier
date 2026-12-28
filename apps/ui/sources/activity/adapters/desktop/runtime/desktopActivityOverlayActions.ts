@@ -104,7 +104,7 @@ export function createDesktopActivityOverlayActionHandler(executor: Pick<ReturnT
                 const release = () => { stopWatch(); retirement.dispose(); account.dispose(); };
                 lifetime.signal.addEventListener('abort', release, { once: true });
                 if (lifetime.signal.aborted) { release(); return; }
-                stopWatch = await watchDesktopSessionDraft(target, snapshot => { fireAndForget(publish(snapshot)); }, lifetime.signal);
+                stopWatch = await watchDesktopSessionDraft(target, snapshot => { fireAndForget(publish(snapshot)); }, lifetime.signal, account);
                 if (lifetime.signal.aborted) stopWatch();
             })().catch(() => {
                 if (!lifetime.signal.aborted) fireAndForget(emitDesktopWindowActionResult({ windowLabel: 'activity_overlay', requestId,

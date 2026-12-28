@@ -1985,6 +1985,19 @@ export function applyMountedComposerPresentationTransaction(request: ComposerPre
     });
 }
 
+/** Direct person input edits the retained Session draft even when no composer is mounted. */
+export function applySessionDraftComposerTransaction(request: ComposerPresentationTransactionRequest & Readonly<{
+    ref: Extract<ComposerRefV1, { kind: 'session' }>;
+    scope: ServerAccountScope;
+    sessionBinding?: SessionComposerDocumentBinding;
+}>): ComposerTransactionResultV1 {
+    return applyComposerPresentationTransactionAtOwner({
+        request, target: readTarget(request.ref, request.scope, request.sessionBinding),
+        attachmentAuthorityResolver: null, admittedContributor: null,
+        isTargetCurrent: isComposerPresentationTargetCurrent,
+    });
+}
+
 /** Appends admitted host content through the same revisioned composer as text and plugin attachments. */
 export function appendHostComposerAttachment(input: Readonly<{
     ref: ComposerRefV1;
@@ -2275,8 +2288,9 @@ export function readComposerPresentationSnapshot(ref: ComposerRefV1, scope?: Ser
 }
 
 /** Exact-account draft observation uses the same mounted-or-persisted Session target as document Actions. */
-export function readSessionDraftComposerSnapshot(ref: Extract<ComposerRefV1, { kind: 'session' }>, scope: ServerAccountScope): ComposerSnapshotV1 | null {
-    return readTarget(ref, scope)?.readSnapshot?.() ?? null;
+export function readSessionDraftComposerSnapshot(ref: Extract<ComposerRefV1, { kind: 'session' }>, scope: ServerAccountScope,
+    binding?: SessionComposerDocumentBinding): ComposerSnapshotV1 | null {
+    return readTarget(ref, scope, binding)?.readSnapshot?.() ?? null;
 }
 
 /**
