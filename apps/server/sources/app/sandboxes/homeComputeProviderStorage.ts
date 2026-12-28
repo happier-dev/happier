@@ -84,7 +84,12 @@ export function teamProviderExistsSql(teamId: SqlExpression, provider: SqlExpres
 }
 
 export async function teamOwnsStandingComputeProviderInTx(tx: Tx, lease: ProviderLease & { status: string }): Promise<boolean> {
-    if (lease.teamId === null || !STANDING_COMPUTE_LEASE_STATUSES.some(status => status === lease.status)) return false;
+    return STANDING_COMPUTE_LEASE_STATUSES.some(status => status === lease.status)
+        && await teamOwnsComputeProviderInTx(tx, lease);
+}
+
+export async function teamOwnsComputeProviderInTx(tx: Tx, lease: ProviderLease): Promise<boolean> {
+    if (lease.teamId === null) return false;
     const { sql } = storageSql();
     const [row] = await tx.$queryRaw<Array<{ owned: boolean | number | bigint }>>(
         sql.sql`SELECT ${teamProviderExistsSql(lease.teamId, lease.provider)} AS owned`);

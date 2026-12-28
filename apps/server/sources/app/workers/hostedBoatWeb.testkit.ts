@@ -21,7 +21,7 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
     const calls: string[] = [];
     const deletions = new Map<string, string>();
     const madeWith = new Map<string, string>();
-    const state: { refusesCreate?: Refusal; losesCreate?: 'before' | 'after'; refusesResume?: Refusal; isDown?: boolean; created: number } = { created: 0 };
+    const state: { refusesCreate?: Refusal; losesCreate?: 'before' | 'after'; refusesResume?: Refusal; isDown?: boolean; deferDeletion?: boolean; created: number } = { created: 0 };
 
     const setOnline = async (sandbox: Sandbox, active: boolean) => {
         const machineId = sandbox.guest.registration()?.machineId;
@@ -60,6 +60,7 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
         const path = pathname.slice('/api/v1'.length);
         const body = init?.body === undefined || init.body === null ? {} : JSON.parse(await new Response(init.body).text());
 
+        if (path === '/limits') return ok({ sandboxPlanKey: 'sandbox-plan-s' });
         if (path === '/sandboxes' && method === 'POST') {
             if (state.refusesCreate) return refuse(state.refusesCreate);
             if (state.losesCreate === 'before') { state.losesCreate = undefined; throw new TypeError('fetch failed'); }
@@ -80,7 +81,10 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
                 .map(([id, sandbox]) => show(id, sandbox)), pageInfo: { hasMore: false, nextCursor: null } });
         }
         const deletion = /^\/deletion-operations\/(\w+)$/.exec(path)?.[1];
-        if (deletion) return ok({ operation: { id: deletion, kind: 'sandbox', targetId: deletions.get(deletion), status: 'completed' } });
+        if (deletion) {
+            const targetId = deletions.get(deletion)!;
+            return ok({ operation: { id: deletion, kind: 'sandbox', targetId, status: sandboxes.has(targetId) ? 'pending' : 'completed' } });
+        }
 
         for (const [old, { stoppedAt }] of sandboxes) if (stoppedAt !== undefined && now() >= stoppedAt + keepsStoppedMs) sandboxes.delete(old);
         const [, id = '', action] = /^\/sandboxes\/(\w+)(?:\/(\w+))?$/.exec(path) ?? [];
@@ -89,7 +93,7 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
         if (method === 'DELETE') {
             const operation = `bdop_${String(deletions.size + 1).padStart(32, '0')}`;
             deletions.set(operation, id);
-            sandboxes.delete(id);
+            if (!state.deferDeletion) sandboxes.delete(id);
             return ok({ operation: { id: operation, kind: 'sandbox', targetId: id, status: 'pending' } });
         }
         if (method === 'PATCH') { sandbox.ttlSeconds = body.ttlSeconds; return ok({ sandbox: show(id, sandbox) }); }

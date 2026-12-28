@@ -83,6 +83,11 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
         && params.nativeControlResult.result.kind === 'bound'
         ? { kind: 'bound' as const, resource: params.nativeControlResult.result.resource }
         : undefined);
+    // A pending update still belongs to the accepted Delete whose handle will check it again.
+    const previousControlResult = params.opened.nativeControlResult;
+    const nativeControlResult = params.nativeControlResult?.kind === 'delete' && params.nativeControlResult.result.kind === 'pending'
+        && previousControlResult?.kind === 'delete' && previousControlResult.result.kind === 'accepted'
+        ? previousControlResult : params.nativeControlResult;
     const mode = params.machine.preset.contentEncryptionMode;
     const custody = params.dataKey ? { dataKey: params.dataKey } : params.accountKey
         ? { recipients: params.recipients, accountId: params.accountId, accountKey: params.accountKey } : null;
@@ -91,7 +96,7 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
             launchName: params.opened.launch.name, ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
             ...(nativeResult === undefined ? {} : { nativeResult }),
             ...(params.observation === undefined ? {} : { observation: params.observation }),
-            ...(params.nativeControlResult === undefined ? {} : { nativeControlResult: params.nativeControlResult }),
+            ...(nativeControlResult === undefined ? {} : { nativeControlResult }),
             ...(preparationExecution === undefined ? {} : { preparationExecution }),
             ...(params.setupSourceFacts === undefined ? {} : { setupSourceFacts: params.setupSourceFacts }) })
         : !custody ? null : replaceManagedMachinePresetLaunchNameV1({ presetId: params.machine.preset.id,
@@ -99,7 +104,7 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
             launchName: params.opened.launch.name, ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
             ...(nativeResult === undefined ? {} : { nativeResult }),
             ...(params.observation === undefined ? {} : { observation: params.observation }),
-            ...(params.nativeControlResult === undefined ? {} : { nativeControlResult: params.nativeControlResult }),
+            ...(nativeControlResult === undefined ? {} : { nativeControlResult }),
             ...(preparationExecution === undefined ? {} : { preparationExecution }),
             ...(params.setupSourceFacts === undefined ? {} : { setupSourceFacts: params.setupSourceFacts }),
             randomBytes: params.randomBytes });
@@ -108,7 +113,7 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
         ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
         ...(nativeResult === undefined ? {} : { nativeResult }),
         ...(params.observation === undefined ? {} : { observation: params.observation }),
-        ...(params.nativeControlResult === undefined ? {} : { nativeControlResult: params.nativeControlResult }),
+        ...(nativeControlResult === undefined ? {} : { nativeControlResult }),
         ...(preparationExecution === undefined ? {} : { preparationExecution }),
         ...(params.setupSourceFacts === undefined ? {} : { setupSourceFacts: params.setupSourceFacts }) });
     return opened.success ? { content: replaced, opened: opened.data } : null;

@@ -18,6 +18,7 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
+import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
@@ -35,13 +36,23 @@ import { registerHomeComputeRoutes } from './registerHomeComputeRoutes';
 const homeId = `srv_${'h'.repeat(32)}`;
 const initialEnv = snapshotEnv();
 let harness: LightSqliteHarness | undefined;
+const workers: ReturnType<typeof startHostedPresetWorker>[] = [];
 
 beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'home-compute-admin-', initAuth: true, initEncrypt: true,
         env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 120_000);
-afterEach(async () => { vi.unstubAllGlobals(); try { await harness?.close(); } finally { restoreEnv(initialEnv); } });
+afterEach(async () => {
+    try {
+        const stops = await Promise.allSettled(workers.splice(0).map(worker => worker.stop()));
+        const failure = stops.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+    } finally {
+        vi.unstubAllGlobals();
+        try { await harness?.close(); } finally { restoreEnv(initialEnv); }
+    }
+});
 
 const e2b = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
 const key = 'e2b_operator_key';
@@ -104,7 +115,7 @@ async function requestComputer(home: Parameters<typeof pressComputer>[0], teamId
 async function orderComputer(home: Awaited<ReturnType<typeof openHome>>, fetch: typeof globalThis.fetch = home.web.request, teamId?: string) {
     const onError = vi.fn();
     const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch, onError });
-    onTestFinished(() => worker.stop());
+    workers.push(worker);
     const managedId = await requestComputer(home, teamId);
     const isAt = async (status: string) => { await vi.waitFor(async () => {
         expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).status,
@@ -727,6 +738,126 @@ async function connectTeamProvider(admin: Parameters<typeof pressComputer>[0]['o
     return { entry: connected.body.providers[0].entry, revision: connected.body.revision };
 }
 
+it('keeps custody of a Team provider computer across Account erasure sweeps during an outage', async () => {
+    const home = await openHome();
+    const admin = await home.signIn('member');
+    const member = await home.signIn('member');
+    const { id: teamId } = await db.team.create({ data: { name: 'Team with a provider outage',
+        memberships: { create: [{ accountId: admin.id, role: 'owner' }, { accountId: member.id, role: 'member' }] } } });
+    const { entry } = await connectTeamProvider(admin, teamId);
+    const { managedId, isAt, worker } = await orderComputer({ ...home, owner: member }, home.web.request, teamId);
+    await isAt('running');
+    await worker.stop();
+    const { providerResourceId } = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
+    const remove = async () => admin.post('/v1/teams/compute/providers/remove', {
+        teamId, providerId: entry.id, expectedRevision: (await admin.post('/v1/teams/compute/get', { teamId })).body.revision,
+    });
+    home.web.state.failure = 503;
+    const sawProviderSince = (index: number) => home.web.calls.slice(index).some(call => call.endsWith(`/sandboxes/${providerResourceId}`));
+
+    const beforeErasure = home.web.calls.length;
+    expect(await deleteAccountForErasure({ accountId: member.id }))
+        .toMatchObject({ status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId }] });
+    expect(sawProviderSince(beforeErasure)).toBe(true);
+    const beforeSweep = home.web.calls.length;
+    await finishPendingAccountErasures();
+    expect(sawProviderSince(beforeSweep)).toBe(true);
+    expect(await db.account.findUnique({ where: { id: member.id } })).toMatchObject({ status: 'disabled' });
+    expect(await db.managedMachine.findUnique({ where: { id: managedId } })).toMatchObject({ allocation: 'bound' });
+    expect(await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } })).toMatchObject({
+        teamId, provider: entry.id, status: 'running',
+    });
+    expect(home.web.sandboxes.has(providerResourceId!)).toBe(true);
+    expect(await remove()).toMatchObject({ status: 409, body: { error: 'home_compute_provider_has_machines' } });
+
+    home.web.state.failure = undefined;
+    await finishPendingAccountErasures();
+    expect(home.web.sandboxes.has(providerResourceId!)).toBe(false);
+    expect(await db.account.findUnique({ where: { id: member.id } })).toBeNull();
+    expect(await remove()).toMatchObject({ status: 200, body: { providers: [] } });
+}, 90_000);
+
+it.each(['only member', 'another active admin'] as const)('resumes a Team computer erasure after the provider rejects the key with %s', async (scenario) => {
+    const home = await openHome();
+    const person = await home.signIn('member');
+    const admin = scenario === 'another active admin' ? await home.signIn('member') : null;
+    const owner = admin ? await home.signIn('member') : person;
+    const { id: teamId } = await db.team.create({ data: {
+        name: 'Team with a rejected provider key',
+        memberships: { create: [
+            { accountId: owner.id, role: 'owner' },
+            ...(admin ? [{ accountId: admin.id, role: 'admin' as const }, { accountId: person.id, role: 'member' as const }] : []),
+        ] },
+    } });
+    const { entry } = await connectTeamProvider(owner, teamId);
+    const { managedId, isAt, worker } = await orderComputer({ ...home, owner: person }, home.web.request, teamId);
+    await isAt('running');
+    await worker.stop();
+    const { providerResourceId } = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
+    if (admin) {
+        // Leave the admin as the only active Team member who can replace the key once erasure starts.
+        await db.teamMembership.update({
+            where: { teamId_accountId: { teamId, accountId: owner.id } }, data: { status: 'suspended' },
+        });
+    }
+
+    const nextKey = 'e2b_replacement_key';
+    home.web.state.acceptedKey = nextKey;
+    expect(await deleteAccountForErasure({ accountId: person.id })).toMatchObject({
+        status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId, name: 'Cloud computer' }],
+    });
+    const account = () => db.account.findUnique({ where: { id: person.id } });
+    expect(await account()).toMatchObject({ status: 'disabled' });
+    await finishPendingAccountErasures();
+
+    if (admin) {
+        expect(await account()).toMatchObject({ status: 'disabled' });
+        expect(home.web.sandboxes.has(providerResourceId!)).toBe(true);
+        const listed = await admin.post('/v1/teams/compute/machines/list', { teamId });
+        expect(listed).toMatchObject({ status: 200, body: { items: [{ managedId, status: 'deleting' }] } });
+        const settings = await admin.post('/v1/teams/compute/get', { teamId });
+        expect(settings.status, settings.text).toBe(200);
+        const replaced = await admin.post('/v1/teams/compute/providers/key/replace', {
+            teamId, providerId: entry.id, expectedRevision: settings.body.revision, key: nextKey,
+        });
+        expect(replaced.status, replaced.text).toBe(200);
+        await finishPendingAccountErasures();
+        expect(home.web.sandboxes.has(providerResourceId!)).toBe(false);
+    }
+
+    expect(await account()).toBeNull();
+    if (!admin) {
+        expect(await db.team.findUnique({ where: { id: teamId } })).toBeNull();
+        expect(await db.teamComputeProvider.findUnique({ where: { id: entry.id } })).toBeNull();
+    }
+}, 90_000);
+
+it('continues the erasure sweep after an empty Team cannot be deleted', async () => {
+    const home = await openHome();
+    const first = 'erasure-sweep-a';
+    const second = 'erasure-sweep-b';
+    for (const id of [first, second]) {
+        await db.team.create({ data: { id, name: id, memberships: { create: { accountId: home.owner.id, role: 'owner' } } } });
+        await connectTeamProvider(home.owner, id);
+        await db.teamMembership.deleteMany({ where: { teamId: id } });
+    }
+    await db.$executeRawUnsafe(`
+        CREATE TRIGGER "refuse_first_team_delete" BEFORE DELETE ON "Team"
+        WHEN OLD."id" = 'erasure-sweep-a'
+        BEGIN SELECT RAISE(ABORT, 'fixture Team deletion refused'); END
+    `);
+    const team = (id: string) => db.team.findUnique({ where: { id } });
+    try {
+        await expect(finishPendingAccountErasures()).resolves.toBeUndefined();
+        expect(await team(first)).not.toBeNull();
+        expect(await team(second)).toBeNull();
+    } finally {
+        await db.$executeRawUnsafe('DROP TRIGGER "refuse_first_team_delete"');
+    }
+    await finishPendingAccountErasures();
+    expect(await team(first)).toBeNull();
+});
+
 it.each(['the member is removed', 'the member is at their limit'] as const)('refuses to extend a running Team provider lease when %s', async (cause) => {
     process.env.HAPPIER_PLANS__CONFIG = 'cloud';
     const home = await openHome();
@@ -739,7 +870,7 @@ it.each(['the member is removed', 'the member is at their limit'] as const)('ref
     let now = new Date();
     const onError = vi.fn();
     const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch: home.web.request, now: () => now, onError });
-    onTestFinished(() => worker.stop());
+    workers.push(worker);
     const managedId = await requestComputer({ owner: member }, team.id);
     await vi.waitFor(async () => {
         expect(await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } })).toMatchObject({ status: 'running' });
@@ -773,6 +904,48 @@ it.each(['the member is removed', 'the member is at their limit'] as const)('ref
     });
     expect(home.web.sandboxes.get(lease.providerResourceId!)).toMatchObject({ state: 'paused' });
 }, 60_000);
+
+it('ends an empty Team on the erasure sweep after its former member’s stopped computer is deleted', async () => {
+    const { deleteAccountForErasure, finishPendingAccountErasures } = await import('@/app/plugins/data/accountDataErase');
+    const home = await openHome();
+    const admin = await home.signIn('member');
+    const member = await home.signIn('member');
+    const team = await db.team.create({ data: { name: 'Team with a former member’s computer',
+        memberships: { create: [{ accountId: admin.id, role: 'owner' }, { accountId: member.id, role: 'member' }] },
+    }, include: { memberships: { where: { accountId: member.id } } } });
+    const { entry } = await connectTeamProvider(admin, team.id);
+    const { managedId, isAt } = await orderComputer({ ...home, owner: member }, home.web.request, team.id);
+    await isAt('running');
+    const control = async (intent: 'stop' | 'delete') => {
+        const { intentRevision } = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+        const response = await member.post('/v1/machines/managed/controller/admit-control', {
+            action: intent === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId, intent, when: 'now', expectedRevision: intentRevision,
+                ...(intent === 'delete' ? { reviewedDependencies: true } : {}) },
+        });
+        expect(response.status, response.text).toBe(200);
+    };
+    await control('stop');
+    await isAt('hibernated');
+    expect(await inTx(tx => removeTeamMemberForActorInTx(tx, {
+        actorAccountId: admin.id, teamId: team.id, membershipId: team.memberships[0]!.id,
+    }))).toMatchObject({ ok: true });
+    expect(await deleteAccountForErasure({ accountId: admin.id })).toMatchObject({ status: 'deleted' });
+
+    const teamRow = () => db.team.findUnique({ where: { id: team.id }, include: { memberships: true } });
+    const providerRow = () => db.teamComputeProvider.findUnique({ where: { id: entry.id }, select: { id: true } });
+    await finishPendingAccountErasures();
+    expect(await teamRow()).toMatchObject({ memberships: [] });
+    expect(await providerRow()).toEqual({ id: entry.id });
+
+    await control('delete');
+    await isAt('settled');
+    expect(home.web.sandboxes.size).toBe(0);
+    await finishPendingAccountErasures();
+    expect(await teamRow()).toBeNull();
+    expect(await providerRow()).toBeNull();
+    expect(await db.account.findUnique({ where: { id: member.id } })).toMatchObject({ status: 'active' });
+}, 90_000);
 
 it('keeps an independent revision for the Team member limit, including without providers', async () => {
     const home = await openHome();

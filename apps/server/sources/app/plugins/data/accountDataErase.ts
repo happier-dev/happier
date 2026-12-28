@@ -764,7 +764,21 @@ export async function deleteAccountForErasure(input: AccountErasureRequest): Pro
     return await eraseAccount(input, "request");
 }
 
-/** Resumes admitted Account erasures on the existing retention sweep cadence. */
+// Without members nobody can reopen a Team. Keep its contents and any provider credential still needed for cleanup.
+const emptyTeam = {
+    memberships: { none: {} }, ownedArtifacts: { none: {} }, machinePools: { none: {} },
+    managedMachinePresets: { none: {} }, githubAppRegistrations: { none: {} },
+    identityProviderInstances: { none: {} }, identityConnections: { none: {} }, directorySources: { none: {} },
+};
+
+async function endEmptyTeamInTx(tx: Tx, id: string): Promise<void> {
+    if (await teamHasStandingProviderComputersInTx(tx, [id])) return;
+    if ((await tx.team.deleteMany({ where: { id, ...emptyTeam } })).count !== 1) return;
+    await deleteProjectSourcesOfEndedTeamInTx(tx, id);
+    await forgetSubscriberInTx(tx, 'team', id, new Date());
+}
+
+/** Resumes admitted Account erasures and ends empty Teams on the existing retention sweep cadence. */
 export async function finishPendingAccountErasures(): Promise<void> {
     const pending = await inReadSnapshot(tx => tx.simpleCache.findMany({
         where: { OR: [
@@ -773,8 +787,6 @@ export async function finishPendingAccountErasures(): Promise<void> {
         ] },
         select: { key: true, value: true },
     }), { singleStatementRead: true });
-    if (pending.length === 0) return;
-
     let deleted = 0;
     // The person and a Home administrator can both have asked for the same Account.
     const unfinished = new Set<string>();
@@ -802,7 +814,20 @@ export async function finishPendingAccountErasures(): Promise<void> {
                 "Account erasure completion failed");
         }
     }
-    log({ module: "account-erasure", examined: pending.length, deleted }, "Account erasure completion sweep ran");
+    const teams = await inReadSnapshot(tx => tx.team.findMany({
+        where: { ...emptyTeam, computeProviders: { some: {} } }, select: { id: true },
+    }), { singleStatementRead: true });
+    for (const { id } of teams) {
+        try {
+            await inTx(tx => endEmptyTeamInTx(tx, id));
+        } catch (error) {
+            warn({ module: "account-erasure", teamId: id, reason: "completion_error", ...readUnexpectedActionErrorDiagnosticV1(error) },
+                "Empty Team erasure completion failed");
+        }
+    }
+    if (pending.length > 0) {
+        log({ module: "account-erasure", examined: pending.length, deleted }, "Account erasure completion sweep ran");
+    }
 }
 
 /** Owns retirement, idempotent external cleanup, and the fenced database purge. */
@@ -1001,12 +1026,14 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     const capturedLocators = preflight.locators;
 
     const blobsDeleted = await deleteAccountErasureBlobLocators(capturedLocators);
-    const unconfirmed = await attemptOrdinaryHostedMachineErasure(input.accountId, !preflight.alreadyRetiring);
+    const unconfirmed = await attemptOrdinaryHostedMachineErasure(input.accountId, {
+        attempt: !preflight.alreadyRetiring, invocation,
+    });
     const readingOwnAccount = actor.kind === "self" || actor.actorAccountId === input.accountId;
     const unconfirmedMachines = unconfirmed.map(({ machine }) => readingOwnAccount ? machine : { managedId: machine.managedId });
     const outsideNotice = { ...(unconfirmedMachines.length ? { unconfirmedMachines } : {}),
         ...(preflight.deploymentsMayRemain ? { deploymentsMayRemain: true as const } : {}) };
-    if (!blobsDeleted || (invocation === "request" && unconfirmed.some(({ ownSignIn }) => ownSignIn))) {
+    if (!blobsDeleted || unconfirmed.some(({ blocksPurge }) => blocksPurge)) {
         return { status: "disabled_pending_completion", ...outsideNotice };
     }
 
@@ -1208,19 +1235,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             const teamIds = (await publicationTx.teamMembership.findMany({ where: { accountId: deletedAccountId }, select: { teamId: true } }))
                 .map(({ teamId }) => teamId);
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
-            // Recovery of an ownerless Team promotes one of its members, so without any membership nobody can open it
-            // again. A Team stays while it holds files, sign-in connections, directories, GitHub Apps, Machine pools or
-            // cloud computer presets. A standing computer supplied by a Team provider keeps that Team and its
-            // provider credential available for cleanup, even when the Team has lost its last member and preset.
-            for (const id of teamIds) {
-                if (await teamHasStandingProviderComputersInTx(publicationTx, [id])) continue;
-                const ended = await publicationTx.team.deleteMany({ where: { id,
-                    memberships: { none: {} }, ownedArtifacts: { none: {} }, machinePools: { none: {} }, managedMachinePresets: { none: {} }, githubAppRegistrations: { none: {} },
-                    identityProviderInstances: { none: {} }, identityConnections: { none: {} }, directorySources: { none: {} } } });
-                if (ended.count !== 1) continue;
-                await deleteProjectSourcesOfEndedTeamInTx(publicationTx, id);
-                await forgetSubscriberInTx(publicationTx, 'team', id, new Date());
-            }
+            for (const id of teamIds) await endEmptyTeamInTx(publicationTx, id);
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),
                 changedObservedAts: usageResources.flatMap(row => [

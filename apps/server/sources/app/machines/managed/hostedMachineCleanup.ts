@@ -18,12 +18,15 @@ import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-de
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
+import { teamOwnsComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { extractHostedSandboxProviderResourceId, recordHostedSandboxResourceInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { readHomeComputerLeaseLaunch, readHomeComputerLeaseTargetInTx } from '@/app/sandboxes/homeComputeProviders';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
+import { TeamRole } from '@/storage/enums.generated';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { resealMadeComputerCredential } from './madeComputerCredential';
 import { isHomeProvidedMachine, isManagedMachineObservedAsleep, isNeverReportedMachine, readHostedCredentialRef } from './managedMachineProjection';
@@ -592,8 +595,33 @@ export async function readAccountErasureBrokerOperationsInTx(tx: Tx, accountId: 
     return rows.map(row => readPrivateProvisionLifecycleRequest(row, 'cleanup'));
 }
 
-/** Only the Account's own sign-in can be consumed before its final purge. */
-export async function attemptOrdinaryHostedMachineErasure(accountId: string, attempt: boolean) {
+async function providerErasureBlocksResume(managedMachineId: string, erasingAccountId: string): Promise<boolean> {
+    return await inReadSnapshot(async tx => {
+        const lease = await tx.hostedSandboxLease.findUnique({
+            where: { managedMachineId },
+            select: { teamId: true, provider: true },
+        });
+        if (!lease?.teamId || !await teamOwnsComputeProviderInTx(tx, lease)) return true;
+
+        // A Team-funded computer can hold erasure only while someone else can replace its key.
+        const administrator = await tx.teamMembership.findFirst({
+            where: {
+                ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
+                teamId: lease.teamId,
+                accountId: { not: erasingAccountId },
+                role: { in: [TeamRole.owner, TeamRole.admin] },
+            },
+            select: { id: true },
+        });
+        return administrator !== null;
+    });
+}
+
+/** Attempts hosted cleanup and returns the unconfirmed computers and their purge holds. */
+export async function attemptOrdinaryHostedMachineErasure(
+    accountId: string,
+    options: Readonly<{ attempt: boolean; invocation: 'request' | 'resume' }>,
+) {
     const homeId = await readCurrentServerIdentityId(process.env);
     if (!homeId) return [];
     const rows: StoredManagedMachine[] = await db.managedMachine.findMany({
@@ -613,9 +641,10 @@ export async function attemptOrdinaryHostedMachineErasure(accountId: string, att
     }
     const io = { signal: new AbortController().signal, fetch: globalThis.fetch, accountErasure: true } as const;
     const unconfirmed = await Promise.all(ordinary.map(async ({ row, ref }) => {
-        const ownSignIn = ref !== undefined && (ref.kind === 'home' || owned.has(ref.resourceId)
+        const providerFunded = ref?.kind === 'home';
+        const ownSignIn = ref?.kind === 'saved_secret' && (owned.has(ref.resourceId)
             || readManagedAdmissionState(row.admittedInput).hostedWakeCredentialSealed !== undefined);
-        if (attempt && (ownSignIn || row.allocation === 'unsubmitted')) {
+        if (options.attempt && (providerFunded || ownSignIn || row.allocation === 'unsubmitted')) {
             try {
                 const cleaned = row.allocation === 'may-exist'
                     ? await reconcileMayExistHostedPresetOrphan(row, io)
@@ -643,7 +672,10 @@ export async function attemptOrdinaryHostedMachineErasure(accountId: string, att
         } catch {
             // An unreadable launch or unavailable catalog leaves the facts already read usable.
         }
-        return { machine, ownSignIn };
+        const blocksPurge = options.invocation === 'request'
+            ? providerFunded || ownSignIn
+            : providerFunded && await providerErasureBlocksResume(row.id, accountId);
+        return { machine, blocksPurge };
     }));
     return unconfirmed.flatMap(item => item ? [item] : []);
 }

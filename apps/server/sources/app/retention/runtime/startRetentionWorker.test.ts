@@ -18,9 +18,10 @@ const logRetentionSweepCompleted = vi.fn();
 const logRetentionSweepFailed = vi.fn();
 const acquireRetentionSweepLock = vi.fn();
 
-const { db } = createDbMocks({ simpleCache: ['findMany', 'findUnique'] } as const);
+const { db } = createDbMocks({ simpleCache: ['findMany', 'findUnique'], team: ['findMany'] } as const);
 db.simpleCache.findMany.mockResolvedValue([]);
 db.simpleCache.findUnique.mockResolvedValue(null);
+db.team.findMany.mockResolvedValue([]);
 const transaction = createDbTransactionMock(() => ({ ...db, ...inTxPostgresControlStatementMock }));
 installDbModuleMock({ db: transaction.wrapDb(db) });
 
