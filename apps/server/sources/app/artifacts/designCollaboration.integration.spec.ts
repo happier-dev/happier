@@ -6,6 +6,10 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT } from "@happier-dev/protocol/sessions";
 import { DiscussionCreateRequestV1Schema } from "@happier-dev/protocol/discussions/api";
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { auth } from '@/app/auth/auth';
 import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { db, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { initFilesLocalFromEnv, loadFiles } from '@/storage/blob/files';
@@ -110,6 +114,17 @@ describe("Design collaboration", () => {
             if (!proposed.ok) throw new Error(proposed.error);
             proposalRef = { kind: 'discussion', discussion: { serverId: canvas.ref.serverId, discussionId: discussion.value.discussion.id },
                 messageId: proposed.value.message.id };
+        }
+        if (operation === 'update') {
+            const token = await auth.createToken(commenter.id, undefined, {
+                signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+            });
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifactId}`,
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { body: encodePlainArtifactStoredContent({ body: 'Commenter replacement' }), expectedBodyVersion: 1 } });
+                expect(response.statusCode, response.body).toBe(404);
+            }, { authentication: 'real' });
         }
         // Private-file I/O is the external boundary; all admission and blob preparation stay real.
         const write = vi.spyOn(privateFiles, 'writePrivateFile').mockRejectedValue(new privateFiles.PrivateStorageUnavailableError('backend_unavailable'));
@@ -360,6 +375,91 @@ describe("Design collaboration", () => {
             ok: true, didWrite: true, body: { version: 2 },
         });
     });
+
+    it.each(['direct', 'personal Team share', 'Team-owned'] as const)(
+        "preserves the editing member's credential for an active Studio content save (%s)", async sharing => {
+            const [owner, member] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+            const team = await db.team.create({ data: { name: 'Design Team', memberships: { create: [
+                { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' },
+            ] } } });
+            await makeShareEligibleForTest(owner.id, member.id);
+            const artifactId = crypto.randomUUID();
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const ownerActor = { actorAccountId: owner.id, authentication };
+            const memberActor = { actorAccountId: member.id, authentication };
+            const teamOwner = sharing === 'Team-owned' ? { kind: 'team' as const, teamId: team.id } : undefined;
+            expect(await createArtifact({
+                artifactId, actorUserId: owner.id, owner: teamOwner,
+                header: bytes({ kind: 'design_work.v1', title: 'Design' }), body: bytes({ body: 'Original' }),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            })).toMatchObject({ ok: true });
+            const principal = sharing === 'direct' ? { kind: 'account' as const, accountId: member.id }
+                : { kind: 'team' as const, teamId: team.id };
+            const grant = async (accessLevel: 'edit' | 'view') => {
+                expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { ...ownerActor, artifactId, principal, accessLevel })))
+                    .toMatchObject({ ok: true });
+            };
+            await grant('edit');
+            const token = await auth.createToken(member.id, undefined, {
+                signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+            });
+            const url = `/v1/artifacts/${artifactId}`;
+            const headers = { authorization: `Bearer ${token}` };
+            const ownerProjection = teamOwner ? { owner: teamOwner } : { ownerAccountId: owner.id };
+            const content = encodePlainArtifactStoredContent({ body: 'Text layer saved by the member' });
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const read = async () => {
+                    const response = await app.inject({ method: 'GET', url, headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                };
+                const context = { surface: 'plugin', authority: 'account_automation',
+                    actionCaller: { kind: 'plugin', pluginId: 'design' } } as const;
+                const save = (expectedBodyVersion: number, mounted: boolean) => {
+                    const ceiling = artifactWriteAuthorityCeilingFromActionContextV1(
+                        mounted ? { ...context, mountedHostedUiEffect: true } : context, true);
+                    return app.inject({ method: 'POST', url,
+                        headers: { ...headers, ...(ceiling ? { [AUTHORITY_CEILING_HEADER_V1]: ceiling } : {}) },
+                        payload: { body: content, expectedBodyVersion } });
+                };
+                const initial = await read();
+                expect(initial).toMatchObject({ access: 'edit', bodyVersion: 1 });
+                expect(hasResourceAccessLevelV1(initial.access, 'edit')).toBe(true);
+                if (sharing !== 'direct') {
+                    const autonomous = await save(1, false);
+                    expect(autonomous.statusCode, autonomous.body).toBe(403);
+                    expect(autonomous.json()).toEqual({ error: 'artifact_access_forbidden' });
+                }
+                const saved = await save(1, true);
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ success: true, bodyVersion: 2 });
+                expect(await read()).toMatchObject({ body: content, bodyVersion: 2, access: 'edit',
+                    ...ownerProjection });
+
+                const deniedStatus = teamOwner ? 403 : 404;
+                const deleted = await app.inject({ method: 'DELETE', url, headers });
+                expect(deleted.statusCode, deleted.body).toBe(deniedStatus);
+                const reshared = await app.inject({ method: 'PUT', url: `${url}/access/grants`, headers,
+                    payload: { artifactId, principal: { kind: 'account', accountId: owner.id }, accessLevel: 'view' } });
+                expect(reshared.statusCode, reshared.body).toBe(403);
+                const folder = await inTx(tx => createArtifactSharedFolderInTx(tx, { ...memberActor, name: 'My Designs' }));
+                if (!folder.ok) throw new Error(folder.error);
+                expect(await inTx(tx => moveArtifactToSharedFolderInTx(tx, { ...memberActor, artifactId, folderId: folder.value.id })))
+                    .toEqual({ ok: false, error: 'artifact_folder_access_forbidden' });
+                const transfer = await app.inject({ method: 'POST', url, headers,
+                    payload: { body: content, expectedBodyVersion: 2, owner: { kind: 'account', accountId: member.id } } });
+                expect(transfer.statusCode, transfer.body).toBe(400);
+
+                await grant('view');
+                const viewed = await read();
+                expect(viewed).toMatchObject({ access: 'view', bodyVersion: 2 });
+                expect(hasResourceAccessLevelV1(viewed.access, 'edit')).toBe(false);
+                const denied = await save(2, true);
+                expect(denied.statusCode, denied.body).toBe(deniedStatus);
+                expect(await read()).toMatchObject({ body: content, bodyVersion: 2, ...ownerProjection });
+            }, { authentication: 'real' });
+        },
+    );
 
     it("lets only the owner update a Design Preview in place and preserves its data key", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });

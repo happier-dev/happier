@@ -16522,7 +16522,7 @@ describe('mounted Design browser Account placement', () => {
         }
     });
 
-    it('reuses the admitted Artifact update basis while saving a Studio Text layer', async () => {
+    it('saves a shared Studio Text layer using the editing member’s present-user credential', async () => {
         const { JSDOM } = await import('jsdom');
         const { act: domAct } = await import('react');
         const { plugin, activateAccount } = await import('../../../../../../packages/plugins/design/src/manifest');
@@ -16530,7 +16530,9 @@ describe('mounted Design browser Account placement', () => {
         const { DESIGN_STUDIO_ID } = await import('../../../../../../packages/plugins/design/src/ui/designPage');
         const { createStarterDesignWork } = await import('../../../../../../packages/plugins/design/src/ui/native/designNativeActions');
         const { readDesignWorkDocument } = await import('../../../../../../packages/plugins/design/src/ui/designArtifactReads');
-        const { ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+        const { designWorkDocument } = await import('../../../../../../packages/plugins/design/src/artifacts/designWorkCreation');
+        const { hasResourceAccessLevelV1 } = await import('@happier-dev/protocol/teams/resourceGrantAccessV1');
+        const { AUTHORITY_CEILING_HEADER_V1 } = await import('@happier-dev/protocol/actions/invocationAuthority');
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { createUiArtifactAction } = await import('@/sync/ops/actions/artifactActionDeps');
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -16539,9 +16541,28 @@ describe('mounted Design browser Account placement', () => {
         await homes.reset();
         const serverId = await homes.addHome({ name: 'Studio Home', serverUrl: 'https://studio-work.test',
             accountId: 'test-account', currentAccount: true, accountEncryptionMode: 'plain' });
+        const owner = await captureLazyActionAccountContext(serverId);
+        const { header, snapshot } = designWorkDocument({ title: 'Untitled design', work: createStarterDesignWork() });
+        const created = await owner.createArtifactDocument({ header, body: snapshot });
+        owner.dispose();
+        const memberId = 'studio-member';
+        const artifacts = homes.artifacts(serverId);
+        artifacts.seedAccountGrant(created.artifactId, memberId, 'edit');
+        const memberToken = createAccountTokenForTests(memberId, { currentAccount: true });
+        await homes.switchAccount(serverId, memberId, { token: memberToken });
+        const writePath = `/v1/artifacts/${created.artifactId}`;
+        const ceilings: (string | null)[] = [];
+        homes.answer(serverId, `POST ${writePath}`, {
+            select: async (_input, { init }) => {
+                ceilings.push(new Headers(init?.headers).get(AUTHORITY_CEILING_HEADER_V1));
+                const response = await artifacts.handle(writePath, init);
+                if (!response) throw new Error('Artifact update did not reach Home');
+                return { status: response.status, body: await response.json() };
+            },
+        });
         const account = await captureLazyActionAccountContext(serverId);
         const lifetime = account.accountLifetime;
-        const localId = DESIGN_ACTION_IDS.create;
+        const localId = DESIGN_ACTION_IDS.edit;
         const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
         if (declaration.execution.target !== 'account') throw new Error('Expected the shipped Design Account Action');
         const target = declaration.execution.account;
@@ -16560,7 +16581,7 @@ describe('mounted Design browser Account placement', () => {
             readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
         })));
         const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: DESIGN_STUDIO_ID };
-        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, callerPageOrigin: { kind: 'account' },
             callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
                 occurrenceId: activation.action.occurrenceId, pluginVersion: plugin.manifest.version },
             actionAccountLifetime: lifetime, clientAction: {},
@@ -16591,16 +16612,14 @@ describe('mounted Design browser Account placement', () => {
             const api = carrier.api;
             Reflect.set(globalThis, 'window', dom.window);
             const { mountDesignEditor } = await import('../../../../../../packages/plugins/design/src/ui/mountDesignEditor');
-            const created = ArtifactActionOutputSchemasV1['artifact.create'].parse(await api.executeAction(DESIGN_ACTION_IDS.create, {
-                title: 'Untitled design', work: createStarterDesignWork(),
-            }));
             const readWork = () => readDesignWorkDocument((id, input, options) => api.executeAction(id, input, options),
                 undefined, created.artifactId, {}, { signal: view.signal });
             const reopen = async () => {
                 const { artifact, work } = await readWork();
+                expect(artifact.access).toBe('edit');
                 return { artifactId: artifact.artifactId, revision: artifact.revision,
                     title: typeof artifact.header.title === 'string' ? artifact.header.title : '',
-                    canEdit: artifact.access !== 'view', work };
+                    canEdit: hasResourceAccessLevelV1(artifact.access, 'edit'), work };
             };
             const opened = await reopen();
             expect(opened).toMatchObject({ canEdit: true, revision: created.revision });
@@ -16634,10 +16653,11 @@ describe('mounted Design browser Account placement', () => {
                     revision: { bodyVersion: created.revision.bodyVersion + 1 } },
             });
             const editRequests = homes.requests.slice(readsSince);
-            const writePath = `/v1/artifacts/${created.artifactId}`;
+            expect(ceilings).toEqual([null]);
             const workWrites = () => homes.requestsFor(writePath).filter(request => request.method === 'POST');
             const isWrite = (request: (typeof editRequests)[number]) => request.method === 'POST' && request.path === writePath;
-            expect(editRequests.filter(isWrite)).toHaveLength(1);
+            expect(editRequests.filter(isWrite).map(request => request.token === memberToken))
+                .toEqual([true]);
             const writeIndex = editRequests.findIndex(isWrite);
             // The plaintext Home serves this Work body on the single-Artifact endpoint.
             const workBodies = (requests: typeof editRequests) => requests.filter(request => request.method === 'GET' && request.path === writePath);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { artifactSavedByFromActionContextV1, ArtifactBlobStoredContentV1Schema, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
-import type { ActionCaller } from '../actions/executor/types.js';
+import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1, ArtifactBlobStoredContentV1Schema, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
+import type { ActionCaller, ActionExecutorContext } from '../actions/executor/types.js';
 
 describe('Artifact author attribution', () => {
     it('does not relabel automated host and Run authors as people', () => {
@@ -22,6 +22,34 @@ describe('Artifact author attribution', () => {
                 caller: { kind: 'session', sessionId: 'origin-session' } } } }))
             .toEqual({ kind: 'agent', accountId: 'original-author', sessionId: 'origin-session' });
         expect(artifactSavedByFromActionContextV1(base)).toBeUndefined();
+    });
+});
+
+describe('Artifact write authority', () => {
+    const activeMount = {
+        surface: 'plugin',
+        authority: 'account_automation',
+        actionCaller: { kind: 'plugin', pluginId: 'design', originSurface: 'ui' },
+        mountedHostedUiEffect: true,
+    } as const satisfies ActionExecutorContext;
+
+    it('uses the person’s credential for active mounted content updates only', () => {
+        expect(artifactWriteAuthorityCeilingFromActionContextV1(activeMount, true)).toBeUndefined();
+        expect(artifactWriteAuthorityCeilingFromActionContextV1(activeMount)).toBe('account_automation');
+    });
+
+    it('retains the automation ceiling outside the active person’s own mounted effect', () => {
+        const restricted: ActionExecutorContext[] = [
+            { ...activeMount, mountedHostedUiEffect: undefined },
+            { ...activeMount, callerSurface: 'foreign_session_html' },
+            { ...activeMount, actionCaller: { ...activeMount.actionCaller,
+                initiatingCaller: { kind: 'session', sessionId: 'agent-session' } } },
+            { ...activeMount, approvedActionReplay: { artifactId: 'approved-save',
+                origin: { surface: 'ui', accountId: 'requester', caller: { kind: 'host' } } } },
+        ];
+        for (const context of restricted) {
+            expect(artifactWriteAuthorityCeilingFromActionContextV1(context, true)).toBe('account_automation');
+        }
     });
 });
 

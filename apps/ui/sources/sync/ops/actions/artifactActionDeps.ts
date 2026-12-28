@@ -590,7 +590,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const result = await account.updateArtifactDocument({
                         artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, savedBy, signal,
                         ...(crewMutation ? { crewMutation } : {}),
-                        authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(context),
+                        authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(context, body !== undefined),
                     }, admittedUpdateTarget);
                     if (result.ok) staged?.committed(result.revision);
                     return result.ok ? { artifactId: args.artifactId, revision: result.revision } : result;

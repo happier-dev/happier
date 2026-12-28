@@ -8,6 +8,7 @@ import { ArtifactRecipientKeyEnvelopesV1Schema } from './artifactAccessV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
+import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import { ArtifactStoredKindV1Schema } from './artifactKindV1.js';
 import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
 import { BinaryBlobAccountEncryptionStageV1Schema, BinaryBlobContentKindV1Schema, BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema } from '../storage/binaryBlobV1.js';
@@ -79,15 +80,30 @@ export function artifactSavedByFromActionContextV1(caller?: ActionExecutorContex
 }
 
 /** Preserve the admitted automation ceiling when the effect travels on an Account bearer. */
-export function artifactWriteAuthorityCeilingFromActionContextV1(caller: ActionExecutorContext): 'account_automation' | undefined {
+export function artifactWriteAuthorityCeilingFromActionContextV1(
+  caller: ActionExecutorContext,
+  contentUpdate = false,
+): 'account_automation' | undefined {
   const origin = caller.approvedActionReplay?.origin;
   const author = origin?.caller ?? caller.actionCaller;
   const surface = origin?.surface ?? caller.surface;
-  if (caller.authority === 'account_automation' || surface === 'agent' || surface === 'mcp'
+  if (surface === 'agent' || surface === 'mcp'
     || author?.kind === 'session' || author?.kind === 'workflowRun' || author?.kind === 'automationRun'
     || caller.sessionInputSource || caller.causalPermissionAuthority || caller.rpcSessionAuthorization) {
     return 'account_automation';
   }
+  if (caller.authority !== 'account_automation') return;
+  const pluginCaller = caller.actionCaller;
+  if (contentUpdate && caller.mountedHostedUiEffect && caller.surface === 'plugin' && pluginCaller?.kind === 'plugin'
+    && !caller.approvedActionReplay && !caller.foreignPage && !caller.callerSurface
+    && (pluginCaller.originSurface === undefined || pluginCaller.originSurface === 'ui')) {
+    const initiator = readInitiatingActionCallerV1(pluginCaller);
+    if (initiator?.kind === 'host' || initiator?.kind === 'plugin') {
+      // The active mount admitted this content update. Home still verifies the actual credential and Edit grant.
+      return;
+    }
+  }
+  return 'account_automation';
 }
 
 /** Mode is explicit before any binary opening or disclosure. Payloads use standard base64. */
