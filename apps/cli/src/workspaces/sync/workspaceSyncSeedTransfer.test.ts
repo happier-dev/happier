@@ -416,6 +416,107 @@ describe('workspace sync seed transfer', () => {
       selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [],
     });
 
+
+    async function withGitlinks(run: (fixture: Readonly<{
+        root: string;
+        child: string;
+        manual: string;
+        path: string;
+        git: (cwd: string, ...args: string[]) => string;
+        copy: (contentOnly?: boolean, extraIgnorePatterns?: string[], sourcePath?: string) => Promise<unknown>;
+        activeServerDir: string;
+    }>) => Promise<void>) {
+        const activeServerDir = await mkdtemp(join(tmpdir(), 'gitlink-export-'));
+        const root = join(activeServerDir, 'parent');
+        const remote = join(activeServerDir, 'remote');
+        const path = 'folder/sub module';
+        const child = join(root, path);
+        const manual = join(root, 'manual');
+        const git = (cwd: string, ...args: string[]) => runScmExecutable(cwd, 'git', ['-c', 'user.name=Happier Test', '-c', 'user.email=test@example.com', '-c', 'protocol.file.allow=always', ...args]);
+        try {
+            for (const repo of [root, remote]) {
+                await mkdir(repo);
+                git(repo, 'init', '-q');
+                await writeFile(join(repo, '.gitignore'), '*.ignored\n');
+                await writeFile(join(repo, 'tracked.txt'), 'base\n');
+                git(repo, 'add', '.');
+                git(repo, 'commit', '-qm', 'initial');
+            }
+            git(root, 'submodule', 'add', '--name', 'child', '--', remote, path);
+            git(child, 'submodule', 'add', '--name', 'nested', '--', remote, 'nested');
+            git(child, 'commit', '-qm', 'add nested submodule');
+            git(root, 'clone', '--', remote, manual);
+            // Add an ordinary index gitlink without recording it in .gitmodules.
+            git(root, 'update-index', '--add', '--cacheinfo', '160000', git(manual, 'rev-parse', 'HEAD'), 'manual');
+            git(root, 'add', '.gitmodules', '--', path);
+            git(root, 'commit', '-qm', 'record gitlinks');
+            for (const repo of [root, child, join(child, 'nested'), manual]) {
+                git(repo, 'config', 'diff.ignoreSubmodules', 'all');
+                git(repo, 'config', 'status.showUntrackedFiles', 'no');
+            }
+            git(root, 'config', 'submodule.child.ignore', 'all');
+            const copy = async (contentOnly = false, extraIgnorePatterns: string[] = [], sourcePath = root) => {
+                const exported = await createWorkspaceSyncSeedExport({
+                    operationId: 'gitlinks', sourcePath, activeServerDir, registry,
+                    workspaceTransfer: { ...workspaceTransfer, ...(contentOnly ? { contentOnly: true } : {}), extraIgnorePatterns },
+                });
+                await exported.payloadSource.dispose?.();
+                return exported.payloadSource.kind;
+            };
+            await run({ root, child, manual, path, git, copy, activeServerDir });
+        } finally {
+            await rm(activeServerDir, { recursive: true, force: true });
+        }
+    }
+
+    it('keeps clean, ignored-only and uninitialized Git submodules eligible for copy', async () => {
+        await withGitlinks(async ({ root, child, path, git, copy, activeServerDir }) => {
+            await expect(copy()).resolves.toBeDefined();
+            await expect(copy(true)).resolves.toBeDefined();
+            await writeFile(join(child, 'local.ignored'), 'ignored');
+            const targetPath = join(activeServerDir, 'target');
+            const copied = await materializeLocalWorkspaceSyncSeed({
+                operationId: 'clean-gitlinks', sourcePath: root, targetPath, activeServerDir, workspaceTransfer, registry,
+            });
+            await copied.commit();
+            expect(git(targetPath, 'ls-tree', 'HEAD', '--', path)).toBe(git(root, 'ls-tree', 'HEAD', '--', path));
+            git(root, 'submodule', 'deinit', '-f', '--', path);
+            await expect(copy()).resolves.toBeDefined();
+        });
+    });
+
+    it.each(['modified', 'staged', 'untracked', 'different commit', 'dirty nested', 'manual gitlink'] as const)(
+        'refuses a selected Git submodule with %s work before publishing an export',
+        async (change) => {
+            await withGitlinks(async ({ root, child, manual, path, git, copy, activeServerDir }) => {
+                if (change === 'modified' || change === 'staged' || change === 'different commit') {
+                    await writeFile(join(child, 'tracked.txt'), 'local changes');
+                    if (change !== 'modified') git(child, 'add', 'tracked.txt');
+                    if (change === 'different commit') git(child, 'commit', '-qm', 'new local commit');
+                } else {
+                    const modifiedRepo = change === 'dirty nested' ? join(child, 'nested')
+                        : change === 'manual gitlink' ? manual : child;
+                    await writeFile(join(modifiedRepo, 'new.txt'), 'new file');
+                }
+                const refusedPath = change === 'manual gitlink' ? 'manual' : path;
+                await expect(copy()).rejects.toMatchObject({
+                    code: 'workspace_file_unsupported',
+                    path: refusedPath,
+                    message: expect.stringContaining(refusedPath),
+                });
+                if (change === 'dirty nested') {
+                    await expect(copy(true, [], join(root, 'folder'))).rejects.toMatchObject({
+                        code: 'workspace_file_unsupported', path: 'sub module',
+                    });
+                    await expect(copy(true, ['folder/sub module/'])).resolves.toBeDefined();
+                    await expect(copy(false, ['folder/sub module/'])).resolves.toBeDefined();
+                    await expect(copy(true, [], join(child, 'nested'))).resolves.toBeDefined();
+                }
+                expect((await readdir(activeServerDir)).some(name => name.startsWith('git-workspace-bundle-'))).toBe(false);
+            });
+        },
+    );
+
     it('copies a checkout with worktrees of its own repository and refuses a separate clone', async () => {
       const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'full-own-worktrees-' });
       const activeServerDir = await mkdtemp(join(tmpdir(), 'full-own-worktrees-export-'));

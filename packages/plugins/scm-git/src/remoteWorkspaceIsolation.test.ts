@@ -277,7 +277,7 @@ describe('SCM remote workspace zero-local-fallback isolation', () => {
             }),
             async runCommand({ args }) {
                 expect(args).toContain('ls-files');
-                return { success: true, stdout: args.includes('-i') ? 'dir/ignored.env\0' : 'dir/tracked.txt\0',
+                return { success: true, stdout: args.includes('-i') ? 'dir/ignored.env\0' : '? dir/tracked.txt\0',
                     stderr: '', exitCode: 0 };
             },
         }, () => resolveGitWorkspaceTransferSelection({

@@ -144,7 +144,7 @@ describe('w29e scm-git concurrency & spawn budget cost contracts', () => {
       if (input.args.includes('-i')) {
         return ok(`${ignoredFiles.join('\0')}\0`);
       }
-      return ok('src/app.ts\0README.md\0');
+      return ok('? src/app.ts\0? README.md\0');
     });
 
     const fakeFs = {

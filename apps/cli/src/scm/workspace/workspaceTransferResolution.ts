@@ -3,6 +3,8 @@ import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { join, posix, resolve } from 'node:path';
 import createGitIgnore from 'ignore';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { WORKSPACE_FILE_UNSUPPORTED } from '@happier-dev/protocol/workspaces/manifestSchema';
 
 import { runWithScmBackendRegistryLease } from '../scmBackendCatalog';
 import type { ScmBackendRegistry } from '../registry';
@@ -161,7 +163,15 @@ async function resolveWorkspaceTransferStateWithScmWorkspace(
     };
 
     if (workspaceIntegration?.resolveWorkspaceTransfer) {
-        const transfer = await workspaceIntegration.resolveWorkspaceTransfer(workspaceIntegrationInput);
+        const transfer = await workspaceIntegration.resolveWorkspaceTransfer(workspaceIntegrationInput).catch((error: unknown) => {
+            if (isPluginError(error) && error.code === WORKSPACE_FILE_UNSUPPORTED) {
+                const details = error.details;
+                if (details && typeof details === 'object' && 'path' in details && typeof details.path === 'string') {
+                    throw new WorkspaceTransferUnsupportedPathError(details.path, error.message);
+                }
+            }
+            throw error;
+        });
         return {
             transfer,
             isNestedRepoSourcePath,
