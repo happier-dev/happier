@@ -303,6 +303,7 @@
   "plugins.social.state.mediaMissing.reason": "{file} перемещён из {directory}",
   "plugins.social.state.notConfirmed": "Не подтверждено",
   "plugins.social.state.notConfirmed.claim": "Отправка была начата. Проверьте эту публикацию в соцсети.",
+  "plugins.social.state.notConfirmed.reconnect": "Войдите снова, чтобы проверить, опубликована ли эта запись.",
   "plugins.social.state.notConfirmed.reason": "{network} не ответила вовремя",
   "plugins.social.state.partial": "Опубликовано частично",
   "plugins.social.state.partial.reason": "Вышло {posted} из {total}",

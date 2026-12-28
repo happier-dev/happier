@@ -303,6 +303,7 @@
   "plugins.social.state.mediaMissing.reason": "{file} は {directory} から移動されました",
   "plugins.social.state.notConfirmed": "未確認",
   "plugins.social.state.notConfirmed.claim": "送信が開始されました。ネットワークでこの投稿を確認してください。",
+  "plugins.social.state.notConfirmed.reconnect": "もう一度ログインして、この投稿が公開されたか確認してください。",
   "plugins.social.state.notConfirmed.reason": "{network} が時間内に応答しませんでした",
   "plugins.social.state.partial": "一部のみ投稿",
   "plugins.social.state.partial.reason": "{total} 件中 {posted} 件が公開されました",

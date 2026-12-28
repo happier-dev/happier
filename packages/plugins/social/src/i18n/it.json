@@ -303,6 +303,7 @@
   "plugins.social.state.mediaMissing.reason": "{file} spostato da {directory}",
   "plugins.social.state.notConfirmed": "Non confermato",
   "plugins.social.state.notConfirmed.claim": "È stato avviato un invio. Controlla sulla rete se questo post è uscito.",
+  "plugins.social.state.notConfirmed.reconnect": "Accedi di nuovo per verificare se questo post è stato pubblicato.",
   "plugins.social.state.notConfirmed.reason": "{network} non ha risposto in tempo",
   "plugins.social.state.partial": "Pubblicato in parte",
   "plugins.social.state.partial.reason": "{posted} su {total} pubblicati",

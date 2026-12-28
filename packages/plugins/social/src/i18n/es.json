@@ -303,6 +303,7 @@
   "plugins.social.state.mediaMissing.reason": "{file} se movió desde {directory}",
   "plugins.social.state.notConfirmed": "Sin confirmar",
   "plugins.social.state.notConfirmed.claim": "Se inició un envío. Revisa la red para ver esta publicación.",
+  "plugins.social.state.notConfirmed.reconnect": "Vuelve a iniciar sesión para comprobar si se publicó esta entrada.",
   "plugins.social.state.notConfirmed.reason": "{network} no respondió a tiempo",
   "plugins.social.state.partial": "Publicada en parte",
   "plugins.social.state.partial.reason": "Salieron {posted} de {total}",

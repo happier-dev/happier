@@ -447,6 +447,37 @@ describe('Social native surfaces', () => {
 
   });
 
+  it('offers the selected connection and profile after publication status needs sign-in', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const profileUrl = 'https://x.com/alice';
+    const connect = vi.fn();
+    const open = vi.fn();
+    const page = await mountNative(surface, {
+      openConnectedAccounts: connect,
+      openExternalLink: open,
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info/list') return null;
+        if (id === SOCIAL_ACTIONS.draftsList) return { items: [] };
+        if (id === SOCIAL_ACTIONS.scheduledList) return {
+          items: [{ id: 'check-release', account: nativeAccount, scheduledAt: NOW,
+            parts: [{ text: 'Release to check' }], automation: null,
+            outcome: { status: 'outcome_unknown', code: 'reconnect_required', profileUrl, posts: [], failedIndex: 0 } }],
+          nextCursor: null,
+        };
+        throw new Error('Unexpected Social Posts Action');
+      },
+    });
+    await page.press(await buttonNamed(page, 'Release to check'));
+    expect(await page.queryByText('Sign in again to check whether this post went out.')).toBeDefined();
+    await page.press(await page.getByRole('button', { name: 'Reconnect' }));
+    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ request: nativeAccount }));
+    await page.press(await page.getByRole('button', { name: 'Verify on profile' }));
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ url: profileUrl }));
+    expect(await page.queryByRole('button', { name: 'Post now' })).toBeUndefined();
+  });
+
   it('uses the account profile and lets a person load and answer a published comment', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const calls: Called = [];

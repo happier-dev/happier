@@ -315,6 +315,7 @@
   "plugins.social.state.mediaMissing.reason": "{file} moved from {directory}",
   "plugins.social.state.notConfirmed": "Not confirmed",
   "plugins.social.state.notConfirmed.claim": "A send was started. Check the network for this post.",
+  "plugins.social.state.notConfirmed.reconnect": "Sign in again to check whether this post went out.",
   "plugins.social.state.notConfirmed.reason": "{network} didn’t answer in time",
   "plugins.social.state.partial": "Partly posted",
   "plugins.social.state.partial.reason": "{posted} of {total} went out",

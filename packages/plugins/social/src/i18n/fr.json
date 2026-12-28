@@ -303,6 +303,7 @@
   "plugins.social.state.mediaMissing.reason": "{file} a été déplacé depuis {directory}",
   "plugins.social.state.notConfirmed": "Non confirmée",
   "plugins.social.state.notConfirmed.claim": "Un envoi a été lancé. Vérifie sur le réseau si cette publication y est.",
+  "plugins.social.state.notConfirmed.reconnect": "Reconnectez-vous pour vérifier si cette publication a été publiée.",
   "plugins.social.state.notConfirmed.reason": "{network} n’a pas répondu à temps",
   "plugins.social.state.partial": "Publiée en partie",
   "plugins.social.state.partial.reason": "{posted} sur {total} sont parties",

@@ -144,7 +144,10 @@ export function attentionWords(
       return {
         tone: 'warning',
         word: t('plugins.social.state.notConfirmed', 'Not confirmed'),
-        reason: attention.code ? t(
+        reason: attention.code === 'reconnect_required' ? t(
+          'plugins.social.state.notConfirmed.reconnect',
+          'Sign in again to check whether this post went out.',
+        ) : attention.code ? t(
           'plugins.social.state.notConfirmed.claim',
           'A send was started. Check the network for this post.',
         ) : t(

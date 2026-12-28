@@ -198,13 +198,18 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     else loadInboxPage(null, false);
   }, [inbox.loaded, inbox.nextCursor, loadInboxPage]);
 
+  async function openAccountConnection(account: Parameters<typeof hostApi.openConnectedAccounts>[0]) {
+    const result = await hostApi.openConnectedAccounts(account);
+    reloadAccounts();
+    return result;
+  }
+
   async function recoverInboxReplyRead(post: SocialPublishedPost, failure: SocialInboxReadFailure) {
     const account = { service: post.account.service ?? socialRef(post.account.network), accountId: post.account.id };
     let replacement: SocialInboxEntry;
     try {
       if (failure.code === 'reconnect_required') {
-        const result = await hostApi.openConnectedAccounts(account);
-        reloadAccounts();
+        const result = await openAccountConnection(account);
         if (result?.kind !== 'connected') return;
       }
       const { items } = await readPublishedReplies(hostApi, account, failure.postId);
@@ -334,8 +339,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const row = rowsById.get(post.id);
     if (!row) return;
     if (post.account.reconnectRequired) {
-      await hostApi.openConnectedAccounts({ service: row.account.service, accountId: row.account.accountId });
-      reloadAccounts();
+      await openAccountConnection({ service: row.account.service, accountId: row.account.accountId });
       return;
     }
     const remaining = row.parts.slice(start);
@@ -623,6 +627,10 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       cancel: async post => {
         const result = await cancel.execute({ scheduledPostId: post.id });
         if (result.status === 'success' || result.status === 'error') reloadHistory();
+      },
+      reconnect: async post => {
+        const row = rowsById.get(post.id);
+        if (row) await openAccountConnection({ service: row.account.service, accountId: row.account.accountId });
       },
       verifyOnProfile: post => post.attention?.kind === 'notConfirmed' && post.attention.profileUrl && hostApi.openExternalLink(post.attention.profileUrl),
       openLink: url => hostApi.openExternalLink(url),

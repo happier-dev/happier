@@ -303,6 +303,7 @@
   "plugins.social.state.mediaMissing.reason": "{file} wurde aus {directory} verschoben",
   "plugins.social.state.notConfirmed": "Nicht bestätigt",
   "plugins.social.state.notConfirmed.claim": "Ein Versand wurde gestartet. Prüfe im Netzwerk, ob dieser Post angekommen ist.",
+  "plugins.social.state.notConfirmed.reconnect": "Melde dich erneut an, um zu prüfen, ob dieser Beitrag veröffentlicht wurde.",
   "plugins.social.state.notConfirmed.reason": "{network} hat nicht rechtzeitig geantwortet",
   "plugins.social.state.partial": "Teilweise gepostet",
   "plugins.social.state.partial.reason": "{posted} von {total} sind rausgegangen",

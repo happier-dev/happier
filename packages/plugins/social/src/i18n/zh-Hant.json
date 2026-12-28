@@ -303,6 +303,7 @@
   "plugins.social.state.mediaMissing.reason": "{file} 已從 {directory} 移走",
   "plugins.social.state.notConfirmed": "未確認",
   "plugins.social.state.notConfirmed.claim": "已開始傳送。請到網路平台確認這則貼文。",
+  "plugins.social.state.notConfirmed.reconnect": "請重新登入，確認這則貼文是否已發布。",
   "plugins.social.state.notConfirmed.reason": "{network} 未在時限內回應",
   "plugins.social.state.partial": "部分已發佈",
   "plugins.social.state.partial.reason": "{total} 則中已發出 {posted} 則",

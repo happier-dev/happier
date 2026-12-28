@@ -59,6 +59,7 @@ export type SocialPostIntents = Readonly<{
   cancel: (post: SocialQueuedPost) => void;
   relinkFile: (post: SocialQueuedPost) => void;
   verifyOnProfile: (post: SocialQueuedPost) => void;
+  reconnect?: (post: SocialQueuedPost) => void;
   postTheRest: (post: SocialQueuedPost) => void;
   openLink: (url: string) => void;
   replyWithAgent: (reply: SocialReply, post: SocialPublishedPost) => void;
@@ -376,6 +377,7 @@ export function QueuedPostDetail(
       </Stack>
     </>
   );
+  const reconnect = unconfirmed?.code === 'reconnect_required' ? intents.reconnect : undefined;
   return (
     <Stack gap="large" testID={`social.post.detail.${post.id}`}>
       {preview}
@@ -391,9 +393,13 @@ export function QueuedPostDetail(
         {...(nextSlot ? { nextSlot: localTime => nextSlot(post, localTime) } : {})}
         onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved === true) setEditor(null); return saved; }} /> : null}
       {props.agentEdit}
-      {!published && unconfirmed && (unconfirmed.profileUrl || intents.reconcile) ? (
+      {!published && unconfirmed && (reconnect || unconfirmed.profileUrl || intents.reconcile) ? (
         <DetailsPaneFooter testID="social.detail.footer">
           <Row gap="small" align="center" wrap>
+          {reconnect ? <Button
+            title={t('plugins.social.settings.reconnect', 'Reconnect')}
+            onPress={() => reconnect(post)}
+          /> : null}
           {unconfirmed.profileUrl ? <Button
             title={t('plugins.social.action.verify', 'Verify on profile')}
             variant="secondary"

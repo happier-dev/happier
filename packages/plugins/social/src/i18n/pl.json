@@ -303,6 +303,7 @@
   "plugins.social.state.mediaMissing.reason": "Plik {file} przeniesiono z {directory}",
   "plugins.social.state.notConfirmed": "Niepotwierdzone",
   "plugins.social.state.notConfirmed.claim": "Rozpoczęto wysyłanie. Sprawdź w sieci, czy ten post się pojawił.",
+  "plugins.social.state.notConfirmed.reconnect": "Zaloguj się ponownie, aby sprawdzić, czy ten post został opublikowany.",
   "plugins.social.state.notConfirmed.reason": "{network} nie odpowiedziała w czasie",
   "plugins.social.state.partial": "Opublikowano częściowo",
   "plugins.social.state.partial.reason": "Opublikowano {posted} z {total}",

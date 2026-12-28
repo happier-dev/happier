@@ -1177,6 +1177,49 @@ describe('Social scheduled publication', () => {
             ...(observed.status.video_status === 'processing' ? { container: { id: 'video-1' } } : {}) });
       }
     });
+    it('retains the reconnect cue when Facebook refuses to check an uploaded video', async () => {
+        const selected = { ...account, service: { ...account.service, localId: 'facebook-pages' } };
+        const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+        const scheduledPostId = 'facebook-video-post';
+        await collection.put({ id: scheduledPostId, account: selected, parts: [{ text: 'Clip' }], scheduledAt: 2000,
+            automationId: 'automation-1', siteId: 'site-1', outcome: null }, { expectedRevision: 'absent' });
+        const calls: HttpRequest[] = [];
+        let signedIn = false;
+        const http = { async request(request: HttpRequest) {
+            calls.push(request);
+            if (request.method === 'POST') return { status: 200, headers: {}, finalUrl: request.url,
+                body: Buffer.from(JSON.stringify({ id: 'video-1' })) };
+            return { status: signedIn ? 200 : 400, headers: {}, finalUrl: request.url, body: Buffer.from(JSON.stringify(signedIn
+                ? { published: true, status: { video_status: 'ready' }, permalink_url: 'https://www.facebook.com/watch/?v=video-1' }
+                : { error: { code: 190 } })) };
+        } };
+        const signal = new AbortController().signal;
+        const execution = { signal, invokedAtMs: 2000,
+            store: { read: (id: string) => collection.get(id),
+                put: (value: ReturnType<typeof scheduledPosts.schema.parse>, revision: number) =>
+                    collection.put(value, { expectedRevision: revision }) },
+            prepareParts: async () => [{ text: 'Clip', media: [{ type: 'video/mp4' as const, name: 'clip.mp4', size: 3,
+                deliveryUrl: 'https://example.com/clip.mp4', read: async () => Uint8Array.of(1, 2, 3) }] }],
+            acquireProvider: async () => openNativeProvider('facebook-pages', JSON.stringify({ token: signedIn ? 'current-sign-in' : 'expired-sign-in',
+                identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://www.facebook.com/alice' } }),
+                { http, signal }),
+        };
+        const due = { scheduledPostId, automationId: 'automation-1', siteId: 'site-1', teamId: null,
+            scheduledFor: 2000, occurrenceKey: scheduledCause.occurrenceKey };
+        const first = await executeHostedScheduledPost(due, execution);
+        const firstReceipt = (await collection.get(scheduledPostId))?.value.outcome;
+        const second = await executeHostedScheduledPost(due, execution);
+        const secondReceipt = (await collection.get(scheduledPostId))?.value.outcome;
+        signedIn = true;
+        await expect(executeHostedScheduledPost(due, execution)).resolves.toMatchObject({
+            status: 'published', posts: [{ id: 'video-1' }],
+        });
+        expect(calls.filter(call => call.method === 'POST')).toHaveLength(1);
+        for (const result of [first, firstReceipt, second, secondReceipt]) {
+            expect(result).toMatchObject({ status: 'outcome_unknown', code: 'reconnect_required',
+                profileUrl: 'https://www.facebook.com/alice', container: { id: 'video-1', finalizing: true } });
+        }
+    });
     it('finalizes a ready retained Threads container after takeover without recreating it', async () => {
         const selected = { ...account, service: { ...account.service, localId: 'threads' } };
         const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });

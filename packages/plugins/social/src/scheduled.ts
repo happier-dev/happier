@@ -468,7 +468,7 @@ async function sendSaved(
             const posts = [...previous];
             let recovered: PublishOutcome;
             if (lookup.status === 'outcome_unknown') {
-                recovered = { status: 'outcome_unknown', posts, failedIndex: posts.length,
+                recovered = { ...lookup, posts, failedIndex: posts.length,
                     profileUrl: adapter.info.profileUrl, container: retained };
             } else {
                 posts.push(lookup.post);

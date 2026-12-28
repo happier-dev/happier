@@ -4,6 +4,7 @@ import { nativeProvider } from '../providerRegistry.js';
 import { missingPostRequirement } from '../providers/partRequirements.js';
 import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { isSocialQueuePost, type scheduledPublicationClaim, type StoredAttachment, type StoredPart } from '../postRecords.js';
+import type { UnconfirmedPublication } from '../providers/contract.js';
 import { getDateTimeFormatter, socialCalendarDate, socialCalendarDayFilter, zonedDate } from '../postDates.js';
 
 import { accountKey, resolveDraft, type DraftOverrides } from '../postDraft.js';
@@ -64,6 +65,7 @@ export type SocialOutcome =
     }>
   | Readonly<{
       status: 'outcome_unknown';
+      code?: UnconfirmedPublication['code'];
       posts: readonly SocialPublishedPostRef[];
       failedIndex: number;
       profileUrl: string;
@@ -98,7 +100,7 @@ export type SocialScheduledPostFacts = Readonly<{
 export type SocialPostAttention =
   | Readonly<{ kind: 'missed'; machineName: string }>
   | Readonly<{ kind: 'mediaMissing'; fileName: string; directory: string }>
-  | Readonly<{ kind: 'notConfirmed'; profileUrl?: string; code?: typeof scheduledPublicationClaim.code; published?: readonly SocialPublishedPostRef[] }>
+  | Readonly<{ kind: 'notConfirmed'; profileUrl?: string; code?: typeof scheduledPublicationClaim.code | UnconfirmedPublication['code']; published?: readonly SocialPublishedPostRef[] }>
   | Readonly<{
       kind: 'partial';
       published: readonly SocialPublishedPostRef[];
@@ -305,7 +307,7 @@ function attentionOf(
     return {
       kind: 'notConfirmed',
       profileUrl: ('profileUrl' in outcome && outcome.profileUrl) || account.profileUrl,
-      ...('code' in outcome && outcome.code === 'publish_in_progress' ? { code: outcome.code } : {}),
+      ...('code' in outcome && (outcome.code === 'publish_in_progress' || outcome.code === 'reconnect_required') ? { code: outcome.code } : {}),
       ...('posts' in outcome && outcome.posts?.length ? { published: outcome.posts } : {}),
     };
   if (outcome?.status === 'partial' || (outcome?.status === 'failed' && outcome.posts?.length && outcome.failedIndex !== undefined))
