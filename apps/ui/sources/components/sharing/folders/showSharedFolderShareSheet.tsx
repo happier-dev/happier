@@ -120,19 +120,14 @@ function useSharedFolderParentSection(
     setIssue(null);
     setGained('');
     try {
-      let previousParent: string | null | undefined;
-      let restores: readonly string[] = [];
-      if (!undoing) {
-        const preview = await previewArtifactSharedFolderReparent(scope, folder.id, parentId);
-        if (!preview.ok) {
-          setIssue(presentSharedFolderFailure(preview.code));
-          return;
-        }
-        previousParent = preview.value.currentFolderId;
-        const previousName = folders.find(entry => entry.id === previousParent)?.name;
-        if (!await confirmSharedFolderAccessChange(previousName, preview.value)) return;
-        restores = preview.value.accessLost.map(person => person.accountId);
+      const preview = await previewArtifactSharedFolderReparent(scope, folder.id, parentId);
+      if (!preview.ok) {
+        setIssue(presentSharedFolderFailure(preview.code));
+        return;
       }
+      const previousParent = preview.value.currentFolderId;
+      const previousName = folders.find(entry => entry.id === previousParent)?.name;
+      if (!await confirmSharedFolderAccessChange(previousName, preview.value)) return;
       const result = await reparentArtifactSharedFolder(scope, folder.id, parentId, undoing ? { shownAccountIds: undoing.restores } : undefined);
       if (!result.ok) {
         setIssue(presentSharedFolderFailure(result.code));
@@ -146,7 +141,7 @@ function useSharedFolderParentSection(
         name: subject.name,
         movedInto: result.value.folder.parentId !== null,
         gained: result.value.accessGained,
-        undo: () => void moveTo(previousParent, { restores }),
+        undo: () => void moveTo(previousParent, { restores: preview.value.accessLost.map(person => person.accountId) }),
       });
     } finally {
       setBusy(false);

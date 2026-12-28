@@ -166,7 +166,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const updatePreview = anonymousKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && existingPreviewId && existingPreviewShareId
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery,
             cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
-    const folderSections = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId,
+    const { sections: folderSections, confirmedOutsideSharedFolder } = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId,
         editable: controller.model.editable, ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
     const publicLinkActive = isStoredContentPublicShareActiveV1(publicLink.publication, Date.now());
     const publicLinkState = publicLink.error ? t('common.error')
@@ -202,8 +202,9 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     // The public link adds everyone who holds it, which no count of people covers. Until it is read, nothing is claimed.
     const publicLinkOn = canManagePublicLink && publicLinkActive;
     const publicLinkUnknown = canManagePublicLink && (!publicLink.loaded || Boolean(publicLink.error));
+    // A shared folder can let in more people than the grants here say; its own section names it.
     const accessFact = publicLinkOn ? t(workPreview ? 'shareSheet.documents.guestPreview.emptyBody' : 'shareSheet.documents.anyoneWithPublicLink')
-        : linkOpensIt || publicLinkUnknown ? null : audienceFact;
+        : linkOpensIt || publicLinkUnknown || !confirmedOutsideSharedFolder ? null : audienceFact;
     const shownFolderSections = settled ? folderSections : NO_SECTIONS;
     const adapter = {
         ...baseAdapter,
@@ -218,7 +219,8 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                     // A link that could not be read says why, with its details, under the row.
                     subtitle: signedInLink.error ? undefined
                         : signedInLink.pendingApproval ? t('approvals.title')
-                        : t(publication ? 'shareSheet.documents.signedInLink.on' : publicLinkOn ? 'common.off' : 'shareSheet.documents.signedInLink.off'),
+                        : t(publication ? 'shareSheet.documents.signedInLink.on'
+                            : publicLinkOn || !confirmedOutsideSharedFolder ? 'common.off' : 'shareSheet.documents.signedInLink.off'),
                     loading: signedInOperation.pending, rightAccessoryOutsidePressable: true,
                     rightAccessory: () => signedInLink.error
                         ? <ShareRowAction useHost={useShareGrantRowPresentation} label={t('common.retry')} endsRow

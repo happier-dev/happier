@@ -284,6 +284,10 @@ export function useDocumentPublicLinkController(input: Readonly<{
         { confirmed: true });
         if (value === null || !isCurrent()) return null;
         const { publicShare, publishedVersion, frozen } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(value);
+        if (issued.current?.shareId === publicShare.id) {
+            issued.current.observed = { createdAt: publicShare.createdAt, updatedAt: publicShare.updatedAt };
+        }
+        if (!current()) return publicShare;
         // Creation rotates the one-current share; the exact issued callback owns its new bearer.
         publication.current = null;
         if (workflow) targetArtifact.current = { id: publicShare.subject.id };

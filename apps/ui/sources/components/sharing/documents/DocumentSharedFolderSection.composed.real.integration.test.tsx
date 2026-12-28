@@ -35,7 +35,7 @@ const { SelectionList } = await import('@/components/ui/selectionList');
 const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 
 function SharedFolderSection(props: Parameters<typeof useDocumentSharedFolderSections>[0]) {
-  const sections = useDocumentSharedFolderSections(props);
+  const { sections } = useDocumentSharedFolderSections(props);
   return <>
     <SelectionList rootStep={{ id: 'shared-folder', sections }} onSelect={() => {}} onRequestClose={() => {}} />
     <PresentationNoticeHost />
@@ -189,7 +189,9 @@ describe('Document shared-folder Actions through the real folder route and SQLit
     const app = createAuthenticatedTestApp();
     artifactsRoutes(app);
     await app.ready();
-    const placements: Array<{ accountId: string | null; status: number; body: unknown }> = [];
+    type PlacementResponse = { accountId: string | null; status: number; body: unknown };
+    const placements: PlacementResponse[] = [];
+    const previews: PlacementResponse[] = [];
     let previewUnavailable = true;
     let unavailablePreviews = 0;
     // Substitute HTTP/authentication only, exactly as the existing machine-sharing composed test does.
@@ -212,6 +214,9 @@ describe('Document shared-folder Actions through the real folder route and SQLit
       });
       if (request.method === 'PUT' && request.path === `/v1/artifacts/${artifact.id}/folder`) {
         placements.push({ accountId: request.accountId, status: response.statusCode, body: response.json() });
+      }
+      if (request.method === 'POST' && request.path === `/v1/artifacts/${artifact.id}/folder/preview`) {
+        previews.push({ accountId: request.accountId, status: response.statusCode, body: response.json() });
       }
       return new Response(response.body || null, { status: response.statusCode, headers: {
         'Content-Type': 'application/json',
@@ -269,18 +274,21 @@ describe('Document shared-folder Actions through the real folder route and SQLit
         expect(placements).toHaveLength(3);
 
         // The owner withdraws the separate admin grant. Inherited folder edit still permits reading,
-        // but the next placement request must refuse management; ambient installed ownership cannot substitute.
+        // but the Undo preview must refuse management before a write; installed ownership cannot substitute.
         const revoked = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${artifact.id}/access/grants`,
           headers: { 'x-test-user-id': installed.id,
             'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
           payload: { artifactId: artifact.id, principal: { kind: 'account', accountId: requester.id } },
         });
         expect(revoked.statusCode, revoked.body).toBe(200);
+        const previewsBeforeUndo = previews.length;
         await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
         await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
-        expect(placements).toHaveLength(4);
-        expect(placements[3]).toMatchObject({ accountId: requester.id, status: 403 });
-        expect(ArtifactSharedFolderFailureV1Schema.parse(placements[3]!.body)).toEqual({ error: 'artifact_folder_access_forbidden' });
+        expect(previews).toHaveLength(previewsBeforeUndo + 1);
+        const refusal = previews[previewsBeforeUndo]!;
+        expect(refusal).toMatchObject({ accountId: requester.id, status: 403 });
+        expect(ArtifactSharedFolderFailureV1Schema.parse(refusal.body)).toEqual({ error: 'artifact_folder_access_forbidden' });
+        expect(placements).toHaveLength(3);
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBe(folder.id);
       } finally {
         await screen.unmount();

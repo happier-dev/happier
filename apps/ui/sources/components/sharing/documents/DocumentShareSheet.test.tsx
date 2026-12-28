@@ -136,6 +136,11 @@ const host = vi.hoisted(() => ({
     document: { header: {} as Record<string, unknown>, body: '' },
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     siblingPreviewShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
+    audienceFolder: null as string | null,
+    placementReadGate: null as Promise<void> | null,
+    placementReadFailed: false,
+    placementReads: 0,
+    publicCreateGate: null as Promise<void> | null,
     publicUpdateGate: null as Promise<void> | null,
     publicRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
     previewReadRequests: 0,
@@ -451,6 +456,7 @@ async function serveHome(): Promise<void> {
                         networkOff: input.networkOff ?? false, createdAt: 1, updatedAt: 1, keyDerivation: input.keyDerivation,
                         ...(signed ? { audience: 'signed_in' as const } : {}) };
                     if (signed) host.signedInShare = created; else host.publicShare = created;
+                    if (host.publicCreateGate) await host.publicCreateGate;
                     return Response.json({ publicShare: created, viewerOrigin: 'https://document-share-sheet.test',
                         ...(workflowCopyRevision ? { workflowCopyRevision } : {}) });
                 }
@@ -490,6 +496,24 @@ async function serveHome(): Promise<void> {
                 if (request.path.endsWith('/folder/preview')) return Response.json({ currentFolderId: null, accessLost: [], accessDowngraded: [] });
                 if (request.path.endsWith('/folder')) return Response.json(request.method === 'GET' ? { folder: null } : { folder, prepare: [] });
             }
+            const audienceFolder = { id: 'audience-folder', name: 'Team drafts', parentId: null,
+                projectKey: null, ownerAccountId: 'owner', access: 'owner' };
+            if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [audienceFolder] });
+            if (request.path === '/v1/artifacts/wf-1/folder/preview') return Response.json({
+                currentFolderId: host.audienceFolder, accessLost: [], accessDowngraded: [],
+            });
+            if (request.path === '/v1/artifacts/wf-1/folder') {
+                if (request.method === 'GET') {
+                    host.placementReads += 1;
+                    if (host.placementReadGate) await host.placementReadGate;
+                    if (host.placementReadFailed) return Response.json({ error: 'failed' }, { status: 500 });
+                } else if (request.method === 'PUT') {
+                    host.audienceFolder = (request.body as { folderId: string | null }).folderId;
+                }
+                return Response.json({ folder: host.audienceFolder ? audienceFolder : null,
+                    ...(request.method === 'PUT' ? { prepare: [] } : {}) });
+            }
+            if (request.method === 'GET' && request.path.endsWith('/folder')) return Response.json({ folder: null });
             const route = /^\/v1\/artifacts\/([^/]+)(\/access\/grants|\/content\/binary)?$/.exec(request.path);
             if (!route) return undefined;
             const artifactId = decodeURIComponent(route[1]!);
@@ -1094,6 +1118,10 @@ describe('DocumentShareSheet', () => {
         host.document = WORKFLOW_DOCUMENT;
         host.publicShare = null;
         host.siblingPreviewShare = null;
+        host.audienceFolder = null;
+        host.placementReadGate = null;
+        host.placementReadFailed = false;
+        host.placementReads = 0;
         host.publicRequests = [];
         host.signedInShare = null;
         host.signedInRequests = [];
@@ -2044,6 +2072,70 @@ describe('DocumentShareSheet', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('says who can open it only outside a shared folder', async () => {
+        host.grants = [];
+        const placement = createDeferred<void>();
+        host.placementReadGate = placement.promise;
+        const open = () => renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        const audience = t('shareSheet.documents.audience', { people: 1, teams: 0 });
+        const assertAudience = (screen: Awaited<ReturnType<typeof open>>, outsideFolder: boolean) => {
+            const signedIn = screen.findByTestId('document-share-signed-in-link-row');
+            expect(signedIn).not.toBeNull();
+            const signedInText = screen.getTextContent(signedIn!);
+            expect.soft(signedInText).toContain(t(outsideFolder ? 'shareSheet.documents.signedInLink.off' : 'common.off'));
+            if (outsideFolder) expect.soft(screen.getTextContent()).toContain(audience);
+            else {
+                expect.soft(screen.getTextContent()).not.toContain(audience);
+                expect.soft(signedInText).not.toContain(t('shareSheet.documents.signedInLink.off'));
+            }
+        };
+        const screen = await open();
+        try {
+            await settle();
+            expect(host.placementReads).toBe(1);
+            assertAudience(screen, false);
+            await act(async () => { placement.resolve(); });
+            await settle();
+            assertAudience(screen, true);
+
+            await screen.pressByTestIdAsync('document-shared-folder.option.audience-folder');
+            await settle();
+            expect(screen.getTextContent()).toContain(t('shareSheet.folders.via', { name: 'Team drafts' }));
+            assertAudience(screen, false);
+            await screen.pressByTestIdAsync('document-shared-folder.remove');
+            await settle();
+            assertAudience(screen, true);
+            await screen.pressByTestIdAsync('document-shared-folder.option.audience-folder');
+            await settle();
+            expect(host.placementReads).toBe(1);
+        } finally {
+            placement.resolve();
+            await screen.unmount();
+        }
+        const reopened = await open();
+        try {
+            await settle();
+            expect(host.placementReads).toBe(2);
+            expect(reopened.getTextContent()).toContain(t('shareSheet.folders.via', { name: 'Team drafts' }));
+            assertAudience(reopened, false);
+        } finally { await reopened.unmount(); }
+    });
+
+    it('withholds the audience claim when the folder placement read fails', async () => {
+        host.grants = [];
+        host.placementReadFailed = true;
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        try {
+            await settle();
+            expect(host.placementReads).toBe(1);
+            const row = screen.findByTestId('document-share-signed-in-link-row');
+            expect(row).not.toBeNull();
+            expect.soft(screen.getTextContent(row!)).toContain(t('common.off'));
+            expect.soft(screen.getTextContent(row!)).not.toContain(t('shareSheet.documents.signedInLink.off'));
+            expect.soft(screen.getTextContent()).not.toContain(t('shareSheet.documents.audience', { people: 1, teams: 0 }));
+        } finally { await screen.unmount(); }
+    });
+
     it('says who a public link lets in instead of counting people', async () => {
         const kind = 'design_preview.v1';
         host.document = { header: { kind, title: 'Garden' }, body: '{}' };
@@ -2580,6 +2672,40 @@ describe('DocumentShareSheet', () => {
                 expect(screen.findByTestId(picker)?.props.accessibilityLabel).toBe(newer);
             } finally {
                 host.publicUpdateGate = null;
+                response.resolve();
+            }
+        }, 2, {});
+    });
+
+    it('keeps the selected Work link when replacement of the earlier link answers late', async () => {
+        await withCheckoutWorkLink({}, {}, async screen => {
+            const picker = 'document-share-public-link-select';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).not.toBeNull());
+            const newer = screen.findByTestId(picker)?.props.accessibilityLabel;
+            await screen.pressByTestIdAsync(picker);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':wf-1')).not.toBeNull());
+            await screen.pressByTestIdAsync(picker + ':wf-1');
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker)?.props.accessibilityLabel).not.toBe(newer));
+
+            const response = createDeferred<void>();
+            host.publicCreateGate = response.promise;
+            try {
+                await screen.pressByTestIdAsync('session-public-link-new');
+                await screen.pressByTestIdAsync('session-public-link-options-create');
+                await waitForHomeGovernance(() => expect(host.publicShare?.id).toBe('share-1'));
+                await screen.pressByTestIdAsync(picker);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':preview-1')).not.toBeNull());
+                await screen.pressByTestIdAsync(picker + ':preview-1');
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker)?.props.accessibilityLabel).toBe(newer));
+                await act(async () => { response.resolve(); });
+                await flushHookEffects();
+                expect(screen.findByTestId(picker)?.props.accessibilityLabel).toBe(newer);
+                await screen.pressByTestIdAsync(picker);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':wf-1')).not.toBeNull());
+                await screen.pressByTestIdAsync(picker + ':wf-1');
+                await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-url')).not.toBeNull());
+            } finally {
+                host.publicCreateGate = null;
                 response.resolve();
             }
         }, 2, {});

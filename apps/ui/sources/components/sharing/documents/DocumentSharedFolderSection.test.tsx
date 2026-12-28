@@ -55,7 +55,7 @@ const { Modal, ModalProvider } = await import('@/modal');
 
 /** The section as the share sheet draws it: rows of the sheet's own list. */
 function DocumentSharedFolderSection(props: Parameters<typeof useDocumentSharedFolderSections>[0]) {
-  const sections = useDocumentSharedFolderSections(props);
+  const { sections } = useDocumentSharedFolderSections(props);
   return <>
     <SelectionList rootStep={{ id: 'shared-folder', sections }} onSelect={() => {}} onRequestClose={() => {}} />
     <PresentationNoticeHost />
@@ -249,7 +249,7 @@ describe('DocumentSharedFolderSection', () => {
     }
   });
 
-  it('confirms named access loss and offers Undo through the transient move notice', async () => {
+  it.each([null, false, true])('previews an item move when Undo confirmation is %s', async (undoConfirmation) => {
     const writes: ServedHomeRequest[] = [];
     let currentFolder: Record<string, unknown> | null = {
       id: 'folder-1',
@@ -281,7 +281,7 @@ describe('DocumentSharedFolderSection', () => {
           const body = request.body as { folderId: string | null };
           return Response.json({
             currentFolderId: currentFolder ? String(currentFolder.id) : null,
-            accessLost: body.folderId === 'folder-2' ? [{ accountId: 'acct-alice', displayName: 'Alice Chen' }] : [],
+            accessLost: body.folderId === 'folder-2' ? [{ accountId: 'acct-alice', displayName: 'Alice Chen' }] : undoConfirmation === null ? [] : [{ accountId: 'acct-new', displayName: 'New Reader' }],
             accessGained: body.folderId === 'folder-2' ? [{ accountId: 'acct-zoe', displayName: 'Zoe Lind' }] : [],
             accessRetained: body.folderId === 'folder-2' ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }] : [],
             accessDowngraded:
@@ -341,13 +341,68 @@ describe('DocumentSharedFolderSection', () => {
       );
       expect(screen.findByTestId('document-shared-folder.undo')).toBeNull();
 
-      // Pressing Undo moves back to folder-1.
+      // A new reader appears only in the reverse preview.
+      modal.lastBody = '';
+      modal.confirm = undoConfirmation !== false;
       await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
+      if (undoConfirmation !== null) await vi.waitFor(() => expect(modal.lastBody).toContain('New Reader'));
+      if (undoConfirmation === false) {
+        expect(writes).toHaveLength(1);
+        expect(currentFolder?.id).toBe('folder-2');
+        return;
+      }
       await vi.waitFor(() => expect(writes).toHaveLength(2));
+      if (undoConfirmation === null) expect(modal.lastBody).toBe('');
       expect(writes[1]!.body).toEqual({ folderId: 'folder-1' });
     } finally {
       await screen.unmount();
     }
+  });
+
+  it.each([null, false, true])('previews a folder move when Undo confirmation is %s', async (undoConfirmation) => {
+    const folder = { id: 'folder-1', name: 'Drafts', parentId: null as string | null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
+    const parent = { ...folder, id: 'folder-2', name: 'Team files' };
+    const writes: unknown[] = [];
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder });
+        if (request.path === '/v1/artifact-folders') return Response.json({ folders: [folder, parent] });
+        if (request.path === '/v1/artifact-folders/folder-1/access/grants') return Response.json({ folder, grants: [] });
+        if (request.path !== '/v1/artifact-folders/folder-1/parent') return undefined;
+        const { parentId } = request.body as { parentId: string | null };
+        if (request.method === 'POST') return Response.json({
+          currentFolderId: folder.parentId, losesAccess: parentId === null && undoConfirmation !== null,
+          accessLost: parentId === null && undoConfirmation !== null
+            ? [{ accountId: 'acct-new', displayName: 'New Reader' }] : [],
+        });
+        writes.push(parentId);
+        folder.parentId = parentId;
+        return Response.json({ folder, prepare: [] });
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const screen = await renderScreen(<ModalProvider><DocumentSharedFolderSection scope={scope} artifactId="art-1" editable /></ModalProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
+      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+      const target = 'shared-folder-share.parent.folder-2';
+      await vi.waitFor(() => expect(screen.findHostByTestId(target)).not.toBeNull());
+      await screen.pressByTestIdAsync(target);
+      const undo = 'current-session-presentation-notice-undo';
+      await vi.waitFor(() => expect(screen.findByTestId(undo)).not.toBeNull());
+      expect(writes).toEqual(['folder-2']);
+      modal.confirm = undoConfirmation !== false;
+      await screen.pressByTestIdAsync(undo);
+      if (undoConfirmation !== null) await vi.waitFor(() => expect(modal.lastBody).toContain('New Reader'));
+      if (undoConfirmation === false) {
+        expect(writes).toEqual(['folder-2']);
+        expect(folder.parentId).toBe('folder-2');
+      } else {
+        await vi.waitFor(() => expect(writes).toEqual(['folder-2', null]));
+        if (undoConfirmation === null) expect(modal.lastBody).toBe('');
+      }
+    } finally { await screen.unmount(); }
   });
 
   it('retries E2EE key delivery without repeating a committed move or grant', async () => {
