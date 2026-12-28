@@ -13,7 +13,7 @@ import { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/plugin-sd
 import { designId } from '../artifacts/designMarkup.js';
 import { buildDesignHandoffBundle } from '../artifacts/designExport.js';
 import { designMixComponentKey, designPartName } from '../artifacts/designLayerNames.js';
-import { collectDesignLayerSubtree, copyDesignLayerParameters, editDesignWorkLayers, remapDesignLayerCopy, DesignFrameV1Schema, type DesignLayerEditV1, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, editDesignWorkLayers, remapDesignLayerCopy, DesignFrameV1Schema, type DesignLayerEditV1, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignExploreAttachmentValueSchema, designExploreDispatchContext, DesignPanelKeepSchema, DesignPinnedFrameSchema as pinnedFrame } from '../artifacts/designExplore.js';
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { DESIGN_EXPLORE_RENDERER } from '../ui/designPage.js';
@@ -175,6 +175,7 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
 
     const childLists = new Map<string | null, string[]>([[null, [...tree.roots]]]);
     const parents = new Map(tree.roots.map(id => [id, null as string | null]));
+    const insertedDependencies = new Set<string>();
     for (const [id, node] of Object.entries(tree.nodes)) {
         if (node.kind === 'element') {
             childLists.set(id, [...node.children]);
@@ -207,7 +208,7 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
         if (source.frame.stylesheet && source.frame.stylesheet !== frame.stylesheet) {
             refuse('design_mix_styles_unavailable', 'The selected frame has a stylesheet that cannot be carried into this destination.', part);
         }
-        const subtree = collectDesignLayerSubtree(source.frame.layerTree, part.nodeId);
+        const subtree = collectDesignLayerCopy(source.frame.layerTree, part.nodeId);
         // Asset ids are local to the opened Work package. A matching id in a
         // different Work cannot establish custody of the same bytes.
         if (source.work !== destination.work
@@ -220,7 +221,7 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             parameter.kind === 'image' && parameter.defaultAssetId !== undefined)) {
             refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
         }
-        const insertedNodeId = copied.roots[0]!;
+        const insertedNodeId = copied.roots[subtree.roots.indexOf(part.nodeId)]!;
         let parentId: string | null;
         let position: number;
         if (target.kind === 'replace') {
@@ -247,14 +248,20 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             operations.push({ op: 'delete', nodeId: replacement });
         } else {
             parentId = target.parentId;
-            position = target.index;
+            const siblings = childLists.get(parentId);
+            // The input counts each pick as one layer, even when it brings hidden definitions.
+            const selectable = siblings?.filter(id => !insertedDependencies.has(id));
+            if (!siblings || !selectable || target.index > selectable.length) {
+                refuse('design_invalid_edit', 'The insertion position is outside the destination parent.', part);
+            }
+            const nextSibling = selectable[target.index];
+            position = nextSibling === undefined ? siblings.length : siblings.indexOf(nextSibling);
         }
-        const siblings = childLists.get(parentId);
-        if (!siblings || position > siblings.length) {
-            refuse('design_invalid_edit', 'The insertion position is outside the destination parent.', part);
+        childLists.get(parentId)!.splice(position, target.kind === 'replace' ? 1 : 0, ...copied.roots);
+        for (const id of copied.roots) {
+            parents.set(id, parentId);
+            if (id !== insertedNodeId) insertedDependencies.add(id);
         }
-        siblings.splice(position, target.kind === 'replace' ? 1 : 0, insertedNodeId);
-        parents.set(insertedNodeId, parentId);
         for (const [id, layer] of Object.entries(copied.nodes)) {
             if (layer.kind === 'element') {
                 childLists.set(id, [...layer.children]);

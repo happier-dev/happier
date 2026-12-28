@@ -4,9 +4,10 @@ import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolv
 import type { PluginActionConfirmationV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { expect, it } from 'vitest';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, editDesignWorkLayers, locateDesignGrade, type DesignFrameV1 } from '../artifacts/designWorkV1.js';
+import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from '../ui/editor/designGrading.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { designMixActions } from './designMixActions.js';
+import { designMixActions, prepareMix } from './designMixActions.js';
 import { designPanelResultActions } from './designPanelResultActions.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from './designCommentActions.js';
 import { designProposalActions, prepareCanvasEditCandidate } from './designProposalActions.js';
@@ -200,6 +201,53 @@ it('waits for Apply and a new Implement press when the composed frame exceeds th
             sessionId: session.sessionId, idempotencyKey: 'implement-saved',
         })).resolves.toMatchObject({ kind: 'sendResult' });
         expect(f.sends).toHaveLength(1);
+    } finally { await f.dispose(); }
+});
+
+it('keeps the grade and visible order of a section followed by another pick in preview, Implement and Apply', async () => {
+    const f = await createDesignMixFixture();
+    try {
+        const first = f.rows.get('first')!;
+        const edits = addDesignGrading(first.frames[frameId]!.layerTree, 'card', DESIGN_NEUTRAL_LEVELS)!;
+        const graded = editDesignWorkLayers(first, frameId, edits, 1).work;
+        f.rows.set('first', graded);
+        const firstGrade = locateDesignGrade(graded.frames[frameId]!.layerTree, 'card')!;
+        expect(firstGrade).toBeDefined();
+        const opened = (id: string) => {
+            const work = f.rows.get(id)!;
+            return { work, frame: work.frames[frameId]! };
+        };
+        const input = {
+            destination: selection.destination,
+            variants: [
+                { ...pinned('first'), frameRevision: graded.frames[frameId]!.frameRevision,
+                    selections: [{ nodeId: 'card', target: { kind: 'insert' as const, parentId: null, index: 1 } }] },
+                { ...pinned('second'), selections: [{ nodeId: 'copy', target: { kind: 'insert' as const, parentId: null, index: 2 } }] },
+            ],
+        };
+        function verify({ layerTree: tree }: DesignFrameV1, selectedId: string) {
+            const grade = locateDesignGrade(tree, selectedId);
+            expect(grade).toBeDefined();
+            expect(grade!.url).not.toBe(firstGrade.url);
+            expect(tree.roots).toEqual(['card', grade!.holderId, selectedId, expect.any(String)]);
+            expect(tree.nodes[selectedId]).toMatchObject({ tag: 'section', styles: { filter: `url(#${grade!.url})` } });
+            expect(tree.nodes[tree.roots[3]!]).toEqual({ kind: 'text', text: 'Second selected text' });
+        }
+        const preview = prepareMix(input, { destination: opened('destination'), sources: [opened('first'), opened('second')] });
+        const selectedId = preview.mappings[0]!.insertedNodeId;
+
+        await expect(f.invoke(ids.mixHandoff, { ...input, sessionId: session.sessionId, idempotencyKey: 'graded-mix' }))
+            .resolves.toMatchObject({ kind: 'sendResult' });
+        const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
+        const outcome = delivered.attachments[0];
+        if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
+        await expect(f.invoke(ids.mixApply, input)).resolves.toMatchObject({
+            kind: 'applied', mappings: [{ insertedNodeId: selectedId }, { insertedNodeId: preview.mappings[1]!.insertedNodeId }],
+        });
+
+        verify(preview.frame, selectedId);
+        verify(JSON.parse(outcome.context!).bundle.destination.frame, selectedId);
+        verify(opened('destination').frame, selectedId);
     } finally { await f.dispose(); }
 });
 
