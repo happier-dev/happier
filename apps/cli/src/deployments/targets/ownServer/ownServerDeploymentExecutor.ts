@@ -97,26 +97,18 @@ function refuseRouteSwitch({ kind, reason, details, failureCause }: Exclude<Nati
 }
 
 type NativeRestorePreparation = Awaited<ReturnType<typeof prepareOwnServerNativeRestore>>;
-type ProjectedRestorePreparation = Omit<NativeRestorePreparation, 'destination' | 'steps' | 'safetyBackup' | 'earlierCopies'>
-    & Pick<Extract<OwnServerRestoreResultForHost, { kind: 'prepared' }>['prepared'], 'destination' | 'steps' | 'safetyBackup' | 'earlierCopies'>;
+type ProjectedRestorePreparation = Omit<NativeRestorePreparation, 'destination' | 'steps' | 'earlierCopies'>
+    & Pick<Extract<OwnServerRestoreResultForHost, { kind: 'prepared' }>['prepared'], 'destination' | 'steps' | 'earlierCopies'>;
 
 function projectRestorePreparationForHost(prepared: NativeRestorePreparation): ProjectedRestorePreparation {
-    const { destination, steps, safetyBackup, earlierCopies, ...evidence } = prepared;
-    const projectSafetyBackup = () => {
-        if (!safetyBackup) return {};
-        const { manifests, restoreCaptures, missingServices, ...backup } = safetyBackup;
-        return { safetyBackup: { ...backup, manifests: [...manifests],
-            ...(restoreCaptures ? { restoreCaptures: [...restoreCaptures] } : {}),
-            ...(missingServices ? { missingServices: [...missingServices] } : {}) } };
-    };
+    const { destination, steps, earlierCopies, ...evidence } = prepared;
     return { ...evidence,
         destination: destination.adapter === 'volume-v1'
             ? { ...destination, writerServices: [...destination.writerServices], runningServices: [...destination.runningServices] }
             : destination.adapter === 'mysql-v1' || destination.adapter === 'managed-postgres-v1' ? destination
             : { ...destination, writerServices: [...destination.writerServices] },
         ...(steps ? { steps: [...steps] } : {}),
-        ...(earlierCopies ? { earlierCopies: earlierCopies.map(({ name, restoredAt }) => ({ name, restoredAt })) } : {}),
-        ...projectSafetyBackup() };
+        ...(earlierCopies ? { earlierCopies: earlierCopies.map(({ name, restoredAt }) => ({ name, restoredAt })) } : {}) };
 }
 
 type NonMysqlRestorePreparation = Omit<ProjectedRestorePreparation, 'destination'> & {
@@ -1116,6 +1108,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     } });
                 } finally { await settleCleanup('Restore snapshot observer release', () => launch.release()); }
             };
+            // The recorded repository is only read. The safety copy goes where this Environment's backups go now.
+            const openSafetyBackup = async (destination: Parameters<typeof selectRestoreSafetyBackupForHost>[1]) => {
+                const safety = await runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' });
+                if (!safety) return refuse('backup_required');
+                return { backup: selectRestoreSafetyBackupForHost(safety.configuration, destination), input: await createBackupInput(safety) };
+            };
             const retained = request.prepared;
             if (upload) {
                 const selected = input.mode === 'prepare' ? input.destination : retained?.prepared.destination;
@@ -1130,17 +1128,15 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     ? await observeOwnServerNativeVolumeRestoreDestination(native, { ...observation, target })
                     : await observeOwnServerNativeRestoreDestination(native, { ...observation, target });
                 const source = { kind: 'upload' as const, transferId: upload.transferId, sizeBytes: upload.sizeBytes, sha256: upload.sha256 };
+                const safety = destination.hasMeaningfulData ? await openSafetyBackup(destination) : undefined;
                 if (input.mode === 'confirm') {
                     if (!retained || 'configuration' in retained || retained.prepared.source.kind !== 'upload') refuse('stale_input');
                     return activated(confirmOwnServerNativeRestore({ ...await createUploadInput(upload, destination),
                         beforeActivation: recordActivation }, { prepare: retained.prepared,
-                        source, sourceFormat: retained.prepared.sourceFormat, destination }));
+                        source, sourceFormat: retained.prepared.sourceFormat, destination }, safety));
                 }
-                const safety = destination.hasMeaningfulData
-                    ? await runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' }) : undefined;
-                if (destination.hasMeaningfulData && !safety) refuse('backup_required');
                 const prepared = await prepareOwnServerNativeRestore(await createUploadInput(upload, destination), { operationId, source, removeEarlierCopies: true,
-                    destination, ...(safety ? { safetyBackup: selectRestoreSafetyBackupForHost(safety.configuration, destination) } : {}) }, safety ? await createBackupInput(safety) : undefined);
+                    destination, ...(safety ? { safetyBackup: safety.backup } : {}) }, safety?.input);
                 if (prepared.source.kind !== 'upload' || prepared.repository) refuse('outcome_unknown');
                 await reviewSnapshot(prepared.destination);
                 // Native preparation retains the selected destination adapter.
@@ -1209,12 +1205,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const destination = target.adapter === 'volume-v1'
                     ? await observeOwnServerNativeVolumeRestoreDestination(native, { ...observation, target })
                     : await observeOwnServerNativeRestoreDestination(native, { ...observation, target });
-                // The recorded repository is only read. The safety copy goes where this Environment's backups go now.
-                const openSafetyBackup = async () => {
-                    const safety = await runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' });
-                    if (!safety) return refuse('backup_required');
-                    return { backup: selectRestoreSafetyBackupForHost(safety.configuration, destination), input: await createBackupInput(safety) };
-                };
+                const safety = destination.hasMeaningfulData ? await openSafetyBackup(destination) : undefined;
                 if (input.mode === 'prepare') {
                     const access = operands?.readAccess();
                     const resolved = resolveDeploymentRestoreCaptureV1({ environmentId: input.environmentId,
@@ -1233,7 +1224,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 : { receipt: captureReceipt! }) });
                     if (resolved.kind === 'refused') refuse(resolved.code);
                     const capture = resolved.capture;
-                    const safety = destination.hasMeaningfulData ? await openSafetyBackup() : undefined;
                     const prepared = await prepareOwnServerNativeRestore(operands ? await createBackupInput(operands) : await createInput(capture),
                         { ...capture, operationId, ...(request.backup?.fromRestore ? {} : { removeEarlierCopies: true as const }),
                             ...(safety ? { safetyBackup: safety.backup } : {}) }, safety?.input);
@@ -1248,8 +1238,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const prepared = retained.prepared;
                 const capture: DeploymentRestoreResolvedCaptureV1 = { source: prepared.source, sourceFormat: prepared.sourceFormat,
                     destination, repository: prepared.repository, configuration: retained.configuration };
-                // MongoDB is replaced in place and leaves no copy, so it is saved here, after the app has stopped.
-                const safety = destination.adapter === 'mongo-v1' && destination.hasMeaningfulData ? await openSafetyBackup() : undefined;
                 return activated(confirmOwnServerNativeRestore({ ...await createInput(capture),
                     beforeActivation: recordActivation }, { prepare: prepared, source: prepared.source,
                     sourceFormat: prepared.sourceFormat, destination }, safety));

@@ -636,6 +636,14 @@ it('names the service a backup could not read, in words another language can pla
         .toEqual({ id: 'backup_service_not_running', values: { service: 'database-2' } });
 });
 
+it('names the service that kept a restore from starting', () => {
+    const details = { code: 'service_not_stopped', runningService: 'worker' };
+    expect(readDeploymentRefusalRecoveryV1('service_not_stopped', details)).toMatchObject({
+        remedy: expect.stringContaining('worker'), nextAction: { destination: 'logs' } });
+    expect(readDeploymentFailureRecoverySentencesV1('service_not_stopped', details).remedy)
+        .toEqual({ id: 'service_not_stopped_named', values: { service: 'worker' } });
+});
+
 it.each([['environmentVariablesSavedForContent', 'variables', /save them once/], ['targetLinkedForEnvironment', 'settings', /Link it again/],
     ['deploymentPreparedForEnvironment', 'review', /Deploy its Environment once/]] as const)(
     'says the one thing to do when %s is missing', (requiredFact, destination, remedy) => {

@@ -5094,7 +5094,7 @@ current configured native PostgreSQL database and keeps the original manifest's
 revision distinct from the current destination configuration. The canonical
 producer's exact service `.dump` path identifies its custom-archive format.
 Prepare verifies the repository ID, snapshot, tree and payload against that
-manifest before safety backup or restoration. An unavailable receipt reports
+manifest before anything stops. An unavailable receipt reports
 `backup_required`; a different repository reports `backup_integrity_failed`.
 Select the original repository configuration and retry when its credentials and
 native source are available; the host never substitutes a different snapshot.
@@ -5223,11 +5223,16 @@ facts, with no grace period, timer, polling or new persistence.
 The same package now exports `prepareDeploymentRestoreV1` and
 `confirmDeploymentRestoreV1` as development-source semantic producers for an
 admitted PostgreSQL custom-archive recovery. Prepare binds the exact repository
-manifest and destination and takes a verified safety backup for meaningful
-existing data. MongoDB and linked PostgreSQL are replaced in place and leave no
-copy, so Confirm takes that one backup instead: for MongoDB after the writers
-stopped and before `mongorestore --drop`. If it fails, the writers start again and
-nothing is imported. Confirm's receipt holds the copy. For PostgreSQL in the app,
+manifest and destination and refuses with `backup_required` when existing data has
+no place to be saved. Confirm stops every running service of the app (for a database
+with its own dump, all but that database), saves the data it replaces and only then
+replaces it, so the copy holds every write the app was told about. If saving fails,
+the services start again and nothing is replaced. Confirm's receipt holds the copy.
+When a restore ends without a settled result (`recoveryRequired`, `outcome_unknown`),
+retention keeps that copy. When the daemon ends in the middle of Confirm, a copy
+already saved stays in the repository, but Inventory can't offer it: only a settled
+operation names it.
+For PostgreSQL in the app,
 Confirm restores into an operation-owned database, checks integrity before activation, preserves the incumbent under its recovery name,
 and requires activated integrity and service health before `restored` with
 `verified: true`. A service that was just started is waited for until its own
@@ -5286,16 +5291,15 @@ is replaced, whichever sources the backup setup lists; without a present destina
 restore over existing data is refused with `backup_required`. The backup before a migration saves every
 configured database, and its automatic way back is the first PostgreSQL one.
 
-A preparation's safety backup is itself a restore point: Inventory and Restore
-read it from the retained preparation, with that preparation's operation as its
+A restore's safety backup is itself a restore point: Inventory and Restore
+read it from the retained confirmation, with that confirmation's operation as its
 `backupOperationId`. It is never the last successful backup and never counts
 towards backup health. Once the restore has settled, retention can prune it like
-any other snapshot. A linked database's safety backup is taken at Confirm and is
-not in that list.
+any other snapshot. A linked database's safety backup is not in that list.
 
 Preparation selects `source: {kind: 'repository', snapshotId, backupOperationId?,
 origin?}` or an opaque `source: {kind: 'upload', transferId}`, observes the
-current destination, and takes the required safety backup before returning
+current destination and returns
 nonsecret evidence in its existing Action operation. Confirmation names that
 `prepareOperationId`; the installed host reads the succeeded preparation under
 the same requester and Machine, checks that its operands match, and gives the
@@ -5372,6 +5376,10 @@ When the admitted PostgreSQL service is down, Prepare returns
 For a supported database, the App offers the existing cross-Environment copy,
 which reads the recorded backup and writes to the copy's running database.
 The source service and its storage are left in place.
+Confirm stops every running service of the app, also one that keeps restarting,
+and only then saves and replaces the data. When one of them doesn't stop, nothing
+is replaced, the app is started again, and the result is `notActivated` with
+`service_not_stopped` and that service's name.
 PostgreSQL integrity uses the engine's `pg_amcheck` default corruption checks
 when the amcheck extension is already installed. An own-server custom archive
 restore into a destination that already uses amcheck installs amcheck on the fresh
@@ -5394,8 +5402,7 @@ besides types. A login that owned only a type may use it again but no longer own
 the database refused. The settings saved for the replaced database (`ALTER DATABASE ... SET`,
 such as `search_path`, and `ALTER ROLE ... IN DATABASE ... SET`) are in no backup, so they come along
 the same way and a refused one is named there too. A linked database is restored in place and keeps its own.
-A restore keeps the database or volume it replaced: writes made after the safety
-backup exist nowhere else. `evidence.replacedCopy` names it. Preparing the next
+A restore keeps the database or volume it replaced; `evidence.replacedCopy` names it. Preparing the next
 restore of the same data reads the copies earlier restores left into
 `prepared.earlierCopies`. The reviewed confirm input carries that stored list as
 `earlierCopies`, so the App, an approval card and the CLI prompt name the same copies.

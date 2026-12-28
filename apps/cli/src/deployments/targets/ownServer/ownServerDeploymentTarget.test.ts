@@ -389,6 +389,7 @@ describe('own-server target at the Action host boundary', () => {
         { scenario: 'standalone_public_restore_legacy_vault_over_quota' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_stop_after_writers' as const, sourceKind: 'repository' as const },
+        { scenario: 'standalone_public_restore_volume_upload_stop_after_copy' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure_superseded' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_after_edit' as const, sourceKind: 'repository' as const },
         ...(['candidate_start_first_changed_secret', 'candidate_start_first_removed_secret',
@@ -2780,13 +2781,15 @@ describe('own-server target at the Action host boundary', () => {
                         volume: 'shared', consistency: 'stopDuringCopy' }] };
                     const separate = await target.restore({ input, backup: recorded,
                         context: { ...context, operationAcceptance: { operationId: 'recorded-vault-prepare', accept() {} } } });
-                    expect(separate).toMatchObject({ kind: 'prepared', configuration: prepared.configuration, prepared: { repository,
-                        steps: [{ id: 'safety', status: 'completed' }],
+                    expect(separate).toMatchObject({ kind: 'prepared', configuration: prepared.configuration, prepared: { repository } });
+                    if (separate.kind !== 'prepared') throw new Error('Expected the recorded Vault preparation');
+                    expect(await target.restore({ input: { ...input, mode: 'confirm', prepareOperationId: 'recorded-vault-prepare' }, prepared: separate,
+                        context: { ...context, operationAcceptance: { operationId: 'recorded-vault-confirm', accept() {} } } })).toMatchObject({ kind: 'restored',
                         safetyBackup: { restoreCaptures: [{ configuration: { ...capture.configuration,
                                 sources: [expect.objectContaining({ kind: 'dump', service: 'app' })] },
                             repository: { repository: `${capture.repository.repository}/${environment.environment.id}` },
-                            target: { service: 'app', adapter: 'postgres-v1', database } }] } } });
-                    expect(credentialRequests).toEqual([0]);
+                            target: { service: 'app', adapter: 'postgres-v1', database } }] } });
+                    expect(credentialRequests).toEqual([0, 0]);
 
                     environment.content.backup = undefined;
                     await expect(target.restore({ input, backup: recorded,
@@ -4079,13 +4082,13 @@ describe('own-server target at the Action host boundary', () => {
                         if (prepared.kind !== 'prepared') throw new Error('Expected public copy preparation evidence');
                         expect(prepared.evidence).toMatchObject({ native: { prepared: { source: recordedCapture.source,
                             repository: recordedCapture.repository, destination: { environmentId: environment.environment.id,
-                                database: destinationDatabase, databaseExists: true, hasMeaningfulData: true },
-                            safetyBackup: { kind: 'verified', manifests: [expect.objectContaining({ environmentId: environment.environment.id })] } },
+                                database: destinationDatabase, databaseExists: true, hasMeaningfulData: true } },
                             configuration: recordedCapture.configuration } });
                         const result = await executor.execute('deployments.backups.restore', { ...restoreInput,
                             mode: 'confirm', prepareOperationId: prepared.operationId },
                             { ...actionContext, actionRequestId: 'public-copy-confirm' });
-                        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'restored', verified: true } });
+                        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'restored', verified: true, evidence: {
+                            safetyBackup: { kind: 'verified', manifests: [expect.objectContaining({ environmentId: environment.environment.id })] } } } });
                         expect(copySourceAdmissions).toBeGreaterThan(0);
                         const events = (await readFile(boundary.eventsFile, 'utf8')).slice(afterCarriedValid.length).trim().split('\n')
                             .filter(Boolean).map(line => JSON.parse(line) as { kind: string; argv?: string[] });
@@ -4329,7 +4332,8 @@ describe('own-server target at the Action host boundary', () => {
                         operations.runner.cancel(scope, operation.operationId);
                     await Promise.allSettled([...restoreEffects]);
                 };
-                const stopAfterWriters = scenario === 'standalone_public_restore_volume_upload_stop_after_writers';
+                const stopAfterCopy = scenario === 'standalone_public_restore_volume_upload_stop_after_copy';
+                const stopAfterWriters = stopAfterCopy || scenario === 'standalone_public_restore_volume_upload_stop_after_writers';
                 let stopRequested = false;
                 const runRestoreOperation: typeof operations.runActionOperation = value => operations.runActionOperation({ ...value,
                     execute: context => {
@@ -4337,7 +4341,7 @@ describe('own-server target at the Action host boundary', () => {
                         if (stopAfterWriters && !operationProgress) throw new Error('Expected restore operation progress');
                         const effect = value.execute(stopAfterWriters && operationProgress ? { ...context, operationProgress: { update(progress) {
                             operationProgress.update(progress);
-                            if (progress.phase === 'restore.stop.completed' && !stopRequested) {
+                            if (progress.phase === (stopAfterCopy ? 'restore.safety.completed' : 'restore.stop.completed') && !stopRequested) {
                                 if (!context.operationAcceptance) throw new Error('Expected the admitted restore operation');
                                 stopRequested = true;
                                 operations.runner.cancel({ accountId, machineId: 'machine-a' }, context.operationAcceptance.operationId);
@@ -4395,7 +4399,7 @@ describe('own-server target at the Action host boundary', () => {
                         backup: { manifest: volumeCapture.source, capture: volumeCapture } });
                     expect(prepared).toMatchObject({ kind: 'prepared', prepared: {
                         source: volumeCapture.source, sourceFormat: 'volume', destination: { hasMeaningfulData: true },
-                        safetyBackup: { kind: 'verified', manifests: [expect.objectContaining({ configRevision: 2 })] }, repository: volumeCapture.repository,
+                        repository: volumeCapture.repository,
                     }, configuration: volumeCapture.configuration });
                     if (prepared.kind !== 'prepared' || !('configuration' in prepared)) throw new Error('Expected recorded volume preparation');
                     const projectName = 'preexisting-compose-project';
@@ -4423,7 +4427,8 @@ describe('own-server target at the Action host boundary', () => {
                     }
                     expect(await target.restore({ input: { ...input, mode: 'confirm', prepareOperationId: 'volume-prepare' }, prepared,
                         context: { ...context, operationAcceptance: { operationId: 'volume-confirm', accept() {} } } }))
-                        .toMatchObject({ kind: 'restored', verified: true });
+                        .toMatchObject({ kind: 'restored', verified: true,
+                            safetyBackup: { kind: 'verified', manifests: [expect.objectContaining({ configRevision: 2 })] } });
                     const activated = await docker.readContainerIds(projectName);
                     const replacements = activated.filter(id => !incumbent.includes(id));
                     expect(replacements.length).toBeGreaterThan(0);
@@ -4687,7 +4692,8 @@ describe('own-server target at the Action host boundary', () => {
                                 runningMounts: dockerState.containers
                                     .filter((container: { State: { Status: string } }) => container.State.Status === 'running')
                                     .flatMap((container: { Mounts: Array<{ Name?: string }> }) => container.Mounts.map(mount => mount.Name)),
-                            }).toMatchObject({ failedStagedActivation: true, runningMounts: expect.arrayContaining([destination.currentVolume]) });
+                            // Stop during the copy replaces nothing; once the copy is saved, a failed switch is undone.
+                            }).toMatchObject({ failedStagedActivation: stopAfterCopy, runningMounts: expect.arrayContaining([destination.currentVolume]) });
                             return;
                         }
                         const beforeRestoreService = uploadedVolume ? mounted.registry.projectManagedServices.listProjectServices()
@@ -5027,17 +5033,14 @@ describe('own-server target at the Action host boundary', () => {
                 const preparedResult = DeploymentBackupRestoreResultV1Schema.parse(preparation.result);
                 if (preparedResult.kind !== 'prepared') throw new Error('Expected public restore preparation evidence');
                 phase('standalone-prepared');
-                expect(preparedResult.steps).toEqual([{ id: 'safety', status: 'completed' }]);
+                expect(preparedResult.steps).toEqual([{ id: 'safety', status: 'skipped' }]);
                 expect(preparedResult.evidence).toMatchObject({ native: { prepared: { source: capture.source,
-                    repository: capture.repository, destination: { databaseExists: true, hasMeaningfulData: true, writerServices: [] },
-                    // The way back names its database itself, so a later settings change can't redirect it.
-                    safetyBackup: { kind: 'verified', manifests: [expect.any(Object)],
-                        restoreCaptures: [{ target: { service: 'app', adapter: 'postgres-v1', database } }] } }, configuration: capture.configuration } });
+                    repository: capture.repository, destination: { databaseExists: true, hasMeaningfulData: true, writerServices: [] } }, configuration: capture.configuration } });
                 expect(preparedResult.evidence).toMatchObject({ snapshot: nativeSnapshotOffer });
                 const preparedEvents = await readFile(boundary.eventsFile, 'utf8');
                 const safetyEvents = preparedEvents.slice(beforeApprovedPrepare.length).trim().split('\n')
                     .filter(Boolean).map(line => JSON.parse(line) as { kind: string; argv?: string[] });
-                expect(safetyEvents.filter(event => event.kind === 'safetyBytes')).toHaveLength(1);
+                expect(safetyEvents.filter(event => event.kind === 'safetyBytes')).toHaveLength(0);
                 const preparedRestic = safetyEvents.filter(event => event.kind === 'restic');
                 expect(preparedRestic.length).toBeGreaterThan(0);
                 for (const event of preparedRestic) expect(event.argv).toEqual(expect.arrayContaining([
@@ -5112,7 +5115,9 @@ describe('own-server target at the Action host boundary', () => {
                 expect(result).toMatchObject({ ok: true, result: { kind: 'restored', verified: true, steps: [
                     { id: 'safety', status: 'completed' }, { id: 'restore', status: 'completed' },
                     { id: 'stop', status: 'skipped' }, { id: 'start', status: 'skipped' }, { id: 'health', status: 'completed' },
-                ] } });
+                // The way back names its database itself, so a later settings change can't redirect it.
+                ], evidence: { safetyBackup: { kind: 'verified', manifests: [expect.any(Object)],
+                    restoreCaptures: [{ target: { service: 'app', adapter: 'postgres-v1', database } }] } } } });
                 if (scenario !== 'standalone_public_restore_snapshot_confirmed') expect(result)
                     .toMatchObject({ ok: true, result: { evidence: { snapshot: {
                         kind: 'unknown', code: 'provider_outcome_unknown',
@@ -5123,12 +5128,13 @@ describe('own-server target at the Action host boundary', () => {
                 expect(nativeEvents.filter(event => event.kind === 'imported')).toHaveLength(1);
                 const confirmationEvents = completedEvents.slice(beforeConfirmation.length).trim().split('\n')
                     .map(line => JSON.parse(line) as { kind: string; argv?: string[] });
-                expect(confirmationEvents.filter(event => event.kind === 'safetyBytes')).toHaveLength(0);
-                const restoredSources = confirmationEvents.filter(event => event.kind === 'restic' && event.argv?.includes('dump'));
+                expect(confirmationEvents.filter(event => event.kind === 'safetyBytes')).toHaveLength(1);
+                const readSnapshots = confirmationEvents.filter(event => event.kind === 'restic' && event.argv?.includes('dump'));
+                for (const event of readSnapshots) expect(event.argv).toEqual(expect.arrayContaining(['s3.region=us-east-1', 's3.bucket-lookup=path']));
+                // The new safety copy is read back once; every other read is the chosen backup.
+                const restoredSources = readSnapshots.filter(event => event.argv?.includes(capture.source.snapshot.snapshotId));
                 expect(restoredSources.length).toBeGreaterThan(0);
-                for (const event of restoredSources) expect(event.argv).toEqual(expect.arrayContaining([
-                    capture.source.snapshot.snapshotId, 's3.region=us-east-1', 's3.bucket-lookup=path',
-                ]));
+                expect(readSnapshots.filter(event => !restoredSources.includes(event))).toHaveLength(1);
                 expect(await executor.execute('deployments.backups.restore', continuedInput,
                     { ...actionContext, actionRequestId: 'standalone-confirm-retry' })).toEqual(result);
                 expect(await readFile(boundary.eventsFile, 'utf8')).toBe(completedEvents);

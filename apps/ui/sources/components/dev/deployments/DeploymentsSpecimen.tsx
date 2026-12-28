@@ -779,9 +779,7 @@ function specimenRestore(restore: string) {
           sourceFormat: 'postgresCustom', repository: { repository: 's3:https://backups.example.com/staging' },
           destination: { service: 'postgres', adapter: 'postgres-v1', database: 'shop', environmentId, revision: 1,
             stagingDatabase: 'shop_restore', recoveryDatabase: 'shop_recovery', databaseExists: true,
-            hasMeaningfulData: restore !== 'empty', writerServices: ['web', 'worker'] },
-          ...(restore === 'empty' ? {} : { safetyBackup: { kind: 'verified',
-            manifests: [specimenManifest(environmentId, 'e', new Date(Date.now()).toISOString())] } }) },
+            hasMeaningfulData: restore !== 'empty', writerServices: ['web', 'worker'] } },
         configuration: SPECIMEN_BACKUP_CONFIGURATION(environmentId),
       } } } as never;
     }

@@ -42,6 +42,7 @@ export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCop
                 image_command_failed: image(remedy.image_command_failed),
                 service_exited: fillTranslation<{ service: string; exitStatus: number }>(remedy.service_exited),
                 backup_service_not_running: fillTranslation<{ service: string }>(remedy.backup_service_not_running),
+                service_not_stopped_named: fillTranslation<{ service: string }>(remedy.service_not_stopped_named),
                 service_exited_variable_missing: fillTranslation<{ service: string; exitStatus: number; variable: string }>(remedy.service_exited_variable_missing),
                 folder_source_on_machine: fillTranslation<{ machine: string }>(remedy.folder_source_on_machine),
                 installation_key_unbound_on: fillTranslation<{ machine: string }>(remedy.installation_key_unbound_on),

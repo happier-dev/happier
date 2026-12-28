@@ -124,12 +124,15 @@ function restoreServices(input: NativeRestoreServiceInput) {
             }));
             return answers.includes(true);
         },
-        async readRunning(names: readonly string[]): Promise<string[] | null> {
+        /** `restarting`: also names a service that crashes and is started again and again, for a caller that stops them all. */
+        async readRunning(names: readonly string[], options?: Readonly<{ restarting: true }>): Promise<string[] | null> {
             // Every read borrows the admitted native project until it settles.
             const signal = input.context.operation.signal;
-            const observations = await Promise.allSettled(names.map(async name => ({
-                name, phase: (await lifecycle(name).inspect({ signal })).phase,
-            })));
+            const observations = await Promise.allSettled(names.map(async name => {
+                const { phase, readiness } = await lifecycle(name).inspect({ signal });
+                const restarting = options?.restarting && phase === 'unknown' && readiness === 'not_ready';
+                return { name, phase: restarting ? 'running' as const : phase };
+            }));
             const running: string[] = [];
             for (const observation of observations) {
                 if (observation.status === 'rejected') throw observation.reason;
@@ -173,6 +176,13 @@ const POSTGRES_HAS_CONTENT_SQL = `SELECT ${[
     + ` AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.${catalog}'::regclass`
     + " AND d.objid = o.oid AND d.deptype = 'e'))").join(' OR ')} OR EXISTS (SELECT 1 FROM pg_catalog.pg_largeobject_metadata)`;
 
+/** A restore stops the whole app, not only the services that mount the data: the others write through those. */
+async function readRunningApp(input: NativeRestoreServiceInput, services: ReturnType<typeof restoreServices>): Promise<string[]> {
+    const running = await services.readRunning(input.render.review.services.map(service => service.name), { restarting: true });
+    if (!running) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A service of the app has unknown native state' });
+    return running;
+}
+
 /** Native destination observation precedes backup credential acquisition. */
 type DatabaseObservation = Readonly<{ operationId: string; environmentId: string; revision: number }>;
 type PostgresTarget = Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'adapter' | 'database'>;
@@ -186,7 +196,7 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
     capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1> {
     const services = restoreServices(input);
     const readDatabaseWriters = async (targetService: string): Promise<string[]> => {
-        const writers = await services.readRunning(input.activation.services.filter(name => name !== targetService));
+        const writers = await services.readRunning(input.activation.services.filter(name => name !== targetService), { restarting: true });
         if (!writers) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A database writer has unknown native state' });
         return writers;
     };
@@ -206,10 +216,7 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
                     return relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative);
                 }).sort((a, b) => (b.target?.length ?? 0) - (a.target?.length ?? 0))[0];
                 if (!mounted?.source || mounted.type !== 'volume' && mounted.type !== 'bind') return unsupported();
-                const writers = input.render.review.services.filter(service => service.mounts.some(mount =>
-                    mount.type === mounted.type && mount.source === mounted.source && !mount.readOnly));
-                const writerServices = await services.readRunning(writers.map(service => service.name));
-                if (!writerServices) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A SQLite writer has unknown native state' });
+                const writerServices = await readRunningApp(input, services);
                 return createNativeSqliteRestore(input, async () => unsupported()).observe(target, { ...capture, writerServices });
             }
             const target = capture.target;
@@ -276,15 +283,11 @@ export async function observeOwnServerNativeVolumeRestoreDestination(input: Nati
     let hasPrimaryError = false;
     try {
         return await machineNativeEffectAdmission.runStage(input.context, async () => {
-            const runningServices = await services.readRunning(input.render.review.services.map(service => service.name));
-            if (!runningServices) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A volume consumer has unknown native state' });
-            const running = new Set(runningServices);
-            const writerServices = input.render.review.services.filter(service => running.has(service.name) && service.mounts.some(mount =>
-                mount.type === 'volume' && mount.source === binding.volume && !mount.readOnly)).map(service => service.name);
+            const runningServices = await readRunningApp(input, services);
             const identity = createHash('sha256').update(capture.operationId).digest('base64url');
             return { environmentId: capture.environmentId, revision: capture.revision, ...capture.target,
                 currentVolume: binding.physicalName, stagingVolume: `happier_${identity}_stage`,
-                hasMeaningfulData: true, writerServices, runningServices };
+                hasMeaningfulData: true, writerServices: runningServices, runningServices };
         });
     } catch (error) {
         hasPrimaryError = true;
@@ -417,7 +420,9 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                             for (const name of request.services) {
                                 const lifecycle = nativeService(name);
                                 const result = await lifecycle.stop({ signal: input.context.operation.signal });
-                                if (!('status' in result) || result.status !== 'stopped') return { kind: 'outcome_unknown' };
+                                if (!('status' in result) || result.status !== 'stopped') {
+                                    throw new PluginError({ code: 'service_not_stopped', message: `Service ${name} did not stop`, details: { service: name } });
+                                }
                                 stoppedServices.add(name);
                                 await input.onIncumbentServicesChanged?.([...stoppedServices]);
                             }
@@ -485,7 +490,8 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                     // protected stage so ordinary Stop cannot strand a writer.
                     return machineNativeEffectAdmission.runStage(input.context, async () => {
                         try {
-                            const stopped = await execute({ kind: 'writers', operation: 'stop', services: writers });
+                            // A restore already stopped them and still expects them down.
+                            const stopped = writers.length ? await execute({ kind: 'writers', operation: 'stop', services: writers }) : completedControl;
                             if (stopped.kind !== 'completed' || stopped.exitCode !== 0) return { kind: 'outcome_unknown' };
                             const admitted = await input.project.admitResticCommand({ render: input.render, context: input.context,
                                 runtimeImage, request, selector: source, destinationAttachment: attachment, signal });
@@ -746,7 +752,7 @@ export async function prepareOwnServerNativeRestore(input: OwnServerNativeRestor
 export function confirmOwnServerNativeRestore(input: OwnServerNativeRestoreInput | OwnServerNativeUploadRestoreInput,
     capture: Omit<DeploymentRestoreConfirmInputV1, 'access' | 'signal' | 'execute' | 'runProtectedStage' | 'prepare' | 'safetyBackup'>
         & Readonly<{ prepare: OwnServerNativeRestorePrepareReceipt }>,
-    /** Where a database that is replaced in place is saved first, through that destination's own credentials. */
+    /** Where the replaced data is saved once the app has stopped, through that destination's own credentials. */
     safety?: Readonly<{ backup: NonNullable<OwnServerNativeRestorePrepareCapture['safetyBackup']>; input: OwnServerNativeRestoreInput }>): Promise<DeploymentRestoreResultV1> {
     const { destination } = capture;
     if (destination.adapter === 'managed-postgres-v1') return unsupported();
@@ -786,7 +792,7 @@ export async function executeOwnServerNativeRestore(factory: OwnServerNativeRest
         throw new PluginError({ code: result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code ?? 'restore_failed',
             message: 'Native database recovery did not complete restoration',
             ...(result.failureCause ? { failureCause: result.failureCause } : {}),
-            details: { kind: result.kind, nextAction: result.nextAction, ...(result.steps ? { steps: result.steps } : {}),
+            details: { kind: result.kind, nextAction: result.nextAction, ...(result.runningService ? { runningService: result.runningService } : {}), ...(result.steps ? { steps: result.steps } : {}),
                 ...(result.nativeFailure ? { nativeFailure: result.nativeFailure } : {}),
                 ...(result.recoveryFailureCause ? { recoveryFailureCause: result.recoveryFailureCause } : {}) } });
     }

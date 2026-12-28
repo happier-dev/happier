@@ -74,7 +74,7 @@ export type DeploymentRecoveryNamedSentenceV1 =
         values: Readonly<{ service: string; image?: string }> }>
     | Readonly<{ id: 'service_exited'; values: Readonly<{ service: string; exitStatus: number }> }>
     | Readonly<{ id: 'service_exited_variable_missing'; values: Readonly<{ service: string; exitStatus: number; variable: string }> }>
-    | Readonly<{ id: 'backup_service_not_running'; values: Readonly<{ service: string }> }>
+    | Readonly<{ id: 'backup_service_not_running' | 'service_not_stopped_named'; values: Readonly<{ service: string }> }>
     | Readonly<{ id: 'installation_key_unbound_on'; values: Readonly<{ machine: string }> }>
     | Readonly<{ id: 'secret_recipient_review_required_of'; values: Readonly<{ person: string }> }>
     | Readonly<{ id: 'environment_repository_changed'; values: Readonly<{ repository: string }> }>
@@ -114,6 +114,7 @@ const recoveries = {
     deployment_build_dependencies_incompatible: recovery('The build could not resolve dependencies for its current runtime. Check package requirements, the lockfile and the runtime in the Dockerfile before deploying again.', 'source', 'Review build dependencies'),
     restore_snapshot_not_confirmed: recovery('The Machine snapshot was not confirmed. Data has not been replaced. Stop here, or reopen Restore and review continuing without a confirmed snapshot. An agent can review the original restore input with snapshot disabled.', 'settings', 'Review restore'),
     restore_destination_not_running: recovery("The database isn't running, so Happier can't save its current data first.", 'logs', 'Open service logs'),
+    service_not_stopped: recovery("A service of the app didn't stop, so the data was left as it was. Read its log, then try again.", 'logs', 'Open service logs'),
     deployment_operation_not_started: recovery("The operation didn't start. No application data was changed.", 'review', 'Try again'),
     stateful_service_multi_machine: recovery('A service keeps data on its server, so this Environment needs one server. To run the app on several servers, move its database to a separate Environment or review creating or linking a managed database. Managed setup does not import existing data.', 'databaseRecovery', 'Review database options'),
     deployment_start_first_unavailable: recovery('“Start new first” runs the new release beside the current one, so every service needs a health check and must not keep data on the server, publish a fixed host port, or set a container name or fixed address. Switch the rollout to “Restart in place” in Environment Settings, or change the service.', 'settings', 'Review rollout'),
@@ -614,6 +615,12 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         if (missing) return namedRecovery({ id: 'backup_service_not_running', values: { service: missing.join(', ') } },
             `Not backed up: ${missing.join(', ')} (not running, or it keeps restarting). Get it running again, or leave it out in the backup settings.`,
             'settings', recoveries[code].nextAction.label);
+    }
+    if (code === 'service_not_stopped' && typeof details.runningService === 'string') {
+        const service = details.runningService;
+        return namedRecovery({ id: 'service_not_stopped_named', values: { service } },
+            `${service} didn't stop, so the data was left as it was. Read its log, then try again.`,
+            'logs', recoveries[code].nextAction.label);
     }
     // A backup that failed on its Machine has no deployment log: the last deployment's says nothing about it.
     if (code && errorCode === 'backup_failed' && recoveries[code].nextAction.destination === 'logs') return recoveries.backup_failed;

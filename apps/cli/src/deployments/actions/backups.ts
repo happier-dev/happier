@@ -9,7 +9,7 @@ import {
     type DeploymentBackupInventoryInputV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupRecordedHealthV1 } from '@happier-dev/protocol';
-import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentBackupReceiptV1, type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -141,15 +141,17 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
                 if (snapshot.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || snapshot.state !== 'succeeded'
                     || completedPreparations.has(snapshot.operationId)) continue;
                 const result = DeploymentBackupRestoreResultV1Schema.safeParse(snapshot.result);
-                if (!result.success || result.data.kind !== 'prepared') continue;
+                if (!result.success) continue;
+                // The data is damaged or its state unknown, so the copy made just before may be the only good one.
+                if (result.data.kind === 'recoveryRequired' || result.data.kind === 'outcome_unknown') {
+                    for (const saved of readDeploymentBackupReceiptV1(snapshot)?.manifests ?? []) protectedSnapshotIds.add(saved.snapshot.snapshotId);
+                }
+                if (result.data.kind !== 'prepared') continue;
                 const evidence = result.data.evidence;
                 if (!isRecord(evidence)) continue;
                 const native = OwnServerRestorePreparationForHostSchema.safeParse(evidence.native);
                 if (!native.success) continue;
                 if (native.data.prepared.source.kind !== 'upload') protectedSnapshotIds.add(native.data.prepared.source.snapshot.snapshotId);
-                for (const manifest of native.data.prepared.safetyBackup?.manifests ?? []) {
-                    protectedSnapshotIds.add(manifest.snapshot.snapshotId);
-                }
             }
             const result = await host.backup({ actionId: 'deployments.backups.prune', input: { ...input,
                 retention: input.retention }, context, verification: verified, protectedSnapshotIds: [...protectedSnapshotIds] });

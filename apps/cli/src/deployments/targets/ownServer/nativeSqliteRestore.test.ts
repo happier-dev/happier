@@ -242,7 +242,7 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                     const prepared = await withInput<adapter.OwnServerNativeRestorePrepareReceipt>('sqlite-prepare', input => adapter.prepareOwnServerNativeRestore(input,
                         { operationId: repositoryOperation, ...capture, destination, safetyBackup }));
                     const restored = await withInput('sqlite-confirm', input => adapter.confirmOwnServerNativeRestore(input,
-                        { prepare: prepared, ...capture, destination }));
+                        { prepare: prepared, ...capture, destination }, { backup: safetyBackup, input }));
                     expect(restored, JSON.stringify({ kind: restored.kind, code: restored.code, nextAction: restored.nextAction, steps: restored.steps })).toMatchObject({ kind: 'restored' });
                     expect(await sqlite('/data/database.sqlite', 'PRAGMA integrity_check; SELECT group_concat(value) FROM records;'))
                         .toBe('ok\nbaseline,committed-wal');
@@ -269,7 +269,8 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                     const uploaded = await withInput('sqlite-upload-confirm', input => {
                         const { execEnv: _execEnv, readAccess: _readAccess, ...common } = input;
                         return adapter.confirmOwnServerNativeRestore({ ...common, upload },
-                            { prepare: uploadPrepared, source: uploadSource, sourceFormat: uploadPrepared.sourceFormat, destination: uploadDestination });
+                            { prepare: uploadPrepared, source: uploadSource, sourceFormat: uploadPrepared.sourceFormat, destination: uploadDestination },
+                            { backup: safetyBackup, input });
                     });
                     expect(uploaded, JSON.stringify({ kind: uploaded.kind, code: uploaded.code, nextAction: uploaded.nextAction, steps: uploaded.steps })).toMatchObject({ kind: 'restored' });
                     expect(await sqlite('/data/database.sqlite', 'PRAGMA integrity_check; PRAGMA journal_mode; SELECT value FROM records;'))
@@ -281,7 +282,7 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                     const recoveryPrepared = await withInput<adapter.OwnServerNativeRestorePrepareReceipt>('sqlite-recovery-prepare', input => adapter.prepareOwnServerNativeRestore(input,
                         { operationId: recoveryOperation, ...capture, destination: recoveryDestination, safetyBackup }));
                     const recovered = await withInput('sqlite-recovery-confirm', input => adapter.confirmOwnServerNativeRestore(input,
-                        { prepare: recoveryPrepared, ...capture, destination: recoveryDestination }));
+                        { prepare: recoveryPrepared, ...capture, destination: recoveryDestination }, { backup: safetyBackup, input }));
                     expect(recovered).toMatchObject({ kind: 'rolledBack', verified: false, nextAction: 'none' });
                     expect(await sqlite('/data/database.sqlite', 'PRAGMA integrity_check; SELECT group_concat(value) FROM records;'))
                         .toBe('ok\nuploaded');

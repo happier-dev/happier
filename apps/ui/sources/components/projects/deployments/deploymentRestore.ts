@@ -339,8 +339,6 @@ export type DeploymentRestorePreparation = Readonly<{
   excludedPostgresSchemas?: DeploymentPostgresBackupScopeV1['excludedSchemas'];
   snapshot: DeploymentNativeSnapshotOfferV1 | null;
   snapshotUnavailable: DeploymentNativeSnapshotUnavailableV1 | null;
-  /** A verified safety backup recorded by prepare, when that restore path takes one. */
-  safetyBackup: Readonly<{ savedAtMs: number | null }> | null;
   /** The copies of earlier restores that this one removes, newest first. */
   earlierCopies: DeploymentRestorePreparationV1['prepared']['earlierCopies'];
 }>;
@@ -364,7 +362,6 @@ export function readDeploymentRestorePreparation(
     const at = iso === undefined ? Number.NaN : Date.parse(iso);
     return Number.isFinite(at) ? at : null;
   };
-  const safety = prepared.safetyBackup?.manifests[0];
   const snapshot = evidence && typeof evidence === 'object' && !Array.isArray(evidence) && 'snapshot' in evidence
     ? DeploymentNativeSnapshotOfferV1Schema.safeParse(evidence.snapshot) : null;
   if (snapshot && !snapshot.success) return null;
@@ -378,9 +375,6 @@ export function readDeploymentRestorePreparation(
       ? { excludedPostgresSchemas: prepared.source.postgresScope.excludedSchemas } : {}),
     snapshot: snapshot?.success ? snapshot.data : null,
     snapshotUnavailable: unavailable?.success ? unavailable.data : null,
-    safetyBackup: prepared.safetyBackup
-      ? { savedAtMs: time(safety?.snapshot.time) }
-      : null,
     earlierCopies: prepared.earlierCopies,
   };
 }

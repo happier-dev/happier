@@ -292,16 +292,6 @@ const prepared = (environmentId: string, withSafety: boolean) => ({
           writerServices: ['app'],
         },
         repository: { repository: 's3:https://backup.test/bucket' },
-        ...(withSafety
-          ? {
-              safetyBackup: {
-                kind: 'verified',
-                manifests: [
-                  manifest(environmentId, safetyId, '2026-11-02T09:30:00Z'),
-                ],
-              },
-            }
-          : {}),
       },
       configuration: {
         configRevision: 1,
@@ -731,14 +721,11 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
-  it('says that MongoDB data is saved once the app has stopped, not that it already is or that there is none', async () => {
+  it('says that the data is saved once the app has stopped, not that it already is or that there is none', async () => {
     const view = await renderRestore(input => {
       const result = prepared(String(input.environmentId), true);
-      const { safetyBackup: _taken, ...check } = result.evidence.native.prepared;
-      return { ok: true, result: { ...result, evidence: { ...result.evidence, native: { ...result.evidence.native, prepared: { ...check,
-        sourceFormat: 'mongoArchive', steps: [{ id: 'safety', status: 'skipped' }],
-        destination: { adapter: 'mongo-v1', service: 'postgres', database: 'shop', environmentId: check.destination.environmentId, revision: 1,
-          hasMeaningfulData: true, writerServices: ['app'] } } } } } };
+      return { ok: true, result: { ...result, evidence: { ...result.evidence, native: { ...result.evidence.native,
+        prepared: { ...result.evidence.native.prepared, steps: [{ id: 'safety', status: 'skipped' }] } } } } };
     });
     try {
       await view.until(restoreOpener);

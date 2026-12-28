@@ -403,8 +403,8 @@ function DeploymentRestoreSheet(
   // A linked database is stored by its link id, and names the database it holds only once the backup is checked.
   const linkedDatabase = destination && props.targetLinks?.find(row => row.targetLink.id === destination.service);
   const managedRestore = preparation?.destination.adapter === 'managed-postgres-v1';
-  // Checked, but not saved yet: this data is saved on Replace data, once the app has stopped.
-  const savedOnReplace = Boolean(preparation && !preparation.safetyBackup && preparation.destination.hasMeaningfulData);
+  // What is replaced is saved on Replace data, once the app has stopped.
+  const savedOnReplace = Boolean(preparation?.destination.hasMeaningfulData);
   const facts: Array<Readonly<{ key: string; label: string; value: string }>> = destination ? [
     { key: 'backup', label: t('projects.deployments.restoreBackup'), value: uploaded ? t('projects.deployments.settingsSections.restoreExtended.uploaded')
       : backup ? backupLabel(backup, takenAtMs) : t('projects.deployments.restoreBackupRetained') },
@@ -421,10 +421,7 @@ function DeploymentRestoreSheet(
         database: destination.adapter === 'sqlite-v1' ? destination.path : destination.database,
       }) },
     { key: 'machine', label: t('projects.deployments.machine'), value: props.machine },
-    ...(preparation && !freshRestore && !managedRestore ? [{ key: 'safety', label: t('projects.deployments.restoreSafety'), value: preparation.safetyBackup
-      ? preparation.safetyBackup.savedAtMs === null ? t('projects.deployments.restoreSafetySavedNow')
-        : t('projects.deployments.restoreSafetySaved', { time: formatAsOfTime(preparation.safetyBackup.savedAtMs) })
-      : t(savedOnReplace ? 'projects.deployments.restoreSafetyOnReplace' : 'projects.deployments.restoreSafetyNotNeeded') }] : []),
+    ...(preparation && !freshRestore && !managedRestore ? [{ key: 'safety', label: t('projects.deployments.restoreSafety'), value: t(savedOnReplace ? 'projects.deployments.restoreSafetyOnReplace' : 'projects.deployments.restoreSafetyNotNeeded') }] : []),
     ...(preparation?.snapshot ? [
       { key: 'snapshotCoverage', label: t('projects.deployments.settingsSections.restoreExtended.coverage'), value: t('projects.deployments.settingsSections.restoreExtended.coverageValue', {
         root: preparation.snapshot.coverage.rootDisk ? t('common.yes') : t('common.no'),
@@ -627,9 +624,7 @@ function DeploymentRestoreSheet(
             : managedRestore
             ? t('projects.deployments.restoreReadyLeadManaged')
             : preparation
-            ? preparation.safetyBackup
-              ? t('projects.deployments.restoreReadyLead', { name: props.name })
-              : savedOnReplace ? t('projects.deployments.restoreReadyLeadOnReplace', { name: props.name })
+            ? savedOnReplace ? t('projects.deployments.restoreReadyLeadOnReplace', { name: props.name })
               : t('projects.deployments.restoreReadyLeadEmpty', {
                   name: props.name,
                 })

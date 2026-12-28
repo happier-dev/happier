@@ -922,24 +922,25 @@ one you intend to use.
 
 1. Open **Restore a backup** and select an available restore point. A snapshot
    marked as unavailable cannot be restored from this screen.
-2. Choose **Check backup**. Happier checks the selected backup and saves the
-   current data as a safety backup when there is data to save. The safety backup
-   goes where the Environment's backups go now, even when the selected backup is
-   in an older place. Without a backup destination, Happier doesn't replace the data.
-   MongoDB is the exception: Happier saves its current data after you choose
-   **Replace data**, once the app has stopped. If that copy fails, the app starts
-   again and its data stays as it was.
+2. Choose **Check backup**. Happier checks the selected backup. Nothing stops and
+   nothing changes yet.
 3. Pause apps in other Environments that write to these data before choosing
    **Replace data**. Happier leaves those apps running, and their writes during
    the restore can be lost from the restored data. Read the database and
    safety-backup details before confirming.
-4. Wait for the safety, stop, restore, start, and health steps to settle. Confirm
+4. Choose **Replace data**. Happier stops every running service of the app, saves the current
+   data as a safety backup, then replaces it. The app is offline until that is done,
+   so a large database means a longer pause. If a service doesn't stop, Happier names it. If that
+   happens or saving fails, the app starts again and its data stays as it was. The safety backup goes where the Environment's backups go
+   now, even when the selected backup is in an older place. Without a backup
+   destination, Happier doesn't replace the data.
+5. Wait for the safety, stop, restore, start, and health steps to settle. Confirm
    the restored data in the app or database, rather than relying only on its health status.
 
 To undo a restore, open **Restore a backup** again and select the safety backup.
 It is listed under the time Happier saved it, until your backup's keep rules remove it.
-Except for MongoDB, the database or volume a restore replaced also stays on the server, because only it holds what the app
-saved after **Check backup**. The restore result shows its name under the technical details.
+Except for MongoDB, the database or volume a restore replaced also stays on the server.
+The restore result shows its name under the technical details.
 The next restore of the same data removes it once the app's health checks pass, and says so before you
 choose **Replace data**. That includes the volume you started with, if Happier manages it. The copy stays
 when a service of the app has no health check, and when you go back to the backup Happier saved before a restore.

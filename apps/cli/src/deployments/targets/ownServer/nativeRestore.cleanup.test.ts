@@ -163,7 +163,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
                 { project: project as never, activation: activation as never, io: io as never, render: render as never, context, readDatabaseUsername: vi.fn() },
                 { operationId: 'op-db-1', environmentId: 'env-1', revision: 1, target: { service: 'app', adapter: 'sqlite-v1', path: '/var/lib/sqlite/app.db' } },
             ),
-        )).rejects.toThrow('A SQLite writer has unknown native state');
+        )).rejects.toThrow('A service of the app has unknown native state');
 
         expect(dispose).toHaveBeenCalledTimes(1);
         expect(warnLocalFile).toHaveBeenCalledTimes(2);
