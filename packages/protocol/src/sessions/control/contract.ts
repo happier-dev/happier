@@ -39,7 +39,7 @@ import { TurnIdSchema } from '../idsV1.js';
 import { SessionPermissionRequestIdV1Schema } from '../permissions/v1.js';
 import { AgentSessionCompactionAvailabilityV1Schema } from './sessionCompactionAvailabilityV1.js';
 import { SessionRollbackModesSchema } from '../rollback.js';
-import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '../permissions/respondRpcParamsV1.js';
+import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema, SessionQuestionRequestCreatedAtSchema } from '../permissions/respondRpcParamsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOrganizationPlacementV1Schema } from '../creation/sessionSpawnNewResultV1.js';
 import { ExternalSessionStorageStateV1Schema } from '../external/operationV1.js';
@@ -702,6 +702,14 @@ const SessionPendingRequestProjectionV1Schema = lazyZodSchema(() => z.strictObje
   nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
   permissionOwnerLabel: z.optional(z.string()),
 }));
+
+/** Select a pending request while status still has access to its creation time. */
+export const SessionStatusPendingRequestSelectorV1Schema = lazyZodSchema(() => z.strictObject({
+  requestId: SessionPermissionRequestIdV1Schema,
+  turnId: TurnIdSchema,
+  requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
+}));
+export type SessionStatusPendingRequestSelectorV1 = z.infer<typeof SessionStatusPendingRequestSelectorV1Schema>;
 
 export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   session: SessionSummarySchema,

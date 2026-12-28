@@ -774,6 +774,16 @@ describe('getSessionStatus awareness acquisition', () => {
       { outcome: { state: 'skipped', reason: 'stale' }, classifierTurns: 0, statusReads: 1, turnReads: 0 },
       { outcome: { state: 'skipped', reason: 'abstain' }, classifierTurns: 1, statusReads: 1, turnReads: 0 },
     ]);
+
+    const readNotice = (requestCreatedAt: number) => executor.execute('session.status.get', {
+      sessionId, pendingRequest: { requestId, turnId, requestCreatedAt },
+    }, { surface: 'cli' });
+    const earlierNotice = await readNotice(100);
+    expect(earlierNotice).toMatchObject({ ok: true, result: { pendingRequests: [{ requestId }] } });
+    expect(earlierNotice).not.toHaveProperty('result.triggeringPendingRequest');
+    expect(await readNotice(200)).toMatchObject({ ok: true, result: {
+      triggeringPendingRequest: { requestId, turnId, arguments: { question: 'Continue?' } },
+    } });
   });
 
   it.each(['plain', 'e2ee'] as const)('does not reopen a hostless historical-Turn question after unarchive (%s)', async mode => {

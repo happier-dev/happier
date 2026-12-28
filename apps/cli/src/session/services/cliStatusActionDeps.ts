@@ -54,7 +54,7 @@ export function createCliSessionStatusActionDeps(
   };
   return {
 
-    sessionStatusGet: async ({ sessionId, live, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, context, signal, serverId }) => {
+    sessionStatusGet: async ({ sessionId, pendingRequest, live, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, context, signal, serverId }) => {
       const operationSignal = signal ?? context?.signal;
       operationSignal?.throwIfAborted();
       if (!params.credentials) {
@@ -89,6 +89,7 @@ export function createCliSessionStatusActionDeps(
         ...(readProjectFromSessionStart && scopedSession ? { acceptedWorkspaceFromSessionStart: true as const } : {}),
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
         ...(context?.workflowAutomationCause ? { workflowAutomationCause: context.workflowAutomationCause } : {}),
+        ...(pendingRequest ? { pendingRequest } : {}),
         ...(includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true, readAcceptedWorkspaceContext: async (metadata: unknown, resolvedSessionId: string) => {
           const unavailable = { projectContextSource: { kind: 'unavailable' as const } };
           try {

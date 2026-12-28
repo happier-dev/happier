@@ -261,20 +261,21 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         }
         const { sessionId } = occurrence;
         const target = { kind: "session", sessionId } as const;
+        const pendingRequest = occurrence.name === "session.needs_you" ? {
+            requestId: occurrence.requestId, turnId: occurrence.turnId,
+            ...(occurrence.requestCreatedAt === undefined ? {} : { requestCreatedAt: occurrence.requestCreatedAt }),
+        } : undefined;
         const [status, transcript] = await Promise.all([
-            read(principal, "session.status.get", { sessionId }, target),
+            read(principal, "session.status.get", { sessionId, ...(pendingRequest ? { pendingRequest } : {}) }, target),
             read(principal, "session.transcript.get", {
                 sessionId, limit: 1, roles: ["assistant"], maxCharsPerMessage: ANSWER_MAX_CHARS,
             }, target),
         ]);
         const answer = Array.isArray(transcript?.items) ? transcript.items.at(-1) as unknown : undefined;
         // Clients shorten long events: what the person needs comes first.
-        const { pendingRequests, ...sessionState } = status ?? {};
-        const triggeringRequests = occurrence.name === "session.needs_you" && Array.isArray(pendingRequests)
-            ? pendingRequests.filter((request: unknown) =>
-                request !== null && typeof request === "object"
-                && "requestId" in request && request.requestId === occurrence.requestId
-                && (!("turnId" in request) || request.turnId === occurrence.turnId))
+        const { pendingRequests, triggeringPendingRequest, ...sessionState } = status ?? {};
+        const triggeringRequests = pendingRequest && pendingRequests !== null
+            ? triggeringPendingRequest === undefined ? [] : [triggeringPendingRequest]
             : pendingRequests;
         const waiting = status ? { status: { pendingRequests: triggeringRequests, ...sessionState } } : {};
         const said = answer === undefined ? {} : { answer };

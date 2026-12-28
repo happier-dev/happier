@@ -20,6 +20,7 @@ import { resolveSessionTransportContext } from './resolveSessionTransportContext
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readSessionReadiness, type SessionReadinessInventoryReader, type SessionReadinessCredentialReader,
   type SessionReadinessTeamProviderResourcesReader } from './readSessionReadiness';
+import type { SessionStatusPendingRequestSelectorV1 } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -96,6 +97,7 @@ export async function getSessionStatus(params: Readonly<{
   /** Host-admitted routing tuple; fresh status reads cannot select a different Session. */
   expectedSessionAddress?: Parameters<typeof resolveSessionTransportContext>[0]['expectedSessionAddress'];
   workflowAutomationCause?: AutomationRunCause;
+  pendingRequest?: SessionStatusPendingRequestSelectorV1;
   live: boolean;
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
@@ -229,15 +231,17 @@ export async function getSessionStatus(params: Readonly<{
   }
   const pendingRequests = openRequests === null ? null : projectSessionStatusPendingRequestsV1(openRequests);
   const cause = params.workflowAutomationCause;
-  let triggeringPendingRequest: NonNullable<SessionStatusResult['pendingRequests']>[number] | undefined;
-  if (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle' && cause.evidence.event === 'userActionRequired'
-    && cause.evidence.sourceSessionId === sessionTarget.sessionId) {
-    const { requestId, sourceTurnId, requestKind } = cause.evidence;
-    // A later request can share the original request and Turn IDs.
-    const index = openRequests?.findIndex(request => request.id === requestId && request.turnId === sourceTurnId
-      && request.kind === requestKind && request.createdAt === cause.occurredAt) ?? -1;
-    triggeringPendingRequest = pendingRequests?.[index];
-  }
+  const workflowRequest = cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
+    && cause.evidence.event === 'userActionRequired' && cause.evidence.sourceSessionId === sessionTarget.sessionId
+    ? { requestId: cause.evidence.requestId, turnId: cause.evidence.sourceTurnId,
+        requestCreatedAt: cause.occurredAt, requestKind: cause.evidence.requestKind }
+    : undefined;
+  const selector = workflowRequest ?? params.pendingRequest;
+  const triggeringRequestIndex = selector ? openRequests?.findIndex(request => request.id === selector.requestId
+    && (request.turnId === selector.turnId || (selector.requestCreatedAt === undefined && request.turnId == null))
+    && (selector.requestCreatedAt === undefined || request.createdAt === selector.requestCreatedAt)
+    && (!workflowRequest || request.kind === workflowRequest.requestKind)) ?? -1 : -1;
+  const triggeringPendingRequest = pendingRequests?.[triggeringRequestIndex];
 
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
   const observedControls = accessRole === 'owner' ? projectSessionObservedControlsV1(ownerMetadata) : undefined;

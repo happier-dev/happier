@@ -6,6 +6,7 @@ import { resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult } from '../resultProjection.js';
 import { isAgentCaller } from '../callerContext.js';
 import { parseAgentPermissionIntentV1Alias } from '../../../runtime/permissionIntentV1.js';
+import type { SessionStatusPendingRequestSelectorV1 } from '../../../sessions/control/contract.js';
 import type { SessionGoalSetRequestV1 } from '../../../sessions/work/state/sessionWorkStateRpc.js';
 import type { SessionTasksSetInputV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { WorkflowTriggerListResultV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
@@ -46,7 +47,9 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           const credentialPurpose = data.credentialPurpose === undefined ? undefined : QualifiedConnectedAccountPurposeV1Schema.parse(data.credentialPurpose);
           const credentialTeamSelection = data.credentialTeamSelection === undefined ? undefined : QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema.parse(data.credentialTeamSelection);
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
+          const pendingRequest = data.pendingRequest as SessionStatusPendingRequestSelectorV1 | undefined;
           const res = await deps.sessionStatusGet({ sessionId, live, ...(data.readiness === true ? { readiness: true } : {}), context: ctx,
+            ...(pendingRequest ? { pendingRequest } : {}),
             ...(data.includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true } : {}),
             ...(operation ? { operation } : {}), ...(credentialPurpose ? { credentialPurpose } : {}),
             ...(credentialTeamSelection ? { credentialTeamSelection } : {}),

@@ -39,6 +39,7 @@ type Delivery = Readonly<{ headers: Record<string, string>; body: string; json: 
 /** The computer that can open the content, and the assistant's public address: the two network boundaries. */
 let computerOnline: boolean;
 let pendingRequests: Array<{ requestId: string; turnId: string; kind: "user_action"; tool: string; arguments: { question: string } }>;
+let readTriggeringPendingRequest: ((input: unknown) => (typeof pendingRequests)[number] | undefined) | undefined;
 let beforeMachineRead: ((sessionId: string) => Promise<void>) | undefined;
 let deliveries: Delivery[];
 let answers: number[];
@@ -52,7 +53,11 @@ const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, pr
     if (actionId === "session.status.get" && envelope.target?.kind === "session") {
         await beforeMachineRead?.(envelope.target.sessionId);
     }
-    const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests }
+    const triggeringPendingRequest = actionId === "session.status.get" && "input" in envelope
+        ? readTriggeringPendingRequest?.(envelope.input)
+        : undefined;
+    const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests,
+        ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}) }
         : actionId === "session.transcript.get" ? { items: [{ id: "m1", text: "All tests pass.", truncated: false }] }
             : { run: { state: "cancelled" }, result: runResult };
     return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
@@ -87,6 +92,13 @@ beforeEach(async () => {
     computerOnline = true;
     runResult = "Stopped early";
     beforeMachineRead = undefined;
+    readTriggeringPendingRequest = input => {
+        if (typeof input !== "object" || input === null || !("pendingRequest" in input)) return undefined;
+        const selector = input.pendingRequest;
+        return typeof selector === "object" && selector !== null && "requestId" in selector && "turnId" in selector
+            ? pendingRequests.find(request => request.requestId === selector.requestId && request.turnId === selector.turnId)
+            : undefined;
+    };
     pendingRequests = [{ requestId: "ask", turnId: "t1", kind: "user_action", tool: "question", arguments: { question: "Ship it?" } }];
     deliveries = [];
     answers = [];
@@ -230,36 +242,45 @@ describe("events a connected assistant subscribes to", () => {
         }
     });
 
-    it("keeps a later question out of an earlier notice while an assistant waits for Session content", async () => {
+    it("keeps a replacement question with the same request and turn out of the original notice", async () => {
         const session = await createSession(owner.accountId);
         await owner.subscribe("session.needs_you", { sessionId: session.id });
-        const started = Promise.withResolvers<void>();
+        const stream = await openStream(await app.listen({ port: 0, host: "127.0.0.1" }), session.id, "session.needs_you");
+        const bothStarted = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
+        let reads = 0;
         beforeMachineRead = async () => {
-            started.resolve();
+            if (++reads === 2) bothStarted.resolve();
             await release.promise;
         };
+        const replacement = { ...pendingRequests[0]!, arguments: { question: "Second only?" } };
+        readTriggeringPendingRequest = input => {
+            // Expected status from a computer which only has the replacement open.
+            return JSON.stringify(input) === JSON.stringify({
+                sessionId: session.id, pendingRequest: { requestId: "ask", turnId: "t1", requestCreatedAt: 200 },
+            }) ? replacement : undefined;
+        };
+        const notice = { followEvent: { kind: "needs_you", type: "decision", mode: "wait", handling: "person" } };
         try {
             await session.turn("begin", "t1");
-            await session.ask("t1", { requestId: "older" });
-            await started.promise;
-            await session.turn("complete", "t1");
-            await session.turn("begin", "t2");
-            pendingRequests = [
-                { requestId: "newer", turnId: "t2", kind: "user_action", tool: "question", arguments: { question: "Publish it?" } },
-                { requestId: "other", turnId: "t2", kind: "user_action", tool: "question", arguments: { question: "Restart it?" } },
-            ];
-            await session.ask("t2", { requestId: "newer" });
+            await session.ask("t1", { ...notice, occurredAt: 100 });
+            await bothStarted.promise;
+            pendingRequests = [replacement];
+            await session.ask("t1", { ...notice, occurredAt: 200 });
             release.resolve();
-            await vi.waitFor(() => expect(deliveries).toHaveLength(2));
-            const triggeredRequests = (requestId: string) => deliveries
-                .find(({ json }) => json.data.requestId === requestId)?.json.data.status.pendingRequests;
-            expect.soft(triggeredRequests("older")).toEqual([]);
-            expect.soft(triggeredRequests("newer")).toEqual([
-                expect.objectContaining({ requestId: "newer", arguments: { question: "Publish it?" } }),
-            ]);
+
+            const pushed = () => stream.messages.filter(({ method }) => method === "notifications/events/event").map(({ params }) => params);
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(2);
+                expect(pushed()).toHaveLength(2);
+            });
+            for (const events of [deliveries.map(({ json }) => json), pushed()]) {
+                expect.soft(events.find(({ data }) => data.requestCreatedAt === 100)?.data.status.pendingRequests).toEqual([]);
+                expect.soft(events.find(({ data }) => data.requestCreatedAt === 200)?.data.status.pendingRequests).toEqual([replacement]);
+            }
         } finally {
             release.resolve();
+            await stream.close();
         }
     });
 
