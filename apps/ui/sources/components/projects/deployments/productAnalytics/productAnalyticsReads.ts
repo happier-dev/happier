@@ -546,19 +546,17 @@ export async function readProductFunnel(
 
 /** The card's columns, stated so they never follow a store default. */
 export const PRODUCT_RETENTION_DAY_OFFSETS = [0, 1, 7, 30] as const;
-/**
- * MAU's own 30 days (the Action counts actors active in the last 30 days it reads), so DAU, WAU and MAU stay true at
- * every page window; the page's filters still apply.
- */
-export const PRODUCT_RETENTION_HORIZON_MS = 30 * DAY;
+/** The card reads back through the oldest UTC cohort that can reach D30. */
+const PRODUCT_RETENTION_HORIZON_MS = 30 * DAY;
 
 export async function readProductRetention(
   reads: TelemetryCaptureReads,
   selection: Pick<ProductSelection, 'now' | 'filters'>,
   signal: AbortSignal,
 ): Promise<ProductRetention> {
+  const lastDay = Math.floor((selection.now - 1) / DAY) * DAY;
   const result = await reads.analytics('retention', {
-    ...analyticsSelection({ ...selection, windowMs: PRODUCT_RETENTION_HORIZON_MS }),
+    ...analyticsSelection({ ...selection, windowMs: selection.now - lastDay + PRODUCT_RETENTION_HORIZON_MS }),
     dayOffsets: [...PRODUCT_RETENTION_DAY_OFFSETS],
   }, signal);
   return {

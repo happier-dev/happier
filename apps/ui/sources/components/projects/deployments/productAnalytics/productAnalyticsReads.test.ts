@@ -4,7 +4,7 @@ import * as database from '@happier-dev/database-protocol';
 import { readAnalyticsOverview } from '../../../../../../../packages/plugins/telemetry/src/analytics/overview';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from '../../../../../../../packages/plugins/telemetry/src/analytics/sqliteStore';
 import { createCaptureSqliteFixture } from '../../../../../../../packages/plugins/telemetry/src/testing/sqlite';
-import { createTelemetryCaptureReads } from '../telemetryCaptureReads';
+import { createHostedAnalyticsReads, createTelemetryCaptureReads } from '../telemetryCaptureReads';
 import {
   deleteProductFunnel,
   readProductAnalytics,
@@ -12,6 +12,7 @@ import {
   readProductEventNames,
   readProductFunnel,
   readProductImpact,
+  readProductRetention,
   saveProductFunnel,
 } from './productAnalyticsReads';
 
@@ -59,6 +60,55 @@ const funnelStep = (event: string, index: number) => ({
   conversionFromStart: index ? 0.5 : 1,
   dropoffFromPrevious: index ? 0.5 : 0,
   medianSecondsFromPrevious: index ? 30 : null,
+});
+
+describe('readProductRetention', () => {
+  it.each([
+    { placement: 'machine', hour: 0 }, { placement: 'machine', hour: 12 },
+    { placement: 'hosted', hour: 0 }, { placement: 'hosted', hour: 12 },
+  ])('counts the entire oldest D30 cohort for $placement at UTC hour $hour', async ({ placement, hour }) => {
+    const fixture = createCaptureSqliteFixture();
+    try {
+      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
+      const partition = 'retention';
+      const day = 86_400_000;
+      const until = Date.UTC(2026, 11, 15, hour);
+      const lastDay = Date.UTC(2026, 11, hour === 0 ? 14 : 15);
+      const oldest = lastDay - 30 * day;
+      await store.ingest(partition, [
+        { id: 'a0', at: oldest + 3_600_000, name: '$pageview', path: '/shop', actorId: 'a' },
+        { id: 'b0', at: oldest + 7_200_000, name: '$pageview', path: '/shop', actorId: 'b' },
+        { id: 'a30', at: lastDay + 3_600_000, name: '$pageview', path: '/shop', actorId: 'a' },
+        { id: 'b30', at: lastDay + 3_600_000, name: '$pageview', path: '/elsewhere', actorId: 'b' },
+        { id: 'edge', at: until, name: '$pageview', path: '/shop', actorId: 'b' },
+      ]);
+      const queryRetention = (input: unknown) =>
+        store.queryRetention({ ...database.TELEMETRY_ANALYTICS_SCHEMAS_V1.retention.input.parse(input), partition });
+      const reads = placement === 'machine'
+        ? readsFor(({ actionId, input }) => {
+          expect(actionId).toBe(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1);
+          return queryRetention(input);
+        }).reads
+        : createHostedAnalyticsReads({
+          scope: { serverId: 'server', accountId: 'account' },
+          serverIdentityId: 'server', environmentId: 'env',
+        }, {
+          queryHostedAnalytics: async ({ operation, input }) => {
+            expect(operation).toBe('retention');
+            return queryRetention(input);
+          },
+        });
+
+      const result = await readProductRetention(reads, {
+        now: until, filters: [{ dimension: 'page', operator: 'is', value: '/shop' }],
+      }, new AbortController().signal);
+      expect(result.cohorts).toEqual([{ at: oldest, actors: 2, rates: [1, 0, 0, 0.5] }]);
+      expect(result).toMatchObject({ dau: 1, wau: 1, mau: 1, stickiness: 1 });
+    } finally {
+      fixture.close();
+    }
+  });
 });
 
 describe('readProductAnalytics', () => {

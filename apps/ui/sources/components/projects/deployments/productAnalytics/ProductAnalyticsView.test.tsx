@@ -614,10 +614,10 @@ describe('ProductAnalyticsView', () => {
         expect(screen.findByTestId('project-deployments.telemetry.product.pages.row.path')).toBeTruthy();
         expect(screen.findByTestId(`project-deployments.telemetry.product.retention.cohort.${DAY_START}`)).toBeTruthy();
       });
-      // Retention reads once, beside the page's reads, over MAU's own 30 days with the card's four columns.
+      // Retention reads once, beside the page's reads, starting at midnight for the card's oldest cohort.
       expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1)
         .map(call => call.input)).toEqual([{ serverId: 'server', environmentId: 'env',
-        since: PRODUCT_ANALYTICS_NOW - 30 * 86_400_000, until: PRODUCT_ANALYTICS_NOW, dayOffsets: [0, 1, 7, 30] }]);
+        since: DAY_START - 30 * 86_400_000, until: PRODUCT_ANALYTICS_NOW, dayOffsets: [0, 1, 7, 30] }]);
       const dimensions = () => calls
         .filter(call => call.actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
         .map(call => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(call.input).dimension.kind);
