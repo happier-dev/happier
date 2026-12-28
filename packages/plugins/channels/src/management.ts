@@ -219,7 +219,6 @@ import {
   readSessionPullRequestProvider,
 } from './providerContributions.js';
 import { recommendConversationRecovery } from './recoveryRecommendation.js';
-const MANAGEMENT_UTF8_ENCODER = new TextEncoder();
 
 export {
   readConversationBindingManagementRows,
@@ -4153,14 +4152,14 @@ async function createConversationBindingWithAudience(
   const scopedIdentity = createInput.target.kind === 'automation'
     ? createInput.target.scopedTrigger
     : createInput.target.kind !== 'session' || createInput.target.pullRequestLink === undefined ? undefined : { sessionId: createInput.target.sessionId, pullRequest: createInput.target.pullRequestLink };
-  const scopedBindingIdentity = scopedIdentity === undefined ? undefined : JSON.stringify([
-    createInput.connectionId, endpoint.kind, endpoint.audience, endpoint.id, endpoint.parentId ?? null,
-    scopedIdentity.sessionId, scopedIdentity.pullRequest.repository, scopedIdentity.pullRequest.number,
-    'triggerId' in scopedIdentity ? scopedIdentity.triggerId : null,
-  ]);
-  const newBindingId = scopedBindingIdentity === undefined ? createBindingId() : `binding-pr-${encodeUnpaddedBase64Url(new Uint8Array(
-    await crypto.subtle.digest('SHA-256', MANAGEMENT_UTF8_ENCODER.encode(scopedBindingIdentity)),
-  ))}`;
+  const newBindingId = scopedIdentity === undefined ? createBindingId() : `binding-pr-${await collection.identityTag({
+    field: CHANNEL_STATE_FIELD.id,
+    components: [
+      createInput.connectionId, endpoint.kind, endpoint.audience, endpoint.id, endpoint.parentId ?? '',
+      scopedIdentity.sessionId, scopedIdentity.pullRequest.repository, String(scopedIdentity.pullRequest.number),
+      'triggerId' in scopedIdentity ? scopedIdentity.triggerId : '',
+    ],
+  }, { signal: context.signal })}`;
   let resolvedTarget: ConversationBindingTargetV1 | undefined;
   if (scopedIdentity !== undefined) {
     let retained = await collection.get(newBindingId, { signal: context.signal });

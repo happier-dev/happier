@@ -335,6 +335,7 @@ function createCollection(initial: readonly StateRow[]) {
     batches,
     gets,
     queries,
+    identityTag: collection.identityTag.bind(collection),
     async get(rowId: string) {
       gets.push(rowId);
       return rows.get(rowId) ?? null;
