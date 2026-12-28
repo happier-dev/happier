@@ -1816,12 +1816,14 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const added = join(root, 'new-file');
             const edited = join(root, 'edited-file');
             const unchanged = join(root, 'unchanged');
+            const picked = join(root, 'picked.txt');
             const paths = [added, edited, unchanged];
             await mkdir(home);
             for (const path of paths) {
                 await mkdir(path, { recursive: true });
                 await writeFile(join(path, 'original.txt'), 'original');
             }
+            await writeFile(picked, 'original');
             const actor: StorageOperationActor = { accountId: 'owner', kind: 'person', custodianAccountId: 'owner', assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
             const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction() {} } });
             const service = createStorageService({ machineId: 'machine', homeDir: home, activityLog, scmRegistry: createScmBackendRegistry([]),
@@ -1872,6 +1874,14 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 expect(restored.outcomes.map(outcome => outcome.status)).toEqual(['restored', 'restored']);
                 expect(await readFile(join(added, 'late.txt'), 'utf8')).toBe('new after review');
                 expect(await readFile(join(edited, 'original.txt'), 'utf8')).toBe('edited after review');
+
+                const file = await service.itemsCheck([{ itemId: view.nodes.find(node => node.nodeId === picked)!.nodeId, path: picked }], { actor });
+                await writeFile(picked, 'edited after review');
+                const fileItems = file.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict }));
+                expect((mode === 'delete' ? await service.deleteNow({ machineId: 'machine', items: fileItems }, { actor })
+                    : await service.trashMove({ machineId: 'machine', items: fileItems, emptyAfter: true }, { actor })).outcomes)
+                    .toEqual([{ itemId: picked, status: 'skipped', reason: { code: 'changed_since_review' } }]);
+                expect(await readFile(picked, 'utf8')).toBe('edited after review');
             } finally { service.dispose(); }
         } finally { await rm(fixture, { recursive: true, force: true }); }
     });

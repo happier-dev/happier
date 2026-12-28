@@ -127,14 +127,14 @@ export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {
         const children: PileChildFact[] = [];
         const listed = await Promise.all((resolved.retirementChildren ?? []).map(async item =>
             ({ item, childPath: await physicalPathWithoutFollowingLeaf(resolve(item.path)) })));
-        const contentFingerprint = (folder: string, item: StorageCleanupItem, kind: PileItemRefV1['identity']['kind']) =>
-            item.categoryId === 'sessionFolders' || (item.kind === 'disk-node' && kind === 'directory')
-                ? readFolderFingerprint(folder, listed.map(({ childPath }) => childPath)) : undefined;
-        const ownFingerprint = ownerFingerprint ?? await contentFingerprint(path, resolved.item, identity.kind);
+        const contentFingerprint = (path: string, item: StorageCleanupItem) =>
+            item.categoryId === 'sessionFolders' || item.kind === 'disk-node'
+                ? readFolderFingerprint(path, listed.map(({ childPath }) => childPath)) : undefined;
+        const ownFingerprint = ownerFingerprint ?? await contentFingerprint(path, resolved.item);
         for (const { item, childPath } of listed) {
             if (canonicalAbsolutePathsEqual(path, childPath) || !pilePathContains(path, childPath)) throw new PileFactError('facts_unavailable');
             const childIdentity = await readStoragePathIdentity(childPath);
-            const childFingerprint = item.ownFingerprint ?? item.fingerprint ?? await contentFingerprint(childPath, item, childIdentity.kind);
+            const childFingerprint = item.ownFingerprint ?? item.fingerprint ?? await contentFingerprint(childPath, item);
             if (item.fingerprintRequired && !childFingerprint) throw missingComparison(item);
             const ownItem = intrinsicStorageItem(item);
             const classification = await current.classify(childPath, ownItem);
