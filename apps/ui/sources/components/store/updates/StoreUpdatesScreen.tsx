@@ -1,5 +1,5 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { useStoreInstalledUpdates } from '@/updates/useInstalledUpdates';
+import { useInstalledUpdates } from '@/updates/useInstalledUpdates';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 import { ManagedInventoryCoverage } from '@/components/store/inventory/ManagedInventoryCoverage';
 import { InventoryPaging } from '@/components/store/inventory/ManagedInventoryDirectory';
@@ -72,14 +72,14 @@ export function StoreUpdatesScreen(): React.ReactNode {
     () => ({ scope, machine: selectedMachine ? { serverIdentityId: selectedMachine.serverId, machineId: selectedMachine.machineId } : null, projectKey }),
     [scope, selectedMachine, projectKey],
   );
-  const { view, globalCount, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme } =
-    useStoreInstalledUpdates(query, presented, externalActionTarget);
+  const { view, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme } =
+    useInstalledUpdates(query, presented, externalActionTarget);
   const homePresented = presented && projectKey === null;
   const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), homePresented && scope !== null);
   const checking = check.checking || copies.checking;
   const copyCount = projectKey !== null ? 0
     : copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null;
-  usePublishStoreUpdatesCount(homePresented, check.checking ? null : globalCount, copyCount);
+  usePublishStoreUpdatesCount(homePresented, check.checking ? null : view.count, copyCount);
   const unchecked = view.unchecked + copies.unchecked;
   const failed = check.failed || unchecked > 0;
   const nothingWaiting = view.sections.length === 0 && copies.entries.length === 0;

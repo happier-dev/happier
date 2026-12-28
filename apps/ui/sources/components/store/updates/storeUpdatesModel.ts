@@ -144,6 +144,17 @@ function readTracked(row: InstalledRow): Tracked | null {
   }
 }
 
+/** Project placement comes from Installed. The tracking owner supplies those rows' upstream keys. */
+export function readStoreProjectRegistryKeys(rows: readonly InstalledRow[]) {
+  const keys = { mcpServer: new Set<string>(), skill: new Set<string>() };
+  for (const row of rows) {
+    if (row.kind !== 'mcpServer' && row.kind !== 'skill') continue;
+    const item = readTracked(row);
+    if (item) keys[row.kind].add(item.key);
+  }
+  return { mcpServer: [...keys.mcpServer], skill: [...keys.skill] };
+}
+
 /** Capture only held provenance/revisions, once on explicit Check; never acquire another inventory. */
 export function captureStoreUpdateBasis(rows: readonly InstalledRow[]): ReadonlyMap<string, string> {
   const basis = new Map<string, string>();

@@ -283,7 +283,7 @@ it("opens a plugin's update on the Machine it was found on, not the one the surf
     expect(readStoreMachineRoute(go.mock.calls[0]![0].params)).toEqual({ serverId: 'srv_updates', machineId: 'studio' });
 });
 
-it('uses the selected Project for update rows while counting all Projects and the Account in the badge', async () => {
+it('checks only the selected Project and keeps the last Home count in the badge', async () => {
     const machineId = 'project-app-machine';
     const serverId = 'srv_project_updates';
     const projects = ['alpha', 'beta'].map(projectKey => ({ serverId, projectKey }));
@@ -328,8 +328,12 @@ it('uses the selected Project for update rows while counting all Projects and th
         serverId: scope.serverId, controllerMachineId: machineId, buildMachineId: machineId,
         owner: { kind: 'account', accountId: scope.accountId },
     }));
+    const appListDemands: (string | null)[] = [];
+    let unrelatedFailures = true;
     account.home.answer(home.serverId, '/v1/deployments/environments', { select: (_input, request) => {
         const source = new URL(request.url).searchParams.get('projectSourceId');
+        appListDemands.push(source);
+        if (unrelatedFailures && source === 'beta-source') return { status: 503, body: { error: 'unavailable' } };
         return { body: { ok: true, items: environments.filter(environment => !source || environment.projectSourceId === source),
             runtimeTargetLinks: [], nextCursor: null, coverage: 'complete' } };
     } });
@@ -347,13 +351,19 @@ it('uses the selected Project for update rows while counting all Projects and th
         body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } },
     });
     const upstream = { state: 'update_available', latest: { kind: 'version', version: '2.0.0' } };
+    const unreachable = { state: 'unchecked', reason: { state: 'unreachable' } };
+    const appCheckDemands: string[][] = [];
     account.home.answer(home.serverId, '/v1/actions/registries.updates.check', { select: body => {
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
         const { REGISTRY_ACTION_INPUT_SCHEMAS_V1 } = registryActions;
         const input = REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check'].parse(envelope.input);
+        if ('environments' in input) appCheckDemands.push(input.environments.map(({ environmentId }) => environmentId));
         const results = 'environments' in input ? input.environments.map(({ environmentId }) => ({
-            kind: 'app', key: environmentId, upstream: environmentId === 'alpha' ? { state: 'current' } : upstream,
-        })) : [];
+            kind: 'app', key: environmentId, upstream: environmentId === 'alpha' ? { state: 'current' }
+                : unrelatedFailures ? unreachable : upstream,
+            ...(environmentId === 'beta' && unrelatedFailures ? { sourceTitle: 'Beta App source' } : {}),
+        })) : unrelatedFailures && !input.keys
+            ? [{ kind: 'mcpServer', key: 'unrelated-mcp', upstream: unreachable, sourceTitle: 'Other MCP source' }] : [];
         return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
             execution: { ok: true, result: { checkedAt: 10, results } } } };
     } });
@@ -438,6 +448,9 @@ it('uses the selected Project for update rows while counting all Projects and th
         await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
         expect.soft(inventoryTargets).toEqual([]);
         expect.soft(screen.findByTestId('store.updates.upToDate') !== null).toBe(true);
+        expect.soft(screen.findByTestId('store.updates.checkFailed') === null).toBe(true);
+        expect.soft([...new Set(appListDemands)]).toEqual(['alpha-source']);
+        expect.soft(appCheckDemands).toEqual([['alpha']]);
         expect.soft(copySourceReads).toBe(0);
         expect.soft(badgeCount()).toBeUndefined();
 
@@ -451,6 +464,14 @@ it('uses the selected Project for update rows while counting all Projects and th
         });
         await vi.waitFor(() => expect([...inventoryTargets].sort()).toEqual([machineId, 'second-project-machine']));
         await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => {
+            const text = screen.getTextContent();
+            expect(text).toContain('Beta App source');
+            expect(text).toContain('Other MCP source');
+        });
+        expect(appCheckDemands.at(-1)).toEqual(['alpha', 'beta']);
+        unrelatedFailures = false;
+        await screen.pressByTestIdAsync('store.updates.checkNow');
         await vi.waitFor(() => expect(updateNames()).toEqual(['beta', 'theme']));
         await vi.waitFor(() => expect(screen.findByTestId('store.updates.section.copies')).not.toBeNull());
         const expectBadge = () => expect(badgeCount()).toBe(3);
@@ -462,9 +483,13 @@ it('uses the selected Project for update rows while counting all Projects and th
         await screen.pressByTestIdAsync('store.updates.checkNow');
         await vi.waitFor(expectBadge);
         await pick(1);
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('store.updates.checkNow');
         await vi.waitFor(() => expect(updateNames()).toEqual(['beta']));
         expectBadge();
         await pick(null);
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('store.updates.checkNow');
         await vi.waitFor(() => expect(updateNames()).toEqual(['beta', 'theme']));
         await screen.unmount();
     } finally {
