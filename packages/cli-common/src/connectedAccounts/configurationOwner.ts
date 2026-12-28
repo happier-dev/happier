@@ -961,17 +961,6 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                     secretValues: current?.secretValues ?? Object.freeze({}),
                 },
             });
-            if (!await isTargetRevisionCurrent(
-                service,
-                runtimeIdentity,
-                target,
-                input.expectedRevision,
-            )) {
-                return Object.freeze({
-                    status: 'conflict' as const,
-                    code: 'connected_account_configuration_changed',
-                });
-            }
             const secretFields = new Map(
                 descriptorFields(effective.mode)
                     .filter((field) => field.secret === true)
@@ -1083,17 +1072,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                     'Configuration persistence returned an invalid committed record',
                 );
             }
-            if (!await isTargetRevisionCurrent(
-                service,
-                runtimeIdentity,
-                target,
-                committed.revision,
-            )) {
-                return Object.freeze({
-                    status: 'conflict' as const,
-                    code: 'connected_account_configuration_changed',
-                });
-            }
+            await assertRuntimeCurrent(service, runtimeIdentity);
             const snapshot = createSnapshot({
                 target,
                 mode: effective.mode,
