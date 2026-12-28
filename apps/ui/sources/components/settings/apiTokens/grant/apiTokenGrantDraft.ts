@@ -102,7 +102,7 @@ export function setApiTokenGrantAllActions(grant: ApiTokenGrantV1, all: boolean)
 
 /** The person's own profile decides the Actions, at the revision they see here; the key's other limits stay. */
 export function setApiTokenGrantProfile(grant: ApiTokenGrantV1, row: ReadableApprovalProfileV1): ApiTokenGrantV1 {
-    return materializeApiTokenApprovalProfileGrantV1(setApiTokenGrantAllActions(grant, true), row);
+    return materializeApiTokenApprovalProfileGrantV1(grant, row);
 }
 
 /** What a key's own Actions are called through: Ask first set in the picker covers both. */
