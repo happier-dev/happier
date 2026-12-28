@@ -31,6 +31,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { CrewEditField } from './CrewEditField';
+import { CrewInstructionsField, CrewRoleInstructions } from './CrewInstructionsField';
 import { CrewSaveNotice } from './CrewSaveNotice';
 import { projectCrewRowRoleModel } from './crewRoleAuthoring';
 import { acceptsCrewChildren, projectCrewRows, updateCrewRow } from './crewRows';
@@ -140,7 +141,6 @@ export function CrewRosterRow(props: Readonly<{
     const title = notShared && props.roleProblem && !row.label ? t(row.as === 'subagent' ? 'crews.subagent' : 'crews.session')
         : crewRowTitle(row, role, props.rolesStatus);
     const setup = crewRowSetupLabel(row.setup, crewRowOwnSetupLabel(row, role));
-    const [instructionsOpen, setInstructionsOpen] = React.useState(false);
     // What the title alone does not say (lab nested:a): the lead, a subagent among Sessions, a renamed row's Role.
     const qualifier = [lead ? title === t('crews.lead') ? null : t('crews.lead') : row.as === 'subagent' && row.parentRowId ? t('crews.subagent') : null,
         !lead && row.label && role && row.label !== roleDisplayName(role.role) ? roleDisplayName(role.role) : null,
@@ -280,16 +280,11 @@ export function CrewRosterRow(props: Readonly<{
             {roleNeedsLabel ? <Text variant="meta" accessibilityLiveRegion="polite">{t('crews.labelRepeatedRole')}</Text> : null}
             <CrewEditField testID={`${id}.job`} label={row.as === 'subagent' ? t('crews.useFor') : t('crews.job')}
                 value={row.job} editable={editable} autoFocus={props.focusJob} placeholder={t('crews.jobPlaceholder')} onCommit={(value, startedFrom) => change('job', value, startedFrom)} />
-            {role ? <View style={styles.instructions}>
-                <TextLinkButton label={t('crews.instructionsFrom', { name: roleDisplayName(role.role) })} onPress={() => props.onOpenRole(role.roleId)} />
-                <View style={styles.quote}>
-                    <Text variant="reading" numberOfLines={instructionsOpen ? undefined : 4}>{readRoleInlineInstructionsV1(role.role.instructions)}</Text>
-                    {instructionsOpen ? null : <TextLinkButton label={t('crews.showAll')} onPress={() => setInstructionsOpen(true)} />}
-                </View>
-            </View> : null}
-            <CrewEditField testID={`${id}.instructions`}
+            {role ? <CrewRoleInstructions testID={`${id}.roleInstructions`} roleName={roleDisplayName(role.role)}
+                instructions={readRoleInlineInstructionsV1(role.role.instructions)} onOpenRole={() => props.onOpenRole(role.roleId)} /> : null}
+            <CrewInstructionsField testID={`${id}.instructions`}
                 label={role ? `${t(props.defaultSubagents ? 'crews.alsoForSubagent' : 'crews.alsoForCrew')} · ${t('crews.optional')}` : t('roles.settings.instructionsTitle')} value={row.instructions ?? ''}
-                multiline monospace={!role} editable={editable} onCommit={(value, startedFrom) => change('instructions', value || undefined, startedFrom)} />
+                adds={role !== undefined} editable={editable} onCommit={(value, startedFrom) => change('instructions', value || undefined, startedFrom)} />
             {props.automations}
             {editable && canNest ? <DropdownMenu testID={`${id}.addUnder`} open={addUnder} onOpenChange={setAddUnder} matchTriggerWidth={false}
                 items={[{ id: 'session', title: t('crews.session') }, { id: 'subagent', title: t('crews.subagent') }]}
@@ -320,6 +315,4 @@ const styles = StyleSheet.create(theme => ({
     problem: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6 },
     problemText: { flexShrink: 1, color: theme.colors.text.secondary },
     fields: { gap: theme.space.s12, padding: theme.space.s12, paddingInlineEnd: theme.space.s16 },
-    instructions: { gap: theme.space.s4 },
-    quote: { gap: theme.space.s4, borderInlineStartWidth: 1, borderColor: theme.colors.border.default, paddingInlineStart: theme.space.s12 },
 }));
