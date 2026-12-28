@@ -55,6 +55,23 @@ it('observes an earlier refresh deadline through the same clock before the next 
   expect(clock.now()).toBe(120_000);
 });
 
+it('waits out a cooldown longer than the platform timer range', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const deadline = 30 * 24 * 60 * 60 * 1_000;
+  const clock = mountClock({ block: { reason: 'sourceRetryDeadline', nextEligibleAtMs: deadline } });
+
+  act(() => { vi.advanceTimersByTime(60_000); });
+  expect(clock.now()).toBe(0);
+  act(() => { vi.advanceTimersByTime(2_147_483_647 - 60_000); });
+  expect(vi.getTimerCount()).toBe(1);
+  act(() => { vi.advanceTimersByTime(deadline - 2_147_483_647 - 1); });
+  expect(clock.now()).toBeLessThan(deadline);
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(clock.now()).toBe(deadline);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('suspends both clock wakes while the surface is retained and resumes from the current time', () => {
   vi.useFakeTimers();
   vi.setSystemTime(10_000);
