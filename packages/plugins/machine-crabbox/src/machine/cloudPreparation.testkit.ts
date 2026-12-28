@@ -16,15 +16,34 @@ function result(): PluginProcessResult {
   return { stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
     termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } } };
 }
-export function fixture(options: { loseCheckpointReply?: boolean; loseScriptReply?: boolean; loseWarmupBeforeLease?: boolean; foreign?: boolean; pending?: boolean; imagePending?: boolean; releasePending?: boolean; credentialStatus?: number; refuseAfterCapture?: boolean } = {}) {
+type NativeProcessRequest = Parameters<ExecService['run']>[0] & { cwd: string };
+type NativeHttpRequest = { url: string; method: string; body: Record<string, unknown> };
+type CloudPreparationClient = ReturnType<typeof createCrabboxCloudPreparation>;
+
+type CloudPreparationFixture = {
+  client: CloudPreparationClient;
+  clientAt: (endpoint: string) => CloudPreparationClient;
+  processes: NativeProcessRequest[];
+  requests: NativeHttpRequest[];
+  services: PluginTestServicesFixture;
+  admissions: { bindings: number; materializations: number };
+  setImageState: (state: string) => void;
+  restoreReadAccess: () => void;
+  readNativeState: () => { lease: Record<string, unknown> | undefined; checkpoint: Record<string, unknown> | undefined };
+  dispose: () => Promise<void>;
+  clearLease: () => void;
+  endSource: () => void;
+};
+
+export function fixture(options: { loseCheckpointReply?: boolean; loseScriptReply?: boolean; loseWarmupBeforeLease?: boolean; foreign?: boolean; pending?: boolean; imagePending?: boolean; releasePending?: boolean; credentialStatus?: number; refuseAfterCapture?: boolean } = {}): CloudPreparationFixture {
   const testNativeRoots = new Set<string>();
   let credentialStatus = options.credentialStatus;
   let lease: Record<string, unknown> | undefined;
   let checkpoint: Record<string, unknown> | undefined;
   let target = 'linux';
   let imageState = options.imagePending ? 'pending' : 'available';
-  const processes: Parameters<ExecService['run']>[0][] = [];
-  const requests: { url: string; method: string; body: Record<string, unknown> }[] = [];
+  const processes: NativeProcessRequest[] = [];
+  const requests: NativeHttpRequest[] = [];
   const http: CrabboxHttp = async (url, init) => {
     const method = init.method ?? 'GET';
     const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
@@ -60,8 +79,10 @@ export function fixture(options: { loseCheckpointReply?: boolean; loseScriptRepl
     } },
     managedServices: { dependencies: { status: async () => ({ state: 'ready', executable: { kind: 'managedDependency', id: { pluginId: contributionRef.pluginId, localId: 'crabbox-cli' } } }) } },
     exec: { run: async (request: Parameters<ExecService['run']>[0]) => {
-      processes.push(request);
-      if (request.cwd) testNativeRoots.add(request.cwd);
+      const { cwd } = request;
+      if (typeof cwd !== 'string') throw new Error('Expected a native working directory');
+      processes.push({ ...request, cwd });
+      testNativeRoots.add(cwd);
       if (request.args?.[0] === 'warmup') {
         if (options.loseWarmupBeforeLease) throw new Error('warmup reply lost before lease publication');
         const leaseID = request.args[request.args.indexOf('--lease-id') + 1];

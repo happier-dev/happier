@@ -3193,7 +3193,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         storage.setState({ settings: { ...storage.getState().settings, sessionReplayEnabled: true } });
         const draft = 'Keep the unsent draft';
         const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
-        homeSendResult = () => refusal === 'launch detail'
+        homeSendResult = (): ActionExecuteFailure => refusal === 'launch detail'
             ? { ok: false, errorCode: 'SPAWN_FAILED', error: 'Agent could not open its conversation',
                 details: { errorDetail: { kind: 'launch_error', code, message: 'Agent could not open its conversation' } } }
             : refusal === 'signed child exit'
@@ -3202,7 +3202,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                         message: 'Agent process exited before registering', childExit: { code: 1, signal: null },
                         failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code } } } }
                 : { ...unavailableHomeSendRefusal, failureCause: { phase: 'session.message.requester_resume',
-                    errorClass: 'Error', errorCode: code, nativeErrorReason: null, httpStatus: null } };
+                    errorClass: 'Error', errorCode: code, httpStatus: null } };
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
             await changeText(screen, draft);

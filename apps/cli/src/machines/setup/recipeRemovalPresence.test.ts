@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { applyMachineSetupEffectPlan, type MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
-import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { MachineRecipeSelectionV1Schema, MachineRecipeV1Schema, type MachineSetupStepObservationV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { machineSetupItemKeyV1, reviewMachineSetupSourceChangeV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { auditLogging } from '../../../../../packages/plugins/machine-recipes/src/auditLogging';
 import { BACKUP_RECEIVER_RECIPE } from '../../../../../packages/plugins/machine-recipes/src/backupReceiver';
@@ -32,7 +32,7 @@ const scenarios = [
 it.each(scenarios)('applies and removes fresh $id while retaining prerequisites and protecting earlier origins', async scenario => {
     const recipe = MachineRecipeV1Schema.parse({ id: scenario.id, ...scenario.declaration });
     const pluginId = 'happier.machine.recipes';
-    const selection = { ref: { pluginId, recipeId: recipe.id, revision: recipe.revision }, inputs: scenario.inputs };
+    const selection = MachineRecipeSelectionV1Schema.parse({ ref: { pluginId, recipeId: recipe.id, revision: recipe.revision }, inputs: scenario.inputs });
     const item = { kind: recipe.software ? 'softwareRecipe' as const : 'setupRecipe' as const, selection };
     const itemKey = machineSetupItemKeyV1(item);
     const currentSources = [{ kind: 'direct' as const, setup: { items: [item] } }];
@@ -47,7 +47,7 @@ it.each(scenarios)('applies and removes fresh $id while retaining prerequisites 
     // Simulate the native OS only. Declaration expansion, reviewed Plan, the
     // effect interpreter, stored first presence and detachment all use their real owners.
     const backend: MachineSetupBackend = {
-        async observe(step) {
+        async observe(step): Promise<MachineSetupStepObservationV1> {
             if (step.kind === 'package') {
                 const available = step.manager === 'apt';
                 return { stepId: step.id, status: available ? 'satisfied' : 'unsupported',
