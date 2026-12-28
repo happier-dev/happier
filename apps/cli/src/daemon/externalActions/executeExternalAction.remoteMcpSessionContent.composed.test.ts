@@ -1046,6 +1046,71 @@ it('lists Sessions for a remote assistant whose person allowed encrypted content
   });
 }, 90_000);
 
+it('lists exactly the Sessions a limited remote assistant was given, and opens what it may open', async () => {
+  await withRemoteAssistantHome(async ({ serverId, accountId, token, machineId, sessionId, connect, callHome }) => {
+    const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+    // This computer has no key for these: they show their ID and state, never a title.
+    const add = (minutes: number) => db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'e2ee',
+      metadata: encodeBase64(randomBytes(64)), meaningfulActivityAt: new Date(Date.now() + minutes * 60_000) } });
+    const [withheld, locked, held] = [await add(3), await add(2), await add(1)];
+    await db.sessionPin.create({ data: { accountId, sessionId: withheld.id } });
+    await db.accessKey.create({ data: { accountId, machineId, sessionId: held.id, data: 'opaque' } });
+    await db.session.update({ where: { id: held.id }, data: { runtimeMachineTarget: { homeId: serverId, accountId, sessionId: held.id, machineId, installationId: installationId! } } });
+    const limited = (sessions: string[], machines: string[], ids = ['session.list']): ApiTokenGrantV1 => ({ ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids }, targets: { sessions, machines } });
+    const grant = limited([sessionId, locked.id], [machineId]);
+    const read = (body: string) => {
+      const { result } = JSON.parse(body);
+      expect(result.isError, body).toBeFalsy();
+      return JSON.parse(result.content[0].text) as { sessions: { id?: string; sessionId?: string; title?: string }[]; hasNext: boolean; nextCursor: string };
+    };
+    const ids = (page: ReturnType<typeof read>) => page.sessions.map(session => session.id ?? session.sessionId);
+    const call = await connect(token, true, grant);
+    // The Home finds the computer that opens the list when the assistant names none.
+    for (const target of [{ machineId }, {}]) {
+      const body = await call('session.list', {}, target);
+      expect(ids(read(body))).toEqual([locked.id, held.id, sessionId]);
+      expect(body).toContain(TITLE_CANARY);
+      expect(body).not.toContain(withheld.id);
+    }
+    const seen: unknown[] = [];
+    for (let cursor: string | undefined; ;) {
+      const page = read(await call('session.list', { limit: 1, ...(cursor ? { cursor } : {}) }));
+      seen.push(...ids(page));
+      if (!page.hasNext) break;
+      cursor = page.nextCursor;
+    }
+    expect(seen).toEqual([locked.id, held.id, sessionId]);
+    const filtered = await call('session.list', { view: 'awareness', query: { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible',
+      attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: true } });
+    expect(filtered).toContain(held.id);
+    expect(filtered).not.toContain(withheld.id);
+    // A Project filter needs the Account's Project rows. The assistant learns that its own limit is the reason.
+    const byProject = await call('session.list', { project: { serverId, projectKey: 'atlas' } });
+    expect(byProject).toContain('credential_scope_denied');
+    expect(byProject).toContain('This connection is not allowed to use that Action.');
+    await db.session.delete({ where: { id: locked.id } });
+    expect(ids(read(await call('session.list', {})))).toEqual([held.id, sessionId]);
+
+    // Sessions alone are enough: any own computer opens the list.
+    const byName = await connect(token, true, limited([sessionId], []));
+    expect(ids(read(await byName('session.list', {}, {})))).toEqual([sessionId]);
+
+    const unread = await connect(token, undefined, grant);
+    expect(await unread('session.list', {})).toContain('e2ee_machine_required');
+    const other = await connect(token, true, limited([sessionId], [machineId], ['machines.list']));
+    expect(await other('session.list', {})).toContain('credential_scope_denied');
+
+    // An API token of its own doesn't read encrypted content, limited or not.
+    const tokenId = randomUUID();
+    const pat = await auth.createApiToken({ accountId, tokenId, grant,
+      label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Limited script') });
+    const answer = await callHome(pat.token, 'session.list', {});
+    expect(answer).not.toContain(withheld.id);
+    expect(answer).not.toContain(TITLE_CANARY);
+  });
+}, 90_000);
+
 it("never asks the person's open app for a remote assistant", async () => {
   await withRemoteAssistantHome(async ({ token, connect, openApp, own }) => {
     const call = await connect(token);

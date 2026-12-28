@@ -44,7 +44,7 @@ import {
     isManagedRetainedControlInvocation,
     ManagedMachineActionInputSchemasV1,
 } from "@happier-dev/protocol/machines/managed/actionsV1";
-import { evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, readApiTokenGrantAvailabilityV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, isApiTokenSessionListOpenOnAnyMachineV1, readApiTokenGrantAvailabilityV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { MCP_EVENTS_EXTENSION_ID, SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from "@happier-dev/protocol/workflows/workflowWorkspaceV1";
@@ -444,7 +444,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     // Home can't serve an encrypted Account's content. With the person's consent, one of their own
     // online Machines answers; a token limited to exactly one Machine runs there. Never guess.
     const findOwnMachineId = () => findOwnOnlineExternalActionMachineId({ accountId: principal.accountId,
-        ...(grantedMachineIds ? { withinMachineIds: grantedMachineIds } : {}) });
+        ...(grantedMachineIds && !(grant && isApiTokenSessionListOpenOnAnyMachineV1(grant, actionId)) ? { withinMachineIds: grantedMachineIds } : {}) });
     let ownMachineId: string | undefined;
     let accountState: HeadlessActionAccountState | null | undefined;
     if (accountPlaced && !homeDomain && !workflowRunCancel && !inputTarget && accountRead?.content !== "clear"

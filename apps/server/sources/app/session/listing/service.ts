@@ -20,7 +20,7 @@ import type { Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { readSessionObservationCursorInTx } from '@/app/session/access/readObservation';
 import { fetchSessionOrganizationPinnedSessionIds, fetchSessionTagAssignmentsForAdmittedSessionsInTx } from "@/app/session/organization/organizationQueries";
-import { createApplicableAudienceWhere, resolveEffectiveSessionAccessWhere, resolveLegacySessionPageAccessQueryInTx } from "@/app/session/access/sessionAccessWhere";
+import { createApplicableAudienceWhere, resolveApiTokenSessionTargetsWhereInTx, resolveEffectiveSessionAccessWhere, resolveLegacySessionPageAccessQueryInTx } from "@/app/session/access/sessionAccessWhere";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { isSessionCollaborationEnabled } from "@/app/session/access/sessionAccess";
 import { createSessionTranscriptShareableWhere, hasSessionTranscriptPublicationLiveFacts } from "@/app/session/sessionTranscriptPublicationPolicy";
@@ -175,6 +175,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
             }),
             qualifiedTeamIds: new Set<string>(),
         };
+        const withinWhere = await resolveApiTokenSessionTargetsWhereInTx(tx, { accountId: params.userId, authentication: params.authentication });
         const ruleRows = snapshot ? snapshot.ruleRows : await readAccountFollowRuleProjectionRowsInTx(tx, {
             accountId: params.userId, authentication: params.authentication,
         });
@@ -182,8 +183,8 @@ async function listLegacySessionsForAccount(params: Readonly<{
         const readSource: SessionListReadSource = {
             kind: "effective",
             reader: tx,
-            baseWhere: accessResolution.where,
-            baseWhereBranches: accessResolution.queryBranches,
+            baseWhere: conjoinSessionListWhereInputs(accessResolution.where, withinWhere),
+            baseWhereBranches: accessResolution.queryBranches.map(branch => conjoinSessionListWhereInputs(branch, withinWhere)),
             accessMode: "legacy_owner_or_direct",
             qualifiedTeamIds: accessResolution.qualifiedTeamIds,
             discussionReader: tx,
@@ -245,6 +246,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
                 accessMode: "legacy_owner_or_direct",
                 nowMs: now,
                 ruleReceiverCounts,
+                withinWhere,
             }),
         };
     };
@@ -579,7 +581,8 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             mode: "effective_access_v1",
             authentication: params.authentication,
         });
-        const accessWhere = accessResolution.where;
+        const withinWhere = await resolveApiTokenSessionTargetsWhereInTx(tx, { accountId: params.userId, authentication: params.authentication });
+        const accessWhere = conjoinSessionListWhereInputs(accessResolution.where, withinWhere);
         const audienceWhere = await createApplicableAudienceWhere({
             tx,
             accountId: params.userId,
@@ -654,7 +657,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             const projected = await projectSessionManagerForRowsInTx(tx, {
                 accountId: params.userId, authentication: params.authentication, sessions: rows,
                 accessMode: 'effective_access_v1', collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
-                nowMs: now, ruleReceiverCounts,
+                nowMs: now, ruleReceiverCounts, withinWhere,
             });
             const selected = new Set<string>();
             for (const row of projected) {
@@ -694,6 +697,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                             accountId: params.userId, rootSessionId: membershipFilter.underSessionId,
                             authentication: params.authentication,
                             collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
+                            withinWhere,
                         }) } } : {};
                     smartWhere = conjoinSessionListWhereInputs(createFilteredSessionListWhere({
                         accountId: params.userId,
@@ -750,6 +754,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                 rootSessionId: query.underSessionId,
                 authentication: params.authentication,
                 collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
+                withinWhere,
             }) } }
             : {};
         const readSource: SessionListReadSource = {
@@ -806,6 +811,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                 collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
                 nowMs: now,
                 ruleReceiverCounts,
+                withinWhere,
             });
         const response = SessionListQueryResponseV1Schema.parse({
             sessions: tagAssignments ? sessions.map(session => ({ ...session,

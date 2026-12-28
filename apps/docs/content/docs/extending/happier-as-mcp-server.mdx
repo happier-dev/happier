@@ -212,7 +212,10 @@ declares that the Action returns none of that content. To allow one of the left
 out Actions, use a profile that selects it by name.
 
 Under **Limited**, pick Actions for this connection or choose a saved profile.
-You can also limit the Sessions, computers and models the assistant can use. Choose a saved
+You can also limit the Sessions, computers and models the assistant can use. In 0.3
+development builds, an assistant limited this way finds its Sessions with **List Sessions**, if you
+allow that Action. It sees the Sessions you chose and those on the computers you chose, and
+nothing about your other Sessions. An archived Session shows only if you chose it by name. Choose a saved
 profile that only you can edit and that nobody else has edited. To use the rules
 from a shared profile, make a copy and choose the copy.
 
@@ -668,6 +671,11 @@ Call `session_list` with no args:
 ```json
 {}
 ```
+
+A connection limited to chosen Sessions or computers gets those Sessions only. On an
+end-to-end encrypted Account the list also needs **Allow encrypted content** and one of your
+own computers online. If you chose computers for the connection, it must be one of them. A
+Session that computer can't open is listed with its ID and state, without a title.
 
 ### Send a message and wait for its reply
 

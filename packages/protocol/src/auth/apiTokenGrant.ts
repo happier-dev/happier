@@ -9,7 +9,7 @@ import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionIdFamilyV1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
 import type { AccountApiTokenApprovalProfileUpdateV1 } from './accountApiTokens.js';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
@@ -267,6 +267,19 @@ export function isApiTokenActionDecidedByEnvironmentV1(grant: ApiTokenGrantV1, a
   return limited && API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1.some(id => id === actionId);
 }
 
+/** Whether the grant names Sessions or computers whose Sessions a list can show. */
+function hasApiTokenListableSessionTargetsV1(grant: ApiTokenGrantV1): boolean {
+  return !!grant.targets && grant.targets.sessions.length + grant.targets.machines.length > 0;
+}
+
+/**
+ * A grant that names Sessions and no computer may open its Session list on any computer of its person: the computer only
+ * opens the list, and the Home decides which Sessions are on it. A grant that names computers stays on those.
+ */
+export function isApiTokenSessionListOpenOnAnyMachineV1(grant: ApiTokenGrantV1, actionId: string): boolean {
+  return isSessionListActionId(actionId) && hasApiTokenListableSessionTargetsV1(grant) && grant.targets?.machines.length === 0;
+}
+
 /** All transports call this owner; encrypted spawn fields are decisively rechecked by the daemon. */
 export function evaluateApiTokenGrantV1(input: Readonly<{
   grant: ApiTokenGrantV1;
@@ -376,6 +389,9 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
     }
     return { ok: true };
   }
+  // The Home's Session listing shows a limited token only the Sessions it was given, so the list names none itself.
+  if (target ? target.kind === 'machine' && isApiTokenSessionListOpenOnAnyMachineV1(grant, actionId)
+    : isSessionListActionId(actionId) && hasApiTokenListableSessionTargetsV1(grant)) return { ok: true };
   if (grant.targets !== null && !target) return { ok: false, reason: 'target_required' };
   if (target && grant.targets !== null && !isApiTokenActionEffectWithinTargetV1(actionId, input.admittedTarget ?? target)) return { ok: false, reason: 'target_not_granted' };
   return isApiTokenGrantTargetMemberV1(grant, target, input.targetMachineId) ? { ok: true } : { ok: false, reason: 'target_not_granted' };

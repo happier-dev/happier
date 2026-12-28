@@ -326,6 +326,8 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
     nowMs: number;
     /** One containing listing snapshot may reuse its already admitted private membership read. */
     ruleReceiverCounts?: ReadonlyMap<string, number> | null;
+    /** A narrower set of Sessions this answer may name or count. */
+    withinWhere?: Prisma.SessionWhereInput;
 }>) {
     if (input.sessions.length === 0) return [];
     const sessionIds = input.sessions.map((session) => session.id);
@@ -356,10 +358,10 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
                 authentication: input.authentication, collectiveAccessSnapshot: input.collectiveAccessSnapshot,
             })).where;
         const select = withSessionContentSelect(createReportSessionSelect(input.accountId));
-        const fixedBindings = Math.min(countWhereBindParameters(accessWhere) + 8, 900);
+        const fixedBindings = Math.min(countWhereBindParameters(accessWhere) + countWhereBindParameters(input.withinWhere) + 8, 900);
         for (const chunk of portableQueryChunks({ values: relatedIds, bindingsPerValue: 1, fixedBindings })) {
             const batch = await tx.session.findMany({
-                where: { AND: [accessWhere, { id: { in: [...chunk] } }] },
+                where: { AND: [accessWhere, ...(input.withinWhere ? [input.withinWhere] : []), { id: { in: [...chunk] } }] },
                 select,
             }).then(decodeSessionStoredContent);
             related.push(...batch);

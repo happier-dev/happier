@@ -299,6 +299,49 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             } });
         });
 
+        it("lists exactly the Sessions a limited connection was given", async () => {
+            const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId, installationId: crypto.randomUUID(),
+                metadata: encodePlainMachineStoredContent({ host: "own", platform: "linux", happyCliVersion: "test", homeDir: "/home/own", happyHomeDir: "/home/own/.happier" }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"), metadataVersion: 1 } });
+            // Newest first. The one that was not given is the newest, is pinned and waits for its person.
+            const [withheld, second, first, held] = await Promise.all([4000, 3000, 2000, 1000].map((activity, index) => db.session.create({
+                data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain", meaningfulActivityAt: new Date(activity),
+                    ...(index === 0 ? { pendingPermissionRequestCount: 1, pendingRequestObservedAt: new Date() } : {}) } })));
+            await db.sessionPin.create({ data: { accountId, sessionId: withheld!.id } });
+            await db.accessKey.create({ data: { accountId, machineId: machine.id, sessionId: held!.id, data: "opaque" } });
+            await db.session.update({ where: { id: held!.id }, data: { runtimeMachineTarget: { homeId: "srv_mcp_test", accountId,
+                sessionId: held!.id, machineId: machine.id, installationId: machine.installationId! } } });
+            const targets = { sessions: [first!.id, second!.id], machines: [machine.id] };
+            const connect = async (actionIds: string[], limits: object = targets) => {
+                token = (await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(accountId, "Limited"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: actionIds }, targets: limits }) })).token;
+            };
+            const list = async () => {
+                const seen: string[] = [];
+                for (let cursor: string | undefined; ;) {
+                    const page = await call("session.list", { limit: 1, ...(cursor ? { cursor } : {}) });
+                    expect(page.isError, JSON.stringify(page.value)).toBeUndefined();
+                    seen.push(...page.value.sessions.map((session: { id: string }) => session.id));
+                    if (!page.value.hasNext) return seen;
+                    cursor = page.value.nextCursor;
+                }
+            };
+            await connect(["session.list", "artifact.list"]);
+            expect(await list()).toEqual([second!.id, first!.id, held!.id]);
+            // Other collections keep their rule.
+            expect(await call("artifact.list", {})).toMatchObject({ isError: true, value: { reason: "target_required" } });
+            await db.session.delete({ where: { id: second!.id } });
+            await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
+            expect(await list()).toEqual([first!.id]);
+            await connect(["session.list"], { sessions: [first!.id], machines: [] });
+            expect(await list()).toEqual([first!.id]);
+            await connect(["machines.list"]);
+            expect(await call("session.list", {})).toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied", reason: "action_not_granted" } });
+            expect(dispatch).not.toHaveBeenCalled();
+            await db.accessKey.deleteMany();
+        });
+
         it("lists plain Discussions over HTTP and MCP when Conversations are available", async () => {
             const created = await createDiscussion({
                 actorAccountId: accountId, authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: "present_user" }),

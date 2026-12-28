@@ -294,6 +294,7 @@ import { registerSessionSystemRecordRoutes } from '@/app/api/routes/session/regi
 import { registerSessionDataKeyEnvelopeRoutes } from '@/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes';
 import { registerSessionSubagentCustodyRoutes } from '@/app/api/routes/session/registerSessionSubagentCustodyRoutes';
 import { registerSessionFollowRoutes } from '@/app/api/routes/session/registerSessionFollowRoutes';
+import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { SessionFollowRuleDefinitionV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -26247,8 +26248,8 @@ describe("external Action execution authorization", () => {
             expect(inaccessibleSessionPreview.statusCode).toBe(404);
             expect(alternateEffectFiltered.statusCode).toBe(401);
 
-            // A collection has no named operand at which to enforce a captured
-            // resource ceiling. It cannot spend a scoped root as Account-wide access.
+            // The Session list shows a limited token only what it was given. No other
+            // collection can spend its scoped root as Account-wide access.
             await db.accountApiToken.update({ where: { id: fixture.pat.tokenId }, data: { accessGrant: {
                 ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] },
                 targets: { sessions: [activeSession.id], machines: [fixture.machine.id] },
@@ -26260,11 +26261,21 @@ describe("external Action execution authorization", () => {
                     path, body, privateKey: fixture.keyPair.secretKey,
                 }) });
             expect((await scopedRead(`/v2/sessions/${activeSession.id}`)).statusCode).toBe(200);
-            expect((await scopedRead('/v2/sessions?limit=10')).statusCode).toBe(401);
-            expect((await scopedRead(filteredPath, filteredBody)).statusCode).toBe(401);
+            for (const listed of [await scopedRead('/v2/sessions?limit=10'), await scopedRead(filteredPath, filteredBody)]) {
+                expect(listed.statusCode, listed.body).toBe(200);
+                expect(listed.json().sessions.map((session: { id: string }) => session.id)).toEqual([activeSession.id]);
+            }
+            expect((await scopedRead('/v1/account/encryption/currentness')).statusCode).toBe(200);
+            for (const path of ['/v2/account/settings', '/v1/account/encryption']) {
+                const refused = await scopedRead(path);
+                expect(refused.statusCode, path).toBe(403);
+                expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+            }
             expect((await scopedRead(snapshotPath, snapshotBody)).statusCode).toBe(401);
+            expect((await scopedRead(snapshotPath, { ...snapshotBody, sessionIds: [activeSession.id] })).statusCode).toBe(200);
             await db.accountApiToken.update({ where: { id: fixture.pat.tokenId }, data: { accessGrant: API_TOKEN_FULL_GRANT_V1 } });
-            expect((await scopedRead('/v2/sessions?limit=10')).statusCode).toBe(401);
+            // A wider token doesn't widen the call it had already admitted.
+            expect((await scopedRead('/v2/sessions?limit=10')).json().sessions.map((session: { id: string }) => session.id)).toEqual([activeSession.id]);
             expect((await scopedRead(`/v2/sessions/${archivedSession.id}`)).statusCode).toBe(401);
 
             await auth.revokeApiToken({
@@ -26273,6 +26284,151 @@ describe("external Action execution authorization", () => {
             });
             expect((await signedGet("/v2/sessions?limit=10")).statusCode).toBe(401);
             expect((await signedPost(snapshotPath, snapshotBody)).statusCode).toBe(401);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("lists exactly the Sessions a token limited to chosen Sessions and computers was given", async () => {
+        const fixture = await createFixture({ qualifiedPat: true });
+        const homeId = await getOrCreateServerIdentityId();
+        const accountId = fixture.account.id;
+        const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...computer } = await db.machine.findUniqueOrThrow({ where: { id: fixture.machine.id } });
+        const holder = await db.machine.create({ data: { ...computer, id: crypto.randomUUID(), installationId: crypto.randomUUID(),
+            daemonState: null, operationProtocolCapabilities: undefined } as Parameters<typeof db.machine.create>[0]["data"] });
+        const now = Date.now();
+        const create = (ownerId: string, minutesAgo: number, data: object = {}) => db.session.create({ data: {
+            tag: crypto.randomUUID(), accountId: ownerId, encryptionMode: "plain", metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1 } }), agentState: null,
+            currentStorageState: "hosted", projectKeyNone: true, meaningfulActivityAt: new Date(now - minutesAgo * 60_000), ...data,
+        } });
+        const place = async (sessionId: string, machineId: string, at = { machineId, installationId: holder.installationId! }) => {
+            await db.accessKey.create({ data: { accountId, machineId, sessionId, data: "opaque" } });
+            await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: { homeId, accountId, sessionId, ...at } } });
+        };
+        const waiting = { active: true, lastActiveAt: new Date(now), pendingPermissionRequestCount: 1, pendingRequestObservedAt: new Date(now) };
+        const other = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        // Newest first, so a leak would show on the first page.
+        const withheld = await create(accountId, 0, { ...waiting, projectKeyNone: false, projectKey: "atlas" });
+        const chosen = await create(accountId, 1, waiting);
+        const moved = await create(accountId, 2);
+        const shared = await create(other.id, 3);
+        const held = await create(accountId, 4, { projectKeyNone: false, projectKey: "atlas" });
+        const heldArchived = await create(accountId, 5, { archivedAt: new Date(now) });
+        const chosenArchived = await create(accountId, 6, { archivedAt: new Date(now) });
+        await place(held.id, holder.id);
+        await place(heldArchived.id, holder.id);
+        // It ran on the computer once and has left it since, so no given computer opens it.
+        await place(moved.id, holder.id, { machineId: fixture.machine.id, installationId: fixture.machine.installationId! });
+        await db.sessionGrant.create({ data: { principalKind: "account", sessionId: shared.id, createdByAccountId: other.id, accountId, accessLevel: "view" } });
+        await db.sessionPin.createMany({ data: [withheld.id, chosen.id].map(sessionId => ({ accountId, sessionId })) });
+        const policyJson = JSON.stringify({ preset: "important" });
+        // The withheld Session works for the chosen one and leads the held one.
+        await db.sessionFollowEdge.createMany({ data: [[withheld.id, chosen.id], [held.id, withheld.id]].map(([source, lead]) => ({
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: "session", sessionId: source! }), sourceSessionId: source, destinationSessionId: lead!, relation: "manager",
+            managerSourceSessionId: source, policyJson })) });
+        const { app } = await createApp(fixture.team.id);
+        try {
+            const envelope: ExternalActionRequestEnvelopeV1 = { v: 1, requestId: crypto.randomUUID(),
+                target: { kind: "machine", machineId: fixture.machine.id }, input: {} };
+            const limit = (grant: object) => db.accountApiToken.update({ where: { id: fixture.pat.tokenId },
+                data: { accessGrant: { ...API_TOKEN_FULL_GRANT_V1, ...grant } } });
+            const open = async () => {
+                const root = await mint(app, fixture, "session.list", { ...envelope, requestId: crypto.randomUUID() });
+                return async (path: string, body?: object) => {
+                    const method = body ? "POST" : "GET";
+                    const response = await app.inject({ method, url: path, ...(body ? { payload: body } : {}), headers: machineHeaders({
+                        authorizationToken: root.token, effectActionId: "session.list", method, path, body, privateKey: fixture.keyPair.secretKey }) });
+                    return { status: response.statusCode, body: response.json() };
+                };
+            };
+            const ids = (page: { body: { sessions: { id: string }[] } }) => page.body.sessions.map(session => session.id);
+            const query = { v: 1, storage: "active", includeInactive: true, scope: "all_accessible", attention: "any",
+                audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } };
+            const full = await open();
+            expect(ids(await full("/v2/sessions/query", query))).toEqual([withheld, chosen, moved, shared, held].map(session => session.id));
+            const fullPage = await full("/v2/sessions/query", { ...query, limit: 1 });
+            expect(ids(fullPage)[0]).toBe(withheld.id);
+            expect(ids(await full("/v2/sessions/query", { ...query, coordinator: "coordinator" }))).toContain(chosen.id);
+
+            const targets = { sessions: [chosen.id, shared.id, chosenArchived.id], machines: [fixture.machine.id, holder.id] };
+            const actions = { families: [], ids: ["session.list"] };
+            await limit({ actions, targets });
+            let read = await open();
+            const given = [chosen.id, shared.id, held.id];
+            const walk = async (next: (cursor?: string) => ReturnType<typeof read>) => {
+                const seen: string[] = [];
+                for (let cursor: string | undefined; ;) {
+                    const page = await next(cursor);
+                    expect(page.status, JSON.stringify(page.body)).toBe(200);
+                    expect(page.body.sessions.length).toBeLessThanOrEqual(2);
+                    seen.push(...ids(page));
+                    expect(JSON.stringify(page.body)).not.toContain(withheld.id);
+                    if (!page.body.hasNext) return seen;
+                    cursor = page.body.nextCursor;
+                }
+            };
+            // The pin of a given Session stays on the first page; the other one's pin never shows.
+            for (const path of ["/v2/sessions?limit=1", "/v2/sessions?limit=1&includeAttention=true"]) {
+                expect(await walk(cursor => read(`${path}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)), path).toEqual(given);
+            }
+            expect(await walk(cursor => read("/v2/sessions/query", { ...query, limit: 1, ...(cursor ? { cursor } : {}) }))).toEqual(given);
+            expect(ids(await read("/v2/sessions/active?limit=10"))).toEqual([chosen.id]);
+            // An archived Session is no longer open on its computer; one given by name stays.
+            expect(ids(await read("/v2/sessions/archived?limit=10"))).toEqual([chosenArchived.id]);
+            expect(JSON.stringify(await read("/v2/sessions/query", { ...query, limit: 1, cursor: fullPage.body.nextCursor }))).not.toContain(withheld.id);
+            for (const [filter, expected] of [
+                [{ projectKeys: { include: ["atlas"], exclude: [] } }, [held.id]],
+                [{ attention: "needs_my_attention" }, [chosen.id]],
+                [{ includeAttention: true }, given],
+                [{ underSessionId: chosen.id }, [chosen.id, held.id]],
+                [{ underSessionId: withheld.id }, []],
+                [{ coordinator: "coordinator" }, []],
+            ] as const) {
+                const page = await read("/v2/sessions/query", { ...query, ...filter });
+                expect(page.status, JSON.stringify(page.body)).toBe(200);
+                expect.soft(ids(page), JSON.stringify(filter)).toEqual(expected);
+                expect.soft(JSON.stringify(page.body), JSON.stringify(filter)).not.toContain(withheld.id);
+            }
+            for (const page of [await read("/v2/sessions?limit=10"), await read("/v2/sessions/query", query)]) {
+                const rows = new Map(page.body.sessions.map((session: { id: string }) => [session.id, session]));
+                expect.soft(rows.get(chosen.id)).toMatchObject({ managedSessions: { total: 0, needsYou: 0 } });
+                expect.soft(rows.get(held.id)).not.toHaveProperty("manager");
+            }
+
+            // What the person can no longer open is gone from the next list.
+            const both = async () => {
+                const [legacy, filtered] = [ids(await read("/v2/sessions?limit=10")), ids(await read("/v2/sessions/query", query))];
+                expect(legacy).toEqual(filtered);
+                return filtered;
+            };
+            await db.sessionGrant.deleteMany({ where: { sessionId: shared.id } });
+            expect(await both()).toEqual([chosen.id, held.id]);
+            await limit({ actions, targets: { ...targets, machines: [fixture.machine.id] } });
+            read = await open();
+            expect(await both()).toEqual([chosen.id]);
+            await limit({ actions, targets });
+            read = await open();
+            expect(await both()).toEqual([chosen.id, held.id]);
+            await db.machine.update({ where: { id: holder.id }, data: { revokedAt: new Date() } });
+            expect(await both()).toEqual([chosen.id]);
+            await db.session.delete({ where: { id: chosen.id } });
+            expect(await both()).toEqual([]);
+
+            // Without List Sessions there is no list, and Follow's preview keeps its own rule.
+            for (const [allowed, actionId] of [["machines.list", "session.list"], ["follow.preview", "follow.preview"]] as const) {
+                await limit({ actions: { families: [], ids: [allowed] }, targets });
+                const refused = await app.inject({ method: "POST", url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${fixture.pat.token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope } });
+                if (actionId === "session.list") expect(refused.json()).toMatchObject({ error: "credential_scope_denied" });
+                else if (refused.statusCode === 200) {
+                    const root = ExternalActionExecutionAuthorizationV1Schema.parse(refused.json());
+                    authorizationRequests.set(root.token, { target: root.binding.target, installationId: fixture.machine.installationId!, requestId: root.binding.requestId });
+                    expect((await app.inject({ method: "POST", url: "/v2/sessions/query", payload: query, headers: machineHeaders({
+                        authorizationToken: root.token, effectActionId: actionId, method: "POST", path: "/v2/sessions/query", body: query,
+                        privateKey: fixture.keyPair.secretKey }) })).statusCode).toBe(401);
+                }
+            }
         } finally {
             await app.close();
         }

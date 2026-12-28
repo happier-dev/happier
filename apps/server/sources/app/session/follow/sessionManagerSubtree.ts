@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { hasSessionFollowSessionSource } from './sessionFollowSourceIdentity';
@@ -34,6 +35,8 @@ type ManagedSubtreeRead = Readonly<{
     sessionIds?: readonly string[];
     /** Only list and list-document demand owners request a read of this runtime's own tree. */
     allowSessionRuntimeManagedSubtreeRead?: true;
+    /** A narrower set of Sessions this answer may name. */
+    withinWhere?: Prisma.SessionWhereInput;
 }>;
 
 export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: ManagedSubtreeRead): Promise<string[]> {
@@ -52,7 +55,7 @@ export async function readSessionManagedSubtreeInTx(tx: Tx, input: ManagedSubtre
         const { sessionRuntimePrincipal: _principal, ...accountAuthentication } = authentication;
         authentication = accountAuthentication;
     }
-    const access = await resolveEffectiveSessionAccessWhere({
+    const { where: accessWhere } = await resolveEffectiveSessionAccessWhere({
         tx,
         accountId: input.accountId,
         capability: 'readTranscript',
@@ -60,8 +63,9 @@ export async function readSessionManagedSubtreeInTx(tx: Tx, input: ManagedSubtre
         authentication,
         collectiveAccessSnapshot: input.collectiveAccessSnapshot,
     });
+    const readable = input.withinWhere ? { AND: [accessWhere, input.withinWhere] } : accessWhere;
     const root = await tx.session.findFirst({
-        where: { AND: [access.where, { id: input.rootSessionId }] },
+        where: { AND: [readable, { id: input.rootSessionId }] },
         select: SESSION_MANAGED_SUBTREE_SELECT,
     });
     if (!root || (root.accountId !== input.accountId && !isSessionTranscriptShareable(root))) return new Map();
@@ -124,7 +128,7 @@ export async function readSessionManagedSubtreeInTx(tx: Tx, input: ManagedSubtre
     }
     for (const chunk of portableQueryChunks({ values: otherIds, bindingsPerValue: 1, fixedBindings: 16 })) {
         const rows = await tx.session.findMany({
-            where: { AND: [access.where, { id: { in: [...chunk] } }] },
+            where: { AND: [readable, { id: { in: [...chunk] } }] },
             select: SESSION_MANAGED_SUBTREE_SELECT,
         });
         for (const row of rows) {

@@ -2,6 +2,9 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import type { Prisma } from "@prisma/client";
 import type { Tx } from "@/storage/inTx";
+import { jsonPathEquals } from "@/storage/jsonPathFilter";
+import { resolveMachineAdmissionsInTx } from "@/app/machines/machineAccess";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { TEAM_PRINCIPAL_ROLES_V1, isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { type SessionAudienceSelectionV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
@@ -155,6 +158,35 @@ export function buildSessionAccessWhere(input: LegacyAccessWhereInput | Effectiv
  */
 async function buildEffectiveSessionAccessWhere(input: EffectiveAccessWhereInput): Promise<Prisma.SessionWhereInput> {
     return (await resolveEffectiveSessionAccessWhere(input)).where;
+}
+
+/**
+ * The Sessions a token limited to chosen targets may see in a list: those it names, and those its computers hold now.
+ * Undefined means the token has no such limit. A computer holds a Session by the same facts that open one through it
+ * (`readCurrentCommittedSessionInputMachineTargetInTx`), so nothing is listed that the token can't open. Callers add
+ * this to the Account's own access through AND; it never grants access itself.
+ */
+export async function resolveApiTokenSessionTargetsWhereInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    authentication: Pick<SessionAccessAuthentication, 'apiTokenGrant'>;
+}>): Promise<Prisma.SessionWhereInput | undefined> {
+    const targets = input.authentication.apiTokenGrant?.targets;
+    if (!targets) return undefined;
+    const admissions = await resolveMachineAdmissionsInTx(tx, { actorAccountId: input.accountId, machineIds: targets.machines });
+    const homeId = admissions.size > 0 ? await readCurrentServerIdentityId(process.env, tx) : null;
+    return { OR: [
+        { id: { in: [...targets.sessions] } },
+        ...[...admissions].flatMap(([machineId, admission]): Prisma.SessionWhereInput[] => !homeId || admission.kind !== 'admitted' ? [] : [{
+            accountId: input.accountId,
+            archivedAt: null,
+            accessKeys: { some: { accountId: input.accountId, machineId } },
+            AND: [
+                { runtimeMachineTarget: jsonPathEquals(['machineId'], machineId) },
+                { runtimeMachineTarget: jsonPathEquals(['installationId'], admission.installationId) },
+                { runtimeMachineTarget: jsonPathEquals(['homeId'], homeId) },
+            ],
+        }]),
+    ] };
 }
 
 type OwnedSessionScope = Readonly<{ accountId: string; sessionId?: string }>;

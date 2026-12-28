@@ -426,6 +426,27 @@ describe('API token grant admission', () => {
     expect(evaluate({ grant: g, actionId: 'session.message.send', target: { kind: 'session', sessionId: 's2' }, targetMachineId: 'm1' })).toEqual({ ok: true });
   });
 
+  it('lets a limited token list Sessions without naming one, and nothing else', () => {
+    const target = (machineId: string) => ({ kind: 'machine', machineId } as const);
+    const withComputer = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const sessionsOnly = grant({ targets: { sessions: ['s1'], machines: [] } });
+    for (const g of [withComputer, sessionsOnly, grant({ targets: { sessions: [], machines: ['m1'] } })]) {
+      expect(evaluate({ grant: g, actionId: 'session.list' })).toEqual({ ok: true });
+      for (const actionId of ['follow.preview', 'machines.list', 'projects.list', 'artifact.list', 'workflow.run.list', 'discussion.list']) {
+        expect(evaluate({ grant: g, actionId }), actionId).toEqual({ ok: false, reason: 'target_required' });
+      }
+    }
+    // A computer in the grant is the only one that opens its list. Without one, the computer is only the way to the list.
+    expect(evaluate({ grant: withComputer, actionId: 'session.list', target: target('m1') })).toEqual({ ok: true });
+    expect(evaluate({ grant: withComputer, actionId: 'session.list', target: target('m2') })).toEqual({ ok: false, reason: 'target_not_granted' });
+    expect(evaluate({ grant: sessionsOnly, actionId: 'session.list', target: target('m2') })).toEqual({ ok: true });
+    expect(evaluate({ grant: sessionsOnly, actionId: 'artifact.list', target: target('m2') })).toEqual({ ok: false, reason: 'target_not_granted' });
+    expect(evaluate({ grant: grant({ actions: { families: [], ids: ['machines.list'] }, targets: { sessions: ['s1'], machines: [] } }),
+      actionId: 'session.list' })).toEqual({ ok: false, reason: 'action_not_granted' });
+    expect(evaluate({ grant: grant({ targets: { sessions: [], machines: [], environments: ['production'] } }), actionId: 'session.list' }))
+      .toEqual({ ok: false, reason: 'target_required' });
+  });
+
   it('admits opaque contributed requests only at the pre-open stage and still requires exact resolved identity', () => {
     const allowedId = 'acme.workflow/actions/update-team';
     const g = grant({ actions: { families: [], ids: [allowedId] }, targets: { sessions: ['s1'], machines: [] } });

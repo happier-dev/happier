@@ -6480,13 +6480,18 @@ function isSessionTargetPreparationHttpPurpose(verified: VerifiedExternalActionE
         routeInput: proof.routeInput, sessionRouteSessionId: proof.sessionRouteTarget?.sessionId });
 }
 
-/** Collection phases have no single Session operand and require captured Account-wide resource access. */
+/**
+ * Collection phases have no single Session operand. A token limited to chosen targets may only read the Session list,
+ * which the listing owner narrows to those targets, and the listed Sessions themselves; every other Account-wide phase
+ * needs a token without that limit.
+ */
 function isSessionListHttpPurpose(verified: VerifiedExternalActionExecutionRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): boolean {
     const preview = verified.binding.actionId === 'follow.preview';
     if ((verified.binding.actionId !== 'session.list' && !preview) || verified.effectActionId !== verified.binding.actionId
-        || verified.target.kind !== 'machine'
-        || !('authentication' in verified.binding) && verified.binding.grant.targets !== null) return false;
+        || verified.target.kind !== 'machine') return false;
+    const targetLimited = isTargetRestrictedTokenBinding(verified.binding);
+    if (targetLimited && preview) return false;
     if (snapshotBatch) return !preview || verified.binding.sessionActionOrigin === undefined;
     const url = new URL(proof.path, 'http://home.invalid');
     if (proof.method.toUpperCase() === 'POST') return url.pathname === '/v2/sessions/query' && url.search === ''
@@ -6496,7 +6501,8 @@ function isSessionListHttpPurpose(verified: VerifiedExternalActionExecutionReque
     // metadata/settings preparation. Its local predicates stay host-owned.
     if (preview) return proof.path === '/v1/account/encryption/currentness';
     return ['/v2/sessions', '/v2/sessions/active', '/v2/sessions/archived'].includes(url.pathname)
-        || url.search === '' && ['/v1/account/encryption/currentness', '/v1/account/encryption', '/v2/account/settings'].includes(url.pathname);
+        || proof.path === '/v1/account/encryption/currentness'
+        || !targetLimited && url.search === '' && ['/v1/account/encryption', '/v2/account/settings'].includes(url.pathname);
 }
 
 /** Metadata snapshot preparation cannot spend an admitted root on turns, messages or another POST purpose. */
@@ -7768,6 +7774,11 @@ export async function verifyExternalActionDomainExecutionRequest(
         const path = proof.path.split('?')[0];
         const childPurpose = verified.binding.actionId === 'session.spawn_new' && verified.binding.managedContinuation
             && proof.method.toUpperCase() === 'POST' && path === '/v1/sessions';
+        // A limited token's list can still need Account-wide facts, such as Project rows for a filter. It learns that this is its limit.
+        if (verified.binding.actionId === 'session.list' && isTargetRestrictedTokenBinding(verified.binding)) {
+            refuseScopedTokenGrant(proof, 'target_not_granted');
+            return null;
+        }
         if (!childPurpose) return refuse('verification_purpose');
     }
     // The qualified setup identity was admitted against its root's exact read
