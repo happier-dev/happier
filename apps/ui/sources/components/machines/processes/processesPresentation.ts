@@ -283,6 +283,7 @@ type OwnerBuild = Readonly<{
   owner: ProcessesOwnerItem;
   descendants: readonly ProcessesItem[];
   matched: number;
+  matchFigures: Figures;
   /** Processes the search kept only because something under them matches: every one of these must open. */
   branchKeys: readonly string[];
 }>;
@@ -348,12 +349,24 @@ function buildOwner(
   const keep = new Set<string>();
   const branchKeys: string[] = [];
   let matched = 0;
+  let matchedCpu: number | null = 0;
+  let matchedMemory: number | null = 0;
+  // A browser's figures already include its helpers.
+  const countedInBrowser = new Set<string>();
   if (query && !ownerMatches) {
     const visit = (key: string): boolean => {
       let any = false;
       for (const row of children.get(key) ?? []) {
         const self = matchesProcess(row, query);
-        if (self) matched += 1;
+        if (self) {
+          matched += 1;
+          if (!countedInBrowser.has(row.ref)) {
+            const figures = row.browserGroup?.totals ?? row;
+            matchedCpu = matchedCpu === null || figures.cpuPercent == null ? null : matchedCpu + figures.cpuPercent;
+            matchedMemory = matchedMemory === null || figures.memoryBytes === null ? null : matchedMemory + figures.memoryBytes;
+          }
+          for (const ref of row.browserGroup?.memberRefs ?? []) countedInBrowser.add(ref);
+        }
         const below = visit(processKeyOf(row));
         if (below) branchKeys.push(processKeyOf(row));
         if (self || below) {
@@ -366,6 +379,10 @@ function buildOwner(
     if (!visit(ownerKey)) return null;
   } else if (ownerMatches) {
     matched = owner.members.length;
+    if (matched > 0) {
+      matchedCpu = owner.totals.cpuPercent ?? null;
+      matchedMemory = owner.totals.memoryBytes;
+    }
   }
   // Ending a process that started the shared one ends the Sessions in it too.
   const countHostedSessions = (row: ProcessRowV1): number => (children.get(processKeyOf(row)) ?? [])
@@ -388,8 +405,8 @@ function buildOwner(
         ownerKey,
         owner,
         row,
-        cpuPercent: row.browserGroup ? row.browserGroup.totals.cpuPercent ?? null : row.cpuPercent ?? null,
-        memoryBytes: row.browserGroup ? row.browserGroup.totals.memoryBytes : row.memoryBytes,
+        cpuPercent: (row.browserGroup?.totals ?? row).cpuPercent ?? null,
+        memoryBytes: (row.browserGroup?.totals ?? row).memoryBytes,
         hasChildren: (children.get(processKeyOf(row)) ?? []).length > 0,
         ...(input.readings?.has(row.ref) ? { reading: input.readings.get(row.ref)! } : {}),
       }))
@@ -427,6 +444,7 @@ function buildOwner(
     },
     descendants,
     matched,
+    matchFigures: { cpuPercent: matchedCpu, memoryBytes: matchedMemory },
     branchKeys,
   };
 }
@@ -585,16 +603,12 @@ export function buildMachineProcessesView(
         matched: matched + externalMatches.reduce((count, entry) => count + entry.count, 0),
         total,
         cpuPercent: sum([
-          ...owners.map((build) =>
-            build.matched > 0 ? build.owner.cpuPercent : 0,
-          ),
+          ...owners.map((build) => build.matchFigures.cpuPercent),
           ...leftBehind.items.map((row) => row.cpuPercent),
           ...externalMatches.map((entry) => entry.cpuPercent),
         ]),
         memoryBytes: sum([
-          ...owners.map((build) =>
-            build.matched > 0 ? build.owner.memoryBytes : 0,
-          ),
+          ...owners.map((build) => build.matchFigures.memoryBytes),
           ...leftBehind.items.map((row) => row.memoryBytes),
           ...externalMatches.map((entry) => entry.memoryBytes),
         ]),

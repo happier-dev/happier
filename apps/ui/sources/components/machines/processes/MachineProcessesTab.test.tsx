@@ -1012,6 +1012,124 @@ describe('MachineProcessesTab', () => {
     });
   });
 
+  it.each(['owner', 'process'] as const)('shows retained figures and retries on the pushed %s page', async page => {
+    const current = machine();
+    publishMachineActivityForTest([current]);
+    const answer = createProcessesAnswer();
+    let lists = 0;
+    let sentFailure = false;
+    let capturedAtMs = answer.capturedAtMs;
+    const { screen } = await mount({
+      params: page === 'owner'
+        ? { id: 'processes', page, owner: 'session:refactor' }
+        : { id: 'processes', page, owner: 'session:refactor', process: 'shell' },
+      waitForRows: false,
+      answer,
+      reply: rpc => {
+        if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_LIST) {
+          lists += 1;
+          capturedAtMs += 1_000;
+          return { ...answer, capturedAtMs };
+        }
+        if (rpc.method !== RPC_METHODS.DAEMON_PROCESSES_WATCH || sentFailure) return undefined;
+        sentFailure = true;
+        capturedAtMs += 1_000;
+        return { changed: true, answer: { ...answer, capturedAtMs, state: 'unavailable', reason: 'read_failed', owners: [], leftBehind: [] } };
+      },
+    });
+    const pageId = `machine-processes-${page}-page`;
+    await vi.waitFor(() => expect(screen.findHostByTestId(pageId)).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-stale')).not.toBeNull());
+    expect(textOf(screen.findByTestId('machine-processes-stale'))).toContain('As of');
+    const beforeRetry = lists;
+    await screen.pressByTestIdAsync('machine-vitals-retry');
+    await vi.waitFor(() => expect(lists).toBeGreaterThan(beforeRetry));
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-live')).not.toBeNull());
+    expect(screen.findHostByTestId(pageId)).not.toBeNull();
+  });
+
+  it('shows a Stop refusal that lands after returning from the owner page', async () => {
+    retirePresentationNotice();
+    publishMachineActivityForTest([machine()]);
+    const reply = createDeferred<unknown>();
+    const { screen } = await mount({
+      params: { id: 'processes', page: 'owner', owner: 'session:refactor' },
+      followParams: true,
+      waitForRows: false,
+      reply: rpc => rpc.method === RPC_METHODS.MACHINES_PROCESSES_STOP ? reply.promise : undefined,
+    });
+    await vi.waitFor(() => expect(screen.findHostByTestId('machine-processes-owner-page')).not.toBeNull());
+    const stop = screen.root.findAll(node => node.props.title === t('machineProcesses.menu.stopSession') && node.props.onPress)[0]!;
+    await act(async () => { stop.props.onPress(); });
+    await measureMountedCollections(screen, { width: 390 });
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-o:session:refactor')).not.toBeNull());
+    await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === RPC_METHODS.MACHINES_PROCESSES_STOP)).toBe(true));
+    await act(async () => { reply.reject(new RpcError('Stop denied', RPC_ERROR_CODES.FORBIDDEN)); });
+    await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
+      key: 'machine-processes:stop:o:session:refactor',
+      severity: 'warning',
+      message: t('errors.permissionDenied'),
+    }));
+    expect(screen.findByTestId('machine-processes-row-o:session:refactor')).not.toBeNull();
+  });
+
+  it.each(['missing target', 'code-less refusal'] as const)('shows a Session Resources Stop notice for %s', async kind => {
+    retirePresentationNotice();
+    const { screen } = await mount({
+      sessionPane: true,
+      reply: rpc => rpc.method === RPC_METHODS.MACHINES_PROCESSES_STOP ? {
+        status: 'refused',
+        outcomes: kind === 'missing target' ? [] : [{
+          ref: (rpc.payload!.targets as { ref: string }[])[0]!.ref,
+          outcome: 'refused',
+        }],
+      } : undefined,
+    });
+    await screen.pressByTestIdAsync('session-resources-stop');
+    await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
+      key: expect.stringMatching(/^machine-processes:stop:/),
+      severity: 'warning',
+      message: t('machineProcesses.results.failedReason'),
+    }));
+    expect(screen.findByTestId('session-resources-stop')).not.toBeNull();
+  });
+
+  it.each([true, false])('keeps the saved visibility on failure and lets the person retry (was %s)', async wasVisible => {
+    retirePresentationNotice();
+    const savedPolicy = { v: 1, processes: { allProcessesVisible: wasVisible } };
+    let writes = 0;
+    const { screen } = await mount({
+      params: { id: 'processes', scope: 'all' },
+      waitForRows: false,
+      machine: { metadata: { ...machine().metadata!, resourcesPolicyV1: savedPolicy } as Machine['metadata'] },
+      reply: rpc => {
+        if (rpc.method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
+        writes += 1;
+        if (writes === 1) {
+          if (!wasVisible) throw new Error('Policy transport failed');
+          return { status: 'conflict', policy: savedPolicy, revision: 10 };
+        }
+        return { status: 'applied', policy: { v: 1, processes: { allProcessesVisible: !wasVisible } }, revision: 11 };
+      },
+    });
+    const control = wasVisible ? 'machine-processes-turn-off' : 'machine-processes-all-on';
+    await vi.waitFor(() => expect(screen.findByTestId(control)).not.toBeNull());
+    await screen.pressByTestIdAsync(control);
+    await vi.waitFor(() => expect(writes).toBe(1));
+    expect(screen.findByTestId(control)).not.toBeNull();
+    await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
+      severity: 'warning',
+      message: t('machineVitals.alerts.saveFailed'),
+    }));
+    await screen.pressByTestIdAsync(control);
+    await vi.waitFor(() => expect(writes).toBe(2));
+    await vi.waitFor(() => expect(screen.findByTestId(
+      wasVisible ? 'machine-processes-turn-off' : 'machine-processes-all-on',
+    )).toBeNull());
+    if (!wasVisible) expect(screen.findByTestId('machine-processes-turn-off')).not.toBeNull();
+    else expect(screen.findByTestId('machine-processes-all-on')).toBeNull();
+  });
+
   it('labels only what it cannot prove', async () => {
     const { screen } = await mount();
     await screen.pressByTestIdAsync('machine-processes-row-o:session:refactor');

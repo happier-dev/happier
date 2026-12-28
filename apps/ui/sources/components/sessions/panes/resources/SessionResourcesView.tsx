@@ -35,7 +35,6 @@ import {
   useProcessOwnerTitles,
 } from '@/components/machines/processes/processOwnerIdentity';
 import {
-  ProcessesRowNotesContext,
   useProcessesCollectionAnatomy,
 } from '@/components/machines/processes/processesCollectionAnatomy';
 import {
@@ -394,47 +393,45 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
         <ProcessesControllerContext.Provider value={controller}>
           <MachinePortActionsProvider serverId={serverId} machineId={machineId}>
             <ProcessesShowDetailsContext.Provider value={openRow}>
-              <ProcessesRowNotesContext.Provider value={controller.notes}>
-                  <ItemGroup header="none" surface="none">
-                    {connection === 'offline' && live ? (
-                      <MachineOfflineNotice testID="session-resources-offline" iconName="cloud-slash"
-                        title={t('session.rightPanel.resources.offlineTitle', { machine: machineName })}
-                        description={t('session.rightPanel.resources.offlineReason')} />
-                    ) : null}
-                    <BareSectionContent>
-                      {sessionEmpty && !sharedOnly ? (
-                        <Text style={styles.quiet}>{t('session.rightPanel.resources.emptyTitle')}</Text>
-                      ) : (
-                        <>
-                          {sharedOnly ? <Text style={styles.quiet}>{t('session.rightPanel.resources.sharedProcess')}</Text>
-                            : <OwnerMeters total={live?.total ?? null} memoryTotal={memoryTotal} cores={cores} cpuSettled={cpuSettled}
-                            held={held && live ? { at: connection === 'reconnecting' ? live.observedAtMs : null } : null} />}
-                          {/* The link ends the line while all three fit; on a narrow pane it wraps under the buttons, on their
-                              edge (lab r3 tab-w340): space-between puts a lone wrapped item at the start. */}
-                          <View style={styles.actions}>
-                            <View style={styles.buttons}>
-                              <RoundButton size="small" display="secondary" title={t('machineProcesses.menu.stopSession')}
-                                disabled={!actionsLive || !sessionOwner || !controller.canStop(sessionOwner)} testID="session-resources-stop"
-                                onPress={() => { if (sessionOwner) controller.stop(sessionOwner); }} />
-                              {/* A Session in the shared host has no tree of its own to kill, as on its Processes page. */}
-                              {sessionOwner?.rootRef ? <RoundButton size="small" display="destructive" title={t('machineProcesses.menu.killTree')}
-                                disabled={!actionsLive} testID="session-resources-kill-tree"
-                                onPress={() => controller.killTree(sessionOwner)} /> : null}
-                            </View>
-                            <TextLinkButton label={t('session.rightPanel.resources.openInProcesses')} tone="strong"
-                              onPress={openInProcesses} testID="session-resources-open-processes" />
+                <ItemGroup header="none" surface="none">
+                  {connection === 'offline' && live ? (
+                    <MachineOfflineNotice testID="session-resources-offline" iconName="cloud-slash"
+                      title={t('session.rightPanel.resources.offlineTitle', { machine: machineName })}
+                      description={t('session.rightPanel.resources.offlineReason')} />
+                  ) : null}
+                  <BareSectionContent>
+                    {sessionEmpty && !sharedOnly ? (
+                      <Text style={styles.quiet}>{t('session.rightPanel.resources.emptyTitle')}</Text>
+                    ) : (
+                      <>
+                        {sharedOnly ? <Text style={styles.quiet}>{t('session.rightPanel.resources.sharedProcess')}</Text>
+                          : <OwnerMeters total={live?.total ?? null} memoryTotal={memoryTotal} cores={cores} cpuSettled={cpuSettled}
+                          held={held && live ? { at: connection === 'reconnecting' ? live.observedAtMs : null } : null} />}
+                        {/* The link ends the line while all three fit; on a narrow pane it wraps under the buttons, on their
+                            edge (lab r3 tab-w340): space-between puts a lone wrapped item at the start. */}
+                        <View style={styles.actions}>
+                          <View style={styles.buttons}>
+                            <RoundButton size="small" display="secondary" title={t('machineProcesses.menu.stopSession')}
+                              disabled={!actionsLive || !sessionOwner || !controller.canStop(sessionOwner)} testID="session-resources-stop"
+                              onPress={() => { if (sessionOwner) controller.stop(sessionOwner); }} />
+                            {/* A Session in the shared host has no tree of its own to kill, as on its Processes page. */}
+                            {sessionOwner?.rootRef ? <RoundButton size="small" display="destructive" title={t('machineProcesses.menu.killTree')}
+                              disabled={!actionsLive} testID="session-resources-kill-tree"
+                              onPress={() => controller.killTree(sessionOwner)} /> : null}
                           </View>
-                        </>
-                      )}
-                    </BareSectionContent>
-                    {loading || items.length > 0 ? <View testID="session-resources-list" onPointerMove={onPointerMove} onTouchStart={onPointerMove}>
-                      <ProcessesCollection testID="machine-processes-table" model={model} anatomy={anatomy}
-                        accessibilityLabel={t('machineProcesses.tableLabel', { machine: machineName })}
-                        presentation="table" detail="none" scroll="page" preferredListRatio={1}
-                        loading={loading} sort={{ ...sort, onChange: onSortChange }} selection={focusRequest ? { focusRequest } : {}} />
-                    </View> : null}
-                  </ItemGroup>
-              </ProcessesRowNotesContext.Provider>
+                          <TextLinkButton label={t('session.rightPanel.resources.openInProcesses')} tone="strong"
+                            onPress={openInProcesses} testID="session-resources-open-processes" />
+                        </View>
+                      </>
+                    )}
+                  </BareSectionContent>
+                  {loading || items.length > 0 ? <View testID="session-resources-list" onPointerMove={onPointerMove} onTouchStart={onPointerMove}>
+                    <ProcessesCollection testID="machine-processes-table" model={model} anatomy={anatomy}
+                      accessibilityLabel={t('machineProcesses.tableLabel', { machine: machineName })}
+                      presentation="table" detail="none" scroll="page" preferredListRatio={1}
+                      loading={loading} sort={{ ...sort, onChange: onSortChange }} selection={focusRequest ? { focusRequest } : {}} />
+                  </View> : null}
+                </ItemGroup>
             </ProcessesShowDetailsContext.Provider>
           </MachinePortActionsProvider>
         </ProcessesControllerContext.Provider>

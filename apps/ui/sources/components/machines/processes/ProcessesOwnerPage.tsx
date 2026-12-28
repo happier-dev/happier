@@ -24,6 +24,7 @@ import { t } from '@/text';
 
 import { OwnerMeters } from './OwnerMeters';
 import { ProcessesDetailView } from './ProcessesDetailView';
+import { ProcessesFreshnessChip, useProcessesFreshness } from './processesFreshness';
 import { ProcessesStateCard } from './ProcessesStateCard';
 import {
   formatProcessCpu,
@@ -132,8 +133,12 @@ export function ProcessesOwnerPage(
     [answer, controller.hidden, params.page, params.sort],
   );
 
+  const freshness = useProcessesFreshness({
+    processes, online, serverId, machineId, barAccessoryShown: props.barAccessoryShown === true,
+  });
+  const notice = props.barAccessoryShown ? null : <ProcessesFreshnessChip freshness={freshness} />;
   const backTo = { label: t('machineProcesses.phone.back'), onPress: back, testID: 'machine-processes-back' };
-  const backLink = <MachineTabSubHead title={null} back={backTo} />;
+  const backLink = <MachineTabSubHead title={null} back={backTo} notice={notice} />;
   if (!answer || !view)
     return (
       <View style={styles.page}>
@@ -175,6 +180,7 @@ export function ProcessesOwnerPage(
           onCopyCommand={row.level === 'proven' ? controller.copy : null}
           onOpenSession={controller.openSession}
           onBack={back}
+          notice={notice}
         />
       </View>
     );
@@ -195,7 +201,7 @@ export function ProcessesOwnerPage(
     return (
       <ProcessesControllerContext.Provider value={controller}>
         <View style={styles.page} testID="machine-processes-app-page">
-          <MachineTabSubHead title={app.app.appGroup} back={backTo}
+          <MachineTabSubHead title={app.app.appGroup} back={backTo} notice={notice}
             mark={<Icon name="desktop" size={20} color={theme.colors.text.secondary} />} />
           <OwnerMeters memoryBytes={app.memoryBytes} cpuPercent={app.cpuPercent} memoryTotal={memoryTotal} cores={cores} />
           <ItemGroup title={t('machineProcesses.phone.ownerProcesses', { count: members.length })}>
@@ -237,6 +243,7 @@ export function ProcessesOwnerPage(
     <View style={styles.page} testID="machine-processes-owner-page">
       <OwnerHeader
         back={backTo}
+        notice={notice}
         owner={owner}
         title={titles.get(owner.owner.rowId) ?? ''}
         serverId={serverId}
@@ -365,6 +372,7 @@ function OwnerHeader(
     title: string;
     serverId: string;
     machineId: string;
+    notice: React.ReactNode;
     back: Readonly<{ label: string; onPress: () => void; testID: string }>;
   }>,
 ) {
@@ -373,6 +381,7 @@ function OwnerHeader(
     <MachineTabSubHead
       title={props.title}
       back={props.back}
+      notice={props.notice}
       mark={
         <ProcessOwnerMark
           owner={props.owner.owner.owner}

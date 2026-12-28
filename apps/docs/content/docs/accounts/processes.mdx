@@ -31,6 +31,8 @@ assigned to a fabricated requester Account.
 Open **Machines**, choose a machine, then open **Processes**. Start with
 **Started by Happier**: open a session, terminal, service or run to see its
 processes. Sort by **Memory** or **CPU**, or search by name, port or command.
+Search totals show resources for matching processes. A matching owner name
+includes the whole owner in those totals.
 On a phone, opening an owner takes you to its processes. **Show details** opens
 the process's command, available ports and folder, and **How Happier knows**.
 
@@ -90,6 +92,7 @@ The tab lists the session's own processes: its agent, the MCP servers and tools 
 started, and their children. **Memory** and **CPU** at the top are the totals for
 those rows. Open a row for its details. **Stop session** ends the session, also
 when it runs in Happier's shared process and has no processes of its own.
+If Stop needs approval or can't finish, Happier shows a notice.
 **Kill tree…** is available for a session with its own process root.
 **Open in Processes** takes you to the session on its machine's page.
 
@@ -210,6 +213,8 @@ quietly approve the change for you.
 **All processes** is off by default, and only the custodian can enable it for
 that machine. It is part of the machine's resources policy, not a second process
 setting. Turning it on there does not turn it on for your other machines.
+If the change can't be saved, Happier shows the machine's saved setting and
+lets you try again.
 
 Unrelated apps are grouped by app or executable name. Their command lines,
 working folders and environment are never sent to the app. Processes belonging
@@ -241,8 +246,8 @@ and its CPU baseline are dropped. A daemon restart also loses them. The app can
 keep last-known rows during this app session, but does not restore them after
 an app restart; offline rows are not current evidence for a destructive Action.
 
-If a read fails, Happier keeps the last captured rows when available and shows
-their **As of** time with **Retry**. Stop and Kill stay unavailable until a
+If a read fails while the machine is online, the Processes list and detail pages
+keep the last captured rows when available and show **As of** with **Retry**. Stop and Kill stay unavailable until a
 current read succeeds. If the native process helper is missing on macOS or
 Windows, use **Open Doctor** to check the machine's runtime installation and
 connection. Linux reads its process facts without that native helper.

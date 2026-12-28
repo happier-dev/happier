@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { useLocalServiceEffectReview } from '@/components/sessions/localServices/LocalServiceEffectReviewCard';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { publishPresentationNotice, type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -68,8 +69,6 @@ export type ProcessesController = Readonly<{
   unavailableReason: string | null;
   leaving: ReadonlySet<string>;
   hidden: ReadonlySet<string>;
-  /** Why a row came back ("It didn't stop"), drawn in its status word. */
-  notes: ReadonlyMap<string, string>;
   /** Memory the meter already shows as given back, until the next sample measures it. */
   pendingFreedBytes: number;
   meterNote: ProcessesMeterNote | null;
@@ -141,6 +140,22 @@ function readActionResult<T>(
     : { kind: 'failed' };
 }
 
+function publishActionWithoutTarget(
+  key: string,
+  pendingApproval: boolean,
+  outcome: Awaited<ReturnType<typeof executeMachineProcessesActionV1>>,
+  refusedMessage: string,
+) {
+  publishPresentationNotice({
+    key,
+    severity: pendingApproval ? 'info' : 'warning',
+    message: pendingApproval
+      ? t('machineProcesses.results.approvalPending')
+      : resolveActionExecutionErrorMessage(outcome, refusedMessage),
+    ...(!outcome.ok && outcome.errorCode ? { code: outcome.errorCode } : {}),
+  });
+}
+
 function describeProcessTargetReason(code: string, name: string): string {
   switch (code) {
     case 'missing_topology_proof':
@@ -209,9 +224,6 @@ export function useProcessesController(
   const [hidden, setHidden] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [notes, setNotes] = React.useState<ReadonlyMap<string, string>>(
-    () => new Map(),
-  );
   const [pendingFreedBytes, setPendingFreed] = React.useState(0);
   const [meterNote, setMeterNote] = React.useState<ProcessesMeterNote | null>(
     null,
@@ -279,12 +291,6 @@ export function useProcessesController(
     [reducedMotion, scheduleExit],
   );
 
-  const comeBack = React.useCallback((key: string, note: string) => {
-    setLeaving((current) => remove(current, key));
-    setHidden((current) => remove(current, key));
-    setNotes((current) => new Map(current).set(key, note));
-  }, []);
-
   const previewStop = React.useCallback((bytes: number | null) => {
     setMeterNote((current) =>
       bytes === null || bytes <= 0
@@ -342,14 +348,10 @@ export function useProcessesController(
       presentation?: Pick<MachineProcessesActionScope, 'confirmation' | 'defaultUiConfirmation'>) => {
       const captured = captureTarget();
       if (!captured || latest.current.unavailableReason) return;
-      const { machineId, actionScope, isCurrent } = captured;
+      const { machineId, actionScope, isCurrent, binding } = captured;
+      const accountLifetime = readServerAccountScopeOwnerLifetime(binding);
       const name = titleOf(item);
       setMeterNote(null);
-      setNotes((current) => {
-        const next = new Map(current);
-        next.delete(item.key);
-        return next;
-      });
       fireAndForget(
         (async () => {
           const outcome = await executeMachineProcessesActionV1(
@@ -357,7 +359,8 @@ export function useProcessesController(
             { machineId, targets: [target] },
             { ...actionScope, ...presentation },
           );
-          if (!isCurrent()) return;
+          // The notice follows the Account when Stop returns from an owner page to the list.
+          if (!accountLifetime.isCurrent()) return;
           const result = readActionResult(outcome, (value) =>
             MachineProcessesActionResultV1Schema.safeParse(value),
           );
@@ -366,16 +369,15 @@ export function useProcessesController(
             ? result.value.outcomes.find((entry) => entry.ref === target.ref)
             : undefined;
           const refusedMessage = t('machineProcesses.results.failedReason');
+          const noticeKey = `machine-processes:stop:${item.key}`;
           if (!targetOutcome) {
-            comeBack(item.key, result.kind === 'approval'
-              ? t('machineProcesses.results.approvalPending')
-              : resolveActionExecutionErrorMessage(outcome, refusedMessage));
+            publishActionWithoutTarget(noticeKey, result.kind === 'approval', outcome, refusedMessage);
             return;
           }
           const { gone, freedBytes, notice } = presentProcessTargetOutcome(
             targetOutcome, name, t('machineProcesses.results.ended', { name }), refusedMessage,
           );
-          if (gone) {
+          if (gone && isCurrent()) {
             leave(item.key);
             if (freedBytes !== null) setPendingFreed((current) => current + freedBytes);
             settledAt.current = Date.now();
@@ -390,15 +392,13 @@ export function useProcessesController(
                 ? () => startAgain(target.ref, name)
                 : null,
             });
-          } else {
-            comeBack(item.key, notice.message);
           }
-          if (notice.code) publishPresentationNotice({ key: `machine-processes:stop:${item.key}`, ...notice });
+          if (!gone || notice.code) publishPresentationNotice({ key: noticeKey, ...notice });
         })(),
         { tag: 'MachineProcesses.stop' },
       );
     },
-    [captureTarget, comeBack, leave, startAgain, titleOf],
+    [captureTarget, leave, startAgain, titleOf],
   );
 
   /**
@@ -520,13 +520,7 @@ export function useProcessesController(
             : undefined;
           const refusedMessage = t('machineProcesses.results.refused', { name });
           if (!targetOutcome) {
-            publishPresentationNotice({
-              key: noticeKey,
-              severity: result.kind === 'approval' ? 'info' : 'warning',
-              message: result.kind === 'approval'
-                ? t('machineProcesses.results.approvalPending')
-                : resolveActionExecutionErrorMessage(outcome, refusedMessage),
-            });
+            publishActionWithoutTarget(noticeKey, result.kind === 'approval', outcome, refusedMessage);
             return;
           }
           const { gone, freedBytes, notice } = presentProcessTargetOutcome(
@@ -830,7 +824,6 @@ export function useProcessesController(
       unavailableReason: input.unavailableReason,
       leaving,
       hidden,
-      notes,
       pendingFreedBytes,
       meterNote,
       startAgainReview,
@@ -856,7 +849,6 @@ export function useProcessesController(
       leaving,
       meterNote,
       startAgainReview,
-      notes,
       openSession,
       pendingFreedBytes,
       previewStop,
