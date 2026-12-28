@@ -325,7 +325,6 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         completedMachineId,
         continueAfterPrompt,
         declinePrompt,
-        dismissPrompt,
         isStarting,
         prompt,
         resetPromptResolution,
@@ -632,12 +631,31 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         return true;
     }, [checklist.executionById, items, props.mode, writeClipboard]);
 
+    const runEnded = activeTaskSnapshot?.result != null;
+    const runFailed = runEnded && !activeTaskSnapshot?.result?.ok;
+    React.useEffect(() => {
+        // Without password sign-in the form can't show a password typed for a server's question, so an ended run
+        // doesn't leave it behind for the next one to send by itself.
+        if (runFailed && draft.authMode !== 'password' && draft.password) setDraft((current) => ({ ...current, password: '' }));
+    }, [draft.authMode, draft.password, runFailed]);
+    const returnToPlan = React.useCallback(() => {
+        setStartErrorMessage(null);
+        adoptTask(null);
+        checklist.resetToSelect();
+        setPhase('plan');
+    }, [adoptTask, checklist.resetToSelect]);
+    /** A running setup is stopped and stays on screen until it ended; an ended one goes back to its plan. */
+    const cancelPrompt = React.useCallback(() => {
+        if (runEnded) returnToPlan();
+        else cancel();
+    }, [cancel, returnToPlan, runEnded]);
+
     // A server's host key is asked in the one trust sheet (lab af-ssh Kp), never inline: Trust continues
     // setup with that key, and backing out stops it, as the footer's Cancel did.
     const hostKeyPrompt = prompt && (prompt.kind === 'ssh.trustHost' || prompt.kind === 'ssh.replaceHostKey') ? prompt : null;
     useSshHostKeyTrustSheet(hostKeyPrompt ? { host: hostKeyPrompt.host, keyType: hostKeyPrompt.keyType,
         fingerprint: hostKeyPrompt.fingerprint, existingFingerprint: hostKeyPrompt.existingFingerprint } : null,
-    (trusted) => { if (trusted) void handleContinueAfterPrompt(); else dismissPrompt(); });
+    (trusted) => { if (trusted) void handleContinueAfterPrompt(); else cancelPrompt(); });
 
     const promptBlock = prompt && !hostKeyPrompt ? (
         <RemoteSshChecklistPromptCard
@@ -718,7 +736,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                         });
                         return;
                     }
-                    dismissPrompt();
+                    cancelPrompt();
                 },
             });
 
@@ -742,6 +760,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
 
         props.onWizardSkipChange?.({ hidden: true });
         if (activeTaskSnapshot?.result && !activeTaskSnapshot.result.ok) {
+            props.onWizardBackChange?.({ onPress: returnToPlan });
             props.onWizardPrimaryChange?.({
                 label: t('common.retry'),
                 disabled: isStarting,
@@ -763,8 +782,8 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         checklist.canContinue,
         checklist.retry,
         choosingHost,
+        cancelPrompt,
         declinePrompt,
-        dismissPrompt,
         draft,
         hasConfiguredHosts,
         handleContinueAfterPrompt,
@@ -777,6 +796,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         props.onWizardPrimaryChange,
         props.onWizardSkipChange,
         resetPromptResolution,
+        returnToPlan,
     ]);
 
     React.useEffect(() => () => {

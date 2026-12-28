@@ -58,7 +58,7 @@ describe('standalone SSH enrollment Actions', () => {
             editableIdentity.administrator.username = 'another-operator';
             manual.emitEvent('personal-home-task-1', { type: 'prompt', message: 'Approve enrollment', data: { kind: 'auth.approveRemoteProvisioning', publicKey: 'key' } });
             manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: false,
-                error: { code: 'auth_required', message: 'Approval required' } });
+                error: { code: 'prompt_required', message: 'Approval required' } });
             expect(await executor.execute('machines.add.ssh.respond', { taskId: 'personal-home-task-1',
                 answer: { kind: 'auth.approveRemoteProvisioning', approved: true } }, context)).toEqual({ ok: true, result: { taskId: 'personal-home-task-2' } });
             expect(manual.bridge.start.mock.calls.at(-1)?.[0]).toMatchObject({ params: { enrollmentIdentity } });
@@ -154,7 +154,7 @@ describe('standalone SSH enrollment Actions', () => {
             updateMachineAddFlowDraft(draft => ({ ...draft, sshDraft: { ...draft.sshDraft,
                 enrollmentIdentity: { kind: 'existingUser', role: 'personal' } } }));
             manual.emitEvent('personal-home-task-1', { type: 'prompt', message: 'Approve enrollment', data: { kind: 'auth.approveRemoteProvisioning', publicKey: 'key' } });
-            if (mode === 'tauri') manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: false, error: { code: 'auth_required', message: 'Approval required' } });
+            if (mode === 'tauri') manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: false, error: { code: 'prompt_required', message: 'Approval required' } });
             const continued = await executor.execute('machines.add.ssh.respond', { taskId: 'personal-home-task-1', answer: { kind: 'auth.approveRemoteProvisioning', approved: true } }, context);
             expect(continued).toEqual({ ok: true, result: { taskId: mode === 'native' ? 'personal-home-task-1' : 'personal-home-task-2' } });
             expect(readMachineAddFlowDraft().sshTask?.sshSubmission?.draft.enrollmentIdentity).toEqual(enrollmentIdentity);

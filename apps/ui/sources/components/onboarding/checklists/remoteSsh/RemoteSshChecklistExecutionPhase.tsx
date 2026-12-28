@@ -5,7 +5,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { PlanChecklistItem } from '@/components/systemTasks/planChecklist';
 import { PlanChecklistCard } from '@/components/systemTasks/planChecklist';
 import type { PlanChecklistExecutionState } from '@/components/systemTasks/planChecklist';
-import { t } from '@/text';
+import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import type { SystemTaskRunState } from '@/components/systemTasks/types';
 
 import type { RemoteSshChecklistCopy } from './copy';
@@ -31,6 +31,9 @@ export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChe
     props: RemoteSshChecklistExecutionPhaseProps,
 ) {
     const styles = remoteSshChecklistStyles;
+    const result = props.activeTaskSnapshot?.result;
+    const failureMessage = result && !result.ok && props.activeTaskSnapshot?.status !== 'canceled'
+        ? resolveSystemTaskFailureMessage(result.error) ?? result.error.code : null;
 
     return (
         <View testID={props.testID} style={styles.root}>
@@ -57,9 +60,7 @@ export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChe
 
             {props.promptBlock}
 
-            {props.activeTaskSnapshot && props.activeTaskSnapshot.result && !props.activeTaskSnapshot.result.ok ? (
-                <Text style={styles.subtitle}>{t('setupOnboarding.remoteSshChecklist.completeSubtitleMachine')}</Text>
-            ) : null}
+            {failureMessage ? <Text style={styles.subtitle}>{failureMessage}</Text> : null}
         </View>
     );
 });

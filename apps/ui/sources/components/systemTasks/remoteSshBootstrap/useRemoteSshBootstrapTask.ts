@@ -58,14 +58,16 @@ function resolveStatus(result: SystemTaskResult): SystemTaskRunState['status'] {
 }
 
 export function resolveRemoteSshBootstrapPrompt(snapshot: SystemTaskRunState | null): RemoteSshBootstrapPrompt | null {
-    // Failed desktop tasks retain their trust/provisioning prompt for the
-    // existing continuation restart; successful or canceled tasks do not.
     if (snapshot?.result?.ok || snapshot?.cancelRequested || snapshot?.status === 'canceled') return null;
     const prompt = readLatestSystemTaskPrompt(snapshot);
     if (!prompt) {
         return null;
     }
     const kind = prompt.kind;
+    // A desktop task that can't wait for an answer ends at the question (`prompt_required`); trust and
+    // provisioning continue by a restart with the answer. Any other failure is over, whatever was asked before.
+    if (snapshot?.result && !(snapshot.result.error.code === 'prompt_required'
+        && (kind === 'ssh.trustHost' || kind === 'ssh.replaceHostKey' || kind === 'auth.approveRemoteProvisioning'))) return null;
     if (kind === 'administrator.establish') {
         const parsed = ManagedMachineBootstrapEstablishPromptV1Schema.safeParse({ kind, message: prompt.message,
             promptId: prompt.data.promptId, administratorUsername: prompt.data.administratorUsername });
@@ -226,13 +228,6 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
             : { switchDefaultReleaseChannel: false });
     }, [activeTaskId, prompt, runner]);
 
-    const dismissPrompt = React.useCallback(() => {
-        if (activeTaskId) {
-            void runner.cancel(activeTaskId);
-        }
-        setActiveTaskId(null);
-    }, [activeTaskId, runner, setActiveTaskId]);
-
     const resetPromptResolution = React.useCallback(() => {
         setPromptResolution({});
     }, []);
@@ -271,7 +266,6 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
         declinePrompt,
         completedMachineId,
         continueAfterPrompt,
-        dismissPrompt,
         isStarting,
         prompt,
         resetPromptResolution,

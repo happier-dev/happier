@@ -966,4 +966,122 @@ describe('RemoteSshChecklistStep', () => {
         expect(runnerHarness.respondSpy).toHaveBeenCalledWith(expect.any(String), { switchDefaultReleaseChannel: false });
         expect(runnerHarness.cancelSpy).not.toHaveBeenCalled();
     });
+
+    describe('after a set-up question ended the run', () => {
+        const passwordQuestion = { kind: 'ssh.password', target: 'dev@atlas.example' };
+        const trustQuestion = { kind: 'ssh.trustHost', host: 'atlas.example', keyType: 'ssh-ed25519', fingerprint: 'SHA256:p3Ox1q9Z' };
+        const replaceQuestion = { kind: 'daemon.replaceRemoteBackgroundServices', targetServerUrl: null, targetReleaseChannel: 'preview',
+            services: [{ label: 'happier-daemon.stable', releaseChannel: 'stable', mode: 'user' }] };
+        const channelQuestion = { kind: 'releaseChannel.switchDefaultForSetup', targetReleaseChannel: 'preview',
+            currentDefaultReleaseChannel: 'stable', targetServerUrl: null, managedReleaseChannels: [] };
+
+        async function openRunningSetup(mode: 'remoteMachine' | 'remoteRelayHost' = 'remoteRelayHost') {
+            const { Modal } = await import('@/modal');
+            const sheets: { chrome?: { testID?: string }; props?: { onResolve?: (trusted: boolean) => void } }[] = [];
+            const show = vi.spyOn(Modal, 'show').mockImplementation(((config: (typeof sheets)[number]) => { sheets.push(config); return `sheet-${sheets.length}`; }) as never);
+            onTestFinished(() => show.mockRestore());
+            const manual = createManualSystemTaskRunner('tauri');
+            const chrome: { primary: any; skip: any; back: any } = { primary: null, skip: null, back: null };
+            const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
+                testID: 'remote-ssh-step', mode, relayUrl: 'https://relay.example.test', runner: manual.runner,
+                initialDraft: { username: 'dev', host: 'atlas.example' },
+                onWizardPrimaryChange: (state) => { chrome.primary = state; },
+                onWizardSkipChange: (state) => { chrome.skip = state; },
+                onWizardBackChange: (state) => { chrome.back = state; },
+            }));
+            const press = async (button: 'primary' | 'skip' | 'back') => {
+                await act(async () => { await chrome[button]?.onPress?.(); });
+                await flushHookEffects({ cycles: 3, turns: 3 });
+            };
+            // A computer without saved SSH hosts opens on its form once the search ended.
+            const searches = manual.bridge.start.mock.calls.length;
+            for (let index = 1; index <= searches; index += 1) {
+                await act(async () => { manual.emitResult(`personal-home-task-${index}`, { protocolVersion: 1, taskId: `personal-home-task-${index}`, ok: true, data: { suggestions: [] } }); });
+            }
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            await press('primary');
+            await press('primary');
+            const lastTaskId = () => `personal-home-task-${manual.bridge.start.mock.calls.length}`;
+            const ask = async (data: Record<string, unknown>) => {
+                await act(async () => { manual.emitEvent(lastTaskId(), { type: 'prompt', stepId: 'ssh.hostTrust', message: 'Question', data }); });
+                await flushHookEffects({ cycles: 3, turns: 3 });
+            };
+            const fail = async (code: string, message = 'The run ended.') => {
+                const taskId = lastTaskId();
+                await act(async () => { manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: false, error: { code, message } }); });
+                await flushHookEffects({ cycles: 3, turns: 3 });
+            };
+            return { manual, chrome, screen, sheets, press, ask, fail, starts: () => manual.bridge.start.mock.calls.length };
+        }
+
+        it.each(['host key', 'password'] as const)('offers Retry when the %s question was cancelled', async (question) => {
+            const setup = await openRunningSetup();
+            await setup.ask(question === 'password' ? passwordQuestion : trustQuestion);
+            if (question === 'password') await setup.press('skip');
+            else await act(async () => { setup.sheets.at(-1)!.props?.onResolve?.(false); });
+            expect(setup.manual.bridge.cancel).toHaveBeenCalledTimes(1);
+            await setup.fail('cancelled');
+            expect(setup.chrome.primary).toMatchObject({ label: 'Retry', disabled: false });
+            const before = setup.starts();
+            await setup.press('primary');
+            expect(setup.starts()).toBe(before + 1);
+        });
+
+        it.each([
+            [replaceQuestion, 'service_reconciliation_declined'],
+            [channelQuestion, 'release_channel_switch_declined'],
+        ])('shows a refused %o and offers Retry, not the old question', async (question, code) => {
+            const setup = await openRunningSetup();
+            await setup.ask(question);
+            await setup.press('skip');
+            await setup.fail(code);
+            const { resolveSystemTaskFailureMessage } = await import('@/components/systemTasks/resolveSystemTaskFailureMessage');
+            const { t } = await import('@/text');
+            expect(setup.chrome.primary).toMatchObject({ label: 'Retry', disabled: false });
+            expect(setup.chrome.skip).toEqual({ hidden: true });
+            expect(setup.screen.getTextContent()).toContain(resolveSystemTaskFailureMessage({ code })!);
+            expect(setup.screen.getTextContent()).not.toContain(t('setupOnboarding.remoteSshChecklist.completeSubtitleMachine'));
+            const before = setup.starts();
+            await setup.press('primary');
+            expect(setup.starts()).toBe(before + 1);
+        });
+
+        it.each(['Retry', 'Back to the plan'] as const)('asks for a refused password again after %s instead of sending it again', async (way) => {
+            const setup = await openRunningSetup();
+            await setup.ask(passwordQuestion);
+            await act(async () => { setup.screen.changeTextByTestId('remote-ssh-step-prompt-password', 'wrong'); });
+            await setup.press('primary');
+            expect(setup.manual.bridge.respond).toHaveBeenLastCalledWith(expect.any(String), { password: 'wrong' });
+            await setup.fail('ssh_authentication_failed');
+            expect(setup.screen.findByTestId('remote-ssh-step-prompt-password')).toBeNull();
+            expect(setup.chrome.primary).toMatchObject({ label: 'Retry', disabled: false });
+            if (way === 'Back to the plan') {
+                await setup.press('back');
+                expect(setup.screen.findByTestId('remote-ssh-step-execution')).toBeNull();
+            }
+            const before = setup.starts();
+            setup.manual.bridge.respond.mockClear();
+            await setup.press('primary');
+            expect(setup.starts()).toBe(before + 1);
+            expect(JSON.stringify(setup.manual.bridge.start.mock.calls.at(-1))).not.toContain('wrong');
+            await setup.ask(passwordQuestion);
+            // The server's question is there again, empty, and nothing answered it for the person.
+            expect(setup.screen.findByTestId('remote-ssh-step-prompt-password')).toBeTruthy();
+            expect(setup.chrome.primary).toMatchObject({ disabled: true });
+            expect(setup.manual.bridge.respond).not.toHaveBeenCalled();
+        });
+
+        it('asks a host key again on a desktop run that ended at that question, and declining returns to the plan', async () => {
+            const setup = await openRunningSetup('remoteMachine');
+            await setup.ask(trustQuestion);
+            await setup.fail('prompt_required');
+            const before = setup.starts();
+            await act(async () => { setup.sheets.at(-1)!.props?.onResolve?.(false); });
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(setup.screen.findByTestId('remote-ssh-step-execution')).toBeNull();
+            expect(setup.chrome.primary).toMatchObject({ disabled: false });
+            await setup.press('primary');
+            expect(setup.starts()).toBe(before + 1);
+        });
+    });
 });
