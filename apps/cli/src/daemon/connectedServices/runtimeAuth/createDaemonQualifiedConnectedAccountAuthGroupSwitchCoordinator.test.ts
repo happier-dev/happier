@@ -920,7 +920,12 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 meters: recordClaudeUsage ? parseClaudeSubscriptionUsageMeters({
                     five_hour: { utilization: 100 - remainingPct, resets_at: new Date(resetsAt).toISOString() },
                     seven_day: { utilization: 40, resets_at: new Date(resetsAt + 60 * 60_000).toISOString() },
-                    extra_usage: { is_enabled: true, utilization: 100 - creditRemaining, used_credits: 100 - creditRemaining, monthly_limit: 100 },
+                    extra_usage: {
+                        is_enabled: true,
+                        utilization: vendorReadingsOnly && creditRemaining > 0 ? null : 100 - creditRemaining,
+                        used_credits: 100 - creditRemaining,
+                        monthly_limit: 100,
+                    },
                 }) : [{ meterId, label: meterId, used: 100 - remainingPct, limit: 100, unit: 'unknown',
                     utilizationPct: 100 - remainingPct, remainingPct, resetsAt, status: 'ok',
                     ...(unrelated && change === 'unrelated model allowance' ? { modelFamilies: ['unrelated-model'] } : {}),

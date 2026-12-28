@@ -455,6 +455,11 @@ function readPctProperty(record: Record<string, unknown>, keys: readonly string[
     return null;
 }
 
+function resolveUtilizationFromUsedAndLimit(used: number | null, limit: number | null): number | null {
+    if (used === null || limit === null || limit <= 0) return null;
+    return Math.max(0, Math.min(100, (used / limit) * 100));
+}
+
 function resolveUsageWindowUtilizationPct(window: Record<string, unknown> | null): number | null {
     if (!window) return null;
     const utilizationPct = readPctProperty(window, USAGE_WINDOW_UTILIZATION_KEYS);
@@ -463,10 +468,7 @@ function resolveUsageWindowUtilizationPct(window: Record<string, unknown> | null
     if (remainingPct !== null) return Math.max(0, Math.min(100, 100 - remainingPct));
     const used = readFiniteNumberProperty(window, USAGE_WINDOW_USED_KEYS);
     const limit = readFiniteNumberProperty(window, USAGE_WINDOW_LIMIT_KEYS);
-    if (used !== null && limit !== null && limit > 0) {
-        return Math.max(0, Math.min(100, (used / limit) * 100));
-    }
-    return null;
+    return resolveUtilizationFromUsedAndLimit(used, limit);
 }
 
 function resolveUsageWindowResetAtMs(window: Record<string, unknown> | null): number | null {
@@ -659,18 +661,16 @@ export function parseClaudeSubscriptionUsageMeters(
             .map(({ meterId, window }) => buildUsageWindowMeter(meterId, window));
     const extra = isRecord(data.extra_usage) ? data.extra_usage : null;
     if (extra?.is_enabled) {
-        const utilizationPct = normalizePct(extra.utilization);
+        const used = typeof extra.used_credits === 'number' ? readFiniteNumber(extra.used_credits) : null;
+        const limit = typeof extra.monthly_limit === 'number' ? readFiniteNumber(extra.monthly_limit) : null;
+        const utilizationPct = normalizePct(extra.utilization) ?? resolveUtilizationFromUsedAndLimit(used, limit);
         meters.push({
             meterId: 'extra_usage',
             label: 'Extra usage',
             providerLimitId: 'extra_usage',
             modelId: null,
-            used: typeof extra.used_credits === 'number' && Number.isFinite(extra.used_credits)
-                ? extra.used_credits
-                : null,
-            limit: typeof extra.monthly_limit === 'number' && Number.isFinite(extra.monthly_limit)
-                ? extra.monthly_limit
-                : null,
+            used,
+            limit,
             unit: 'credits',
             utilizationPct,
             resetsAt: null,
