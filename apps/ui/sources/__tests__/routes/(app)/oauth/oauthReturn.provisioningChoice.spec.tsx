@@ -1,6 +1,7 @@
 import { ExternalOAuthFinalizeAuthRequestSchema, ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { encodeBase64 } from '@/encryption/base64';
@@ -215,6 +216,78 @@ describe('oauth/[provider] return (provisioning choice)', () => {
       await screen.unmount();
     }
 
+  });
+
+  it.each(['received', 'lost'])('opens the joined Team with the original Account when the signup answer is %s', async (answer) => {
+    setPendingExternalAuthState(null);
+    const target = { kind: 'saved_profile', profileRef: oauthDefaultHome.serverId } as const;
+    const request = {
+      method: { id: 'github', enabledActions: [{ id: 'provision', mode: 'keyed' }] },
+      action: { id: 'provision', mode: 'keyed' },
+      execution: { kind: 'oauth', providerId: 'github', mode: 'keyed' },
+      authority: { purpose: 'home', target },
+      intendedHome: target,
+    } satisfies WelcomeAuthenticationMethod;
+    const returnTo = '/teams/team-1/sign-in?target=srv_server-a';
+    const token = createAccountTokenForTests('joined-account', { currentAccount: true });
+    let originalPublicKey: string | null = null;
+    let refusedProofs = 0;
+    let accountsCreated = 0;
+    let existingAccountLookups = 0;
+    setRuntimeFetch(async (url, init) => {
+      const endpoint = new URL(String(url));
+      if (endpoint.pathname === '/v1/auth/external/github/params') {
+        originalPublicKey = endpoint.searchParams.get('publicKey');
+        return Response.json({
+          url: 'https://github.example.test/authorize',
+          purpose: 'team_admission', teamId: 'team-1', admissionReference: 'attempt-team',
+        });
+      }
+      if (endpoint.pathname === '/v1/auth/external/github/finalize') {
+        const body = ExternalOAuthFinalizeAuthRequestSchema.parse(JSON.parse(String(init?.body)));
+        if (body.publicKey !== originalPublicKey) {
+          refusedProofs++;
+          return Response.json({ error: 'invalid-signature' }, { status: 400 });
+        }
+        accountsCreated++;
+        if (answer === 'lost') throw new TypeError('Network request failed');
+        return Response.json(ExternalOAuthFinalizeAuthSuccessResponseSchema.parse({ success: true, token, accountCreated: true }));
+      }
+      if (endpoint.pathname === '/v1/auth') {
+        const body = JSON.parse(String(init?.body));
+        if (accountsCreated === 1 && body.publicKey === originalPublicKey && body.requireExistingAccount === true) {
+          existingAccountLookups++;
+          return Response.json({ success: true, token });
+        }
+      }
+      return Response.json({ error: 'unexpected' }, { status: 500 });
+    });
+    await prepareOAuthHarness();
+    const { executeHomeAuthentication } = await import('@/auth/flows/executeHomeAuthentication');
+    const onExternalAuthStarted = vi.fn();
+    await executeHomeAuthentication({
+      request, returnTo, loginWithCredentials: vi.fn(), onExternalAuthStarted,
+      teamAdmission: { teamId: 'team-1', invitationToken: 'I'.repeat(43), origin: 'home' },
+    });
+    expect(onExternalAuthStarted).toHaveBeenCalledOnce();
+    localSearchParamsMock.mockReturnValue({
+      provider: 'github', flow: 'auth', purpose: 'team_admission',
+      pending: 'pending-team', admissionReference: 'attempt-team',
+    });
+
+    const { default: Screen } = await import('@/app/(app)/oauth/[provider]');
+    const screen = await renderScreen(<OAuthHarnessProvider><Screen /></OAuthHarnessProvider>);
+    try {
+      await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(returnTo));
+      const credentials = await TokenStorage.getCredentialsForServerUrl(oauthDefaultHome.serverUrl);
+      expect(credentials?.token === token).toBe(true);
+      expect(credentials && 'secret' in credentials && credentials.secret === encodeBase64(new Uint8Array(32).fill(9), 'base64url')).toBe(true);
+      expect(accountsCreated).toBe(1);
+      expect(existingAccountLookups).toBe(answer === 'lost' ? 1 : 0);
+      expect(refusedProofs).toBe(0);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it.each(['received', 'lost'])('opens the Account with its original key after the encrypted signup answer is %s', async (answer) => {

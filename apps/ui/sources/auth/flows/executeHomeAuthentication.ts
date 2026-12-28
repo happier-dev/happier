@@ -566,7 +566,7 @@ async function runExecutableHomeAuthentication(
                     ...startPresentation,
                     proof,
                     ...(start.desktopAttemptId ? { desktopAttemptId: start.desktopAttemptId } : {}),
-                    ...(secret ? { secret } : {}),
+                    ...(secret ? { secret, intent: 'signup' as const } : {}),
                     ...callbackTarget,
                     teamContinuation: {
                         v: 1 as const,
