@@ -7,6 +7,6 @@ import { SafeIntegerSchema } from './agentSessionScalarsV1.js';
 export const AgentSessionRuntimeRetryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Absent when nobody counts, as while the host reads an unreachable vendor for hours. */
   attempt: z.optional(SafeIntegerSchema.check(z.positive())),
-  reason: z.enum(['connection_failed', 'rate_limited', 'server_error', 'unknown']),
+  reason: z.enum(['connection_failed', 'rate_limited', 'server_error', 'authentication_required', 'unknown']),
 }));
 export type AgentSessionRuntimeRetryV1 = z.infer<typeof AgentSessionRuntimeRetryV1Schema>;

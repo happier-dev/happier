@@ -725,6 +725,24 @@ describe('SessionItem outer row accessible semantics', () => {
         }
     });
 
+    it('renders the Cloud sign-in refusal while the turn is still active', async () => {
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const session = createRowSession({
+            thinking: true,
+            thinkingAt: NOW_MS,
+            metadata: {
+                path: '/Users/tester/project', host: 'tester.local', flavor: 'kilo',
+                sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', reason: 'authentication_required' },
+            } as Session['metadata'],
+        }, 'row-cloud-sign-in');
+        const status = getSessionStatus(session, NOW_MS);
+        expect(status.state).toBe('thinking');
+        const screen = await renderScreen(<SessionItem session={session} statusWords
+            rowViewModel={createSessionItemRowViewModel({ session, overrides: { sessionStatus: status, secondaryLineMode: 'status' } })} />);
+        expect(screen.findByTestId('session-list-status-word-row-cloud-sign-in')?.props.children).toBe('Kilo isn’t signed in');
+        expect(String(readOuterRow(screen, 'row-cloud-sign-in').props.accessibilityLabel ?? '')).toContain('Kilo isn’t signed in');
+    });
+
     it.each(['hydrated', 'display only'] as const)('renders and speaks Trying again only while a %s Session is retrying', async (source) => {
         const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
         const progress = { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' } as const;

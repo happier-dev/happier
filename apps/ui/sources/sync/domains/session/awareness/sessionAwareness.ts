@@ -162,7 +162,7 @@ export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSess
         othersMessageWaiting?: true;
         /** A request waits that only the Session's owner (or an approver) may answer, not this person. */
         waitsForOwner?: true;
-        /** The working turn gets no answer from this Agent: no connection, or a server error. */
+        /** The working turn gets no answer from this Agent because the read failed. */
         unreachedAgentId?: string }>;
 
 function projectSessionAwarenessWithInput(
@@ -210,6 +210,7 @@ export function projectUiSessionAwareness(
         && (row ?? session).openApprovalObservedAt == null
         && awareness.operational.reasons.some(reason => reason === 'permission_required' || reason === 'action_required');
     const unreachedAgentId = awareness.turnRetry?.reason === 'connection_failed' || awareness.turnRetry?.reason === 'server_error'
+        || awareness.turnRetry?.reason === 'authentication_required'
         ? readSessionRowPresentationAgentId(row ?? session) : null;
     if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !unreachedAgentId && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
     return { ...awareness,

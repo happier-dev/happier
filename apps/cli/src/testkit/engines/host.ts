@@ -132,8 +132,10 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
   } as never);
   const { operations, nativeRuntime } = opened;
   if (!nativeRuntime) throw new Error('Expected the Cloud Session outcome port');
+  let progress: import('@happier-dev/protocol').SessionTurnProgressV1 | null = null;
   const lifecycle = createSessionTurnLifecycle({ session: client, agentId,
     ...(nativeRuntime.observeCloudTranscript ? { cloudTranscript: true } : {}),
+    onTurnProgressChanged: (update) => { progress = update.progress; },
   });
   const projectTranscript = createRuntimeTranscriptProjector();
   const bridge = createKeyedStreamedTranscriptBridge({ provider: agentId, createSessionForStream: () => client });
@@ -161,6 +163,7 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
       return (await client.readSessionTurnsProjection())?.turns.find(row => row.turnId === turnId);
     },
     waitForTurnPublication: (turnId: string) => client.awaitTurnPublication(turnId, AbortSignal.timeout(30_000)),
+    readProgress: () => progress,
     readSubmitError: () => submitError,
     readRefusal: () => refusal?.diagnostic,
     readRefusalIssue() {

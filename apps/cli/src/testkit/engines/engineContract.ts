@@ -244,6 +244,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       };
       return { vendor, start, working, refused, settled, agentMessages, reply, visibleOnce, end, next, restart, observe, readTurn,
         readRefusalIssue: () => active.readRefusalIssue(),
+        readProgress: () => active.readProgress(),
         stop: () => active.stop(),
         async close() {
           vendor.dispose?.();
@@ -346,7 +347,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
     });
 
     check('readRefusal', 'handles a definitive observation failure and accepts the next message', async ({
-      vendor, start, observe, working, stop, settled, end, reply, next, visibleOnce,
+      vendor, start, observe, working, stop, settled, end, reply, next, visibleOnce, readTurn, readProgress,
     }) => {
       if (engine.agentId === 'droid') vendor.refuseReading!(404);
       await start();
@@ -359,16 +360,24 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       await observe(); // Establish that the admitted turn and its vendor account can be read.
       if (engine.agentId === 'droid') await visibleOnce('Factory is running this turn.');
 
+      if (engine.agentId !== 'codex') {
+        vendor.refuseReading!(401);
+        await observe();
+        const runningTurn = await readTurn();
+        await waitFor(() => expect(readProgress()).toMatchObject({
+          turnId: runningTurn?.turnId, phase: 'retrying', reason: 'authentication_required',
+        }));
+        await working();
+        vendor.refuseReading!(null);
+        await observe();
+        await waitFor(() => expect(readProgress()).toBeNull());
+        await working();
+      }
+
       if (engine.agentId === 'codex') {
         vendor.quiet!();
         expect(await settled()).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: 'codex_cloud_observation_lost' } });
       } else if (engine.agentId === 'kilo') {
-        vendor.refuseReading!(401);
-        const reads = vendor.reads!.length;
-        await observe();
-        expect(vendor.reads!.length).toBeGreaterThan(reads);
-        await working();
-        vendor.refuseReading!(null);
         end({ text: CLOUD_REPLY });
         await reply(CLOUD_REPLY);
       } else {

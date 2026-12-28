@@ -13,7 +13,7 @@ import {
   KILO_CLOUD_KEY_ENV, KILO_CLOUD_ORIGIN, KILO_CLOUD_PURPOSE, KILO_CLOUD_SELECTED_KEY_ENV,
 } from '../../connectedAccounts/cloudIdentity.js';
 import { KILO_ACP_COMMAND } from '../acp/command.js';
-import { createKiloCloudCli, isKiloCloudPreSubmitRefusal, readKiloCloudTaskId, type KiloCloudReceipt } from './cloudCli.js';
+import { createKiloCloudCli, isKiloCloudPreSubmitRefusal, isKiloCloudSignInRefusal, readKiloCloudTaskId, type KiloCloudReceipt } from './cloudCli.js';
 import { createKiloCloudTextObserver } from './cloudStream.js';
 
 export const KILO_CLOUD_ORGANIZATION_ENV = 'KILO_ORG_ID';
@@ -27,7 +27,7 @@ function issue(code: string, message: string): PluginDiagnosticData {
 
 /** A missing or refused Kilo sign-in is the person's to repair, so it is reported as one. */
 function refusal(diagnostic: { code: string; message: string }): PluginDiagnosticData {
-  return diagnostic.code === 'credentials_missing' || diagnostic.code === 'agent_unauthorized'
+  return isKiloCloudSignInRefusal(diagnostic.code)
     ? buildAgentProviderAuthDiagnostic(diagnostic.message) : { ...diagnostic, severity: 'error' };
 }
 
@@ -82,7 +82,10 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
   async function settle(transport: Awaited<ReturnType<typeof cli>>, observation: Observation) {
     if (observation.settled) return observation.settled;
     const result = await transport.result(observation.receipt);
-    if (result && result.status !== 'queued' && result.status !== 'running') observation.settled = result;
+    if (result) {
+      turn.readingAnswered();
+      if (result.status !== 'queued' && result.status !== 'running') observation.settled = result;
+    }
     return result;
   }
 
@@ -106,8 +109,10 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
   }
 
   function reportTaskReadRefusal(error: unknown, observation: Observation, signal: AbortSignal) {
-    if (!isPluginError(error) || !isRecord(error.details) || !('httpStatus' in error.details)) return;
-    return turn.readingFailed(error, { ...issue(error.code, error.message), details: error.details },
+    if (!isPluginError(error) || (!isKiloCloudSignInRefusal(error.code)
+      && (!isRecord(error.details) || !('httpStatus' in error.details)))) return;
+    const diagnostic = refusal(error);
+    return turn.readingFailed(error, { ...diagnostic, details: diagnostic.details ?? error.details },
       observation === current && !observation.settled ? {
         turnId: observation.turnId,
         agentTurnId: observation.receipt.messageId,

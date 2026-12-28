@@ -83,6 +83,10 @@ function readStderrDiagnostic(lines: readonly string[], operation?: 'lookup') {
     return lines.map(line => readKiloCloudCliDiagnostic(line, operation)).find(value => value !== undefined);
 }
 
+export function isKiloCloudSignInRefusal(code: string): boolean {
+    return code === 'credentials_missing' || code === 'agent_unauthorized';
+}
+
 export function isKiloCloudPreSubmitRefusal(diagnostic: KiloCloudCliDiagnostic): boolean {
     return /^(credentials_|catalog_|control_token_)/.test(diagnostic.code)
         || ['invalid_organization', 'agent_unauthorized', 'insufficient_balance', 'agent_forbidden',
@@ -163,7 +167,8 @@ export function createKiloCloudCli(
         const code = exitCode(output.termination);
         if (code === 1 && !output.stderrTruncated) {
             const diagnostic = readStderrDiagnostic(new TextDecoder().decode(output.stderr).split('\n'), 'lookup');
-            if (diagnostic && 'details' in diagnostic && readRecord(diagnostic.details)?.httpStatus !== undefined) {
+            if (diagnostic && (isKiloCloudSignInRefusal(diagnostic.code)
+                || ('details' in diagnostic && readRecord(diagnostic.details)?.httpStatus !== undefined))) {
                 throw new PluginError(diagnostic);
             }
         }

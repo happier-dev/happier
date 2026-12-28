@@ -12,7 +12,7 @@ import type { PluginDevLoopActionInputById, PluginDevLoopActionResultById } from
 import type { AgentSessionCatalogChangedEventV1, AgentSessionIdleCompactionPreferenceV1, AgentUsageObservedPayloadV1, AssistantMessagePhaseV1 } from './sessionProtocolTypes.js';
 export type { AgentSessionIdleCompactionPreferenceV1 } from './sessionProtocolTypes.js';
 
-import type { AgentSessionRuntimeEventV1 as ProtocolAgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
+import type { AgentSessionRuntimeEventV1 as ProtocolAgentSessionRuntimeEventV1, AgentSessionRuntimeRetryV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { JsonValue, PluginJsonSchema } from '../identity.js';
 import type { Disposable } from '../lifecycle.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
@@ -294,11 +294,7 @@ export type AgentSessionRuntimeEvent =
       agentTurnId?: string;
       kind: 'turn-progress';
       /** Correlated nonterminal retry evidence; omission denotes real progress. */
-      retry?: Readonly<{
-        /** Positive count of retry notifications observed for this active turn; leave it out when nobody counts. */
-        attempt?: number;
-        reason: 'connection_failed' | 'rate_limited' | 'server_error' | 'unknown';
-      }>;
+      retry?: Readonly<AgentSessionRuntimeRetryV1>;
       /** Set once the Agent has proof that text a person typed in its own terminal started this turn. Never for text the host put there. */
       typedInTerminal?: true;
     }>

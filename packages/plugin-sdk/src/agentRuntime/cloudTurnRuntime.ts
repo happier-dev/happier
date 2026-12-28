@@ -1,4 +1,5 @@
 import { classifyHomeDomainHttpMutationFailureV1, readPluginFetchTransportFailure } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import type { AgentSessionRuntimeRetryV1 } from '@happier-dev/protocol/runtime/agentSessionRuntimeRetryV1';
 import { canCloudAgentFollowPermissionV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { AGENT_STARTUP_FAILURE_PREVIEWS, CLOUD_MESSAGE_REFUSED, formatCloudMessageRefusalPreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -87,11 +88,12 @@ function readPromptHttpRefusal(error: unknown, options?: { paymentRequiredIsUsag
 }
 
 /** What a failed read says about the turn or retrying the vendor. */
-function readCloudVendorFailure(error: unknown, taskMayBePending: boolean | undefined) {
+function readCloudVendorFailure(error: unknown, diagnostic: PluginDiagnosticData, taskMayBePending: boolean | undefined) {
   if (!isPluginError(error) || readPluginFetchTransportFailure(error)) return { reason: 'connection_failed' } as const;
   const { status, retryAfter } = readCloudHttpDetails(error);
   if (status === 404 && !taskMayBePending) return { code: 'cloud_task_gone' } as const;
   if (status === 403) return { code: 'cloud_task_not_allowed' } as const;
+  if (status === 401 || diagnostic.code === 'provider_endpoint_auth_required') return { reason: 'authentication_required' } as const;
   if (typeof status !== 'number' || (status !== 429 && status < 500)) return undefined;
   const { retryAfterMs } = parseRetryAfterHeader(retryAfter, { nowMs: Date.now() });
   if (status === 429) return { reason: 'rate_limited', retryAfterMs } as const;
@@ -158,7 +160,7 @@ export function createCloudTurnRuntime(
   }
 
   /** The running Turn and why its last reading didn't get through; a change is told once, not with every reading. */
-  let unreached: Readonly<{ turnId: string; reason: 'connection_failed' | 'rate_limited' | 'server_error' }> | null = null;
+  let unreached: Readonly<{ turnId: string; reason: AgentSessionRuntimeRetryV1['reason'] }> | null = null;
 
   /** The accounts refused since a reading last got through. Their pool hears it once, not with every reading. */
   const refusedReadings = new Set<string>();
@@ -218,7 +220,7 @@ export function createCloudTurnRuntime(
     active: Readonly<{ turnId: string; agentTurnId?: string; taskMayBePending?: boolean; finish(): void }> | undefined,
     signal: AbortSignal,
   ) {
-    const failure = signal.aborted ? undefined : readCloudVendorFailure(error, active?.taskMayBePending);
+    const failure = signal.aborted ? undefined : readCloudVendorFailure(error, diagnostic, active?.taskMayBePending);
     if (failure?.code !== undefined) {
       const problem: PluginDiagnosticData = {
         code: failure.code,

@@ -1,4 +1,5 @@
 import type { SessionConnectedServicesAuthSwitchRestartState } from '@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch';
+import type { SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip';
 import type { SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { readSessionStopHoldAdmission } from '@/sync/domains/session/control/sessionStopHold';
 
@@ -9,6 +10,7 @@ export type SessionViewConnectionStatus = Readonly<{
     color: string;
     dotColor: string;
     isPulsing: boolean;
+    action?: SessionInstrumentStripLineAction;
     /** A guard stop is coming: the row counts down to it (a leaf ticks, not the screen). */
     countdownTo?: number;
     /** The one action the row offers for the guard's warning. */
@@ -139,6 +141,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     /** The canonical presented Session state (`presentSessionAwarenessV1`). */
     sessionStatusState: SessionAwarenessPresentationStateV1;
     sessionStatusText: string;
+    /** Recovery for the Cloud reading refusal shown by the working status. */
+    cloudSignInAction?: SessionInstrumentStripLineAction;
     /** A Run's setup wait speaks in the line independently of transcript permission cards. */
     waitingForRunSetupAnswer?: true | undefined;
     /** The last turn failed while the Session works on (`describeSessionLastTurnFailure`); said beside the work. */
@@ -322,6 +326,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         text: restartActive || input.sessionStatusResuming ? statusText
             : [statusText, lastTurnFailureText, queueCountText].filter(Boolean).join(' · '),
         ...((lastTurnFailureText || wakeOnMessageText) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
+        ...(!restartActive && input.sessionStatusState === 'thinking' && input.cloudSignInAction
+            ? { action: input.cloudSignInAction } : {}),
         ...(showsInactive && input.inactiveDetail ? { detail: input.inactiveDetail } : {}),
         // A failed turn keeps its news, with the binding's specific recovery beside it. Generic
         // help eligibility for `failed` must not hide that recovery; offline states still win.

@@ -378,7 +378,7 @@ function kilo(): CloudVendor {
           reads.push(id);
           if (!signedIn) return processResult({ kind: 'exit', exitCode: 1 }, undefined, 'Error: Sign in to Kilo to use hosted sessions\n');
           const end = results.get(id);
-          return processResult({ kind: 'exit', exitCode: 0 }, bytes({ cloudAgentSessionId: kiloId, messageId: id,
+          return processResult({ kind: 'exit', exitCode: end ? 0 : 2 }, bytes({ cloudAgentSessionId: kiloId, messageId: id,
             status: end ? 'completed' : 'running', ...(typeof end === 'object' ? { assistant: { messageId: 'assistant-' + id, text: end.text } } : {}) }));
         }
         throw new Error(`Unexpected Kilo Cloud command ${args.join(' ')}`);

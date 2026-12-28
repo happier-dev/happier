@@ -454,6 +454,12 @@ export function presentSessionAwarenessStateV1(
             if (state === 'unread' && options?.reminderDue) return { state, statusText: t('sessionsList.reminders.due'), quiet: false };
             return presentSessionStatusLabel(state, labels[state]);
         case 'thinking':
+            if (options?.turnRetry?.reason === 'authentication_required') {
+                const agent = options.unreachedAgentId;
+                return { state, statusText: agent
+                    ? t('session.agentAuthRequired.title', { agent: resolveAgentCatalogProjection(agent, { enabledAgentIds: [] }).title })
+                    : t('connectionStatus.summary.signInAgain'), quiet: false };
+            }
             if (options?.turnRetry) return { state, statusText: options.unreachedAgentId
                 ? t('status.cantReachAgent', { agent: resolveAgentCatalogProjection(options.unreachedAgentId, { enabledAgentIds: [] }).title })
                 : t('status.tryingAgain'),

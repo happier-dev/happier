@@ -333,6 +333,8 @@ import { suggestExternalSessionTakeoverDirectory } from "@/components/sessions/e
 import { useExternalSessionRuntime } from "@/components/sessions/model/useExternalSessionRuntime";
 import { useEnabledAgentIds } from "@/agents/hooks/useEnabledAgentIds";
 import { resolveAgentUiBehavior, resolveSessionGoalActionCapabilityProfile, supportsEditableSessionGoals } from "@/agents/registry/registryUiBehavior";
+import { createAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { readCloudCredential } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { HomeCloudConsentNotice } from '@/components/sessions/new/components/HomeCloudConsentNotice';
 import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
@@ -4298,15 +4300,18 @@ export function useSessionComposerController({
         composerAttachmentAvailabilityEntriesById,
     ]);
 
-    const homeCloudAccount = React.useMemo(() => {
-        // A provider's consent is the owner's to give, never offered to an Embed's visitor.
-        if (isEmbedWindowContext() || !ownsSession || !cloudSession || session.runtimePlacement?.kind !== 'home' || !agentId) return null;
+    const cloudAccount = React.useMemo(() => {
+        if (!cloudSession || !agentId) return null;
         const purpose = readCloudCredential(resolveAgentUiBehavior(agentId).cloud)?.purpose.purpose;
         const service = currentSessionAgentCatalogEntry?.connectedAccounts?.find(account => account.purpose === purpose)?.service;
-        const binding = service && boundConnectedServices?.bindingsByServiceId[buildQualifiedPluginContributionKey(service)];
-        return service && binding?.source === 'connected' && binding.selection === 'profile'
-            ? { service, accountId: binding.profileId } : null;
-    }, [agentId, boundConnectedServices, cloudSession, currentSessionAgentCatalogEntry, ownsSession, session.runtimePlacement?.kind]);
+        return service ? { service, binding: boundConnectedServices?.bindingsByServiceId[buildQualifiedPluginContributionKey(service)] } : null;
+    }, [agentId, boundConnectedServices, cloudSession, currentSessionAgentCatalogEntry]);
+    const homeCloudAccount = React.useMemo(() => {
+        // A provider's consent is the owner's to give, never offered to an Embed's visitor.
+        if (isEmbedWindowContext() || !ownsSession || session.runtimePlacement?.kind !== 'home'
+            || cloudAccount?.binding?.source !== 'connected' || cloudAccount.binding.selection !== 'profile') return null;
+        return { service: cloudAccount.service, accountId: cloudAccount.binding.profileId };
+    }, [cloudAccount, ownsSession, session.runtimePlacement?.kind]);
     const cloudConsentSessionKey = `${sessionAccountScopeKey}\u0000${sessionId}`;
     const [cloudConsentPrompt, setCloudConsentPrompt] = React.useState<{
         sessionKey: string; reason?: string; dismissedThrough?: number;
@@ -6637,6 +6642,23 @@ export function useSessionComposerController({
         // Just pressed: the computer says so before its own state does.
         const machinePowerText = machineToStart && !machineToStart.action ? machineToStart.title : machinePower?.word;
         const startSleepingMachine = useEventCallback(() => machineToStart?.action?.onPress());
+        const cloudSignInAction = React.useMemo(() => {
+            if (sessionStatus.turnRetry?.reason !== 'authentication_required' || !ownsSession || embedded) return undefined;
+            const entry = currentSessionAgentCatalogEntry;
+            const label = t('connectionStatus.summary.signInAgain');
+            if (session.runtimePlacement?.kind === 'home' || cloudAccount?.binding?.source === 'connected'
+                || entry?.authPlugin?.support !== 'login_terminal') {
+                if (!cloudAccount || !sessionAccountScope
+                    || !areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope())) return undefined;
+                return { label, onPress: () => router.push(admitInternalRouteHref(SETTINGS_ROUTES.connectedServices)) };
+            }
+            const machine = readMachineAdministrationTargetRouteParams({ machineId: ownerMetadata?.machineId,
+                serverIdentityId: resolvePortableServerIdentityForRoutingId(session.serverId) ?? undefined });
+            if (!machine) return undefined;
+            const route = createAgentSettingsRoute({ agentId: entry.agentId, identity: entry.identity, machine });
+            return { label, onPress: () => router.push(admitInternalRouteHref(route)) };
+        }, [cloudAccount, currentSessionAgentCatalogEntry, embedded, ownerMetadata?.machineId, ownsSession, router,
+            session.runtimePlacement?.kind, session.serverId, sessionAccountScope, sessionStatus.turnRetry?.reason]);
         const connectionStatus = React.useMemo(() => resolveSessionViewConnectionStatus({
             // The composer's status line is the one place a signed-out Account is said in the composer.
             accountSignedOut: authSurfaceState ? {
@@ -6663,6 +6685,7 @@ export function useSessionComposerController({
             sessionStatusResuming,
             sessionStatusState: sessionStatus.state,
             sessionStatusText: sessionStatus.statusText,
+            cloudSignInAction,
             waitingForRunSetupAnswer: sessionStatus.waitingForRunSetupAnswer,
             lastTurnFailureText: readerTurnFailureText ? null : lastTurnFailureText,
             sessionStatusColor: sessionStatus.statusColor,
@@ -6752,6 +6775,7 @@ export function useSessionComposerController({
             sessionStatusResuming,
             sessionStatus.state,
             sessionStatus.statusText,
+            cloudSignInAction,
             sessionStatus.waitingForRunSetupAnswer,
             lastTurnFailureText,
             readerTurnFailureText,
