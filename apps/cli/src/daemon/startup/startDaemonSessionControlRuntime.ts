@@ -9470,6 +9470,34 @@ export async function startDaemonSessionControlRuntime(
     return await resolvePersistedConnectedServiceSwitchSessionState({ token: credentials.token, credentials, sessionId, signal });
   };
 
+  const bindRuntimeAuthSwitchCoordinator = (input: Readonly<{
+    sessionId: string;
+    accountContext: RequesterSessionRuntimeContext | null;
+    serviceKey: ConnectedAccountServiceKey;
+    qualifiedCoordinator: Awaited<ReturnType<typeof createSessionQualifiedAuthGroupSwitchCoordinator>>;
+  }>): NonNullable<Parameters<typeof handleConnectedServiceRuntimeAuthFailureForSession>[0]['switchCoordinator']> | null => {
+    const { sessionId, accountContext, serviceKey, qualifiedCoordinator } = input;
+    const serviceId = resolveQualifiedConnectedAccountServiceForIngressServiceId(serviceKey);
+    if (!qualifiedCoordinator || !serviceId) return null;
+    return {
+      confirmMemberQuotaExhausted: async request => {
+        if (request.serviceId !== serviceKey) return 'unavailable';
+        await assertSessionAccountCurrent(sessionId, accountContext);
+        return await qualifiedCoordinator.confirmMemberQuotaExhausted({ ...request, serviceId });
+      },
+      observeCurrentGenerationForRecovery: async observation => {
+        if (observation.serviceId !== serviceKey) throw new Error('qualified_connected_account_runtime_auth_service_mismatch');
+        await assertSessionAccountCurrent(sessionId, accountContext);
+        return await qualifiedCoordinator.observeCurrentGenerationForRecovery({ ...observation, serviceId });
+      },
+      switchAfterClassifiedFailure: async request => {
+        if (request.serviceId !== serviceKey) throw new Error('qualified_connected_account_runtime_auth_service_mismatch');
+        await assertSessionAccountCurrent(sessionId, accountContext);
+        return await qualifiedCoordinator.switchAfterClassifiedFailure({ ...request, serviceId });
+      },
+    };
+  };
+
   const runConnectedServiceRuntimeAuthFailureRecovery = async (
     input: Readonly<{
       sessionId: string;
@@ -9556,11 +9584,6 @@ export async function startDaemonSessionControlRuntime(
           resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(
             input.classification.serviceId,
           );
-        const qualifiedRuntimeAuthService = runtimeAuthServiceKey
-          ? resolveQualifiedConnectedAccountServiceForIngressServiceId(
-              runtimeAuthServiceKey,
-            )
-          : null;
         const releaseRefusedInput = async (target: Readonly<{ activeProfileId?: string | null }>, signal?: AbortSignal): Promise<boolean> => {
           if (!rejectedInput || !target.activeProfileId || target.activeProfileId === input.classification.profileId) return false;
           await assertSessionAccountCurrent(input.sessionId, accountContext);
@@ -9596,9 +9619,7 @@ export async function startDaemonSessionControlRuntime(
             ...(options.dryRun ? { dryRun: true } : {}),
           });
         const qualifiedCoordinator =
-          runtimeAuthV4Support === 'advertised' &&
-          runtimeAuthServiceKey &&
-          qualifiedRuntimeAuthService
+          runtimeAuthServiceKey
             ? await createSessionQualifiedAuthGroupSwitchCoordinator({
                 sessionId: input.sessionId,
                 accountContext,
@@ -9690,45 +9711,10 @@ export async function startDaemonSessionControlRuntime(
                 },
               })
             : null;
-        const qualifiedRuntimeAuthSwitchCoordinator: NonNullable<
-          Parameters<
-            typeof handleConnectedServiceRuntimeAuthFailureForSession
-          >[0]['switchCoordinator']
-        > | null =
-          qualifiedCoordinator &&
-          qualifiedRuntimeAuthService &&
-          runtimeAuthServiceKey
-            ? {
-                confirmMemberQuotaExhausted: async (request) => {
-                  if (request.serviceId !== runtimeAuthServiceKey) return 'unavailable';
-                  await assertSessionAccountCurrent(input.sessionId, accountContext);
-                  return await qualifiedCoordinator.confirmMemberQuotaExhausted({
-                    ...request,
-                    serviceId: qualifiedRuntimeAuthService,
-                  });
-                },
-                observeCurrentGenerationForRecovery: async (observation) => {
-                  if (observation.serviceId !== runtimeAuthServiceKey) throw new Error('qualified_connected_account_runtime_auth_service_mismatch');
-                  await assertSessionAccountCurrent(input.sessionId, accountContext);
-                  return await qualifiedCoordinator.observeCurrentGenerationForRecovery({ ...observation, serviceId: qualifiedRuntimeAuthService });
-                },
-                switchAfterClassifiedFailure: async (switchInput) => {
-                  if (switchInput.serviceId !== runtimeAuthServiceKey)
-                    throw new Error(
-                      'qualified_connected_account_runtime_auth_service_mismatch',
-                    );
-                  await assertSessionAccountCurrent(
-                    input.sessionId,
-                    accountContext,
-                  );
-                  return await qualifiedCoordinator.switchAfterClassifiedFailure({
-                    ...switchInput,
-                    serviceId: qualifiedRuntimeAuthService,
-                  });
-                },
-              }
-            : null;
-        const switchCoordinator = qualifiedRuntimeAuthSwitchCoordinator;
+        const switchCoordinator = runtimeAuthServiceKey
+          ? bindRuntimeAuthSwitchCoordinator({ sessionId: input.sessionId, accountContext, serviceKey: runtimeAuthServiceKey,
+              qualifiedCoordinator })
+          : null;
         if (!runtimeAuthServiceKey) {
           // Sanitize owns classification ingress; an unparseable key here means a caller
           // bypassed it. Fail the recovery visibly instead of guessing an identity.
@@ -17521,9 +17507,13 @@ export async function startDaemonSessionControlRuntime(
                     currentMachineId: params.machineId,
                   });
                 },
-                resolveRuntimeAuthFailurePoolCoordinator: selection => createSessionQualifiedAuthGroupSwitchCoordinator({
-                  ...selection, accountContext, reason: 'auth_expired',
-                }),
+                resolveRuntimeAuthFailurePoolCoordinator: async ({ sessionId: targetSessionId, serviceId }) =>
+                  bindRuntimeAuthSwitchCoordinator({
+                    sessionId: targetSessionId, accountContext, serviceKey: serviceId,
+                    qualifiedCoordinator: await createSessionQualifiedAuthGroupSwitchCoordinator({
+                      sessionId: targetSessionId, serviceId, accountContext, reason: 'auth_expired',
+                    }),
+                  }),
                 resolveRegisteredRuntimeAuthFailureSource: resolveRegisteredRuntimeAuthFailureSourceForSession,
                 resolveCurrentRuntimeAuthFailureSource: resolveCurrentRuntimeAuthFailureSourceForSession,
                 resolveProviderQualifiedRuntimeAuthFailureSource: resolveProviderQualifiedRuntimeAuthFailureSourceForSession,
