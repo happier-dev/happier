@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -926,38 +926,58 @@ describe('happier relay access --json', () => {
     });
 
     it.skipIf(process.platform === 'win32').each([
-        { name: 'saves the choice on the remote computer', writable: true },
-        { name: 'reports a failed save and keeps the old choice when the remote file cannot be written', writable: false },
-    ])('$name', async ({ writable }) => {
+        { name: 'saves the choice on the remote computer', failsWhileWriting: false },
+        { name: 'keeps the previous remote choice when writing fails after opening the file', failsWhileWriting: true },
+    ])('$name', async ({ failsWhileWriting }) => {
         const remoteHome = await createTempDir('happier-relay-access-remote-');
         const configDir = join(remoteHome, '.happier', 'relay', 'access');
         const configPath = join(configDir, 'local.json');
         const before = `${JSON.stringify(selection('lan', { url: 'https://old.lan.test' }))}\n`;
         mkdirSync(configDir, { recursive: true });
         writeFileSync(configPath, before, 'utf8');
-        if (!writable) chmodSync(configPath, 0o400);
         const fakeSsh = createFakeSsh({ remoteHome });
+        const tailscale = createFakeTailscale({
+            statusJson: { BackendState: 'Running', Self: { DNSName: 'machine.tailnet.ts.net.' } },
+        });
+        if (failsWhileWriting) {
+            // The shell has opened the output before cat writes any bytes.
+            writeFileSync(join(fakeSsh.binDir, 'cat'), [
+                '#!/bin/sh',
+                'if [ "$#" -gt 0 ]; then exec /bin/cat "$@"; fi',
+                "printf '%s' '{\"partial\":'",
+                'printf "%s\\n" "fixture write failure" >&2',
+                'exit 74',
+                '',
+            ].join('\n'), { mode: 0o755 });
+        }
         const output = captureConsoleLogAndMuteStdout();
         const prevExitCode = process.exitCode;
         process.exitCode = undefined;
         try {
-            const args = ['relay', 'access', 'configure', '--ssh', 'dev@example.test', '--provider', 'lan', '--url', 'https://new.lan.test', '--json'];
-            await withPatchedPath(fakeSsh.binDir, async () => {
+            const providerArgs = failsWhileWriting
+                ? ['--provider', 'tailscaleServe', '--upstream-url', 'http://127.0.0.1:3005']
+                : ['--provider', 'lan', '--url', 'https://new.lan.test'];
+            const args = ['relay', 'access', 'configure', '--ssh', 'dev@example.test', ...providerArgs, '--json'];
+            await withPatchedPath([fakeSsh.binDir, tailscale.binDir].join(':'), async () => {
                 await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
             });
 
             const parsed = JSON.parse(output.logs.join('\n').trim());
-            expect(parsed.ok).toBe(writable);
-            if (writable) {
+            if (!failsWhileWriting) {
+                expect(parsed.ok).toBe(true);
                 expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual(selection('lan', { url: 'https://new.lan.test' }));
                 expect(statSync(configPath).mode & 0o777).toBe(0o600);
             } else {
+                expect(parsed).toMatchObject({ ok: false, error: { message: expect.stringContaining('fixture write failure') } });
+                expect(tailscale.readInvocations().filter((argv) => !argv.includes('status'))).toEqual([]);
                 expect(process.exitCode).toBeGreaterThan(0);
                 expect(readFileSync(configPath, 'utf8')).toBe(before);
             }
+            expect(readdirSync(configDir)).toEqual(['local.json']);
         } finally {
             output.restore();
             process.exitCode = prevExitCode;
+            tailscale.cleanup();
             fakeSsh.cleanup();
             await removeTempDir(remoteHome);
         }
@@ -1348,7 +1368,6 @@ echo "[127.0.0.1]:53621 ssh-ed25519 AAAATESTKEY"
             expect(args.includes('dev@example.test')).toBe(true);
             expect(args.join(' ')).toContain('relay/access/local.json');
             expect(args.join(' ')).toContain('mkdir -p ~/.happier/relay/access');
-            expect(args.join(' ')).toContain('chmod 600 ~/.happier/relay/access/local.json');
         } finally {
             output.restore();
             process.exitCode = prevExitCode;

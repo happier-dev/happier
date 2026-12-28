@@ -498,14 +498,16 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
 
         const payload = `${JSON.stringify({ ...params.config, ...(params.route ? { route: params.route } : {}) }, null, 2)}\n`;
         const remoteCommand = [
-            // Without this only the last command's status counts, and a failed save looks saved.
             'set -e',
             'mkdir -p ~/.happier/relay/access',
             'chmod 700 ~/.happier/relay/access || true',
-            "cat > ~/.happier/relay/access/local.json <<'HAPPIER_RELAY_ACCESS_EOF'",
+            'draft="$(mktemp ~/.happier/relay/access/.local-XXXXXXXX)"',
+            "trap 'rm -f -- \"$draft\" || :' EXIT",
+            'chmod 600 "$draft"',
+            "cat > \"$draft\" <<'HAPPIER_RELAY_ACCESS_EOF'",
             payload.trimEnd(),
             'HAPPIER_RELAY_ACCESS_EOF',
-            'chmod 600 ~/.happier/relay/access/local.json || true',
+            'mv -f -- "$draft" ~/.happier/relay/access/local.json',
         ].join('\n');
         const result = await runSshCapture(
             params.runner,
