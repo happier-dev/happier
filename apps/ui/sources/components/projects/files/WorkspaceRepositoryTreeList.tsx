@@ -29,7 +29,6 @@ import type { WorkspaceFileOpenInput } from '@happier-dev/protocol/actions/works
 import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
 import type { RepositoryTreePathMapping } from '@/components/workspaces/files/repositoryTree/repositoryTreePathMapping';
 import { useScmTreeBadgeIndex } from '@/components/workspaces/files/repositoryTree/useScmTreeBadgeIndex';
-import { buildScmTreeBadgeSignature } from '@/components/workspaces/files/repositoryTree/scmTreeBadges';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { WebDropTargetView } from '@/components/workspaces/files/repositoryTree/WebDropTargetView';
 import type { RepositoryFileDropTarget } from '@/components/workspaces/files/repositoryTree/repositoryFileDropTarget';
@@ -385,7 +384,6 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         return true;
     }, []);
     const badgeIndex = useScmTreeBadgeIndex(props.scmSnapshot ?? null);
-    const badgeSignature = buildScmTreeBadgeSignature(props.scmSnapshot ?? null);
     const selectedPath = changedOnly && props.selectedPath != null && props.pathMapping
         ? props.pathMapping.toRepositoryPath(props.selectedPath)
         : props.selectedPath ?? null;
@@ -460,11 +458,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         props.scope.rootPath,
         accountScope?.serverId,
         accountScope?.accountId,
-        badgeSignature,
         liveWriteSignature,
-        // The web badge index lands a tick after the snapshot (useScmTreeBadgeIndex): mounted rows must
-        // redraw when it arrives, or they keep the badge-less first render.
-        badgeIndex ? 'badges' : 'no-badges',
         changedOnly ? 'changed' : 'all',
         detailsMode ? 'details' : 'compact',
         props.renderRowActions ? 'actions' : 'no-actions',
@@ -489,9 +483,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         props.scope.rootPath,
         accountScope?.serverId,
         accountScope?.accountId,
-        badgeSignature,
         liveWriteSignature,
-        badgeIndex,
         changedOnly,
         detailsMode,
         props.webFileDropEnabled,
@@ -518,8 +510,9 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         metadata: props.renderRowMetadata,
         subtitle: props.renderRowSubtitle,
         visual: rowVisualSignature,
+        badgeIndex,
         touchPrimaryPointer,
-    }), [props.fileHref, props.pathMapping, props.repositoryFileNavigation, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature, touchPrimaryPointer]);
+    }), [badgeIndex, props.fileHref, props.pathMapping, props.repositoryFileNavigation, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature, touchPrimaryPointer]);
 
     const renderRow = React.useCallback(({ node, showDivider }: FilesystemBrowserRowRenderInput) => {
         const rowState = rowRenderStateRef.current;

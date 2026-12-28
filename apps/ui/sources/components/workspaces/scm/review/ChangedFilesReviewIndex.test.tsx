@@ -121,6 +121,21 @@ it('bounds rail rows to the viewport with 55k changed files and keeps a fresh vi
     expect(requestedPaths.has(entries.at(-1)!.fullPath)).toBe(false);
 });
 
+it('refreshes a mounted web tree badge after a second snapshot', async () => {
+    getStorage().setState({ settings: { ...initialSettings, scmChangedFilesLayout: 'tree' } });
+    const [file] = files(1).map((entry) => ({ ...entry, filePath: '', fullPath: entry.fileName }));
+    const view = (linesAdded: number) => <ChangedFilesReviewIndex files={[{ ...file!, linesAdded }]} activePath={null}
+        commentCountByPath={NO_COMMENTS} onFocusPath={noop} placement="rail" rootPath="/repo" />;
+    const settleBadges = () => act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });
+    const screen = await renderScreen(view(6), { createNodeMock: listHost });
+    await settleBadges();
+    expect(screen.getTextContent()).toContain('+6');
+    await screen.update(view(17));
+    await settleBadges();
+    expect(screen.getTextContent()).toContain('+17');
+    expect(screen.getTextContent()).not.toContain('+6');
+});
+
 it('a small stream index lists every file and a row focuses its file', async () => {
     getStorage().setState({ settings: { ...initialSettings, scmChangedFilesLayout: 'list' } });
     const entries = files(5);
