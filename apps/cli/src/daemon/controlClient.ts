@@ -1,3 +1,4 @@
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 /**
  * HTTP client helpers for daemon communication
@@ -753,9 +754,15 @@ export async function admitDaemonForegroundAgentRuntime(
     },
   );
   await throwIfDaemonAdmissionRefused(result);
-  const parsed = ForegroundAgentRuntimeAdmissionResponseV1Schema.safeParse(
-    result?.httpStatus ? result.response : result,
-  );
+  return readForegroundAdmissionAnswer(ForegroundAgentRuntimeAdmissionResponseV1Schema, result);
+}
+
+/** One reading of the daemon's answer for admission, session options and claim: a failed request is a refusal with a sentence. */
+function readForegroundAdmissionAnswer<Answer>(
+  schema: Readonly<{ safeParse(value: unknown): { success: true; data: Answer } | { success: false } }>,
+  result: any,
+): Answer | Readonly<{ ok: false; error: SessionSpawnLaunchErrorV1 }> {
+  const parsed = schema.safeParse(result?.httpStatus ? result.response : result);
   if (parsed.success) return parsed.data;
   const transportFailure = result?.transportErrorCode;
   const httpStatus = result?.httpStatus;
@@ -798,10 +805,11 @@ export async function claimDaemonForegroundAgentRuntime(
       authTokenOverride: body.capability,
       timeoutMs:
         options.timeoutMs === undefined ? 300_000 : options.timeoutMs,
+      includeFailureDiagnostics: true,
     },
   );
   await throwIfDaemonAdmissionRefused(result);
-  return ForegroundAgentRuntimeClaimResponseV1Schema.parse(result);
+  return readForegroundAdmissionAnswer(ForegroundAgentRuntimeClaimResponseV1Schema, result);
 }
 
 export async function resolveDaemonForegroundAgentRuntimeSessionOptions(
@@ -817,10 +825,10 @@ export async function resolveDaemonForegroundAgentRuntimeSessionOptions(
   const result = await daemonPost(
     FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH,
     body,
-    options,
+    { ...options, includeFailureDiagnostics: true },
   );
   await throwIfDaemonAdmissionRefused(result);
-  return ForegroundAgentRuntimeSessionOptionsResponseV1Schema.parse(result);
+  return readForegroundAdmissionAnswer(ForegroundAgentRuntimeSessionOptionsResponseV1Schema, result);
 }
 
 export async function releaseDaemonForegroundAgentRuntime(

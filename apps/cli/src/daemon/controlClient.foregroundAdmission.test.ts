@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { reloadConfiguration } from '@/configuration';
 import {
   admitDaemonForegroundAgentRuntime,
+  claimDaemonForegroundAgentRuntime,
+  resolveDaemonForegroundAgentRuntimeSessionOptions,
 } from '@/daemon/controlClient';
 import {
   AgentCliSessionCommandBuildInputV1Schema,
@@ -168,6 +170,7 @@ describe('daemon control client: foreground Agent runtime admission', () => {
   it.each([
     { reply: 'older daemon without the route', status: 404, code: 'daemon_unavailable' },
     { reply: 'invalid success body', status: 200, code: 'daemon_invalid_response' },
+    { reply: 'unexpected daemon failure', status: 500, code: 'daemon_unavailable' },
     { reply: 'disconnected transport', status: null, code: 'daemon_unavailable' },
   ])('classifies $reply without attributing it to the Provider', async ({ status, code }) => {
     const server = http.createServer((request, response) => {
@@ -195,6 +198,34 @@ describe('daemon control client: foreground Agent runtime admission', () => {
         controlToken: 'control-token',
       });
 
+      const refusal = { ok: false, error: { kind: 'launch_error', code } };
+      await expect(resolveDaemonForegroundAgentRuntimeSessionOptions({
+        v: 1,
+        attemptId: 'attempt-1',
+        sessionId: 'session-1',
+        foregroundPid: process.pid,
+        input: {
+          isExplicitCliSubcommand: true,
+          parsed: { agentArgs: [] },
+          settings: {},
+          pluginSettings: {},
+          environment: {},
+          startOrigin: 'terminal',
+        },
+      })).resolves.toMatchObject(refusal);
+      await expect(claimDaemonForegroundAgentRuntime({
+        v: 1,
+        attemptId: 'attempt-1',
+        provisionalSessionId: 'session-1',
+        canonicalSessionId: 'session-1',
+        foregroundPid: process.pid,
+        pluginId: 'happier.agent.codex',
+        agentId: 'codex',
+        occurrenceId: 'occurrence-1',
+        sourceCustody: { kind: 'development', registeredRootId: 'registered-root-1' },
+        capability: 'capability-1',
+        foregroundSatisfiedProfileSecretRequirementNames: [],
+      })).resolves.toMatchObject(refusal);
       await expect(admitDaemonForegroundAgentRuntime({
         v: 1,
         attemptId: 'attempt-1',
@@ -208,13 +239,7 @@ describe('daemon control client: foreground Agent runtime admission', () => {
           backendId: 'codex',
           sourceKind: 'built_in',
         },
-      })).resolves.toMatchObject({
-        ok: false,
-        error: {
-          kind: 'launch_error',
-          code,
-        },
-      });
+      })).resolves.toMatchObject(refusal);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
