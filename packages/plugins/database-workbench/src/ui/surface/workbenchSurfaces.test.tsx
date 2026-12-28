@@ -1090,7 +1090,7 @@ describe('Database workbench surfaces', () => {
       if (files.length === 1) return new Promise(resolve => {
         refuseSave = () => resolve({ ok: false, errorCode: 'file_save_unavailable', error: 'The save destination is unavailable.' });
       });
-      return { ok: true, result: { status: files.length === 3 ? 'canceled' : 'saved' } };
+      return { ok: true, result: { status: files.length === 5 ? 'canceled' : 'saved' } };
     });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'selected-export', mountNonce: 'selected-export' },
@@ -1146,7 +1146,27 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.queryByText('The save destination is unavailable.')).toBeUndefined();
       expect(files.slice(0, 2)).toEqual(Array.from({ length: 2 }, () => ({ name: 'database-rows.csv',
         text: 'id,number,status\r\n48212,INV-2026-04812,"Élodie, ""東京""\nsecond line"' })));
+      const expectedRows = [
+        { cells: [{ value: '48212' }, { value: 'INV-2026-04812' }, { value: description }] },
+        { cells: [{ value: '48213' }, { value: 'INV-2026-04813' }, { value: 'paid' }] },
+      ];
       await fixture.press(await fixture.findByRole('radio', { name: 'JSON' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
+      await settle(20);
+      expect(JSON.parse(files.at(-1)!.text)).toMatchObject({
+        rows: expectedRows.slice(0, 1),
+        completeness: { complete: false, reason: 'page' },
+      });
+      await fixture.findByRole('button', { name: '48213' });
+      const secondRow = document.querySelector('[role="button"][aria-label="48213"]');
+      await act(async () => { secondRow?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); });
+      expect(await fixture.getByText('2 selected rows · every column')).toBeTruthy();
+      await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
+      await settle(20);
+      expect(JSON.parse(files.at(-1)!.text)).toMatchObject({
+        rows: expectedRows,
+        completeness: { complete: true },
+      });
       await fixture.press(await fixture.findByRole('radio', { name: 'Loaded' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
       await settle(20);
@@ -1154,10 +1174,7 @@ describe('Database workbench surfaces', () => {
       expect(toolbar.querySelector('[aria-label="Export selected…"]')?.getAttribute('aria-busy')).not.toBe('true');
       const json = files.at(-1);
       expect(json?.name).toBe('database-rows.json');
-      expect(JSON.parse(json?.text ?? '')).toMatchObject({ rows: [
-        { cells: [{ value: '48212' }, { value: 'INV-2026-04812' }, { value: description }] },
-        { cells: [{ value: '48213' }, { value: 'INV-2026-04813' }, { value: 'paid' }] },
-      ] });
+      expect(JSON.parse(json?.text ?? '')).toMatchObject({ completeness: { complete: true }, rows: expectedRows });
     } finally { await fixture.dispose(); }
   });
 

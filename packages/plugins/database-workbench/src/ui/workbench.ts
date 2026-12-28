@@ -442,9 +442,11 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                     },
                     exportInput(rowKeys: readonly string[], format: 'csv' | 'json') {
                         const selected = new Set(rowKeys);
-                        return { format, result: { columns: result.columns,
-                            rows: result.rows.filter((_row, index) => selected.has(projected.rows[index]!.rowKey)).map(({ cells }) => ({ cells })),
-                            completeness: result.completeness } };
+                        const rows = result.rows.filter((_row, index) => selected.has(projected.rows[index]!.rowKey)).map(({ cells }) => ({ cells }));
+                        const completeness = result.completeness.complete && rows.length < result.rows.length
+                            ? { complete: false as const, reason: 'page' as const }
+                            : result.completeness;
+                        return { format, result: { columns: result.columns, rows, completeness } };
                     },
                     capabilities: { edit: available, insert: available, delete: available,
                         ...(capability?.available === false ? { reason: capability.reason } : {}) },
