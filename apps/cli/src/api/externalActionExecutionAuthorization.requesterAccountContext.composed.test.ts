@@ -614,37 +614,56 @@ it.each([{ name: 'names no account', input: { childSelection: undefined } },
     expect(target.readReceived()).toBeUndefined();
   });
 
-it('tells the receiving computer that an agent Session’s Review was decided at its source', async () => {
-  const { projectExternalActionAccountMaterialV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
-  const secret = new Uint8Array(32).fill(23);
-  const receiver = await createSignedFixtureInstallation();
-  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
-  const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, homeIdentityId);
-  const target = await home('e2ee', [], { originalOwnAction: REVIEW_START_ACTION_ID_V1,
-    reviewInstallation: receiver.installation, publishedMachineContent: true, sealCurrentness });
-  const caller = { kind: 'session' as const, sessionId: 'bob-agent-session', starterDepth: 0, turnDepth: 1 };
-  const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({
-    actionId: REVIEW_START_ACTION_ID_V1,
-    input: { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }],
-      cwd: '/work/repository', permissionMode: 'read_only', instructions: 'Review the work without edits.' },
-    requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' }, machineId: 'alice-machine',
-    sourceMachineId: 'bob-machine', installationId: 'bob-installation', privateKey: new Uint8Array([...new Uint8Array(32).fill(7), ...ed25519.getPublicKey(new Uint8Array(32).fill(7))]),
-    accountId: 'bob', accountEncryptionMode: 'e2ee', tokenEpochHint: 7, token: credentials.token,
-    credentials,
-    actionCrypto: { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-      material: projectExternalActionAccountMaterialV2({ type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }) },
-    serverId: 'home', serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url,
-    sessionActionOrigin: { v: 1, requestId: 'request-1', sourceTurnId: 'asking-turn', callerPermissionMode: 'read-only', caller },
-  });
-  if (!('authorization' in prepared)) throw new Error(JSON.stringify(prepared));
-  const opened = await openManagedControllerActionCodecV1({ authorization: prepared.authorization, includeInvocation: true,
-    installationXWing: receiver.opener, machineId: 'alice-machine', installationId: 'alice-installation',
-    serverIdentityId: homeIdentityId });
-  expect(opened?.restrictedReviewBirth?.recipientFingerprint)
-    .toBe(projectVerifiedOtherResourceRecipientV1(sealCurrentness.signedXWingRecipient!.binding).bindingFingerprint);
-  expect(opened?.invocation).toMatchObject({ surface: 'agent', caller,
-    requesterPolicy: { actionId: REVIEW_START_ACTION_ID_V1, requestId: 'request-1', approvalRequired: false } });
-});
+it.each(['available', 'disconnected', 'cancelled'] as const)(
+  'prepares a foreign Review for an Agent Session with seal currentness %s',
+  async (currentness) => {
+    const { projectExternalActionAccountMaterialV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
+    const secret = new Uint8Array(32).fill(23);
+    const receiver = await createSignedFixtureInstallation();
+    const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
+    const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, homeIdentityId);
+    const controller = new AbortController();
+    const target = await home('e2ee', [], { originalOwnAction: REVIEW_START_ACTION_ID_V1,
+      reviewInstallation: receiver.installation, publishedMachineContent: true, sealCurrentness,
+      ...(currentness === 'available' ? {} : {
+        interruptSealCurrentness: () => { if (currentness === 'cancelled') controller.abort(); },
+      }),
+    });
+    const caller = { kind: 'session' as const, sessionId: 'bob-agent-session', starterDepth: 0, turnDepth: 1 };
+    const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({
+      actionId: REVIEW_START_ACTION_ID_V1,
+      input: { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+        cwd: '/work/repository', permissionMode: 'read_only', instructions: 'Review the work without edits.' },
+      requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' }, machineId: 'alice-machine',
+      sourceMachineId: 'bob-machine', installationId: 'bob-installation', privateKey: new Uint8Array([...new Uint8Array(32).fill(7), ...ed25519.getPublicKey(new Uint8Array(32).fill(7))]),
+      accountId: 'bob', accountEncryptionMode: 'e2ee', tokenEpochHint: 7, token: credentials.token,
+      credentials,
+      actionCrypto: { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        material: projectExternalActionAccountMaterialV2({ type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }) },
+      serverId: 'home', serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url,
+      signal: controller.signal,
+      sessionActionOrigin: { v: 1, requestId: 'request-1', sourceTurnId: 'asking-turn', callerPermissionMode: 'read-only', caller },
+    });
+    if (currentness !== 'available') {
+      expect(prepared).toMatchObject({
+        ok: false,
+        code: currentness === 'cancelled' ? 'cancelled' : 'account_encryption_currentness_unavailable',
+      });
+      if (currentness === 'disconnected') {
+        expect(prepared).toHaveProperty('failureCause');
+      }
+      return;
+    }
+    if (!('authorization' in prepared)) throw new Error(JSON.stringify(prepared));
+    const opened = await openManagedControllerActionCodecV1({ authorization: prepared.authorization, includeInvocation: true,
+      installationXWing: receiver.opener, machineId: 'alice-machine', installationId: 'alice-installation',
+      serverIdentityId: homeIdentityId });
+    expect(opened?.restrictedReviewBirth?.recipientFingerprint)
+      .toBe(projectVerifiedOtherResourceRecipientV1(sealCurrentness.signedXWingRecipient!.binding).bindingFingerprint);
+    expect(opened?.invocation).toMatchObject({ surface: 'agent', caller,
+      requesterPolicy: { actionId: REVIEW_START_ACTION_ID_V1, requestId: 'request-1', approvalRequired: false } });
+  },
+);
 
 it('uses the foreign installation transport after the requester Account switches its writes', async () => {
   const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
@@ -1941,6 +1960,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   artifacts?: ReturnType<typeof fastify>;
   /** The requester's signed recipient, which Home returns when their encrypted Artifact is sealed. */
   sealCurrentness?: Awaited<ReturnType<typeof createAccountSealCurrentnessFixture>>;
+  interruptSealCurrentness?: () => void;
   /** The key the target daemon publishes in its own E2EE content; defaults to the key Home delivers. */
   machineContentInstallationPublicKey?: Uint8Array;
   /** What the person's Account key confirmed for their computers; nothing for a computer it never confirmed. */
@@ -2119,7 +2139,13 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     if (options.launchProfile && request.url?.endsWith('/connected-metadata/presentation')) {
       return respond({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } } });
     }
-    if (request.url === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 && options.sealCurrentness) return respond(options.sealCurrentness);
+    if (request.url === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 && options.sealCurrentness) {
+      if (options.interruptSealCurrentness) {
+        options.interruptSealCurrentness();
+        return response.destroy();
+      }
+      return respond(options.sealCurrentness);
+    }
     if (request.url === '/v1/account/encryption/currentness') {
       const contentKeyFingerprint = options.encryptedBirth?.requesterFingerprint ?? options.switchedRequesterFingerprint;
       const accountScopedWriteV2At = options.requesterAccountScopedWriteV2At === undefined

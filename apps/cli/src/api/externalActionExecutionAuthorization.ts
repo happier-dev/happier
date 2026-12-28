@@ -3830,7 +3830,16 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
           restrictedReviewBirth = await createRestrictedReviewBirth({ contentRoot,
             accountId: input.accountId, homeId: input.serverIdentityId, token: input.token,
             serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal });
-        } catch { return refused('preparation', 'account_encryption_material'); }
+        } catch (error) {
+          const failure = projectRequesterSealFailure(error, input.signal);
+          return {
+            ...refused('preparation', failure.errorCode === 'cancelled' ? 'active_session_action' : 'observed_account_encryption_currentness'),
+            code: failure.errorCode,
+            ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
+            ...(failure.details === undefined ? {} : { details: failure.details }),
+            ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
+          };
+        }
       }
     }
     const telemetry = sessionActionOrigin && input.sourceMachineId !== input.machineId && input.target.kind === 'machine' && !input.target.project
