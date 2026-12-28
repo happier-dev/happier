@@ -104,9 +104,10 @@ export function createTriageSourceSessionRelations(
         services: Pick<TriageDataActionContext['services'], 'actions' | 'targetedContributions'>;
     }>,
     collections: Pick<CorpusCollectionsV1, 'sourceInstances' | 'sessionLinks'>,
-    /** Reuse admitted sources for this read. An explicit record (including null) settles the exact row lookup. */
-    selected?: Readonly<{ entryRef: TriageEntryRefV1; record?: CorpusRowV1<CorpusSourceInstanceRowV1> | null;
-        sources?: ReadonlyMap<string, TriageAdmittedSourceV1> }>,
+    /** Reuse the admitted sources and exact configured lookup, including in-flight reads. */
+    selected?: Readonly<{ entryRef: TriageEntryRefV1;
+        record?: CorpusRowV1<CorpusSourceInstanceRowV1> | null | Promise<CorpusRowV1<CorpusSourceInstanceRowV1> | null>;
+        sources?: ReadonlyMap<string, TriageAdmittedSourceV1> | Promise<ReadonlyMap<string, TriageAdmittedSourceV1>> }>,
     readTaskList?: () => Promise<TaskList | null>,
 ) {
     const options = { signal: context.signal };
@@ -160,9 +161,9 @@ export function createTriageSourceSessionRelations(
         // An exact native record never needs the configured-source inventory.
         const selectedEntry = input?.entryRef !== undefined && selected?.record !== undefined
             && renderSourceQualifiedId(input.entryRef.source) === renderSourceQualifiedId(selected.entryRef.source);
-        const selectedRecords = selected?.record == null ? [] : [selected.record];
         const configured = selectedEntry
-            ? Promise.resolve({ rows: selectedRecords.map(record => record.value), records: selectedRecords, status: 'complete' as const })
+            ? Promise.resolve(selected.record).then(record => ({ rows: record ? [record.value] : [],
+                records: record ? [record] : [], status: 'complete' as const }))
             : isBuiltinSelection(input)
             ? Promise.resolve({ rows: [INTERNAL_TASK_SOURCE_RECORD_V1.value], records: [INTERNAL_TASK_SOURCE_RECORD_V1], status: 'complete' as const })
             : configuredView ??= (sourcesView ??= current()).then(sources => readActiveConfiguredSourceRows(collections.sourceInstances, {

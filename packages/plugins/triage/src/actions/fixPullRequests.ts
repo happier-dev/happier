@@ -162,10 +162,11 @@ export function createTriageReadFixPullRequestsActionHandler(): TriageDataAction
         const collections = bindCorpusCollections(requireTriageAccountStorage(context));
         let selected: Parameters<typeof createTriageSourceSessionRelations>[2];
         if (input.sourceContext !== undefined) {
-            const sources = await readTriageAdmittedSourceIndexV1(context);
-            const record = await readActiveConfiguredSourceRow(collections.sourceInstances, input.sourceContext.instance, {
-                signal: context.signal, accountDataSources: readAccountDataSourceRecordsV1(sources),
-            }).catch(() => { throwIfAborted(context.signal); return null; });
+            const { instance } = input.sourceContext;
+            const sources = readTriageAdmittedSourceIndexV1(context);
+            const record = sources.then(admitted => readActiveConfiguredSourceRow(collections.sourceInstances, instance, {
+                signal: context.signal, accountDataSources: readAccountDataSourceRecordsV1(admitted),
+            }).catch(() => { throwIfAborted(context.signal); return null; }));
             selected = { entryRef: input.entryRef, record, sources };
         }
         const sourceRelations = createTriageSourceSessionRelations(context, collections, selected);

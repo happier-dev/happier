@@ -321,7 +321,7 @@ describe('fix-PR public Action read', () => {
         await expect(handler({ ...input, linked: false }, context)).resolves.toEqual({ v: 1, status: 'unlinked' });
     });
 
-    it('reads a durable explicit choice as unknown when the admitted view is unavailable', async () => {
+    it.each(['unscoped', 'scoped', 'cancelled'] as const)('handles an unavailable admitted view (%s)', async mode => {
         const { collections, control } = createTestkitCorpusCollections();
         control.sourceInstances.seed(toCorpusStoredValue({
             instanceTag: 'a'.repeat(43), sourceQualifiedId: `${pr.source.pluginId}/${pr.source.localId}`,
@@ -329,8 +329,13 @@ describe('fix-PR public Action read', () => {
         }));
         await setTriageFixPullRequest({ v: 1, linked: true, entryRef: error, displayAtMark: display,
             fixPullRequest: pr, displayAtLink: display }, { collections, nowMs: () => 1000 });
+        const controller = new AbortController();
+        const readCurrent = vi.fn(async () => {
+            if (mode === 'cancelled') controller.abort();
+            throw new Error('Admitted source view unavailable');
+        });
         const context = {
-            surface: 'agent',
+            surface: 'agent', signal: controller.signal,
             services: {
                 storage: { account: { collection: (definition: PluginAccountCollectionDefinition) => (
                     definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID ? collections.sourceInstances
@@ -338,13 +343,23 @@ describe('fix-PR public Action read', () => {
                 ) } },
                 // Only the host's admitted-view read fails; durable Account storage stays reachable.
                 targetedContributions: { observeForSelf: () => ({
-                    readCurrent: async () => { throw new Error('Admitted source view unavailable'); },
+                    readCurrent,
                     dispose: () => {},
                 }) },
                 actions: { executeAdmittedTargetedOperation: async () => { throw new Error('Unavailable facts cannot authorize a provider read'); } },
             },
         } as unknown as PluginInvocationContext;
-        const result = await createTriageReadFixPullRequestsActionHandler()({ v: 1, entryRef: error }, context);
+        const pending = createTriageReadFixPullRequestsActionHandler()({ v: 1, entryRef: error,
+            ...(mode === 'unscoped' ? {} : { sourceContext: { instance: errorConfigured,
+                lastKnownLocator: fixture.detailInput.observation.locator } }),
+        }, context);
+        if (mode === 'cancelled') {
+            await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+            expect(readCurrent).toHaveBeenCalledTimes(1);
+            return;
+        }
+        const result = await pending;
+        expect(readCurrent).toHaveBeenCalledTimes(1);
         expect(result.primary).toMatchObject({ entryRef: pr, origins: ['user'], status: 'unknown', display });
         expect(result.candidates).toEqual([result.primary]);
         expect(result.incomplete).toBe(true);
