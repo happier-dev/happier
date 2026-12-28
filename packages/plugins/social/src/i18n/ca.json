@@ -313,6 +313,7 @@
   "plugins.social.posted.scheduled": "{count} publicacions programades.",
   "plugins.social.posted.approvalOne": "Esperant aprovació per a 1 compte.",
   "plugins.social.posted.approval": "Esperant aprovació per a {count} comptes.",
+  "plugins.social.posted.historyUnsaved": "No s’ha pogut desar l’historial de {account}.",
   "plugins.social.posted.view": "Mostra les publicacions",
   "plugins.social.posted.viewQueue": "Mostra la cua",
   "plugins.social.state.failed": "No ha sortit",

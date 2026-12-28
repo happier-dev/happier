@@ -313,6 +313,7 @@
   "plugins.social.posted.scheduled": "已安排 {count} 条帖子。",
   "plugins.social.posted.approvalOne": "1 个账户等待批准。",
   "plugins.social.posted.approval": "{count} 个账户等待批准。",
+  "plugins.social.posted.historyUnsaved": "无法保存 {account} 的发布历史。",
   "plugins.social.posted.view": "查看帖子",
   "plugins.social.posted.viewQueue": "查看队列",
   "plugins.social.state.failed": "未能发出",

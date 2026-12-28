@@ -38,9 +38,10 @@ import {
 import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
 import { hostedSecretPurpose, nativeProvider } from '../../providerRegistry.js';
 import type { SocialComposeMedia } from '../../composeLaunch.js';
-import { exactComposeAccount, type PublishComposeInput } from '../../composePublication.js';
+import { exactComposeAccount, type ComposePublishedOutcome, type PublishComposeInput } from '../../composePublication.js';
 import type { DraftOverrides } from '../../postDraft.js';
 import type { StoredAttachment } from '../../postRecords.js';
+import { hasPostContent } from '../../providers/partRequirements.js';
 import { readCampaignKeywordLists, useSocialRead, type SocialDraftEntry } from '../surfaceData.js';
 import { useDraftAutosave, type SocialDraftContent, type SocialDraftSlot, type SocialDraftStore } from './draftAutosave.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
@@ -83,8 +84,13 @@ export function socialComposerParts(draft: SocialComposerDraft) {
 /** What to attach: a file in a known project (a page has no workspace of its own). Design brings its own images. */
 export type SocialMediaSource = Readonly<{ path: string; project: SocialScheduleProject }>;
 
-export type TargetSettlement = 'published' | 'scheduled' | 'approvalRequested' | 'unconfirmed' | 'partial'
-  | Readonly<{ status: 'failed'; code: string }>;
+type PublishedSettlement = Readonly<ComposePublishedOutcome & { account: QualifiedConnectedAccountRef }>;
+export type TargetSettlement = 'scheduled' | 'approvalRequested' | 'unconfirmed' | 'partial'
+  | PublishedSettlement | Readonly<{ status: 'failed'; code: string }>;
+
+export function canSubmitTarget(value: TargetSettlement | undefined) {
+  return value === undefined || (typeof value === 'object' && value.status === 'failed');
+}
 export type SocialComposerSubmission = Readonly<{
   complete: boolean;
   settled: ReadonlyMap<string, TargetSettlement>;
@@ -123,21 +129,28 @@ export type SocialComposerIntents = Readonly<{
 }>;
 
 /** How many accounts a fully settled Composer draft posted to, scheduled and left for approval, for the posts page to confirm. */
-export type SocialComposerPosted = Readonly<Record<'published' | 'scheduled' | 'approvalRequested', number>>;
+export type SocialComposerPosted = Readonly<{
+  published: number;
+  scheduled: number;
+  approvalRequested: number;
+  publications: readonly PublishedSettlement[];
+}>;
 
 /** The post is with this account's network or its schedule. An open approval or an unknown outcome may still come to nothing. */
 function reached(value: TargetSettlement | undefined) {
-  return value === 'published' || value === 'scheduled' || value === 'partial';
+  return value === 'scheduled' || value === 'partial' || (typeof value === 'object' && value.status === 'published');
 }
 
 /** Accounts per outcome once every account this draft addressed settled, across retries; otherwise the Composer stays open. */
 function postedOutcomes(settled: ReadonlyMap<string, TargetSettlement>): SocialComposerPosted | undefined {
-  const posted = { published: 0, scheduled: 0, approvalRequested: 0 };
+  const publications: PublishedSettlement[] = [];
+  const counts = { scheduled: 0, approvalRequested: 0 };
   for (const value of settled.values()) {
-    if (typeof value === 'object' || value === 'unconfirmed' || value === 'partial') return undefined;
-    posted[value] += 1;
+    if (typeof value === 'object' && value.status === 'published') publications.push(value);
+    else if (value === 'scheduled' || value === 'approvalRequested') counts[value] += 1;
+    else return undefined;
   }
-  return posted;
+  return { ...counts, published: publications.length, publications };
 }
 
 export type SocialComposerProps = Readonly<{
@@ -273,13 +286,14 @@ function targetKey(account: SocialAccountFacts) {
 }
 
 function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: number, settlement?: TargetSettlement): string {
-  if (settlement === 'published') return t('plugins.social.compose.published', 'Published');
   if (settlement === 'scheduled') return t('plugins.social.compose.scheduled', 'Scheduled');
   if (settlement === 'approvalRequested') return t('plugins.social.compose.approvalRequested', 'Awaiting approval');
   if (settlement === 'partial')
     return t('plugins.social.compose.partial', 'Published in part. Open the post in History to continue.');
-  if (typeof settlement === 'object')
-    return t('plugins.social.compose.failed', 'Publication failed ({code}).', { code: settlement.code });
+  if (typeof settlement === 'object') {
+    return settlement.status === 'published' ? t('plugins.social.compose.published', 'Published')
+      : t('plugins.social.compose.failed', 'Publication failed ({code}).', { code: settlement.code });
+  }
   if (settlement === 'unconfirmed')
     return t('plugins.social.compose.unconfirmed', 'Publication unconfirmed. Check the profile before trying again.');
   if (target.account.reconnectRequired)
@@ -394,7 +408,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   );
   const chosen = all.filter(
     (target) =>
-      selected.includes(targetKey(target.account)) && typeof settled.get(targetKey(target.account)) !== 'string' && !target.account.reconnectRequired,
+      selected.includes(targetKey(target.account)) && canSubmitTarget(settled.get(targetKey(target.account))) && !target.account.reconnectRequired,
   );
   const chosenCredentials: Record<string, { resourceId: string; revision: number }> = {};
   for (const target of chosen) {
@@ -402,6 +416,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     const pin = selectedCredentials[key];
     if (pin) chosenCredentials[key] = pin;
   }
+  const targetsHaveContent = chosen.length > 0 && chosen.every(target => hasPostContent(target.part));
   const networks = [...new Set(chosen.map((target) => target.account.network))];
   const { nextSlot } = props.intents;
   const sentOverrides = composeOverrides(overrideDrafts, networks, chosen.map(target => targetKey(target.account)));
@@ -469,7 +484,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   // Reopened, the draft addresses only accounts that surely have not got the post, so posting again cannot repeat it.
   const keptFor = (outcomes: SocialComposerSubmission['settled']): SocialDraftContent | null => !written ? null : {
     text,
-    accounts: selected.filter(key => typeof outcomes.get(key) !== 'string').flatMap(key => accountRefs.get(key) ?? []),
+    accounts: selected.filter(key => canSubmitTarget(outcomes.get(key))).flatMap(key => accountRefs.get(key) ?? []),
     ...(tag ? { campaign: tag } : {}),
     ...(tag && selectedKeywordLists.length > 0 ? { keywordListIds: [...selectedKeywordLists] } : {}),
     ...(media.length > 0 ? { media: media.map(entry => ({ ...sentMedia(entry),
@@ -528,8 +543,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       },
     }));
   const ready =
-    draft.text !== '' &&
-    chosen.length > 0 &&
+    targetsHaveContent &&
     over.length === 0 &&
     !missingRequirement &&
     unlinked.length === 0 &&
@@ -891,7 +905,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           const key = targetKey(target.account);
           const settlement = settled.get(key);
           const on =
-            selected.includes(key) && typeof settlement !== 'string' &&
+            selected.includes(key) && canSubmitTarget(settlement) &&
             !target.account.reconnectRequired;
           return (
             <Item
@@ -899,7 +913,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               icon={props.networkMark(target.account.network, target.account.networkLabel)}
               title={accountTitle(target.account)}
               subtitle={targetLine(t, target, media.length, settlement)}
-              {...(typeof settlement === 'object' || (target.state === 'over' || target.requirement !== null) && on
+              {...((typeof settlement === 'object' && settlement.status === 'failed') || (target.state === 'over' || target.requirement !== null) && on
                 ? { tone: 'danger' as const }
                 : settlement === 'unconfirmed' || settlement === 'partial' || (target.state === 'near' || target.needsPublicMediaLink) && on
                   ? { tone: 'warning' as const }
@@ -913,7 +927,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     { account: accountTitle(target.account) },
                   )}
                   value={on}
-                  disabled={busy || typeof settlement === 'string' || target.account.reconnectRequired}
+                  disabled={busy || !canSubmitTarget(settlement) || target.account.reconnectRequired}
                   onChange={(value) =>
                     setSelected((current) =>
                       value
@@ -1174,7 +1188,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 />
               ) : null}
               {trackingInput ? <Button title={t('plugins.social.compose.previewLinks', 'Preview tracked links')}
-                variant="secondary" disabled={trackingBusy || busy || draft.text === ''}
+                variant="secondary" disabled={trackingBusy || busy || !targetsHaveContent}
                 onPress={async () => { await prepareTracking(); }} /> : null}
               <ThreadPreview
                 account={previewText === '' && !draft.media && !trackedPart ? unmeasured(preview.account) : preview.account}

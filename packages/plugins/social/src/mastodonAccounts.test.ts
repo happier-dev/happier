@@ -17,12 +17,14 @@ import { connectedAccounts, SOCIAL_GRANT_KEY } from './accounts.js';
 import { publishCompose } from './posting.js';
 
 const origin = 'https://social.example.test';
+const otherOrigin = 'https://other.example.test';
 const service = { pluginId: 'happier.social', localId: 'mastodon' };
 const runtime = connectedAccounts.mastodon.runtime;
 const custody = { kind: 'managed', immutableGenerationId: 'fixture', installSource: 'archive' } as const;
 
 async function fixture() {
     const vendor = { deny: false, rejectRegistration: false };
+    const manualTokens = new Set(['pasted-token', 'replacement-token']);
     const calls: { path: string; form: URLSearchParams; authorization?: string; body: string }[] = [];
     let challenge = '';
     let redirect = '';
@@ -57,12 +59,12 @@ async function fixture() {
                 && createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url') === challenge
                 ? reply(200, { access_token: 'oauth-token', scope: scopes, token_type: 'Bearer' }) : reply(400, {});
         case '/api/v1/accounts/verify_credentials':
-            return ['Bearer oauth-token', 'Bearer pasted-token'].includes(req.headers.authorization ?? '')
-                ? reply(200, { id: '42', acct: 'fixture', display_name: 'Fixture', url: origin + '/@fixture' }) : reply(401, {});
+            return (req.headers.authorization === 'Bearer oauth-token' || manualTokens.has(req.headers.authorization?.slice(7) ?? ''))
+                ? reply(200, { id: '42', acct: 'fixture', display_name: 'Fixture', url: 'https://' + req.headers.host + '/@fixture' }) : reply(401, {});
         case '/api/v2/instance':
             return reply(200, { configuration: { statuses: { max_characters: 720 } } });
         case '/api/v1/statuses':
-            return ['Bearer oauth-token', 'Bearer pasted-token'].includes(req.headers.authorization ?? '') && req.method === 'POST'
+            return (req.headers.authorization === 'Bearer oauth-token' || manualTokens.has(req.headers.authorization?.slice(7) ?? '')) && req.method === 'POST'
                 ? reply(200, { id: '101', url: origin + '/@fixture/101' }) : reply(401, {});
         case '/oauth/revoke':
             return form.get('client_id') === 'fixture-app' && form.get('client_secret') === 'fixture-secret'
@@ -73,12 +75,13 @@ async function fixture() {
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const local = (url: string) => {
-        expect(new URL(url).origin).toBe(origin);
-        return url.replace(origin, 'http://127.0.0.1:' + (server.address() as AddressInfo).port);
+        const requestOrigin = new URL(url).origin;
+        expect([origin, otherOrigin]).toContain(requestOrigin);
+        return url.replace(requestOrigin, 'http://127.0.0.1:' + (server.address() as AddressInfo).port);
     };
     const http = { async request(request: HttpRequest, options?: { signal?: AbortSignal }) {
         const response = await fetch(local(request.url), {
-            method: request.method, headers: request.headers, redirect: 'manual', signal: options?.signal,
+            method: request.method, headers: { ...request.headers, host: new URL(request.url).host }, redirect: 'manual', signal: options?.signal,
             body: request.body && Uint8Array.from(request.body),
         });
         return { status: response.status, finalUrl: request.url, headers: Object.fromEntries(response.headers),
@@ -109,8 +112,16 @@ async function fixture() {
         open: async entry => entry.content.t === 'plain' ? entry.content.v : null,
     });
     const attemptConfiguration = createConnectedAccountAttemptConfigurationStore({ createRevision: () => 'fixture-config', transactions });
+    type Account = NonNullable<Awaited<ReturnType<Parameters<typeof createConnectedAccountAuthenticationAttemptOwner>[0]['accounts']['readExact']>>>;
+    const accounts = new Map<string, Account>();
+    const grants = new Map<string, Readonly<Record<string, string>>>();
     const configuration = createConnectedAccountConfigurationOwner({
-        read: async target => target.kind === 'attempt' ? attemptConfiguration.read(target) : null,
+        read: async target => {
+            if (target.kind === 'attempt') return attemptConfiguration.read(target);
+            if (target.kind !== 'account') return null;
+            const savedOrigin = grants.get(target.account.accountId)?.origin;
+            return savedOrigin ? { revision: 'fixture-config', values: { origin: savedOrigin }, secretRefs: {} } : null;
+        },
         replace: async input => {
             if (input.target.kind !== 'attempt') throw new Error('Expected attempt configuration');
             return attemptConfiguration.replace({ ...input, target: input.target });
@@ -118,7 +129,7 @@ async function fixture() {
         destroyAttempt: attemptConfiguration.destroy,
         secrets: { admit: async () => {}, has: async () => false, read: async () => null }, isRuntimeCurrent: () => true,
     });
-    const grants = new Map<string, Readonly<Record<string, string>>>();
+    let grantRevision = 0;
     const settlement = createConnectedAccountCredentialSettlement({
         now: () => 1000, resolveAccountMode: async () => 'plain',
         seal: (_kind, _mode, payload) => ({ t: 'plain', v: payload }),
@@ -130,17 +141,26 @@ async function fixture() {
             const { values } = parseQualifiedConnectedAccountCredentialPlaintextV1({
                 ref: mutation.ref, authenticationModeId: mutation.authenticationModeId, plaintext: mutation.content.v,
             });
-            grants.set(mutation.ref.accountId, values);
-            return { success: true, credentialRevision: 'fixture-grant', configurationRevision: 'fixture-config' };
+            const id = mutation.ref.accountId;
+            if (mutation.expectedCredentialRevision !== (accounts.get(id)?.credentialRevision ?? null)) {
+                throw new Error('revision_conflict');
+            }
+            const credentialRevision = 'csr_' + String(++grantRevision).padStart(22, '0');
+            const configurationRevision = 'fixture-config';
+            accounts.set(id, { account: mutation.ref, authenticationModeId: mutation.authenticationModeId,
+                credentialRevision, configurationRevision, providerIdentity: mutation.metadata.providerIdentity });
+            grants.set(id, values);
+            return { success: true, credentialRevision, configurationRevision };
         },
         mutateCredentialHealth: async () => {}, readCredential: async () => null, readConfiguration: async () => null,
-        readHttpStatus: () => null, readFailureCode: () => null,
+        readHttpStatus: () => null,
+        readFailureCode: error => error instanceof Error && error.message === 'revision_conflict' ? error.message : null,
     });
     let count = 0;
     const owner = createConnectedAccountAuthenticationAttemptOwner({
-        createAttemptId: () => 'fixture-attempt-' + (++count), createAccountId: () => 'fixture-account', now: () => 1000,
+        createAttemptId: () => 'fixture-attempt-' + (++count), createAccountId: () => 'fixture-account-' + count, now: () => 1000,
         attemptAddresses: transactions.address, oauth: transactions.oauth, deviceTransactions: transactions.device,
-        configuration, readHomeWebappUrl: () => 'https://happier.example.test', accounts: { readExact: async () => null }, settlement,
+        configuration, readHomeWebappUrl: () => 'https://happier.example.test', accounts: { readExact: async ref => accounts.get(ref.accountId) ?? null }, settlement,
         runtime: {
             admit: async ({ modeId }) => ({
                 service, serviceName: 'Mastodon', occurrenceId: 'fixture', sourceCustody: custody,
@@ -156,12 +176,12 @@ async function fixture() {
             }),
         },
     });
-    async function begin(modeId: string) {
+    async function begin(modeId: string, instance = origin) {
         const required = await owner.beginConnect({ service, modeId });
         expect(required).toMatchObject({ status: 'configurationRequired', missingFieldIds: ['origin'] });
         if (required.status !== 'configurationRequired' || !required.attemptId) throw new Error('Expected instance field');
         const target = await owner.resolveConfigurationControlTarget({ attemptId: required.attemptId });
-        expect(await configuration.replaceForControl({ ...target!, expectedRevision: null, values: { origin }, secretValues: {} }))
+        expect(await configuration.replaceForControl({ ...target!, expectedRevision: null, values: { origin: instance }, secretValues: {} }))
             .toMatchObject({ status: 'committed' });
         const started = await owner.continueConnect({ attemptId: required.attemptId });
         return started.status === 'starting'
@@ -214,7 +234,7 @@ async function fixture() {
         expect(receipts).toMatchObject([{ account, outcome: posted }]);
         expect(receipts).toHaveLength(1);
     }
-    return { begin, authorize, accountContext, publish, owner, vendor, records, grants, calls,
+    return { begin, authorize, accountContext, publish, owner, vendor, records, grants, accounts, calls,
         close: async () => { await owner.dispose(); await new Promise<void>(resolve => server.close(() => resolve())); } };
 }
 
@@ -276,5 +296,42 @@ it('still connects and publishes with a pasted token', async () => {
             '/api/v1/accounts/verify_credentials', '/api/v2/instance', '/api/v1/statuses',
         ]);
         expect(f.calls.at(-1)?.authorization).toBe('Bearer pasted-token');
+    } finally { await f.close(); }
+});
+
+it('settles matching Mastodon local IDs on two instances and preserves the legacy account on reconnect', async () => {
+    const f = await fixture();
+    try {
+        // A saved token connection from before instance-qualified provider identity.
+        const legacyRef = { service, accountId: '42' };
+        f.accounts.set(legacyRef.accountId, { account: legacyRef, authenticationModeId: 'token',
+            credentialRevision: 'csr_0000000000000000000000', configurationRevision: 'fixture-config', providerIdentity: { accountId: '42' } });
+        f.grants.set(legacyRef.accountId, { token: 'pasted-token', origin, providerId: '42', handle: 'fixture',
+            displayName: 'Fixture', profileUrl: origin + '/@fixture' });
+
+        const connect = async (instance: string) => {
+            const started = await f.begin('token', instance);
+            if (started.status !== 'awaitingManual') throw new Error('Expected token prompt');
+            const result = await f.owner.submitManual({ attemptId: started.attemptId, fields: { token: 'pasted-token' } });
+            expect(result.status, 'A different instance must not collide with the saved local number').toBe('connected');
+            return f.accountContext(result);
+        };
+        const other = await connect(otherOrigin);
+        const first = await connect(origin);
+        expect(new Set([legacyRef.accountId, other.account.accountId, first.account.accountId]).size).toBe(3);
+        await expect(runtime.status(other.context)).resolves.toMatchObject({
+            status: 'connected', providerIdentity: { accountId: '42', organizationId: otherOrigin },
+        });
+
+        const pending = await f.owner.beginReconnect({ account: legacyRef });
+        if (pending.status !== 'awaitingManual') throw new Error('Expected reconnect token prompt: ' + pending.status);
+        const reconnected = f.accountContext(await f.owner.submitManual({
+            attemptId: pending.attemptId, fields: { token: 'replacement-token' },
+        }));
+        expect(reconnected.account).toEqual(legacyRef);
+        expect(f.accounts.get(legacyRef.accountId)?.providerIdentity).toEqual({ accountId: '42', organizationId: origin });
+        expect(f.grants.get(other.account.accountId)?.token).toBe('pasted-token');
+        await f.publish(reconnected);
+        expect(f.calls.at(-1)?.authorization).toBe('Bearer replacement-token');
     } finally { await f.close(); }
 });

@@ -313,6 +313,7 @@
   "plugins.social.posted.scheduled": "Zaplanowane posty: {count}.",
   "plugins.social.posted.approvalOne": "Oczekuje na zatwierdzenie dla 1 konta.",
   "plugins.social.posted.approval": "Oczekuje na zatwierdzenie dla kont: {count}.",
+  "plugins.social.posted.historyUnsaved": "Nie udało się zapisać historii dla konta {account}.",
   "plugins.social.posted.view": "Zobacz posty",
   "plugins.social.posted.viewQueue": "Zobacz kolejkę",
   "plugins.social.state.failed": "Nie został opublikowany",

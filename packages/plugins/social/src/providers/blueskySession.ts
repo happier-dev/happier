@@ -38,13 +38,16 @@ export class BlueskySessions {
     }
 
     async get(transport: Transport, account: BlueskyLogin) {
-        const key = this.key(account);
-        const current = this.sessions.get(key);
+        const current = this.sessions.get(this.key(account));
         if (current) return isExpired(current.accessJwt) ? this.refresh(transport, account, current) : current;
+        return this.signIn(transport, account);
+    }
+
+    async signIn(transport: Transport, account: BlueskyLogin) {
         const response = await request(transport, { url: xrpc(account.serviceUrl, 'com.atproto.server.createSession'),
             method: 'POST', ...json({ identifier: account.handle, password: account.appPassword }) });
         const session = readSession(jsonBody(response));
-        this.sessions.set(key, session);
+        this.sessions.set(this.key(account), session);
         return session;
     }
 

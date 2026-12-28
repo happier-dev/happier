@@ -26,6 +26,7 @@ import {
   type ScreenProps,
 } from '@happier-dev/plugin-ui';
 import {
+  accountKey,
   applySocialConditionEdit,
   countSocialNeedsYou,
   countUnansweredReplies,
@@ -1205,25 +1206,42 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       {connectionNotice}
       {posted ? (
         <ContentInset>
-          <Row gap="small" align="center" testID="social.posted">
-            <Text
-              variant="body"
-              value={[
-                posted.published === 1 ? t('plugins.social.posted.nowOne', 'Posted to 1 account.') : posted.published > 1 ? t('plugins.social.posted.now', 'Posted to {count} accounts.', { count: posted.published }) : '',
-                posted.scheduled === 1 ? t('plugins.social.posted.scheduledOne', 'Scheduled 1 post.') : posted.scheduled > 1 ? t('plugins.social.posted.scheduled', 'Scheduled {count} posts.', { count: posted.scheduled }) : '',
-                posted.approvalRequested === 1 ? t('plugins.social.posted.approvalOne', 'Awaiting approval for 1 account.') : posted.approvalRequested > 1
-                  ? t('plugins.social.posted.approval', 'Awaiting approval for {count} accounts.', { count: posted.approvalRequested }) : '',
-              ].filter(Boolean).join(' ')}
-            />
-            {posted.published > 0 ? (
-              <Button title={t('plugins.social.posted.view', 'View posts')} variant="plain" size="small"
-                onPress={() => onTab('published')} testID="social.posted.view" />
-            ) : null}
-            {posted.scheduled > 0 ? (
-              <Button title={t('plugins.social.posted.viewQueue', 'View queue')} variant="plain" size="small"
-                onPress={() => onTab('queue')} testID="social.posted.viewQueue" />
-            ) : null}
-          </Row>
+          <Stack gap="small" testID="social.posted">
+            <Row gap="small" align="center">
+              <Text
+                variant="body"
+                value={[
+                  posted.published === 1 ? t('plugins.social.posted.nowOne', 'Posted to 1 account.') : posted.published > 1 ? t('plugins.social.posted.now', 'Posted to {count} accounts.', { count: posted.published }) : '',
+                  posted.scheduled === 1 ? t('plugins.social.posted.scheduledOne', 'Scheduled 1 post.') : posted.scheduled > 1 ? t('plugins.social.posted.scheduled', 'Scheduled {count} posts.', { count: posted.scheduled }) : '',
+                  posted.approvalRequested === 1 ? t('plugins.social.posted.approvalOne', 'Awaiting approval for 1 account.') : posted.approvalRequested > 1
+                    ? t('plugins.social.posted.approval', 'Awaiting approval for {count} accounts.', { count: posted.approvalRequested }) : '',
+                ].filter(Boolean).join(' ')}
+              />
+              {posted.published > 0 ? (
+                <Button title={t('plugins.social.posted.view', 'View posts')} variant="plain" size="small"
+                  onPress={() => onTab('published')} testID="social.posted.view" />
+              ) : null}
+              {posted.scheduled > 0 ? (
+                <Button title={t('plugins.social.posted.viewQueue', 'View queue')} variant="plain" size="small"
+                  onPress={() => onTab('queue')} testID="social.posted.viewQueue" />
+              ) : null}
+            </Row>
+            {posted.publications.map(({ account, posts, historyError }) => {
+              // Everything else is under View posts; without its history row, this link is the only way back to the post.
+              if (!historyError) return null;
+              const first = posts?.[0];
+              const key = accountKey(account.accountId, account.service.localId, account.service.pluginId);
+              const facts = props.accounts.find(({ id, network, service }) => accountKey(id, network, service?.pluginId) === key);
+              return (
+                <Stack key={key} gap="small">
+                  <Text variant="body" value={t('plugins.social.posted.historyUnsaved', 'History could not be saved for {account}.',
+                    { account: facts ? accountTitle(facts) : account.accountId })} />
+                  {first ? <Button title={first.url} variant="plain" size="small"
+                    onPress={() => props.intents.openLink(first.url)} /> : null}
+                </Stack>
+              );
+            })}
+          </Stack>
         </ContentInset>
       ) : null}
       <Tabs

@@ -93,6 +93,14 @@ function presentation(identity: Identity, scopes: string[], expiresAtMs?: number
     };
 }
 
+function mastodonPresentation(identity: Identity, origin: string, scopes: string[], expiresAtMs?: number) {
+    return {
+        status: 'connected' as const, displayName: identity.displayName,
+        providerIdentity: { accountId: identity.id, organizationId: origin }, scopes,
+        ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    };
+}
+
 type OAuthProvider = keyof typeof oauth | keyof typeof metaOAuth;
 const metaOAuth = {
     instagram: {
@@ -192,6 +200,10 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
         try {
             const grant = await retainedGrant(context.credentials, signal);
             if (grant.expiresAtMs !== undefined && grant.expiresAtMs <= Date.now()) return { status: 'expired' };
+            if (mastodon) {
+                const origin = field(await context.credentials.get('origin', { signal }), 'reconnect_required');
+                return mastodonPresentation(grant.identity, origin, grant.scopes, grant.expiresAtMs);
+            }
             return presentation(grant.identity, grant.scopes, grant.expiresAtMs);
         } catch (error) { return healthFailure(error, signal); }
     };
@@ -292,12 +304,8 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                         ...(grant.refreshToken ? [store.set('refreshToken', grant.refreshToken, { signal })] : []),
                         ...(expiry !== undefined ? [store.set('expiresAtMs', String(expiry), { signal })] : []),
                     ]);
-                    if (mastodon) {
-                        return { status: 'connected', displayName: identity.displayName,
-                            providerIdentity: { accountId: identity.id, organizationId: origin }, scopes,
-                            ...(expiry === undefined ? {} : { expiresAtMs: expiry }) };
-                    }
-                    return presentation(identity, scopes, expiry);
+                    return mastodon ? mastodonPresentation(identity, origin, scopes, expiry)
+                        : presentation(identity, scopes, expiry);
                 } catch (error) { return authFailure(error, signal); }
             },
             async cancel() {},
@@ -414,7 +422,7 @@ const appPasswordMode: Extract<ConnectedAccountRuntime['authentication']['modes'
         const io = transport(context, options);
         try {
             const login = blueskyLogin(fields.handle, fields.appPassword, context.configuration.values.serviceUrl);
-            const session = await sessions.get(io, login);
+            const session = await sessions.signIn(io, login);
             await Promise.all(
                 Object.entries(login).map(([key, value]) => context.attemptCredentials.set(key, value, { signal: io.signal })),
             );
@@ -501,7 +509,7 @@ function manualTokenMode(service: 'mastodon' | 'devto') {
                     store.set('displayName', identity.displayName, { signal: io.signal }),
                     store.set('profileUrl', identity.profileUrl, { signal: io.signal }),
                 ]);
-                return presentation(identity, []);
+                return origin ? mastodonPresentation(identity, origin, []) : presentation(identity, []);
             } catch (error) { return authFailure(error, io.signal); }
         },
     };

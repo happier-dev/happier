@@ -313,6 +313,7 @@
   "plugins.social.posted.scheduled": "{count} Posts geplant.",
   "plugins.social.posted.approvalOne": "Freigabe für 1 Konto ausstehend.",
   "plugins.social.posted.approval": "Freigabe für {count} Konten ausstehend.",
+  "plugins.social.posted.historyUnsaved": "Der Verlauf für {account} konnte nicht gespeichert werden.",
   "plugins.social.posted.view": "Posts ansehen",
   "plugins.social.posted.viewQueue": "Warteschlange ansehen",
   "plugins.social.state.failed": "Nicht rausgegangen",

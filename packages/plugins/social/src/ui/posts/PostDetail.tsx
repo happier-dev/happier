@@ -673,8 +673,9 @@ function AfterPosted(
   const [text, setText] = useState('');
   const [delay, setDelay] = useState<number>(PLUG_DELAYS[0]);
   const [busy, setBusy] = useState(false);
-  const [scheduled, setScheduled] = useState(false);
-  const open = post.publishedAt + delay * 60_000 > clock.now;
+  const [scheduledDelay, setScheduledDelay] = useState<number>();
+  const available: readonly number[] = PLUG_DELAYS.filter(minutes => post.publishedAt + minutes * 60_000 > clock.now);
+  const selectedDelay = available.includes(delay) ? delay : available[0];
   const delayLabel = (minutes: number) => minutes < 60
     ? t('plugins.social.plug.minutes', '{count} min', { count: minutes })
     : t('plugins.social.plug.hours', '{count} h', { count: minutes / 60 });
@@ -689,23 +690,23 @@ function AfterPosted(
         <Stack gap="small" testID="social.autoPlug">
           <Item
             title={t('plugins.social.plug.title', 'Auto-plug')}
-            subtitle={scheduled
-              ? t('plugins.social.plug.scheduled', 'Follow-up scheduled {delay} after it\u2019s posted.', { delay: delayLabel(delay) })
-              : open
+            subtitle={scheduledDelay !== undefined
+              ? t('plugins.social.plug.scheduled', 'Follow-up scheduled {delay} after it\u2019s posted.', { delay: delayLabel(scheduledDelay) })
+              : selectedDelay !== undefined
                 ? t('plugins.social.plug.description',
                   'Reply once, {delay} after it\u2019s posted. You approve the reply like the post; likes never trigger it.',
-                  { delay: delayLabel(delay) })
+                  { delay: delayLabel(selectedDelay) })
                 : t('plugins.social.plug.elapsed', 'The follow-up time for this post has passed.')}
             subtitleNumberOfLines={3}
           />
-          {open && !scheduled ? (
+          {selectedDelay !== undefined && scheduledDelay === undefined ? (
             <ContentInset>
               <Stack gap="small">
                 <Select
                   label={t('plugins.social.plug.delay', 'When')}
                   presentation="segmented"
-                  options={PLUG_DELAYS.map((minutes) => ({ value: minutes, label: delayLabel(minutes) }))}
-                  value={delay}
+                  options={available.map((minutes) => ({ value: minutes, label: delayLabel(minutes) }))}
+                  value={selectedDelay}
                   onChange={(value) => { if (typeof value === 'number') setDelay(value); }}
                   testID="social.autoPlug.delay"
                 />
@@ -719,7 +720,11 @@ function AfterPosted(
                     disabled={busy || !text.trim()}
                     onPress={async () => {
                       setBusy(true);
-                      try { if (await intents.scheduleAutoPlug!(post, { text: text.trim(), delayMinutes: delay })) setScheduled(true); }
+                      try {
+                        if (await intents.scheduleAutoPlug!(post, { text: text.trim(), delayMinutes: selectedDelay })) {
+                          setScheduledDelay(selectedDelay);
+                        }
+                      }
                       finally { setBusy(false); }
                     }}
                     testID="social.autoPlug.schedule"

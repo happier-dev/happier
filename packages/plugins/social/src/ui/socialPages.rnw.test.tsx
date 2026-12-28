@@ -17,6 +17,8 @@ import { SOCIAL_ACTIONS, socialActionId } from '../actionIds.js';
 import germanTexts from '../i18n/de.json' with { type: 'json' };
 import { socialDrafts } from '../drafts.js';
 import * as social from '../manifest.js';
+import { accountInfoList } from '../posting.js';
+import { postingAccountProfile } from '../providerProtocol.js';
 import { scheduledPosts } from '../postRecords.js';
 import { readDesignSocialDraft } from '../../../design/src/ui/designStudioRoutes.js';
 import { designSocialLaunch } from '../../../design/src/ui/designWorkIntents.js';
@@ -34,7 +36,7 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { nativeProviders } from '../providerRegistry.js';
+import { instagramConstraints, nativeProviders } from '../providerRegistry.js';
 import {
   ACCOUNTS,
   LINKEDIN_ACCOUNT,
@@ -587,6 +589,76 @@ describe('Social native surfaces', () => {
     expect(calls).toEqual([['scheduled-update', { scheduledPostId: 'draft', account: nativeAccount,
       parts: [{ text: 'Updated draft', media: [{ path: 'new.mp4', sha256 }] }] }]]);
     expect(historyReads - beforeSave, 'Only an applied edit can invalidate history').toBe(extraReads);
+  });
+
+  it('reloads the open Queue once for a Collection change and once for a Home change', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const social = await import('../manifest.js');
+    const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+    const row = { id: 'queued', account: nativeAccount, scheduledAt: Date.now() + 86_400_000,
+      automationId: 'queued-automation', outcome: null, parts: [{ text: 'First queued post' }] };
+    const saved = await collection.put(row, { expectedRevision: 'absent' });
+    const project = { machineId: 'machine-1', directory: '/work/release' };
+    const automation = { automationId: row.automationId, revision: 1, enabled: true, missedSchedules: [], project };
+    let homeRows: { value: JsonValue; revision: number }[] = [];
+    const query = vi.fn(collection.query);
+    const actionHost = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      storage: { account: { collection: () => ({ ...collection, query }) } },
+      actions: { async execute(id: string, _input: unknown, options?: ActionExecutionOptions) {
+        if (id === 'workflow.trigger.list') return { sets: [automation] };
+        if (id === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
+          options?.cloudSocialPost?.openedPage?.({ rows: homeRows });
+          return { count: homeRows.length };
+        }
+        throw new PluginError({ code: 'action_unavailable' });
+      } },
+    } as never });
+    onTestFinished(() => actionHost.dispose());
+    let notifyHome: (() => void) | undefined;
+    const collectionDisposed = vi.fn();
+    const page = await mountNative(context => {
+      const entry = surface(context);
+      return cloneElement(entry as ReactElement<{ dataClient?: unknown }>, {
+        dataClient: { watchAccountData: async (
+          selection: { kind: 'kv'; key: string } | { kind: 'collection'; collectionId: string }, notify: () => void,
+        ) => {
+          if (selection.kind === 'collection' && selection.collectionId === scheduledPosts.id) {
+            const watch = collection.watch({ kind: 'collection' }, notify);
+            return { dispose() { watch.dispose(); collectionDisposed(); } };
+          }
+          if (selection.kind === 'kv' && selection.key === scheduledPosts.id) {
+            notifyHome = notify;
+            return { dispose() { notifyHome = undefined; } };
+          }
+          throw new Error('Unexpected Account data selection');
+        } },
+      });
+    }, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        return id === SOCIAL_ACTIONS.scheduledList ? actionHost.invokeAction(id, (input ?? {}) as JsonValue, {
+          surface: 'ui', requesterAccount: { accountId: 'publisher' },
+          chosenMachine: { machineId: project.machineId, installationId: 'installation' },
+        }) : null;
+      },
+    }, { view: 'queue' });
+    await buttonNamed(page, 'First queued post');
+    expect(query).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await collection.put({ ...row, parts: [{ text: 'Machine updated the post' }] }, { expectedRevision: saved.revision });
+    });
+    expect(query).toHaveBeenCalledTimes(2);
+    await buttonNamed(page, 'Machine updated the post');
+
+    homeRows = [{ value: { ...row, id: 'home', parts: [{ text: 'Home added a post' }] }, revision: 1 }];
+    await act(async () => notifyHome?.());
+    expect(query).toHaveBeenCalledTimes(3);
+    await buttonNamed(page, 'Home added a post');
+    await page.dispose();
+    expect(collectionDisposed).toHaveBeenCalledOnce();
+    expect(notifyHome).toBeUndefined();
   });
 
   it.each(['published', 'partial', 'failed'] as const)('refreshes two open Posts clients after Home settles %s and keeps the unsaved copy', async status => {
@@ -1290,8 +1362,9 @@ async function postsPage(
     // As the real surface answers a success: every account in the draft has its own outcome.
     submit: async (draft: SocialComposerDraft) => {
       calls.push(['submit', draft]);
-      const outcome = draft.scheduledAt === null ? 'published' as const : 'scheduled' as const;
-      return { complete: true, settled: new Map(draft.accounts.map(account => [account.accountId, outcome])) };
+      return { complete: true, settled: new Map(draft.accounts.map(account => [
+        account.accountId, draft.scheduledAt === null ? { status: 'published' as const, account } : 'scheduled' as const,
+      ])) };
     },
     designVisual: (draft: SocialComposerDraft) => { calls.push(['designVisual', draft]); },
   };
@@ -1986,6 +2059,33 @@ describe('Growth → Social → New post', () => {
     await page.dispose();
   });
 
+  it('keeps the Instagram caption limit after reading the provider profile', async () => {
+    const { mixedMediaSupported: _optional, ...olderConstraints } = instagramConstraints;
+    const profile = { provider: 'instagram', handle: 'fixture', displayName: 'Fixture',
+      profileUrl: 'https://www.instagram.com/fixture/', constraints: instagramConstraints };
+    expect(postingAccountProfile.parse({ ...profile, constraints: olderConstraints }).constraints?.maxLength).toBe(2200);
+    const publish = vi.fn(() => ({ status: 'published', posts: [] }));
+    const page = await liveComposer(['instagram'], publish, {}, {
+      [SOCIAL_ACTIONS.accountInfoList]: input => accountInfoList(input as Parameters<typeof accountInfoList>[0], {
+        signal: new AbortController().signal,
+        services: { actions: { execute: async () => profile } },
+      } as unknown as Parameters<typeof accountInfoList>[1]),
+      'scheduled-list': queuedFrom(lumenProject),
+      'media/prepare': () => ({ path: 'launch-card.jpg', sha256: 'b'.repeat(64), size: 10, mimeType: 'image/jpeg' }),
+    });
+    await enterText('File path in the project', 'launch-card.jpg');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    await enterText('Public link for launch-card.jpg', 'https://cdn.lumen.dev/launch-card.jpg');
+    await enterText('Post text', 'a'.repeat(2200));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+    await enterText('Post text', 'a'.repeat(2201));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    expect(publish).not.toHaveBeenCalled();
+    await enterText('Post text', 'a'.repeat(2200));
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
   it('counts only the words the person wrote in the preview', async () => {
     const { page } = await postsPage({ compose: true, accounts: [ACCOUNTS[0]] });
     const preview = () => byTestId('social.compose.preview')?.textContent;
@@ -2004,6 +2104,56 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
     await expect(page.press(await buttonNamed(page, 'Post to 3 accounts'))).rejects.toThrow('no longer pressable');
     expect(sends).toEqual([]);
+  });
+
+  it('links the published post whose receipt cannot be saved', async () => {
+    const links = { x: 'https://x.com/fixture/status/1', bluesky: 'https://bsky.app/profile/fixture.test/post/2' };
+    const publish = vi.fn(() => ({
+      targets: [
+        { account: accountFor('x'), outcome: { status: 'published', posts: [{ id: '1', url: links.x }] } },
+        { account: accountFor('bluesky'), outcome: { status: 'published', posts: [{ id: '2', url: links.bluesky }],
+          historyError: { code: 'social_storage_unavailable' } } },
+      ],
+    }));
+    const open = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openExternalLink']>>();
+    const page = await liveComposer(['x', 'bluesky'], () => null, { openExternalLink: open }, { 'post-publish': publish });
+    await page.press(await buttonNamed(page, 'Post to 2 accounts'));
+    expect(byTestId('social.compose')).toBeNull();
+    expect(byTestId('social.posted')?.textContent).toContain('Posted to 2 accounts.');
+    expect.soft(byTestId('social.posted')?.textContent).toContain('History could not be saved for bluesky.');
+    expect(await page.queryByRole('button', { name: links.x })).toBeUndefined();
+    await page.press(await page.getByRole('button', { name: links.bluesky }));
+    expect(open.mock.calls.map(([request]) => request.url)).toEqual([links.bluesky]);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
+  it('submits an image with an empty caption', async () => {
+    const publish = vi.fn((_account: string, _input: unknown) => ({ status: 'published', posts: [] }));
+    const page = await liveComposer(['x'], publish, {}, {
+      'scheduled-list': queuedFrom(lumenProject),
+      'media/prepare': () => ({ path: 'launch-card.png', sha256: 'b'.repeat(64), size: 10, mimeType: 'image/png' }),
+    });
+    await enterText('Post text', '');
+    await enterText('File path in the project', 'launch-card.png');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
+    expect(publish).toHaveBeenCalledExactlyOnceWith('x', expect.objectContaining({
+      parts: [{ text: '', media: [expect.objectContaining({ path: 'launch-card.png' })] }],
+    }));
+  });
+
+  it('submits selected overrides with no shared caption and blocks a blank selected account', async () => {
+    const publish = vi.fn((_account: string, _input: unknown) => ({ status: 'published', posts: [] }));
+    const page = await liveComposer(['x', 'bluesky'], publish);
+    await enterText('Post text', ' ');
+    await enterText('Text for X', 'Only on X');
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    expect(publish).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('switch', { name: 'Include bluesky' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
+    expect(publish).toHaveBeenCalledExactlyOnceWith('x', expect.objectContaining({ parts: [{ text: 'Only on X' }] }));
   });
 
   it('submits one publication and retries only a refused target', async () => {
@@ -3028,6 +3178,22 @@ describe('Growth → Social → Published performance', () => {
     await page.press(await page.getByRole('button', { name: 'Repost' }));
     expect(reposts).toEqual(['pricing-out']);
     expect(plugs).toEqual([]);
+  });
+
+  it('offers only later follow-up times once the first time has passed', async () => {
+    const plugs: unknown[] = [];
+    const published = PUBLISHED.map((post, index) => index === 0 ? { ...post, publishedAt: NOW - 45 * 60_000 } : post);
+    const { page } = await postsPage({ tab: 'published', published, extraIntents: {
+      scheduleAutoPlug: async (post, plug) => { plugs.push([post.recordId, plug]); return true; },
+    } });
+    await page.press(await page.findByRole('button', { name: publishedLabel() }));
+    const choices = byTestId('social.autoPlug.delay')?.textContent;
+    expect(choices).toContain('1 h');
+    expect(choices).toContain('3 h');
+    expect(choices).not.toContain('30 min');
+    await enterText('Follow-up reply', 'One more detail');
+    await page.press(await page.getByRole('button', { name: 'Schedule follow-up' }));
+    expect(plugs).toEqual([['pricing-out', { text: 'One more detail', delayMinutes: 60 }]]);
   });
 
   it('offers the follow-up while it is still ahead, 30 minutes after the post by default', async () => {

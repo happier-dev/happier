@@ -313,6 +313,7 @@
   "plugins.social.posted.scheduled": "{count} 件の投稿を予約しました。",
   "plugins.social.posted.approvalOne": "1 件のアカウントが承認待ちです。",
   "plugins.social.posted.approval": "{count} 件のアカウントが承認待ちです。",
+  "plugins.social.posted.historyUnsaved": "{account} の履歴を保存できませんでした。",
   "plugins.social.posted.view": "投稿を見る",
   "plugins.social.posted.viewQueue": "キューを見る",
   "plugins.social.state.failed": "公開されませんでした",

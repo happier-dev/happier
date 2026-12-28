@@ -15,7 +15,7 @@ import { CampaignSiteVisits } from './posts/CampaignSiteVisits.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
 import {
-  socialComposerParts, type SocialComposerDraft, type SocialComposerSubmission, type SocialMediaSource, type TargetSettlement,
+  canSubmitTarget, socialComposerParts, type SocialComposerDraft, type SocialComposerSubmission, type SocialMediaSource, type TargetSettlement,
 } from './posts/SocialComposer.js';
 import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
@@ -398,12 +398,13 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             const key = keyOf(account);
             if (!settled.has(key)) continue;
             settled.set(key, outcome.status === 'failed' ? { status: 'failed', code: outcome.cause.code }
-              : outcome.status === 'outcome_unknown' ? 'unconfirmed' : outcome.status);
+              : outcome.status === 'outcome_unknown' ? 'unconfirmed'
+              : outcome.status === 'published' ? { ...outcome, account } : outcome.status);
           }
         }
         reloadHistory();
       }
-      const complete = result.status === 'success' && [...settled.values()].every(value => typeof value === 'string');
+      const complete = result.status === 'success' && [...settled.values()].every(value => !canSubmitTarget(value));
       return { complete, settled };
     }
     const scheduleDraft = tracked ?? { ...metadata, targets: draft.accounts.map(account => ({
@@ -439,7 +440,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }
     reloadHistory();
     return { complete: (result.status === 'success' || result.status === 'outcomeUnknown')
-      && [...settled.values()].every(value => typeof value === 'string'), settled };
+      && [...settled.values()].every(value => !canSubmitTarget(value)), settled };
   };
 
   const prepareMedia = async (source: SocialMediaSource): Promise<StoredAttachment | null> => {

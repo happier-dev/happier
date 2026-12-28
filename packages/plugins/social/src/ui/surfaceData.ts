@@ -418,14 +418,23 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
   useEffect(() => {
     if (!active || !historyEnabled || !dataClient) return;
     const controller = new AbortController();
-    let watch: Readonly<{ dispose(): void }> | undefined;
-    void dataClient.watchAccountData({ kind: 'kv', key: scheduledPosts.id }, () => {
-      if (!controller.signal.aborted) reloadHistory();
-    }, { signal: controller.signal }).then(opened => {
-      if (controller.signal.aborted) opened.dispose();
-      else watch = opened;
-    }).catch(() => { /* The history read still has its ordinary recovery actions. */ });
-    return () => { controller.abort(); watch?.dispose(); };
+    const watches: Readonly<{ dispose(): void }>[] = [];
+    const selections = [
+      { kind: 'kv', key: scheduledPosts.id },
+      { kind: 'collection', collectionId: scheduledPosts.id },
+    ] as const;
+    for (const selection of selections) {
+      void dataClient.watchAccountData(selection, () => {
+        if (!controller.signal.aborted) reloadHistory();
+      }, { signal: controller.signal }).then(opened => {
+        if (controller.signal.aborted) opened.dispose();
+        else watches.push(opened);
+      }).catch(() => { /* The history read still has its ordinary recovery actions. */ });
+    }
+    return () => {
+      controller.abort();
+      for (const watch of watches) watch.dispose();
+    };
   }, [active, dataClient, historyEnabled, reloadHistory]);
   const namesNeeded = historyRead?.status === 'fulfilled' && historyRead.value.some(row => row.automation?.project?.machineId);
   const [machineNamesRead] = useSocialRead(host, readMachineNames, namesNeeded);

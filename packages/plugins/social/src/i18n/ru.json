@@ -313,6 +313,7 @@
   "plugins.social.posted.scheduled": "Запланировано постов: {count}.",
   "plugins.social.posted.approvalOne": "Ожидает подтверждения для 1 аккаунта.",
   "plugins.social.posted.approval": "Ожидает подтверждения для аккаунтов: {count}.",
+  "plugins.social.posted.historyUnsaved": "Не удалось сохранить историю для аккаунта {account}.",
   "plugins.social.posted.view": "Посмотреть посты",
   "plugins.social.posted.viewQueue": "Посмотреть очередь",
   "plugins.social.state.failed": "Не вышла",

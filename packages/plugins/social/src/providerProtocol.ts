@@ -20,7 +20,7 @@ export type ProviderDescriptor = ReturnType<typeof providerDescriptor.parse>;
 const constraints = defineProtocolObject({
     maxLength: defineProtocolNumber({ integer: true, minimum: 1 }), lengthUnit, threadSupported: flag,
     replyReadSupported: flag, replyWriteSupported: flag.optional(), maxImages: defineProtocolNumber({ integer: true, minimum: 0 }),
-    maxImageSizeBytes: nullableNumber, maxVideoSizeBytes: nullableNumber,
+    maxImageSizeBytes: nullableNumber, maxVideoSizeBytes: nullableNumber, mixedMediaSupported: flag.optional(),
 }, closed);
 const accountProfile = { handle: text, displayName: text, profileUrl: text, constraints };
 const accountInfo = defineProtocolObject({ id: text, ...accountProfile }, closed);

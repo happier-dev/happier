@@ -6,6 +6,7 @@ import { devtoProvider } from './providers/devto.js';
 import { facebookProvider, instagramProvider, threadsProvider } from './providers/meta.js';
 import { hostedProviderForSecretPurpose, hostedSecretPurpose, nativeProvider, type NativeSocialProvider } from './providerRegistry.js';
 import { asObject, field, type Transport } from './providers/contract.js';
+import { hasPostContent } from './providers/partRequirements.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -28,7 +29,7 @@ export function validateParts(adapter: Adapter, parts: readonly Part[]) {
         adapter.validatePart?.(part);
         if (adapter.countLength(part.text) > constraints.maxLength) throw refusal('too_long');
         const media = part.media ?? [];
-        if (!part.text.trim() && !media.length) throw refusal('invalid_input');
+        if (!hasPostContent(part)) throw refusal('invalid_input');
         if (media.length > constraints.maxImages) throw refusal('media_invalid');
         for (const attachment of media) {
             const video = attachment.type === 'video/mp4';

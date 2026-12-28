@@ -313,6 +313,7 @@
   "plugins.social.posted.scheduled": "{count} post programmati.",
   "plugins.social.posted.approvalOne": "In attesa di approvazione per 1 account.",
   "plugins.social.posted.approval": "In attesa di approvazione per {count} account.",
+  "plugins.social.posted.historyUnsaved": "Impossibile salvare la cronologia per {account}.",
   "plugins.social.posted.view": "Vedi i post",
   "plugins.social.posted.viewQueue": "Vedi la coda",
   "plugins.social.state.failed": "Non pubblicato",

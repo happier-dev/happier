@@ -325,6 +325,7 @@
   "plugins.social.posted.scheduled": "Scheduled {count} posts.",
   "plugins.social.posted.approvalOne": "Awaiting approval for 1 account.",
   "plugins.social.posted.approval": "Awaiting approval for {count} accounts.",
+  "plugins.social.posted.historyUnsaved": "History could not be saved for {account}.",
   "plugins.social.posted.view": "View posts",
   "plugins.social.posted.viewQueue": "View queue",
   "plugins.social.state.failed": "Didn’t go out",

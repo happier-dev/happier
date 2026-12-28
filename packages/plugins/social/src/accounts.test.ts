@@ -4,7 +4,8 @@ import type { ConnectedAccountAuthenticationContext, ConnectedAccountMutationCon
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import * as social from './accounts.js';
 
-function setup(responses: Record<string, unknown>[]) {
+function setup(responses: ReadonlyArray<Record<string, unknown>>, refusedPath?: string) {
+    const pending = [...responses];
     const calls: HttpRequest[] = [];
     const retained = new Map<string, string>();
     const store = {
@@ -21,7 +22,11 @@ function setup(responses: Record<string, unknown>[]) {
         attemptCredentials: store, credentials: store, stagedCredentials: store,
         services: { http: { async request(request: HttpRequest) {
             calls.push(request);
-            return { status: 200, finalUrl: request.url, headers: {}, body: Buffer.from(JSON.stringify(responses.shift())) };
+            if (refusedPath === new URL(request.url).pathname) {
+                return { status: 401, finalUrl: request.url, headers: {},
+                    body: Buffer.from(JSON.stringify({ error: 'ExpiredToken', message: 'Token has expired' })) };
+            }
+            return { status: 200, finalUrl: request.url, headers: {}, body: Buffer.from(JSON.stringify(pending.shift())) };
         } } },
     } as unknown as ConnectedAccountAuthenticationContext & ConnectedAccountReadContext & ConnectedAccountMutationContext;
     return { calls, context, retained };
@@ -108,4 +113,27 @@ it('reuses the manual Bluesky session across two Action grants and persists only
     await expect(runtime.materialize(request, context)).resolves.toEqual(first);
     expect([...retained.keys()].sort()).toEqual(['appPassword', 'handle', 'serviceUrl']);
     expect(calls.map(call => call.url)).toEqual(['https://bsky.social/xrpc/com.atproto.server.createSession']);
+});
+
+it('signs in again after Bluesky refuses a health refresh', async () => {
+    const handle = 'reconnect.bsky.social';
+    const did = 'did:plc:reconnect';
+    const expired = 'header.' + Buffer.from(JSON.stringify({ exp: 1 })).toString('base64url') + '.signature';
+    const { calls, context } = setup([
+        { did, handle, accessJwt: expired, refreshJwt: 'old-refresh' },
+        { did, handle, accessJwt: 'new-access', refreshJwt: 'new-refresh' },
+    ], '/xrpc/com.atproto.server.refreshSession');
+    const runtime = social.connectedAccounts.bluesky.runtime;
+    const mode = runtime.authentication.modes['app-password'];
+    if (mode.kind !== 'manual') throw new Error('Missing Bluesky app password mode');
+    const login = { fields: { handle, appPassword: 'fixture-password' } };
+    expect((await mode.complete(login, context)).status).toBe('connected');
+    expect((await runtime.status(context)).status).toBe('reconnectRequired');
+    expect((await mode.complete(login, context)).status).toBe('connected');
+    expect((await runtime.status(context)).status).toBe('connected');
+    expect(calls.map(call => new URL(call.url).pathname)).toEqual([
+        '/xrpc/com.atproto.server.createSession',
+        '/xrpc/com.atproto.server.refreshSession',
+        '/xrpc/com.atproto.server.createSession',
+    ]);
 });
