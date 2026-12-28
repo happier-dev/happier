@@ -88,7 +88,7 @@ function VoiceComposerPlanetRuntime(props: Readonly<{
         else onPrimaryAction();
     }, [onPrimaryAction, primaryAction]);
     const startsGlobal = idleTarget.kind === 'global';
-    const holdHint = holdEnabled
+    const holdHint = holdEnabled && control.surfaceState !== 'connecting'
         ? control.canHoldToTalk ? t('voicePresence.holdToTalkHint')
             : t('voicePresence.holdToTalkUnavailable', { service: control.serviceTitle ?? t('voicePresence.title') })
         : null;

@@ -1396,6 +1396,12 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
 
         let asked: Record<string, any> = {}; // Untyped tool-result JSON.
         await act(async () => { asked = await draft.askToSend(); });
+        const oldSend = card.findAllByTestId('voice-browser-work-send')
+            .find(node => typeof node.props.onPress === 'function')!.props.onPress;
+        await press('edit');
+        await vi.waitFor(() => expect(work.read()).toMatchObject({ hold: 'taken', review: null }));
+        await press('hand-back');
+        await vi.waitFor(() => expect(work.read()).toMatchObject({ phase: 'review', review: { id: asked.artifactId } }));
         site.yields = false;
         await press('edit');
         await vi.waitFor(() => expect(work.read()).toMatchObject({ hold: 'paused', messages: [expect.any(String)] }));
@@ -1406,9 +1412,13 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         document.querySelector<HTMLInputElement>('#to')!.value = 'mine@example.test';
         await press('hand-back');
         await vi.waitFor(() => expect(work.read()).toMatchObject({ phase: 'review' }));
-        expect(controls).toEqual(['takeControl', 'handBack']);
+        expect(controls).toEqual(['takeControl', 'handBack', 'takeControl', 'handBack']);
         expect(work.read()).toMatchObject({ phase: 'review', hold: null,
             review: { form: { fields: [{ value: 'mine@example.test' }, { value: 'Kickoff notes' }] } } });
+        await act(async () => { await oldSend({ nativeEvent: {} }); });
+        expect(sent).toEqual([]);
+        expect(work.read()).toMatchObject({ phase: 'review' });
+        expect(work.read().review?.id).not.toBe(asked.artifactId);
 
         await press('cancel');
         expect(work.read()).toMatchObject({ phase: 'cancelled', review: null });

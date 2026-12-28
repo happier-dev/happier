@@ -51,7 +51,7 @@ export type VoiceBrowserWork = Readonly<{
     read(): VoiceBrowserWorkState | null;
     subscribe(listener: () => void): () => void;
     /** Hold before the next step; the step already on its way finishes. */
-    pause(by?: 'voice' | 'tap'): void;
+    pause(by?: 'voice' | 'tap'): boolean;
     /** Whether there was work to resume or hand back. */
     resume(): Promise<boolean>;
     /** Stop before the next effect and keep the result of an effect already on its way. */
@@ -211,8 +211,8 @@ export function createVoiceBrowserWork(host: Readonly<{
     }
 
     function ask(next: Submit, form: BrowserReviewedFormV1, changed: boolean, delivery: 'reply' | 'card' | 'announce'): VoiceBrowserActionResult {
-        // A handback resumes the same open send, whose id is already in the conversation.
-        const id = (delivery === 'announce' ? next.reviewId : undefined) ?? `${REVIEW_ID_PREFIX}${randomUUID()}`;
+        // An unchanged handback resumes the same open send. A changed form needs its own review.
+        const id = (delivery === 'announce' && !changed ? next.reviewId : undefined) ?? `${REVIEW_ID_PREFIX}${randomUUID()}`;
         const review = { id, form, changed, spoken: false };
         const heard = delivery === 'announce' ? reserveActiveVoiceSpokenRequestReadout(`approval:${id}`, true) : undefined;
         submit = { ...next, reviewId: id, reviewedForm: form };
@@ -386,10 +386,11 @@ export function createVoiceBrowserWork(host: Readonly<{
             return () => { listeners.delete(listener); };
         },
         pause(by = 'tap') {
-            if (state?.phase !== 'working' || state.hold) return;
+            if (state?.phase !== 'working' || state.hold) return false;
             holdNextStep();
             patch({ hold: 'paused' });
             if (by === 'tap') host.interruptReply?.();
+            return true;
         },
         async resume() {
             if (state?.hold === 'paused') await proceed();

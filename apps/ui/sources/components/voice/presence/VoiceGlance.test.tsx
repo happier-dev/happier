@@ -239,7 +239,13 @@ describe('VoiceGlance', () => {
                 return;
             }
             await act(async () => screen!.findByTestId('voice-glance-hold')!.props.onLongPress());
-            if (outcome === 'release') await act(async () => screen!.findByTestId('voice-glance-hold-gesture')!.props.onPointerUp());
+            if (outcome === 'release') {
+                await screen.update(<VoiceGlance presentation="companion" model={surface({
+                    ...attempt(), surfaceState: 'connecting', canHoldToTalk: true, beginHoldToTalk: begin, onToggle: end,
+                })} />);
+                expect(screen.findByTestId('voice-glance-hold')!.props.accessibilityHint).toBeUndefined();
+                await act(async () => screen!.findByTestId('voice-glance-hold-gesture')!.props.onPointerUp());
+            }
             else if (outcome === 'end') await screen.update(card(false));
             else {
                 await screen.unmount();

@@ -80,7 +80,7 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     }
     if (voice.availability === 'unavailable') return null;
     if (holding || (!voice.live && !voice.ended)) {
-        const holdHint = holdEnabled && voice.canHoldToTalk ? t('voicePresence.holdToTalkHint') : null;
+        const holdHint = holdEnabled && voice.canHoldToTalk && voice.surfaceState !== 'connecting' ? t('voicePresence.holdToTalkHint') : null;
         return (
             <View style={[stylesheet.rest, holding ? stylesheet.restHeld : null]}>
                 {/* It grows away from the strip's trailing end, so the mark stays where the finger is. */}

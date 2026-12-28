@@ -240,7 +240,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
             markEvent={voice.markEvent}
             muted={voice.live && voice.muted}
             accessibilityLabel={voice.primaryActionLabel ?? t('voiceAssistant.endVoice')}
-            accessibilityHint={t('voicePresence.holdToTalkHint')}
+            accessibilityHint={voice.surfaceState === 'connecting' ? undefined : t('voicePresence.holdToTalkHint')}
             onPress={voice.onToggle}
             beginHoldToTalk={voice.beginHoldToTalk}
           />
