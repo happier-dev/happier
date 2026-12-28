@@ -177,15 +177,12 @@ export function readTelemetryWidgetSeries(
 ): HappierSeries | null {
   if (measurementsOf(read)?.basis !== 'metric_points' || read.trend.length < 2)
     return null;
-  return {
-    id,
-    label: id,
-    points: read.trend.map((interval) => ({
-      id: JSON.stringify([interval.since, interval.until]),
-      x: interval.until,
-      y: pick(interval) ?? null,
-    })),
-  };
+  const points = read.trend.map((interval) => ({
+    id: JSON.stringify([interval.since, interval.until]),
+    x: interval.until,
+    y: pick(interval) ?? null,
+  }));
+  return points.some(point => point.y !== null) ? { id, label: id, points } : null;
 }
 
 export const intervalRequestRate = (interval: Interval): number | null => {

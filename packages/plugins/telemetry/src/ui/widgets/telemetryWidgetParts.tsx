@@ -41,10 +41,7 @@ export function TelemetryWidgetLine(
     () => (props.series ? [{ ...props.series, color, ...(props.variant === 'area' ? { fillOpacity: wash } : {}) }] : null),
     [color, props.series, props.variant, wash],
   );
-  // No interval yet is not a reading of zero: the line keeps its room and draws nothing.
-  const drawn =
-    series !== null &&
-    series[0]!.points.some((point) => typeof point.y === 'number');
+  // The sparkline keeps its room when the read has no drawable series.
   return (
     <Stack
       testID={props.testID}
@@ -56,7 +53,7 @@ export function TelemetryWidgetLine(
           : { width: props.width }),
       }}
     >
-      {drawn ? (
+      {series !== null ? (
         <StackedSeriesChart
           theme={theme}
           label={props.reading?.label ?? ''}

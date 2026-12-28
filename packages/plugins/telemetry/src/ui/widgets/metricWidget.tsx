@@ -200,6 +200,7 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
     const room = Math.max(LINE_HEIGHT, Math.floor(event.nativeEvent.layout.height));
     setLineHeight((previous) => (previous === room ? previous : room));
   }, []);
+  const series = state.kind === 'ready' && show !== 'number' ? state.data.series : null;
   const compare = state.kind === 'ready' ? state.data.compare : null;
   const [settled, setSettled] = React.useState<{
     read: Promise<TelemetryWidgetComparison>;
@@ -232,7 +233,7 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
       ) : (
         <>
           <TelemetryWidgetStale state={state} retry={retry} testID={TEST_ID} />
-          {show === 'chart' ? null : (
+          {show === 'chart' && series !== null ? null : (
             <HappierDataMetric
               theme={theme}
               size="stat"
@@ -255,15 +256,10 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
               description={comparisonState.failure.message} details={comparisonState.failure.code} onRetry={retry} />
           ) : null}
           {/* The line takes the room under the figure, as the Machine metric's chart fills its card (lab p7Surfaces home). */}
-          {metric.source === 'funnel' && show === 'chart' ? (
-            <Text tone="secondary" value={text(
-              'plugins.telemetry.widgets.metric.funnelNoTrend',
-              'Funnel conversion is available as a number.',
-            )} />
-          ) : show === 'number' || metric.source === 'funnel' ? null : (
+          {series === null ? null : (
             <Stack grow justify="flex-end" gap="none" onLayout={onLineRoomLayout}>
               <TelemetryWidgetLine
-                series={state.data.series}
+                series={series}
                 variant="area"
                 height={lineHeight}
                 testID={`${TEST_ID}.line`}

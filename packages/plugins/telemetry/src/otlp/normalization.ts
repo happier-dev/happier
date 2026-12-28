@@ -4,6 +4,7 @@ import { resolveUsageTokenCategories } from '@happier-dev/plugin-sdk/agents/runt
 import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
 import { DATABASE_EXECUTION_ID_ATTRIBUTE, readDatabaseExecutionId } from '../analysis/executionIdentity.js';
 import { classifyHttpUserAgent } from '../analytics/uaAndPrivacy.js';
+import { httpMetricRouteDimensions } from './types.js';
 import type { MetricDimensions, MetricTemporality, NormalizeDatabaseStatement, NormalizedException, NormalizedLog, NormalizedMetricPoint, NormalizedResourceIdentity, NormalizedSpan, NormalizedTelemetryBatch, ObservedDatabaseEndpoint, OtlpSignal, TelemetryValue } from './types.js';
 
 export class OtlpDecodeError extends Error {}
@@ -317,7 +318,8 @@ function metricAttributeIdentity(value: TelemetryValue): string {
     return createHash('sha256').update(JSON.stringify(canonicalizeTelemetryValue(value))).digest('hex');
 }
 const METRIC_DIMENSION_KEYS = [
-    'http.route', 'http.request.method', 'http.response.status_code', 'http.method', 'http.status_code',
+    httpMetricRouteDimensions.route, httpMetricRouteDimensions.method, httpMetricRouteDimensions.legacyMethod,
+    'http.response.status_code', 'http.status_code',
     'v8js.gc.type', 'v8js.heap.space.name', 'nodejs.gc.type', 'jvm.gc.name', 'jvm.gc.action',
     'jvm.memory.type', 'jvm.memory.pool.name', 'dotnet.gc.heap.generation', 'go.memory.type',
 ] as const;
@@ -330,9 +332,10 @@ function metricDimensions(values: Record<string, TelemetryValue>): MetricDimensi
         if (typeof value === 'string') selected[key] = redactBugReportSensitiveText(value);
         else if (typeof value === 'boolean' || typeof value === 'number') selected[key] = value;
     }
-    if (selected['http.request.method'] === undefined && selected['http.method'] !== undefined) selected['http.request.method'] = selected['http.method']!;
+    const { method, legacyMethod } = httpMetricRouteDimensions;
+    if (selected[method] === undefined && selected[legacyMethod] !== undefined) selected[method] = selected[legacyMethod];
     if (selected['http.response.status_code'] === undefined && selected['http.status_code'] !== undefined) selected['http.response.status_code'] = selected['http.status_code']!;
-    delete selected['http.method'];
+    delete selected[legacyMethod];
     delete selected['http.status_code'];
     return selected;
 }

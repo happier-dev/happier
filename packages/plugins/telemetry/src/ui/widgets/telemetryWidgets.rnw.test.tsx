@@ -579,6 +579,35 @@ describe('Metric widget: route, comparison and Show', () => {
   });
 });
 
+describe('Metric widget: Chart with a window figure only', () => {
+  it.each(['sampled_spans', 'metric_points'] as const)('announces the figure once for %s without a drawable trend', async basis => {
+    const { page } = await mount(renderMetric,
+      { environment: ENVIRONMENT, metric: 'p95', show: 'chart' },
+      (_localId, input) => {
+        const since = input.since as number;
+        const until = input.until as number;
+        return {
+          selectedServiceName: 'billing-api/Production',
+          result: { status: 'up', observedAt: until, evidence: { kind: 'none' },
+            measurements: { measure: 'p95', unit: 'ms', basis, value: 412, p95Ms: 412, requestCount: 1,
+              window: { since, until }, completeness: 'complete', reasons: [],
+              producers: [{ serviceName: 'billing-api/Production' }] },
+          },
+          routes: [],
+          trend: [{ since, until: basis === 'sampled_spans' ? since + 412 : until, unit: 'ms', value: 412, count: 1 }],
+        };
+      },
+    );
+    await vi.waitFor(async () => {
+      expect(await page.queryAllByRole('group')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'p95 request time: 412 ms' }),
+      ]));
+    });
+    expect((await page.queryAllByRole('group')).filter(group => group.name?.includes('412 ms'))).toHaveLength(1);
+    expect(document.querySelector('[data-testid="telemetry.metric.line"] svg')).toBeNull();
+  });
+});
+
 describe('Slowest routes widget', () => {
   it('requests one ranked collector window for the declared card sizes', async () => {
     const cursor = { serviceName: 'billing-api/Production', method: 'POST', route: '/cart' };

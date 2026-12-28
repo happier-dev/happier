@@ -386,10 +386,12 @@ export const telemetryHealthActions = {
                 const endpointService = lease && measure.kind !== 'runtime'
                     ? (await availableRuntime.store.endpoints({ ...window, limit: 1, route }))[0]?.serviceName
                     : undefined;
-                const automaticService = endpointService || (lease && measure.kind !== 'route'
-                    ? (await availableRuntime.store.metricServices({ ...window, name: trafficMetricName(measure),
-                        serviceVersion: input.serviceVersion, ...(measure.kind === 'http' ? { metricType: 'histogram' } : {}),
-                    }))[0]?.serviceName : undefined);
+                const automaticService = endpointService || (lease
+                    ? await availableRuntime.store.firstMetricService({
+                        ...window, name: trafficMetricName(measure), serviceVersion: input.serviceVersion,
+                        metricType: measure.kind === 'runtime' ? undefined : 'histogram',
+                        routes: measure.kind === 'route' ? measure.routes : undefined,
+                    }) : undefined);
                 const serviceName = input.serviceName ?? automaticService;
                 const selected = serviceName
                     ? await readKeyFlowWindow(availableRuntime, { ...input, serviceName, measure })

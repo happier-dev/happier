@@ -1,5 +1,5 @@
 import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
-import type { NormalizedMetricPoint } from '../otlp/types.js';
+import { httpMetricRouteDimensions, type NormalizedMetricPoint } from '../otlp/types.js';
 import type { CaptureHttpSpanSummary, CaptureKeyFlowSpan } from '../store/capture.js';
 import type { KeyFlowConfig, KeyFlowReadInput } from '../healthSchemas.js';
 import { analyzeMetricWindow, type MetricWindowAnalysis } from './metrics.js';
@@ -31,7 +31,8 @@ export function selectKeyFlowHttpHistogram(input: KeyFlowSelection & Pick<KeyFlo
 }
 
 export function keyFlowMetricRoute(point: NormalizedMetricPoint): string {
-    return keyFlowRouteKey(point.dimensions['http.request.method'] ?? point.dimensions['http.method'], point.dimensions['http.route']);
+    const { method, legacyMethod, route } = httpMetricRouteDimensions;
+    return keyFlowRouteKey(point.dimensions[method] ?? point.dimensions[legacyMethod], point.dimensions[route]);
 }
 
 export function keyFlowRoutesWithoutHistogram(

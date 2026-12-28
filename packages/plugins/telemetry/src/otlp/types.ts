@@ -112,6 +112,11 @@ export function projectNormalizedLogJson({ exception, ...fields }: NormalizedLog
 
 export type MetricTemporality = 'unspecified' | 'delta' | 'cumulative';
 export type MetricDimensions = Readonly<Record<string, string | number | boolean>>;
+export const httpMetricRouteDimensions = {
+    method: 'http.request.method',
+    legacyMethod: 'http.method',
+    route: 'http.route',
+} as const;
 interface MetricPointIdentity extends NormalizedResourceIdentity {
     name: string;
     unit: string;
