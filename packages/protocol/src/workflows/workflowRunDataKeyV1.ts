@@ -8,14 +8,14 @@ import { resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
-import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11, readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
+import { accountDataKeyPredecessorsV1, createAccountDataKeyRootOpenerV1 } from '../crypto/accountDataKeyReadV1.js';
+import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11, readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
 import type { WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1,
   WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from './workflowRunKeyV1.js';
 import type { WorkflowReplaySourceKeyV1, WorkflowRunBirthV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
 import type { AccountScopedCryptoMaterialSnapshotV1, ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
-import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
+import { createRecoverySelectedResealHistoryReader } from '../auth/recoveryHistoryV1.js';
 
 /** Reader material has no Account cursor and cannot authorize execution or sealing. */
 export type WorkflowRunReadEncryptionV1 =
@@ -81,119 +81,71 @@ export async function withWorkflowRunOwnerKeyOpenerV1<T>(
   const snapshot = encryption && encryption.witness.mode === 'e2ee' && 'material' in encryption
     ? encryption.material
     : null;
-  const openerState: {
-    legacySecret: Uint8Array | null;
-    xwingRecipient: Awaited<ReturnType<typeof createXWingDraft11Recipient>> | null;
-    xwingStatePromise: Promise<Readonly<{
-      recipient: Awaited<ReturnType<typeof createXWingDraft11Recipient>>;
-      kem: Awaited<ReturnType<typeof loadXWingDraft11>>;
-    }> | null> | undefined;
-    disposed: boolean;
-  } = {
-    legacySecret: null,
-    xwingRecipient: null,
-    xwingStatePromise: undefined,
-    disposed: false,
+  let legacySecret: Uint8Array | undefined;
+  let rootOpener: ReturnType<typeof createAccountDataKeyRootOpenerV1> | undefined;
+  let pendingRootOpener: Promise<ReturnType<typeof createAccountDataKeyRootOpenerV1>> | undefined;
+  let disposed = false;
+  const history = createRecoverySelectedResealHistoryReader(
+    encryption && 'readPredecessorHistory' in encryption ? encryption.readPredecessorHistory : undefined,
+  );
+
+  const openAtRoot = async (envelope: Uint8Array, root: Uint8Array, tag: number | undefined, inRead: boolean) => {
+    if (tag === ENCRYPTED_DATA_KEY_SELF_TAG) {
+      return openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'workflow-run', contentRoot: root });
+    }
+    if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
+    if (disposed || !inRead) {
+      const single = createAccountDataKeyRootOpenerV1(await loadXWingDraft11());
+      try { return single.open(envelope, 'workflow-run', root); }
+      finally { single.dispose(); }
+    }
+    pendingRootOpener ??= loadXWingDraft11().then(kem => {
+      rootOpener = createAccountDataKeyRootOpenerV1(kem);
+      if (disposed) rootOpener.dispose();
+      return rootOpener;
+    });
+    const opener = await pendingRootOpener;
+    return disposed ? null : opener.open(envelope, 'workflow-run', root);
   };
 
-  // One history read serves every older Run on the page.
-  const history = createRecoverySelectedResealHistoryReader(readPredecessorHistoryOf(encryption));
-  const openOwnerKey: WorkflowRunOwnerKeyOpenerV1 = async (envelope, currentSnapshot) =>
-    await openCurrentOwnerKey(envelope, currentSnapshot) ?? await openPredecessorRunOwnerKey(envelope, await history.read());
-  const openCurrentOwnerKey: WorkflowRunOwnerKeyOpenerV1 = async (envelope, currentSnapshot) => {
-    if (openerState.disposed || currentSnapshot !== snapshot || !snapshot) {
-      return openWorkflowRunOwnerKey(envelope, currentSnapshot);
+  const openOwnerKey: WorkflowRunOwnerKeyOpenerV1 = async (envelope, currentSnapshot) => {
+    const tag = parseEncryptedDataKeyEnvelopeV1(envelope)?.tag;
+    const { material } = currentSnapshot;
+    let current: Uint8Array | null = null;
+    if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG && material.type !== 'contentRoot') {
+      if (!disposed && currentSnapshot === snapshot) {
+        legacySecret ??= resolveAccountContentSecretKey(material);
+        current = openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: legacySecret });
+      } else {
+        const secret = resolveAccountContentSecretKey(material);
+        try { current = openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: secret }); }
+        finally { secret.fill(0); }
+      }
+    } else if (material.contentRoot) {
+      current = await openAtRoot(envelope, material.contentRoot, tag, currentSnapshot === snapshot);
     }
-    const parsed = parseEncryptedDataKeyEnvelopeV1(envelope);
-    if (parsed?.tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
-      if (snapshot.material.type === 'contentRoot') return null;
-      openerState.legacySecret ??= resolveAccountContentSecretKey(snapshot.material);
-      return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: openerState.legacySecret });
-    }
-    if (parsed?.tag === ENCRYPTED_DATA_KEY_SELF_TAG) return openWorkflowRunOwnerKey(envelope, snapshot);
-    if (parsed?.tag !== ENCRYPTED_DATA_KEY_OTHER_TAG || !snapshot.material.contentRoot) return null;
-    if (!openerState.xwingStatePromise) {
-      const contentRoot = snapshot.material.contentRoot;
-      openerState.xwingStatePromise = (async () => {
-        const kem = await loadXWingDraft11();
-        if (openerState.disposed) return null;
-        const seed = deriveAccountXWingSeedV1(contentRoot);
-        try {
-          const recipient = await createXWingDraft11Recipient(seed);
-          openerState.xwingRecipient = recipient;
-          if (openerState.disposed) {
-            recipient.secretKey.fill(0);
-            return null;
-          }
-          return { recipient, kem };
-        } finally {
-          seed.fill(0);
+    if (current) return current;
+
+    for (const predecessor of accountDataKeyPredecessorsV1(await history.read())) {
+      if (predecessor.kind === 'legacy') {
+        if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+          return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: predecessor.key });
         }
-      })();
+      } else {
+        const opened = await openAtRoot(envelope, predecessor.key, tag, true);
+        if (opened) return opened;
+      }
     }
-    const state = await openerState.xwingStatePromise;
-    if (!state || openerState.disposed) return null;
-    return openEncryptedDataKeyEnvelopeV1({
-      envelope,
-      recipient: state.recipient,
-      purpose: 'workflow-run',
-      kem: state.kem,
-    });
+    return null;
   };
 
   try {
     return await run(openOwnerKey);
   } finally {
+    disposed = true;
+    rootOpener?.dispose();
+    legacySecret?.fill(0);
     history.dispose();
-    openerState.disposed = true;
-    await openerState.xwingStatePromise?.catch(() => undefined);
-    openerState.xwingRecipient?.secretKey.fill(0);
-    openerState.legacySecret?.fill(0);
-  }
-}
-
-function readPredecessorHistoryOf(encryption: WorkflowRunReadEncryptionV1 | null | undefined) {
-  return encryption && 'readPredecessorHistory' in encryption ? encryption.readPredecessorHistory : undefined;
-}
-
-/** A Run key sealed before a recovery-key replacement: the original content key for BOX, each earlier root otherwise. */
-async function openPredecessorRunOwnerKey(envelope: Uint8Array, history: RecoverySelectedResealHistory | null): Promise<Uint8Array | null> {
-  if (!history) return null;
-  if (parseEncryptedDataKeyEnvelopeV1(envelope)?.tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
-    return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: history.legacyContentKey });
-  }
-  for (const contentRoot of history.predecessorContentRoots) {
-    const opened = await openWorkflowRunOwnerKey(envelope, { material: { type: 'contentRoot', contentRoot } });
-    if (opened) return opened;
-  }
-  return null;
-}
-
-async function openWorkflowRunOwnerKey(envelope: Uint8Array, snapshot: Pick<AccountScopedCryptoMaterialSnapshotV1, 'material'>): Promise<Uint8Array | null> {
-  const parsed = parseEncryptedDataKeyEnvelopeV1(envelope);
-  if (parsed?.tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
-    if (snapshot.material.type === 'contentRoot') return null;
-    const secret = resolveAccountContentSecretKey(snapshot.material);
-    try {
-      return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: secret });
-    } finally {
-      secret.fill(0);
-    }
-  }
-  if (parsed?.tag === ENCRYPTED_DATA_KEY_SELF_TAG && snapshot.material.contentRoot) {
-    return openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'workflow-run', contentRoot: snapshot.material.contentRoot });
-  }
-  if (parsed?.tag !== ENCRYPTED_DATA_KEY_OTHER_TAG || !snapshot.material.contentRoot) return null;
-  const seed = deriveAccountXWingSeedV1(snapshot.material.contentRoot);
-  try {
-    const recipient = await createXWingDraft11Recipient(seed);
-    try {
-      return openEncryptedDataKeyEnvelopeV1({ envelope, recipient, purpose: 'workflow-run', kem: await loadXWingDraft11() });
-    } finally {
-      recipient.secretKey.fill(0);
-    }
-  } finally {
-    seed.fill(0);
   }
 }
 

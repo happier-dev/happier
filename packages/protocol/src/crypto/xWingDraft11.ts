@@ -5,6 +5,10 @@ import { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
 import { deriveAccountXWingSeedV1 } from './keyDerivation.js';
 import type { XWingDraft11Kem, XWingDraft11Recipient } from './xWingBoxV1.js';
 
+export type XWingDraft11KeygenKem = XWingDraft11Kem & Readonly<{
+  keygen(seed: Uint8Array): XWingDraft11Recipient;
+}>;
+
 async function loadKem() {
   try {
     const { ml_kem768_x25519 } = await import('@noble/post-quantum/hybrid.js');
@@ -14,7 +18,7 @@ async function loadKem() {
   }
 }
 
-export async function loadXWingDraft11(): Promise<XWingDraft11Kem> {
+export async function loadXWingDraft11(): Promise<XWingDraft11KeygenKem> {
   return await loadKem();
 }
 

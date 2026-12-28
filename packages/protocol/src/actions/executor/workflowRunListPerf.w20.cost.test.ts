@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const createXWingSpy = vi.hoisted(() => vi.fn());
+const keygenSpy = vi.hoisted(() => vi.fn());
 vi.mock('../../crypto/xWingDraft11.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../crypto/xWingDraft11.js')>();
   return {
     ...actual,
-    createXWingDraft11Recipient: (...args: Parameters<typeof actual.createXWingDraft11Recipient>) => {
-      createXWingSpy(...args);
-      return actual.createXWingDraft11Recipient(...args);
+    loadXWingDraft11: async () => {
+      const kem = await actual.loadXWingDraft11();
+      return { ...kem, keygen: (seed?: Uint8Array) => {
+        keygenSpy();
+        return kem.keygen(seed);
+      } };
     },
   };
 });
@@ -156,7 +159,7 @@ describe('W20-F2 workflow.run.list page-scoped X-Wing opener', () => {
     const pageLarge = await buildPage(6);
 
     const runListFor = async (page: Awaited<ReturnType<typeof buildPage>>) => {
-      createXWingSpy.mockClear();
+      keygenSpy.mockClear();
       const owner = createWorkflowAccountRunActionOwner({
         resolveAccountId: async () => ownerAccountId,
         storage: {
@@ -174,7 +177,7 @@ describe('W20-F2 workflow.run.list page-scoped X-Wing opener', () => {
         randomBytes: deterministicRandomBytes,
       });
       const result = await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
-      return { result, keygenCalls: createXWingSpy.mock.calls.length };
+      return { result, keygenCalls: keygenSpy.mock.calls.length };
     };
 
     const small = await runListFor(pageSmall);

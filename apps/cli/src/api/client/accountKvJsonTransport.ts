@@ -1,3 +1,4 @@
+import { createResourceDataKeyRead, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKeyRead';
 import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -13,7 +14,7 @@ import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createSessionDataKeyCipher } from '@/api/encryption';
-import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness, isAccountEncryptionCurrentnessRouteAbsent } from './accountEncryptionCurrentness';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
@@ -105,10 +106,10 @@ export async function withCliReadRecoveryHistory<T>(
     /** Resolve the operation's Home authorization only if a record needs history. */
     resolveAuthorizationHeaders?: () => Readonly<Record<string, string>> | null;
   }>,
-  use: (history: Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>) => Promise<T>,
+  use: (history: ResourceDataKeyHistory) => Promise<T>,
 ): Promise<T> {
   const { resolveAuthorizationHeaders, ...read } = params;
-  const history = createRecoverySelectedResealHistoryReader(async () => {
+  const history = createResourceDataKeyRead(async () => {
     const authorizationHeaders = resolveAuthorizationHeaders ? resolveAuthorizationHeaders() : read.authorizationHeaders;
     if (authorizationHeaders === null) return null;
     return await readCliAccountPredecessorHistory({ ...read, authorizationHeaders });

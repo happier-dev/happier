@@ -144,6 +144,36 @@ describe('Encryption native crypto worker routing default', () => {
         }
     });
 
+    it('batches older Session envelopes and leaves a miss in its original slot', async () => {
+        const original = await Encryption.create(new Uint8Array(32).fill(81));
+        const other = await Encryption.create(new Uint8Array(32).fill(82));
+        const keys = [new Uint8Array(32).fill(83), new Uint8Array(32).fill(85)];
+        const [first, last] = await sealDataKeys(original, keys);
+        const [unreadable] = await sealDataKeys(other, [new Uint8Array(32).fill(84)]);
+        const readContent = vi.fn(async () => ({
+            legacyContentKey: original.getContentPrivateKey().slice(),
+            predecessorContentRoots: [],
+        }));
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => new Uint8Array(32).fill(86),
+            readHistory: { readContent },
+        });
+        const { worker, batches } = createRecordingCryptoWorker();
+        encryption.configureNativeCryptoWorker({ worker, routing: { mode: 'require', minPayloadBytes: 0 } });
+        try {
+            const envelopes = [first!, unreadable!, last!];
+            await expect(encryption.decryptEncryptionKeys(envelopes, { dataKeyPurpose: 'session' }))
+                .resolves.toEqual([keys[0], null, keys[1]]);
+            expect(readContent).toHaveBeenCalledTimes(1);
+            expect(batches).toHaveLength(1);
+            expect(batches[0]?.items.map(item => envelopes.indexOf(item.envelopeBase64))).toEqual([0, 1, 2]);
+        } finally {
+            encryption.retireAccountMaterial();
+            original.retireAccountMaterial();
+            other.retireAccountMaterial();
+        }
+    });
+
     it('sends one recipient key with a batch of distinct data-key envelopes', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(81));
         const worker = createFakeCryptoWorker();

@@ -93,7 +93,8 @@ export async function resolvePublishedMachineEncryptionContext(
     ? resolveCliAccountScopedCryptoMaterial(params.credentials) : null;
   const sealed = typeof published === 'string' && !isPlainMachineDataKeyMarker(published) && encryption ? published : null;
   const currentDataEncryptionKey = sealed
-    ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: sealed, purpose: 'machine' }) : null;
+    ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: sealed, purpose: 'machine',
+      openAtRoot: params.history?.openAtRoot }) : null;
   const historicalDataEncryptionKey = sealed && !currentDataEncryptionKey
     ? await openPredecessorResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: sealed,
       purpose: 'machine', history: params.history }) : null;

@@ -28,6 +28,7 @@ import { decryptBox, encryptBox } from "@/encryption/libsodium";
 import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
+import { accountDataKeyPredecessorsV1 } from '@happier-dev/protocol/crypto/accountDataKeyReadV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, ENCRYPTED_DATA_KEY_V1_BYTES, openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -1283,16 +1284,23 @@ export class Encryption {
                     throw new DataKeyOpeningCancelledError();
                 }
                 if (!history) return opened;
+                const legacy = pending.filter(({ tag }) => tag === ENCRYPTED_DATA_KEY_LEGACY_TAG);
                 const selfEnvelopes = pending.flatMap(({ encoded, tag, index }) => {
-                    if (tag === ENCRYPTED_DATA_KEY_OTHER_TAG) return [];
+                    if (tag !== ENCRYPTED_DATA_KEY_SELF_TAG) return [];
                     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(encoded);
-                    if (!envelope) return [];
-                    if (tag === ENCRYPTED_DATA_KEY_SELF_TAG) return [{ envelope, index }];
-                    opened[index] = openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: history.legacyContentKey });
-                    return [];
+                    return envelope ? [{ envelope, index }] : [];
                 });
-                for (const [historyIndex, predecessorRoot] of history.predecessorContentRoots.entries()) {
+                for (const predecessor of accountDataKeyPredecessorsV1(history)) {
+                    if (predecessor.kind === 'legacy') {
+                        if (legacy.length > 0) {
+                            scatter(legacy, await this.runDataKeyEnvelopeBatch(legacy.map(({ encoded }) => encoded), batchScope, {
+                                kind: 'predecessor-legacy', key: predecessor.key,
+                            }));
+                        }
+                        continue;
+                    }
                     if (!purpose) break;
+                    const { key: predecessorRoot, index: historyIndex } = predecessor;
                     const selfMisses = selfEnvelopes.filter(({ index }) => !opened[index]);
                     const otherMisses = other.filter(({ index }) => !opened[index]);
                     if (selfMisses.length === 0 && otherMisses.length === 0) break;
@@ -1449,7 +1457,7 @@ export class Encryption {
     private async runDataKeyEnvelopeBatch(
         encryptedValues: readonly string[],
         scopeInput: DataKeyOpeningScopeInput,
-        batch: Readonly<{ kind: 'classic' }> | Readonly<{
+        batch: Readonly<{ kind: 'classic' }> | Readonly<{ kind: 'predecessor-legacy'; key: Uint8Array }> | Readonly<{
             kind: 'other';
             purpose: NonNullable<DataKeyOpeningScopeInput['dataKeyPurpose']>;
             history?: Readonly<{ root: Uint8Array; index: number }>;
@@ -1463,9 +1471,10 @@ export class Encryption {
                 const purpose = scopeInput.dataKeyPurpose;
                 const otherPurpose = batch.kind === 'other' ? batch.purpose : undefined;
                 const historicalRecipient = batch.kind === 'other' ? batch.history : undefined;
-                const recipientSecretKeyOrSeed = this.contentKeyPair?.privateKey;
+                const predecessorLegacy = batch.kind === 'predecessor-legacy';
+                const recipientSecretKeyOrSeed = predecessorLegacy ? batch.key : this.contentKeyPair?.privateKey;
                 let rotatedRoot: Uint8Array | undefined;
-                if (this.loadRotatedContentRoot && !historicalRecipient) {
+                if (this.loadRotatedContentRoot && !historicalRecipient && !predecessorLegacy) {
                     rotatedRoot = await this.readRotatedContentRoot();
                     if (!rotatedRoot || scopeInput.signal?.aborted || scopeInput.shouldContinue?.() === false) {
                         throw new DataKeyOpeningCancelledError();
@@ -1541,7 +1550,8 @@ export class Encryption {
                                 operation: NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1,
                                 scope,
                                 // The signed recovery history fixes the predecessor order for this Account binding.
-                                purpose: otherPurpose ? `other:${otherPurpose}:${historicalRecipient?.index ?? 'current'}` : purpose,
+                                purpose: predecessorLegacy ? 'predecessor-legacy'
+                                    : otherPurpose ? `other:${otherPurpose}:${historicalRecipient?.index ?? 'current'}` : purpose,
                                 maxBatchSize: routing.maxBatchSize,
                                 items: nativeItems,
                                 telemetry: syncPerformanceTelemetry,

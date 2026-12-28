@@ -3,7 +3,7 @@ import { AccountRecipientKeyUnavailableError, isResourceRecipientEnvelopeOwedV1,
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { configuration } from '@/configuration';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
-import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { createResourceDataKeyRead } from '@/api/encryption/resourceDataKeyRead';
 import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTransport';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1, ReviewWorkflowLinkV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -404,7 +404,7 @@ async function openCodec(credentialsInput: ContentEncryption, dataEncryptionKey:
   // The current key opens nearly everything, so the recovery history is read only after every purpose failed with it.
   for (const attempt of history ? [undefined, history] : [undefined]) for (const purpose of purposes) {
     try {
-      const resource = await openResourceDataKey({ credentials: credentialsInput, mode: 'e2ee', dataEncryptionKey, purpose, history: attempt });
+      const resource = await openResourceDataKey({ credentials: credentialsInput, mode: 'e2ee', dataEncryptionKey, purpose, history: attempt, openAtRoot: history?.openAtRoot });
       if (resource.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
       return { ...codecForArtifactDataKey(resource.dataKey, dataEncryptionKey),
         ...(resource.authoredBy ? { ownCopyPurpose: purpose } : {}),
@@ -738,7 +738,7 @@ export function createAccountArtifactStore(params: Readonly<{
     use: (history: ResourceDataKeyHistory) => Promise<T>,
   ): Promise<T> => {
     const { credentials } = params;
-    const history = createRecoverySelectedResealHistoryReader(credentials && (async () => {
+    const history = createResourceDataKeyRead(credentials && (async () => {
       const authorizationHeaders = await options?.authorizationHeaders?.({ method: 'GET', path: '/v1/account/encryption/currentness' });
       return readCliAccountPredecessorHistory({ credentials, ...(authorizationHeaders ? { authorizationHeaders } : {}),
         ...(options?.signal ? { signal: options.signal } : {}) });
