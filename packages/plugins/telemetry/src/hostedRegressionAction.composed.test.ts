@@ -1,6 +1,7 @@
 import {
     databaseActionLocalIdV1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { parseQualifiedPluginActionId } from '@happier-dev/plugin-sdk/actions';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -44,6 +45,8 @@ it('compares the same Hosted release for an App and an Agent Session without a C
         id, environmentId: environment.id, targetLinkId, requestedAtMs: at - 2, startedAtMs: at - 1, settledAtMs: at,
     }));
     const windows: unknown[] = [];
+    const analyticsReads: { operation: unknown; since: number; offset: number }[] = [];
+    let eventCase: 'short' | 'demoted' | 'gone' | 'failed-page' | 'empty-page' | 'refused' = 'short';
     const readReceipts: string[] = [];
     let serving: 'active' | 'idle' | 'unassigned' | 'missing' = 'active';
     // The testkit supplies the registered Action and real comparison. The port
@@ -51,7 +54,7 @@ it('compares the same Hosted release for an App and an Agent Session without a C
     function actionsFor(accountId: string): ActionsService {
         const execute = async (id: string, value: Record<string, unknown>) => {
             if (id === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
-                expect(value).toEqual(address);
+                expect(value).toEqual(value.includeTelemetryFunnel ? { ...address, includeTelemetryFunnel: true } : address);
                 const header = serving === 'unassigned'
                     ? createDeploymentEnvironmentHeaderV1({ ...environment, runtimeTargetLinkId: undefined }) : environment;
                 const targetLinks = serving === 'active' ? [runtimeTarget] : serving === 'idle'
@@ -73,16 +76,38 @@ it('compares the same Hosted release for an App and an Agent Session without a C
                 } });
             }
             if (id === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
-                const selection = value.input as { since: number };
+                const selection = value.input as { since: number; limit: number; offset?: number };
+                const { since, limit, offset = 0 } = selection;
+                analyticsReads.push({ operation: value.operation, since, offset });
+                const before = since === 999;
+                const row = (key: string, events: number) => ({ key, events, uniqueActors: events });
+                const ranked = Array.from({ length: 20 }, (_, index) => row(`event-${index}`, before ? 1 : 25));
+                const rows = eventCase === 'short'
+                    ? before ? [row('$pageview', 100), row('sign_up', 50)]
+                        : [row('$pageview', 175), row('sign_up', 18), row('new_event', 1)]
+                    : before ? [row('$pageview', 100), row('sign_up', 50), ...ranked]
+                        : [row('$pageview', 175), ...ranked, ...(eventCase === 'demoted' ? [row('sign_up', 18)] : [])];
+                const page = { rows: rows.slice(offset, offset + limit), hasMore: offset + limit < rows.length };
+                const trend = { totalEvents: eventCase === 'short' ? before ? 2 : 5
+                    : rows.reduce((total, entry) => total + entry.events, 0), uniqueActors: 1, buckets: [] };
                 if (value.operation === 'breakdown') {
                     expect(value.input).toMatchObject({ dimension: { kind: 'event' }, filters: [{ kind: 'service', value: 'checkout' }] });
-                    const row = (key: string, events: number) => ({ key, events, uniqueActors: events });
-                    return { ok: true, result: { hasMore: false, rows: selection.since === 999
-                        ? [row('$pageview', 100), row('sign_up', 50)] : [row('$pageview', 175), row('sign_up', 18), row('new_event', 1)] } };
+                    if (!before && offset > 0) {
+                        if (eventCase === 'failed-page') throw Object.assign(new Error('Analytics read failed'), { code: 'analytics_unavailable' });
+                        if (eventCase === 'empty-page') return { ok: true, result: { rows: [], hasMore: true } };
+                    }
+                    return { ok: true, result: page };
+                }
+                if (value.operation === 'overview') {
+                    if (eventCase === 'refused') throw new PluginError({ code: 'deployment_access_denied' });
+                    const empty = { rows: [], hasMore: false };
+                    return { ok: true, result: { trend, previous: trend, pageviews: trend, breakdowns: {
+                        device: empty, service: empty, path: null, referrer: null, event: page, browser: null,
+                    } } };
                 }
                 expect(value.operation).toBe('trend');
                 windows.push(selection);
-                return { ok: true, result: { totalEvents: selection.since === 999 ? 2 : 5, uniqueActors: 1, buckets: [] } };
+                return { ok: true, result: trend };
             }
             throw new Error(`Unexpected Home Action ${id}`);
         };
@@ -97,9 +122,9 @@ it('compares the same Hosted release for an App and an Agent Session without a C
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(4000);
     try {
-        const invoke = (accountId: string, surface: 'ui' | 'agent') => host.invokeAction(
+        const invoke = (accountId: string, surface: 'ui' | 'agent', kind: 'events' | 'product' = 'events') => host.invokeAction(
             databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
-            { ...address, serviceName: 'checkout', windowMs: 1000, measure: { kind: 'events' } },
+            { ...address, serviceName: 'checkout', windowMs: 1000, measure: { kind } },
             { accountScope: { serverId: address.serverId, accountId }, surface,
                 ...(surface === 'agent' ? { sessionId: 'requester-session', agentCaller: true } : {}),
                 services: { actions: actionsFor(accountId) } },
@@ -133,6 +158,39 @@ it('compares the same Hosted release for an App and an Agent Session without a C
         });
         expect(windows).toHaveLength(4);
         expect(readReceipts).toHaveLength(6);
+        expect(analyticsReads.splice(0)).toHaveLength(8); // Two trend and two event reads per short comparison.
+
+        serving = 'active';
+        eventCase = 'demoted';
+        const demoted = await invoke(requesterId, 'ui');
+        expect.soft(demoted).toMatchObject({
+            status: 'comparable', worsePercent: 64, worseEvent: { name: 'sign_up', changePercent: -64 },
+            productDetails: { events: expect.arrayContaining([{ key: 'sign_up', before: 50, after: 18, change: -0.64 }]) },
+        });
+        expect.soft(demoted).not.toMatchObject({
+            productDetails: { events: expect.arrayContaining([expect.objectContaining({ key: 'event-9' })]) },
+        });
+        expect.soft(analyticsReads.splice(0)).toHaveLength(6); // One continuation in each window.
+
+        eventCase = 'gone';
+        expect.soft(await invoke(requesterId, 'ui', 'product')).toMatchObject({
+            status: 'comparable', change: 505, worsePercent: 100, worseEvent: { name: 'sign_up', changePercent: -100 },
+            productDetails: { events: expect.arrayContaining([{ key: 'sign_up', before: 50, after: 0, change: -1 }]) },
+        });
+        expect.soft(analyticsReads.splice(0)).toHaveLength(4); // Two overviews, then one event continuation in each window.
+
+        eventCase = 'failed-page';
+        await expect.soft(invoke(requesterId, 'ui', 'product')).resolves.toMatchObject({
+            status: 'inconclusive', liveDeploymentId: 'serving', previousDeploymentId: 'previous-release',
+        });
+        expect.soft(analyticsReads.splice(0)).toHaveLength(4);
+
+        eventCase = 'empty-page';
+        await expect.soft(invoke(requesterId, 'ui')).resolves.toMatchObject({ status: 'inconclusive' });
+        expect.soft(analyticsReads.splice(0)).toHaveLength(6);
+
+        eventCase = 'refused';
+        await expect.soft(invoke(requesterId, 'ui', 'product')).rejects.toMatchObject({ code: 'deployment_access_denied' });
     } finally {
         vi.useRealTimers();
         await host.dispose();

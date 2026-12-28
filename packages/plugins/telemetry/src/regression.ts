@@ -209,11 +209,11 @@ export const telemetryRegressionActions = {
                 const partition = telemetryPartition(input.environmentId);
                 const serviceName = input.serviceName;
                 result = await compareProductRegression({
-                    resolved, kind: input.measure.kind, invokedAtMs: context.invokedAtMs, serviceName,
+                    resolved, kind: input.measure.kind, invokedAtMs: context.invokedAtMs, serviceName, signal: context.signal,
                     funnelRequested: funnelId !== undefined,
                     readTrend: window => store.queryTrend({ ...window, partition, serviceName }),
-                    readEventBreakdown: window => store.queryBreakdown({ ...window, partition, serviceName, signal: context.signal,
-                        limit: productAnalyticsBreakdownLimit, dimension: { kind: 'event' } }),
+                    readEventBreakdown: window => store.queryBreakdown({ limit: productAnalyticsBreakdownLimit, ...window, partition, serviceName,
+                        signal: context.signal, dimension: { kind: 'event' } }),
                     readProductWindow: async window => {
                         const selection = { ...window, partition, serviceName, signal: context.signal };
                         const breakdown = (kind: 'path' | 'referrer' | 'event' | 'browser' | 'device') =>

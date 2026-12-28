@@ -77,11 +77,11 @@ export const telemetryAccountRegressionActions = {
                 ...address, filters: [{ kind: 'service', operator: 'is', value: serviceName }] satisfies AnalyticsFilterV1[],
             };
             const result = await compareProductRegression({
-                resolved, kind, invokedAtMs, serviceName, funnelRequested: funnelId !== undefined,
+                resolved, kind, invokedAtMs, serviceName, signal, funnelRequested: funnelId !== undefined,
                 readTrend: async window => analytics.trend.result.parse(await query({ operation: 'trend', input: { ...scoped, ...window } })),
                 readEventBreakdown: async window => analytics.breakdown.result.parse(await query({
                     operation: 'breakdown',
-                    input: { ...scoped, ...window, limit: productAnalyticsBreakdownLimit, dimension: { kind: 'event' } },
+                    input: { ...scoped, limit: productAnalyticsBreakdownLimit, ...window, dimension: { kind: 'event' } },
                 })),
                 readProductWindow: async window => analytics.overview.result.parse(await query({
                     operation: 'overview', input: { ...scoped, ...window, limit: productAnalyticsBreakdownLimit },
