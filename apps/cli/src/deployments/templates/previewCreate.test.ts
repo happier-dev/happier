@@ -295,7 +295,7 @@ it.each([{ parent: '', prefix: 'child' }, { parent: 'previews', prefix: 'preview
         if (!credentials) throw new Error('Expected fixture credentials');
         const invoke = vi.fn(async (_request: { input: unknown }) => ({ ok: false as const, errorCode: 'backup_required', error: 'backup_required' }));
         await executePreviewTemplateCreationForHost({
-            plan: { name: 'pr-44', definition: { kind: 'stored', document: 'services: {}' }, data: [], preparations: [], selections: [],
+            plan: { name: 'pr-44', definition: { kind: 'repository', ref: 'main' }, data: [], preparations: [], selections: [],
                 backup: { prefix: parent, bindings: [], configuration: { configRevision: 1,
                     destinationRef: { pluginId: 'example.storage', localId: 'local' }, occurrenceId: 'installed', config: { path: '/backups' },
                     credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }],
