@@ -2466,7 +2466,7 @@ describe('VoiceProviderSection', () => {
         // This Machine advertises only Claude; another Agent cannot inherit its recovered readiness.
         expect(readMachineAgentsForScope(lifetime, 'machine-1').agents.find(agent => agent.agentId === 'codex')).toBeUndefined();
         expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({
-            readiness: { code: 'runtime_incompatible' }, canTry: false,
+            readiness: { code: 'voice_agent_selection_unavailable' }, canTry: false,
         });
     });
 
