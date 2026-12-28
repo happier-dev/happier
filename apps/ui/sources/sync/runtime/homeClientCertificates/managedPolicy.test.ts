@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { HomeClientCertificateNative } from './types';
+
 const boundary = vi.hoisted(() => ({
     readManagedOrganizationPolicy: vi.fn(),
-    readBinding: vi.fn(async (_origin: string) => null),
+    readBinding: vi.fn<HomeClientCertificateNative['readBinding']>(async () => null),
+    removeBinding: vi.fn<HomeClientCertificateNative['removeBinding']>(),
     readManagedBinding: vi.fn(),
     prepareManagedBinding: vi.fn(),
     prepareBinding: vi.fn<(origin: string) => Promise<{ status: string; bindingId?: string }>>(),
@@ -57,6 +60,58 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('managed phone Home certificate admission', () => {
+    it.each(['before', 'after'] as const)(
+        'clears a removed personal certificate and keeps the managed failure when the change event arrives %s completion',
+        async delivery => {
+            const { createHomeClientCertificateSelection } = await import('./selection');
+            const runtime = await import('./runtime');
+            const origin = new URL(home).origin;
+            const personal = { status: 'available', label: 'Personal', issuer: null, expiresAt: null, managed: false, locked: false } as const;
+            const failure = { code: 'client_certificate_expired' } as const;
+            boundary.readManagedOrganizationPolicy.mockResolvedValue(JSON.stringify({
+                ...JSON.parse(raw),
+                home: { url: home, locked: false, clientCertificate: { reference: 'home-grant', locked: false } },
+            }));
+            boundary.readManagedBinding.mockResolvedValue({ status: 'failed', ...failure });
+            let saved = true;
+            const native = runtime.resolveHomeClientCertificateControlNative();
+            if (!native) throw new Error('Expected native Home certificate controls');
+            boundary.readBinding.mockImplementation(async () => saved ? personal : null);
+            boundary.removeBinding.mockImplementation(async () => {
+                saved = false;
+                if (delivery === 'before') {
+                    bindingChanged({ origin });
+                    await vi.waitFor(() => expect(selection.getSnapshot().failure).toEqual(failure));
+                }
+                return { status: 'removed', previousBindingId: null };
+            });
+            const selection = createHomeClientCertificateSelection({
+                origin, native, mode: 'saved', nextAttemptId: () => 'trial',
+                readBinding: runtime.readHomeClientCertificateBinding,
+                isLocked: runtime.isManagedHomeClientCertificateLocked,
+                removeSaved: () => runtime.removeHomeClientCertificate(home),
+            });
+            const stop = selection.observe();
+            function bindingChanged(event: { origin: string }) {
+                const listener = boundary.addListener.mock.calls.find(([name]) => name === 'bindingChanged')?.[1];
+                if (!listener) throw new Error('Expected subscription to native binding changes');
+                listener(event);
+            }
+            try {
+                await vi.waitFor(() => expect(selection.getSnapshot().binding).toEqual(personal));
+                await selection.remove();
+                if (delivery === 'after') bindingChanged({ origin });
+                await vi.waitFor(() => expect(selection.getSnapshot()).toMatchObject({
+                    binding: null, phase: 'idle', failure,
+                }));
+            } finally {
+                stop();
+                boundary.readBinding.mockReset().mockResolvedValue(null);
+                boundary.removeBinding.mockReset();
+            }
+        },
+    );
+
     it('updates the visible certificate lock on the native policy event before a grant is returned', async () => {
         const { act } = await import('react-test-renderer');
         const { renderHook } = await import('@/dev/testkit');

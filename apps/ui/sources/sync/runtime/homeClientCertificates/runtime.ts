@@ -8,7 +8,7 @@ import { assertHomeCertificateDispatchActive, createHomeCertificateEndpointSuper
 import { homeClientCertificateNative } from './native';
 import { resolveDesktopCertificateNative } from './desktop';
 import { readHomeCertificateAttempt, type HomeCertificateAttempt } from './selection';
-import { HomeClientCertificateTransportError, type HomeClientCertificateFailure } from './types';
+import { HomeClientCertificateTransportError, type HomeClientCertificateBindingRead, type HomeClientCertificateFailure } from './types';
 import type { NativeLoopbackTunnelRuntimeActivity } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
 
 export type PreparedHomeCertificateEndpoint = Readonly<{
@@ -220,14 +220,16 @@ export async function readSavedHomeClientCertificateBindingId(origin: string): P
     return binding?.status === 'ready' ? binding.bindingId : null;
 }
 
-export async function readHomeClientCertificateBinding(origin: string) {
+export async function readHomeClientCertificateBinding(origin: string): Promise<HomeClientCertificateBindingRead> {
     await initializeMobileOrganizationPolicy();
     const managed = readOrganizationCertificate(origin, 'home');
     if (!native) return managed ? { status: 'failed', code: 'client_certificate_unsupported' } as const : null;
     const personal = managed?.locked ? null : await native.readBinding(origin);
     if (personal || !managed || (managed.policy == null && !native.hostReadsPolicy)) return personal;
-    return native.readManagedBinding?.(origin, managed.reference, managed.locked, managed.policy, 'home')
-        ?? { status: 'failed', code: 'client_certificate_unavailable' } as const;
+    const binding = await (native.readManagedBinding?.(origin, managed.reference, managed.locked, managed.policy, 'home')
+        ?? { status: 'failed', code: 'client_certificate_unavailable' } as const);
+    // The personal binding is already absent or masked by policy, even if the managed read fails.
+    return binding?.status === 'failed' ? { ...binding, binding: null } : binding;
 }
 
 export async function cancelHomeClientCertificateAttempt(address: string, attempt: HomeCertificateAttempt): Promise<void> {

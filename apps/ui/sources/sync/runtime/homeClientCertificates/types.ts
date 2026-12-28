@@ -94,6 +94,10 @@ export function readHomeCertificateConnectionFailure(error: unknown) {
 
 export type NativeCertificateFailure = HomeClientCertificateFailure & Readonly<{ status: 'failed' }>;
 
+export type HomeClientCertificateBindingRead = HomeClientCertificateDisplay
+    | (NativeCertificateFailure & Readonly<{ binding?: null }>)
+    | null;
+
 export type NativeCertificateChoice =
     | NativeCertificateFailure
     | Readonly<{ status: 'cancelled' | 'password_required' }>

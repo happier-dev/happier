@@ -86,8 +86,8 @@ export function HomeAddressCertificatePanel(props: Readonly<{
             action={offerChoice
                 ? { testID: `${testID}.choose-another`, label: t(Platform.OS === 'ios' ? 'homesJourneys.certificate.chooseAnother' : 'homesJourneys.certificate.chooseOtherCertificate'), onPress: onChoose } : undefined} />
     ) : null;
-    // A chosen certificate on the address step stands alone; a saved one keeps its card above why a change failed.
-    if (card && (!notice || !onRemove)) return card;
+    // A saved or managed certificate can stay visible while the attempted change shows its failure below.
+    if (card && (!notice || (!onRemove && !shown?.managed))) return card;
     if (!card) return notice;
     return <View style={styles.stack}>{card}{notice}</View>;
 }

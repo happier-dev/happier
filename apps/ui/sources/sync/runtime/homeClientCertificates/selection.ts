@@ -1,6 +1,7 @@
 import type {
     HomeCertificatePasswordInput,
     HomeClientCertificateDisplay,
+    HomeClientCertificateBindingRead,
     HomeCertificateChangeFailure,
     HomeClientCertificateFailure,
     HomeClientCertificateNative,
@@ -52,7 +53,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
     native: HomeClientCertificateNative;
     nextAttemptId: () => string;
     mode: 'connect' | 'saved';
-    readBinding?: HomeClientCertificateNative['readBinding'];
+    readBinding?: (origin: string) => Promise<HomeClientCertificateBindingRead>;
     isLocked?: (origin: string) => boolean;
     observePolicy?: (origin: string, listener: (referenceChanged: boolean) => void) => () => void;
     replaceSaved?: ReplaceSaved;
@@ -87,7 +88,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         const policyLocked = input.isLocked?.(origin) === true;
         if (result?.status === 'failed') {
             bindingReadFailure = update({
-                ...(snapshot.binding?.managed || policyLocked ? { binding: null } : {}),
+                ...('binding' in result || snapshot.binding?.managed || policyLocked ? { binding: null } : {}),
                 policyLocked,
                 failure: { code: result.code },
             }).failure;
@@ -248,7 +249,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
             update({ phase: 'checking', failure: null });
             try {
                 const failure = await removeSaved();
-                update({ phase: 'idle', failure });
+                update({ phase: 'idle', ...(failure ? { failure } : {}) });
             } catch {
                 update({ phase: 'idle', failure: unavailable });
             }

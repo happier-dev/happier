@@ -51,6 +51,25 @@ it.each(['http_bad_request', 'server_certificate_untrusted'] as const)('shows th
     }
 });
 
+it('shows a failed Add alongside the existing managed certificate and its retry', async () => {
+    const control = afterChoosingExpiredFile('available');
+    if (!control.binding) throw new Error('Expected a saved binding in the fixture');
+    const failure = { code: 'client_certificate_import_invalid' } as const;
+    const screen = await renderScreen(<HomeAddressCertificatePanel certificate={{
+        ...control,
+        binding: { ...control.binding, label: 'Managed certificate', managed: true },
+        failure,
+        remedy: resolveHomeCertificateRemedy(failure, 'native'),
+    }} onChoose={() => {}} testID="certificate" />);
+    try {
+        expect(screen.getTextContent()).toContain('Managed certificate');
+        expect(screen.findHostByTestId('certificate.failure')).not.toBeNull();
+        expect(screen.findHostByTestId('certificate.choose-another')).not.toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('promises no certificate in use when the saved one has expired too', async () => {
     const text = await renderFailure('expired');
     expect(text).toContain('Your certificate has expired');
