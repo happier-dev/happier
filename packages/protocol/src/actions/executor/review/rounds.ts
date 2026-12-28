@@ -291,7 +291,11 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       const detached = 'target' in input;
       const sessionId = detached ? null : resolveSessionIdFromInput(input, inv.ctx);
       if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-      const context = detached ? { ...inv.ctx, executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx) } : inv.ctx;
+      const context = detached ? {
+        ...inv.ctx,
+        executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx),
+        reviewNewRoundChoicesReceipt: input.reviewChoicesReceipt,
+      } : inv.ctx;
       // The person's choice about paid work goes along: the computer the Review runs on may not know it.
       const costConsent = input.costConsent
         ?? (inv.ctx.authority === 'present_user' && resolveReviewCostConsentDefaultV1(undefined, inv.ctx.paidAutomaticWorkV1) ? true : undefined);

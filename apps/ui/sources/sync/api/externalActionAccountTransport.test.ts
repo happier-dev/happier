@@ -3724,9 +3724,16 @@ describe('captured Account Action response decoding', () => {
         };
         const carried = vi.fn();
         homes.answer(serverId, actionPath, { select: async body => {
-            const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            if (!executionAuthorization) throw new Error('Expected the Home-admitted new round');
-            const { openInstalledRequesterAccountContext } = await import('../../../../cli/src/daemon/externalActions/openInstalledControllerCodec');
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the Home-admitted encrypted new round');
+            const { openInstalledRequesterAccountContext, withInstallationXWing } = await import('../../../../cli/src/daemon/externalActions/openInstalledControllerCodec');
+            const requestMaterial = await withInstallationXWing({ installationId, installationPrivateKey }, installationXWing =>
+                openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
+                    machineId, installationId, serverIdentityId: root.serverIdentityId, installationXWing }));
+            if (!requestMaterial) throw new Error('Expected the new round request key');
+            const request = openExternalActionRequestV2({ envelope, binding: root, material: requestMaterial,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            if (!request) throw new Error('Expected the installation to open the new round request');
             const opened = await openInstalledRequesterAccountContext({
                 authorization: executionAuthorization, machineId, installationId, installationPrivateKey,
                 serverIdentityId: root.serverIdentityId, purpose: { kind: 'external_action' },
@@ -3734,6 +3741,7 @@ describe('captured Account Action response decoding', () => {
             if (!opened) throw new Error('Expected the Daemon to open its continuation packet');
             const { readRequesterRoleOverridesV1 } = await import('@happier-dev/protocol/prompts/roles/requesterRolesV1');
             carried({
+                input: request.input,
                 discussionId: opened.reviewRunKey?.discussionId,
                 overrides: readRequesterRoleOverridesV1(opened.reviewRoles),
                 accounts: opened.runSignIns?.accounts.flatMap(row => 'kind' in row.content ? [row.account.accountId] : []),
@@ -3744,8 +3752,8 @@ describe('captured Account Action response decoding', () => {
         const { takeNamedReviewV1 } = await import('@happier-dev/protocol/reviews/reviewRoundBindingV1');
         const launchRound = (runId: string, reviewChoicesReceipt?: string) =>
             executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root,
-                ...takeNamedReviewV1(actionId, { target: { kind: 'detached' }, runId, continuedReviewId: discussionId,
-                    ...(reviewChoicesReceipt ? { reviewChoicesReceipt } : {}) }),
+                ...takeNamedReviewV1(actionId, { target: { kind: 'detached' }, runId, continuedReviewId: discussionId }),
+                reviewNewRoundChoicesReceipt: reviewChoicesReceipt,
                 authority: 'present_user', machineCustody: custody });
         for (const [runId, receipt] of [[hostHeader.runId, undefined], ['another-run', hostHeader.reviewChoicesReceipt]] as const) {
             await expect(launchRound(runId, receipt)).resolves.toMatchObject({
@@ -3755,6 +3763,7 @@ describe('captured Account Action response decoding', () => {
         expect(carried).not.toHaveBeenCalled();
         await launchRound(hostHeader.runId, hostHeader.reviewChoicesReceipt);
         expect(carried.mock.calls).toEqual([[{
+            input: { runId: hostHeader.runId, target: { kind: 'detached' } },
             discussionId, overrides: expect.objectContaining({ status: 'ready' }),
             accounts: ['own-account'], receipt: expect.any(String),
         }]]);

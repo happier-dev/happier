@@ -749,6 +749,8 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     registryThemeContent?: Parameters<typeof sealExternalActionRequestV2>[0]['registryThemeContent'];
     /** The Discussion of the Run a new round continues; its request names only the Run. */
     reviewDiscussionId?: string;
+    /** The previous reviewer's choice, opened here with the requester's Account key. */
+    reviewNewRoundChoicesReceipt?: string;
     runResumeReceipt?: string;
     signal?: AbortSignal;
     /** The invoking Action owns its budget; other Actions retain caller lifetime. */
@@ -1548,7 +1550,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (round?.success && 'target' in round.data && round.data.target.kind === 'detached'
                         && installationRecipient.accessClass === 'full' && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
                         const contentRoot = await readRunStartChoicesContentRoot(account, params.signal);
-                        const receipt = round.data.reviewChoicesReceipt;
+                        const receipt = params.reviewNewRoundChoicesReceipt;
                         const choices = !round.data.reviewer && receipt && contentRoot
                             ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId: round.data.runId }, receipt) : null;
                         const choice = choices?.length === 1 ? choices[0] : undefined;
@@ -2317,6 +2319,8 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
     /** The Discussion of the Run a new round continues; its request names only the Run. */
     reviewDiscussionId?: string;
+    /** The previous reviewer's choice, opened here with the requester's Account key. */
+    reviewNewRoundChoicesReceipt?: string;
     runResumeReceipt?: string;
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
@@ -2638,6 +2642,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.workflowRequesterDisclosure ? { workflowRequesterDisclosure: params.workflowRequesterDisclosure } : {}),
         ...(params.agreedWorkflowFiles ? { agreedWorkflowFiles: params.agreedWorkflowFiles } : {}),
         ...(params.reviewDiscussionId ? { reviewDiscussionId: params.reviewDiscussionId } : {}),
+        ...(params.reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt: params.reviewNewRoundChoicesReceipt } : {}),
         ...(params.runResumeReceipt ? { runResumeReceipt: params.runResumeReceipt } : {}),
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),

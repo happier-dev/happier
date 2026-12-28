@@ -86,7 +86,11 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
-import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { deriveAdmittedDetachedReviewIdV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { openRunStartChoicesReceiptV1, sealRunStartChoicesReceiptV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 
 const reviewRuntimeOptions = vi.hoisted(() => [] as Array<Parameters<typeof import('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime').createExecutionRunBridgeRuntime>[0]>);
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
@@ -156,6 +160,7 @@ type ReviewRequest = Readonly<{
   forgedAdmission?: boolean;
   executorKeyPin?: 'missing' | 'mismatched';
   checkOtherTarget?: boolean;
+  repeatReviewerFromRunRead?: boolean;
   /** Runs inside the admitted request, with the context the real ingress produced. */
   afterStart?: (execute: ReturnType<typeof createCliActionExecutorFromCredentials>['execute'],
     context: ActionExecutorContext) => Promise<void>;
@@ -277,6 +282,12 @@ async function startReview(request: ReviewRequest = {}) {
       requesterPolicy: { requestId: envelope.requestId, input: plainEnvelope.input,
         settings: settings.actionsSettingsV1, settingsVersion: 1 } });
     if (!invocation || 'ok' in invocation) throw new Error('Requester invocation could not be projected');
+    const reviewer = request.repeatReviewerFromRunRead ? ReviewStartInputSchema.parse(plainEnvelope.input).reviewers[0] : undefined;
+    const reviewChoicesReceipt = reviewer?.kind === 'engine' && material?.contentRoot
+      ? sealRunStartChoicesReceiptV1(material.contentRoot, {
+        ...rootAuthorization.binding, runId: deriveExecutionRunIdFromActionRequestId(envelope.requestId),
+      }, [{ reviewer }], randomBytes)
+      : undefined;
     const authorization = request.encrypted ? sealManagedControllerActionCodecV1({
       authorization: { v: 1, token: 'review-root', binding: { ...accountAuthorization.binding,
         ...(request.restricted || request.detachedEngine ? { restrictedTarget: true } : {}),
@@ -284,7 +295,8 @@ async function startReview(request: ReviewRequest = {}) {
       material: invocationMaterial!, restrictedReviewBirth, invocation,
       ...(request.detachedEngine && !request.restricted && !request.newRoundOf && !request.agentSession
         && custodianAccountId !== requesterId ? {
-          runSignIns: { ...request.provider?.signIns, defaultsByAgentTargetKey: {}, accounts: [{ account: reviewSignInAccount, content: {
+          runSignIns: { ...request.provider?.signIns, ...(reviewChoicesReceipt ? { reviewChoicesReceipt } : {}),
+            defaultsByAgentTargetKey: {}, accounts: [{ account: reviewSignInAccount, content: {
             kind: 'connectedService' as const, authenticationModeId: 'oauth', credentialRevision: `csr_${'a'.repeat(22)}`,
             payload: { v: 1 as const, values: { accessToken: 'guest-fixture-sign-in' } },
           } }] },
@@ -368,7 +380,9 @@ async function startReview(request: ReviewRequest = {}) {
         return { status: 200, data: { ok: true } };
       }
       if (path === `/v1/machines/${machineId}/admission/verify`) {
-        expect(body).toMatchObject({ context: machineAdmission, method: `${machineId}:${RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE}` });
+        expect(body).toMatchObject({ context: machineAdmission });
+        const methods = [RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, ...(request.repeatReviewerFromRunRead ? [SESSION_RPC_METHODS.EXECUTION_RUN_GET] : [])];
+        expect(methods.map(method => `${machineId}:${method}`)).toContain((body as { method: string }).method);
         return { status: 200, data: { v: 1, ok: true, receivingMachineAdmission: machineAdmission } };
       }
       if (path.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse([], path, body);
@@ -651,6 +665,35 @@ async function startReview(request: ReviewRequest = {}) {
       const proof = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item!.principalHeader!, 'base64url').toString('utf8')));
       expect(proof).toMatchObject({ actor: { kind: 'executionRun', runId }, proof: { machineId, installationId: installation.installationId } });
     }
+    if (request.repeatReviewerFromRunRead) {
+      const firstRun = runs[0];
+      if (!runRpc || !firstRun || !material?.contentRoot || !reviewer) throw new Error('Expected the guest’s first detached Run');
+      const contentRoot = material.contentRoot;
+      const { run } = ExecutionRunGetResponseSchema.parse(await runRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, {
+        sessionId: null, runId: firstRun.runId, includeStructured: false, includeLatestToolResult: false,
+      }, { rpcContext: { machineAdmission }, verifiedPeerAuthority: 'present_user' }));
+      if (!run.reviewChoicesReceipt) throw new Error('The Run read did not return a reviewer receipt');
+      const nextRound = { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
+        reviewRound: { reviewId: deriveAdmittedDetachedReviewIdV1(authorization.binding), roundOrdinal: 2 } };
+      const sendRound = vi.fn<NonNullable<Parameters<typeof createActionExecutor>[0]['executionRunAction']>>(async () =>
+        ({ ok: true, result: nextRound }));
+      const executor = createActionExecutor({
+        executionRunCheckProtocolV2: async (_sessionId, request) => ({ ok: true, exactMachineId: request.targetMachineId }),
+        executionRunAction: sendRound,
+      });
+      const sent = await executor.execute(REVIEW_NEW_ROUND_ACTION_ID_V1, {
+        runId: run.runId, target: { kind: 'detached' }, reviewChoicesReceipt: run.reviewChoicesReceipt,
+      }, { surface: 'ui', authority: 'present_user', serverId: homeId, executionRunTargetMachineId: machineId });
+      expect(sent).toEqual({ ok: true, result: nextRound });
+      expect(sendRound).toHaveBeenCalledOnce();
+      const [sessionId, input, options] = sendRound.mock.calls[0]!;
+      expect(sessionId).toBeNull();
+      expect(input).toEqual({ runId: run.runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: {} });
+      const receipt = options?.runtimeAccountContext?.reviewNewRoundChoicesReceipt;
+      if (!receipt) throw new Error('The New round dispatcher dropped the receipt returned by the Run read');
+      expect(openRunStartChoicesReceiptV1(contentRoot, { ...rootAuthorization.binding, runId: run.runId }, receipt))
+        .toEqual([{ reviewer }]);
+    }
     return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, reviewInstructions, runOwnerEntered, homeVerifications };
   }); } finally { await channel.close(); }
 }
@@ -734,6 +777,10 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.reviewInstructions[0]).toContain(requesterReviewer.instructionsOverride[0]!.text);
     expect(review.reviewInstructions[0]).not.toContain(ownerReviewer.instructionsOverride[0]!.text);
     expect(reviewRuntimeOptions).toEqual(expect.arrayContaining([expect.objectContaining({ workspaceWrites: 'deny' })]));
+  });
+
+  it('carries the reviewer from the first detached Run read into New round', async () => {
+    await startReview({ detachedEngine: true, encrypted: true, installedAccountId: 'machine-custodian', repeatReviewerFromRunRead: true });
   });
 
   it('starts an encrypted guest Review with a probed Provider connection absent from the Machine owner’s catalog', async () => {

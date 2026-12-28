@@ -175,13 +175,17 @@ export function createUiExecutionRunActionDeps(
         ...(account ? { account, scope: account.accountLifetime.scope, context: { ...opts,
             serverId: opts.serverId ?? undefined, callerPermissionMode: opts.effectiveCallerPermissionMode } } : {}),
     });
-    const createRequesterAction = (runResumeReceipt?: ExecutionRunGetResponse['startEnvironmentReceipt']) =>
+    const createRequesterAction = (
+        runResumeReceipt?: ExecutionRunGetResponse['startEnvironmentReceipt'],
+        reviewNewRoundChoicesReceipt?: string,
+    ) =>
         account ? createUiAccountActionTransport({ account, resolveFallbackMachineId: () => null,
         transport: async request => await executeOriginalAccountMachineAction({ account, actionId: request.actionId,
             machineId: request.machineId, machineTarget: request.target, input: request.payload,
             requestId: request.requestId, authority: request.invocation.authority, invocation: request.invocation,
             ...(request.reviewDiscussionId ? { reviewDiscussionId: request.reviewDiscussionId } : {}),
             ...(runResumeReceipt ? { runResumeReceipt } : {}),
+            ...(reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt } : {}),
             ...(request.onTransportIssued ? { onTransportIssued: request.onTransportIssued } : {}),
             ...(request.signal ? { signal: request.signal } : {}) }),
     }) : null;
@@ -206,7 +210,7 @@ export function createUiExecutionRunActionDeps(
         opts: NonNullable<ExecutionRunOptions>,
         runResumeReceipt?: ExecutionRunGetResponse['startEnvironmentReceipt'],
     ) => {
-        const requesterAction = createRequesterAction(runResumeReceipt);
+        const requesterAction = createRequesterAction(runResumeReceipt, opts.runtimeAccountContext?.reviewNewRoundChoicesReceipt);
         const refuse = (code: string) => actionId === 'execution.run.start'
             ? { ...executionRunFailure(code), details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }
             : executionRunFailure(code);
