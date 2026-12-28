@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { NotificationChannelTopicsV1Schema } from '@happier-dev/protocol/account/settings/notificationChannels';
 
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
@@ -259,7 +260,7 @@ describe('W34-G UI alerts, attention, inbox & channel catalog cost contracts', (
             id: `wh-${i}`,
             v: 1 as const,
             kind: 'webhook' as const,
-            topics: { ready: true, permissionRequest: true, userActionRequest: true },
+            topics: NotificationChannelTopicsV1Schema.parse({ ready: true, permissionRequest: true, userActionRequest: true }),
             enabled: true,
             url: `https://hooks.example.test/${i}`,
             signingSecretRef: null,

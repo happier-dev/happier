@@ -159,7 +159,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
         draftStore={draftStore}
         blockId="step-2"
         initialTab="step"
-        onChange={vi.fn()}
+        onChange={vi.fn()} onInsertPromptValue={vi.fn()}
         editable
         compact={false}
         anchorRef={{ current: null }}
@@ -323,7 +323,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
         draftStore={draftStore}
         blockId={blockId}
         initialTab="step"
-        onChange={vi.fn()}
+        onChange={vi.fn()} onInsertPromptValue={vi.fn()}
         editable
         compact={false}
         anchorRef={{ current: null }}
@@ -366,7 +366,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
         draftStore={draftStore}
         blockId="step-2"
         initialTab="step"
-        onChange={vi.fn()}
+        onChange={vi.fn()} onInsertPromptValue={vi.fn()}
         editable
         compact={false}
         anchorRef={{ current: null }}
@@ -417,7 +417,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     ] });
     const screen = await renderScreen(
       <WorkflowStepIoOverlay
-        draftStore={draftStore} blockId="tell-me" initialTab="step" onChange={vi.fn()} editable compact={false}
+        draftStore={draftStore} blockId="tell-me" initialTab="step" onChange={vi.fn()} onInsertPromptValue={vi.fn()} editable compact={false}
         anchorRef={{ current: null }} renderStepTab={() => null} settings={null} runId={null} runChoices={[]} onSelectRun={vi.fn()}
         runDefinition={null} runHistory={emptyHistory} runLifetime={null} debugCut={null} canSeedRun={false} pinScope={null}
         onClose={vi.fn()} testIDPrefix="wf"

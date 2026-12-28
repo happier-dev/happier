@@ -681,8 +681,9 @@ describe('workspace conflict comparison', () => {
             const invoke = async (title: string, match = 0) => {
                 const row = current.readCurrentUiContext()!.commands.filter(command => command.title === title)[match]!;
                 const command = current.resolveCurrentUiCommand(row.id)!;
-                if (command.command.kind !== 'hostLocal') throw new Error('expected_local');
-                await act(async () => { await command.command.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
+                const { command: mountedCommand, retirementSignal } = command;
+                if (mountedCommand.kind !== 'hostLocal') throw new Error('expected_local');
+                await act(async () => { await mountedCommand.invoke({ signal: retirementSignal, context: { surface: 'agent' } }); });
             };
             const radios = () => screen.findAll(node => typeof node.type === 'string' && node.props.role === 'radio');
             await invoke('workspaceSync.review.versions: machine-b · /spoke');

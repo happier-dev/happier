@@ -261,7 +261,7 @@ describe('TeamIdentityProviderSetupScreen through its real Action clients', () =
     });
 
     it.each([
-        ['at once', () => undefined],
+        ['at once', (): void => undefined],
         ['after an Ask', () => harness.requireUiApproval(serverId, 'teams.identity.connections.create')],
     ] as const)('opens the saved connection %s without asking about unsaved changes', async (_when, prepare) => {
         await prepare();

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import type { WorkflowActionFieldBindingV1, WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { listWorkflowDraftDifferences } from './workflowDraftDifferences';
@@ -65,9 +66,9 @@ describe('listWorkflowDraftDifferences', () => {
     });
 
     it('shows changed reference destinations even when their inline token stays the same, and preserves recipes with duplicate names', () => {
-        const document = { ...review.document, references: [{ token: '@source', ref: 'artifact:before' }] };
+        const document = { ...review.document, references: [{ kind: MENTION_KIND_V1.artifact, token: '@source', ref: 'artifact:before' }] };
         const left = { ...local, blocks: [{ ...review, document }] };
-        const right = { ...local, blocks: [{ ...review, document: { ...document, references: [{ token: '@source', ref: 'artifact:after' }] } }] };
+        const right = { ...local, blocks: [{ ...review, document: { ...document, references: [{ kind: MENTION_KIND_V1.artifact, token: '@source', ref: 'artifact:after' }] } }] };
         expect(listWorkflowDraftDifferences(left, right).blocks[0]?.fields).toEqual([{ target: { kind: 'references' },
             local: '@source · artifact:before', current: '@source · artifact:after' }]);
         const recipe = (scheduledAt: number) => ({ name: 'Daily review',

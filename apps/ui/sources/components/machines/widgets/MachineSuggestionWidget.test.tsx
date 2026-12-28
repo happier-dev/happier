@@ -451,7 +451,9 @@ describe('MachineSuggestionWidget', () => {
     putArtifact(older, 'approval-older', Date.now() - 60 * 60_000);
     const screen = await render('full', request);
     const publish = (answered: ApprovalRequestV2, id: string) => act(async () => {
-      storage.getState().applyArtifacts([{ ...storage.getState().artifacts[id]!, isDecrypted: true,
+      const artifact = storage.getState().artifacts[id];
+      if (!artifact?.isDecrypted) throw new Error('Answered proposal is not readable');
+      storage.getState().applyArtifacts([{ ...artifact,
         header: buildApprovalRequestArtifactHeaderV1(answered), body: JSON.stringify(answered),
         headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: Date.now() }]);
     });

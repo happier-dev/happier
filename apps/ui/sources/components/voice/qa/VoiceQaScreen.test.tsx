@@ -155,7 +155,6 @@ async function prepareDaemonAudioQa(allowedPorts: number[] = []) {
     if (path === '/v1/features') {
       const features = createRootLayoutFeaturesResponse({
         features: {
-          execution: { runs: { enabled: true } },
           voice: { enabled: true },
         },
         capabilities: { session: { ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: 4 } } },

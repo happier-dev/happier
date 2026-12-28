@@ -232,7 +232,7 @@ describe('TeamCredentialsScreen', () => {
             sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [],
         });
         if (alsoAdministered) harness.answer(serverId, CREDENTIALS_LIST_PATH, { body: {
-            resources: [teamCredentialResourceFixture({ id: resource.id, displayName: resource.displayName, readiness })],
+            resources: [teamCredentialResourceFixture({ id: resource.id, displayName: resource.displayName ?? undefined, readiness })],
             viewer: teamCredentialViewerFixture({ offerOwnCredential: true }),
         } });
         harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: [resource], nextCursor: null, failures: [] }) });
