@@ -4281,7 +4281,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
                         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(rootPrice));
                         await updateWorkflowDefinition({ definitionId, expectedRevision: created.revision, definition: child(2), metadata });
                         await act(async () => { publishHomeAccountChange(serverId, [definitionId], {
-                            changeKinds: ['artifact'], changedWorkflowDefinitionIds: [definitionId],
+                            changeKinds: ['artifact'],
                         }); });
                     }
                     await waitForHomeGovernance(() => expect(readStarted).toHaveBeenCalled());
