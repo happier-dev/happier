@@ -610,6 +610,104 @@ describe('New Session selected credential launch gate', () => {
             } finally { await picker?.unmount(); await hook.unmount(); }
         });
 
+        it.each([true, false])('starts Cursor Cloud from Home using the environment field (reachable Machine: %s)', async hasMachine => {
+            const { CURSOR_CLOUD_ENVIRONMENT_ACTION } = await import('../../../../../../../packages/plugins/cursor/src/agent/cloudIdentity');
+            const { cursorCloudEnvironmentActions, cursorCloudEnvironmentInputTypes } =
+                await import('../../../../../../../packages/plugins/cursor/src/agent/runtime/cloudEnvironments');
+            const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+            const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+            const restoreExecutor = await installRealActionExecutorModuleLoader();
+            onTestFinished(restoreExecutor);
+            const transport = await import('@/sync/api/externalActionAccountTransport');
+            const executeOnMachine = transport.executeOriginalAccountMachineAction;
+            const optionTransport = vi.spyOn(transport, 'executeOriginalAccountMachineAction');
+            onTestFinished(() => optionTransport.mockRestore());
+            const { pluginId, localId, fieldPath } = CURSOR_CLOUD_ENVIRONMENT_ACTION;
+            const actionId = formatQualifiedPluginActionId({ pluginId, localId });
+            const inputType = cursorCloudEnvironmentInputTypes['cloud-environment'];
+            const machine = hasMachine ? createMachineFixture({
+                id: 'cursor-options-receiver', activeAt: Date.now(),
+                access: { custodian: { accountId: 'home-cloud-cursor-1-plain', displayName: 'Owner' },
+                    role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+            }) : undefined;
+            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                actionsById: { [`${pluginId}/${localId}`]: {
+                    id: localId, pluginId, occurrenceId: `${pluginId}:1`, title: 'Cursor Cloud environments',
+                    scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' }, dangerLevel: 'safe',
+                    inputHints: cursorCloudEnvironmentActions[localId].inputHints,
+                } },
+                familiesById: { inputTypes: { family: 'inputTypes', entriesById: { [`${pluginId}/cloud-environment`]: {
+                    id: `${pluginId}/cloud-environment`, pluginId, pluginVersion: '1.0.0',
+                    definition: { id: 'cloud-environment', ...inputType },
+                } } } },
+                resourcesById: { [`${pluginId}/${inputType.options.resource}`]: {
+                    pluginId, id: inputType.options.resource, resourceKind: 'config', scope: 'global',
+                } },
+            });
+            let relayEnabled = false;
+            rpc.mockImplementation(async ({ method }: { method: string }) => {
+                if (relayEnabled && method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    return { protocolVersion: 1, projection };
+                }
+                if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+                    return { protocolVersion: 1, results: { 'cli.cursor': { ok: true, checkedAt: Date.now(), data: nativeFacts('signedIn') } } };
+                }
+                return { jobs: [] };
+            });
+            const savedEnvironment = { id: 'env_saved', name: 'CI workspace' };
+            const requests: Parameters<typeof executeOnMachine>[0][] = [];
+            optionTransport.mockImplementation(async request => {
+                if (request.actionId !== 'action.options.resolve') return executeOnMachine(request);
+                requests.push(request);
+                return { ok: true, result: { actionId, fieldPath, optionsSourceId: null,
+                    options: [{ value: savedEnvironment, label: savedEnvironment.name }] } };
+            });
+            const { hook, composer, starts, cloudService } = await mountHomeCloudComposer(CLOUD_AGENTS[0], ['work'], {
+                picked: 'work', environmentOpen: !hasMachine, ownOnlineComputer: machine,
+            });
+            const renderWhere = () => {
+                const renderContent = composer().machinePopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected the Cloud Where picker');
+                return <>{renderContent({ maxHeight: 560, requestClose: () => {} })}</>;
+            };
+            let where: Awaited<ReturnType<typeof renderScreen>> | undefined;
+            try {
+                await vi.waitFor(() => expect(composer().selectedMachineId).toBe(machine?.id ?? null));
+                await act(async () => { composer().machinePopover?.onRequestOpen?.(); });
+                where = await renderScreen(renderWhere());
+                const field = where;
+                if (machine) {
+                    await field.pressByTestIdAsync('new-session-where-cloud-controller');
+                    await field.update(renderWhere());
+                    const sections: SelectionListProps['rootStep']['sections'] = field.findByType(SelectionList).props.rootStep.sections;
+                    const home = sections.flatMap(section => section.kind === 'static' ? section.options : [])
+                        .find(option => option.testID === 'new-session-where-cloud-home');
+                    if (!home?.onSelect) throw new Error('Expected the Home choice');
+                    requests.length = 0;
+                    relayEnabled = true;
+                    await act(async () => { home.onSelect?.(); });
+                    await vi.waitFor(() => expect(composer().selectedMachineId).toBeNull());
+                    await field.update(renderWhere());
+                    await vi.waitFor(() => expect(requests).toMatchObject([{
+                        machineId: machine.id, input: { actionId, fieldPath, draftInput: { credentialRef: { service: cloudService, accountId: 'work' } } },
+                    }]));
+                    await vi.waitFor(() => expect(field.findByTestId('new-session-cloud-environment.trigger')).toBeTruthy());
+                    await field.pressByTestIdAsync('new-session-cloud-environment.trigger');
+                    await field.pressByTestIdAsync(`new-session-cloud-environment:saved:${savedEnvironment.id}`);
+                } else {
+                    await vi.waitFor(() => expect(field.findByTestId('new-session-cursor-cloud-environment-id')).toBeTruthy());
+                    await act(async () => field.changeTextByTestId('new-session-cursor-cloud-environment-id', 'env_manual'));
+                    expect(requests).toEqual([]);
+                }
+                await vi.waitFor(() => expect(composer().canCreate, composer().connectionStatus?.text).toBe(true));
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toMatchObject([{
+                    sessionPlacement: { kind: 'home' },
+                    configuration: { providerEnvironment: { selection: { savedEnvironmentId: machine ? savedEnvironment.id : 'env_manual' } } },
+                }]));
+            } finally { await where?.unmount(); await hook.unmount(); }
+        });
+
         it.each(CLOUD_AGENTS)('starts $agentId from the Home before its environment is chosen, when there is no computer', async agent => {
             const { hook, composer } = await mountHomeCloudComposer(agent, ['work'], { picked: 'work', environmentOpen: true });
             let picker: Awaited<ReturnType<typeof renderScreen>> | null = null;

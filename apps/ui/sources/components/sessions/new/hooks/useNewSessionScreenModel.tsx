@@ -3939,13 +3939,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? readCloudDefaultRepository(selectedPath, selectedMachineHomeDir, repoScmSnapshot?.repo ?? null, cloudDefaultOriginPolicy)
         : undefined, [cloudDefaultOriginPolicy, cloudDefaultUsesGitHub, repoScmSnapshot, selectedMachineHomeDir, selectedPath]);
     const cloudEnvironmentDiscovery = React.useMemo(() => {
-        if (!cloudSelected || !cloudScope || !selectedMachineId || !cloudEnvironmentOptions) return undefined;
+        if (!cloudSelected || !cloudScope || (!cloudUsesHome && !selectedMachineId) || !cloudEnvironmentOptions) return undefined;
         const remotes = cloudEnvironmentOptions.repositoryFilter ? repoScmSnapshot?.repo.remotes : undefined;
         const origin = remotes?.find(remote => remote.name === 'origin') ?? remotes?.[0];
         const repositoryOrigin = resolveScmRemoteWebLink(origin?.fetchUrl ?? '')?.url;
         const credentialRef = readCloudEnvironmentCredentialRef(cloudEnvironmentOptions, connectedServicesBindingsPayload);
-        return { serverId: cloudScope.serverId, accountId: cloudScope.accountId, machineId: selectedMachineId, repositoryOrigin, credentialRef };
-    }, [cloudEnvironmentOptions, cloudScope, cloudSelected, connectedServicesBindingsPayload, repoScmSnapshot?.repo.remotes, selectedMachineId]);
+        return {
+            serverId: cloudScope.serverId,
+            accountId: cloudScope.accountId,
+            ...(!cloudUsesHome && selectedMachineId ? { machineId: selectedMachineId } : {}),
+            repositoryOrigin,
+            credentialRef,
+        };
+    }, [cloudEnvironmentOptions, cloudScope, cloudSelected, cloudUsesHome, connectedServicesBindingsPayload, repoScmSnapshot?.repo.remotes, selectedMachineId]);
     const cloudEnvironmentField = React.useMemo(() => cloudUi && !cloudResumeSessionId
         ? <AgentCloudEnvironmentFields key={selectedBackendTargetKey} environment={cloudUi.environment}
             savedId={cloudEnvironmentId} object={cloudEnvironmentFields} defaults={cloudEnvironmentDefaults}

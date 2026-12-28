@@ -24,11 +24,11 @@ export type CloudSavedEnvironments =
       retry?: () => void;
     }>;
 
-/** Where an Agent's saved cloud environments are read: its plugin's option Action, on the Machine that starts the cloud. */
+/** The Account scope for saved environments, with a Machine pin when the cloud starts there. */
 export type CloudEnvironmentDiscovery = Readonly<{
   serverId: string;
   accountId: string;
-  machineId: string;
+  machineId?: string;
   credentialRef?: QualifiedConnectedAccountRef;
   /** The selected checkout's SCM origin, which narrows a vendor list to that repository. */
   repositoryOrigin?: string;
@@ -68,7 +68,7 @@ export function useCloudSavedEnvironments(
     const input = {
       actionId: options.actionId,
       fieldPath: options.fieldPath,
-      machineId: discovery.machineId,
+      ...(discovery.machineId ? { machineId: discovery.machineId } : {}),
       draftInput: {
         ...(discovery.credentialRef ? { credentialRef: discovery.credentialRef } : {}),
         ...(discovery.repositoryOrigin ? { repositoryOrigin: discovery.repositoryOrigin } : {}),
