@@ -169,6 +169,10 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
             const container = options.containerRef.current;
             if (!container || isWithinInertSubtree(container)) return;
 
+            const activeElement = document.activeElement;
+            const focusedOverlay = getContainingWebOverlay(activeElement);
+            if (focusedOverlay && focusedOverlay !== container) return;
+
             const focusableElements = listWebFocusableElements(container);
             if (focusableElements.length === 0) {
                 event.preventDefault();
@@ -179,7 +183,6 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
 
             const firstFocusableElement = focusableElements[0]!;
             const lastFocusableElement = focusableElements[focusableElements.length - 1]!;
-            const activeElement = document.activeElement;
             const focusIsOutsideOverlay = activeElement == null || !container.contains(activeElement);
             const shouldWrapBackward = event.shiftKey
                 && (focusIsOutsideOverlay || activeElement === container || activeElement === firstFocusableElement);
