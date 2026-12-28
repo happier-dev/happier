@@ -744,7 +744,7 @@ async function resolveRemoteSshAuth(params: Readonly<{
 
   if (auth.mode === 'password') {
     const passwordFromParams = typeof params.parsedRemote.ssh.password === 'string'
-      ? params.parsedRemote.ssh.password.trim()
+      ? params.parsedRemote.ssh.password
       : '';
     if (passwordFromParams) {
       return {

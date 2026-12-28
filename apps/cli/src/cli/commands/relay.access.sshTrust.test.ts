@@ -1,10 +1,11 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { promptInput, remoteCommand, unreadableTrust } = vi.hoisted(() => ({
+const { promptInput, promptSecret, remoteCommand, unreadableTrust } = vi.hoisted(() => ({
   promptInput: vi.fn<(message: string) => Promise<string>>(),
+  promptSecret: vi.fn<(message: string) => Promise<string>>(),
   remoteCommand: vi.fn(async () => { throw new Error('Stopped at the SSH execution boundary'); }),
   unreadableTrust: { path: '' },
 }));
@@ -25,6 +26,7 @@ vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   isInteractiveTerminal: () => true,
   promptInput,
 }));
+vi.mock('@/terminal/prompts/promptSecret', () => ({ promptSecret }));
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
@@ -137,4 +139,35 @@ it('merges overlapping relay access approvals with the latest real known_hosts c
     await Promise.all(attempts);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+describe.each(['status', 'configure', 'disable'] as const)('SSH password for relay access %s', command => {
+  it.each([
+    { label: 'padded environment', env: '  fixture-ssh  ', answer: '' },
+    { label: 'spaces-only environment', env: '   ', answer: '' },
+    { label: 'padded prompt', env: '', answer: '  fixture-ssh  ' },
+    { label: 'spaces-only prompt', env: '', answer: '   ' },
+    { label: 'empty prompt', env: '', answer: '' },
+  ])('passes $label input to the SSH execution boundary', async ({ env, answer }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-relay-password-'));
+    const path = join(root, 'known_hosts');
+    await writeFile(path, 'example.test ssh-ed25519 AAAATEST\n');
+    vi.stubEnv('HAPPIER_SSH_PASSWORD', env);
+    promptSecret.mockResolvedValue(answer);
+    try {
+      await expect(runRelayAccessSubcommand([
+        command, '--ssh', 'dev@example.test', '--ssh-auth', 'password', '--known-hosts-path', path,
+        ...(command === 'configure' ? ['--provider', 'lan', '--url', 'https://relay.example.test'] : []),
+        ...(command === 'disable' ? ['--yes'] : []),
+      ])).rejects.toThrow('Stopped at the SSH execution boundary');
+      expect(remoteCommand).toHaveBeenCalledWith(expect.objectContaining({
+        auth: { mode: 'password', password: env || answer },
+      }));
+      if (env) expect(promptSecret).not.toHaveBeenCalled();
+      else expect(promptSecret).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

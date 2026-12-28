@@ -99,7 +99,7 @@ function resolveOpenSshAuth(request: SshTunnelEnsureRequest): OpenSshAuth {
     return { mode: 'keyFile', privateKeyPath: identityFile };
   }
   if (request.ssh.auth === 'password') {
-    const password = String(request.ssh.password ?? '').trim();
+    const password = request.ssh.password ?? '';
     if (!password) {
       throw new Error('password is required for password SSH tunnel auth');
     }

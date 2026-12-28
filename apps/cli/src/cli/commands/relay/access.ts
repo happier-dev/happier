@@ -239,7 +239,7 @@ function normalizeRelayAccessSshAuthValue(value: string | null, identityFile: st
 }
 
 async function resolveRelayAccessSshPassword(sshTarget: string): Promise<string> {
-    const envPassword = String(process.env.HAPPIER_SSH_PASSWORD ?? '').trim();
+    const envPassword = process.env.HAPPIER_SSH_PASSWORD ?? '';
     if (envPassword) {
         return envPassword;
     }
@@ -250,7 +250,7 @@ async function resolveRelayAccessSshPassword(sshTarget: string): Promise<string>
     if (!isInteractiveTerminal()) {
         throw new Error('Password SSH auth requires an interactive terminal or HAPPIER_SSH_PASSWORD.');
     }
-    return (await promptSecret(`SSH password for ${sshTarget}: `)).trim();
+    return promptSecret(`SSH password for ${sshTarget}: `);
 }
 
 async function resolveRelayAccessSshTarget(args: string[]): Promise<Readonly<{ target: systemTasks.RelayAccessTaskTarget; rest: string[] }>> {

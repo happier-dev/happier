@@ -42,6 +42,42 @@ function createRegistry(entries: readonly SshTunnelRegistryEntry[] = []) {
 }
 
 describe('createSshTunnelSupervisor', () => {
+  it.each([
+    { label: 'padded', password: '  fixture-ssh  ' },
+    { label: 'spaces only', password: '   ' },
+    { label: 'empty', password: '' },
+  ])('handles a $label password when opening the SSH forward', async ({ password }) => {
+    const { createSshTunnelSupervisor } = await import('./supervisor');
+    const openForward = vi.fn(async () => ({
+      localPort: 49152,
+      remoteHost: '127.0.0.1',
+      remotePort: 8787,
+      controlPath: '/tmp/control.sock',
+      close: vi.fn(),
+    }));
+    const supervisor = createSshTunnelSupervisor({
+      registry: createRegistry(),
+      openForward,
+      allocateLocalPort: async () => 49152,
+      isLocalPortAvailable: async () => true,
+      probeUrl: async () => ({ state: 'healthy', checkedAt: '2026-05-06T00:00:00.000Z' }),
+      closeForward: async () => {},
+    });
+    const request = createRequest();
+    try {
+      const result = supervisor.ensureTunnel({ ...request, ssh: { ...request.ssh, auth: 'password', password } });
+      if (password === '') {
+        await expect(result).rejects.toThrow('password is required for password SSH tunnel auth');
+        expect(openForward).not.toHaveBeenCalled();
+      } else {
+        await result;
+        expect(openForward).toHaveBeenCalledWith(expect.objectContaining({ auth: { mode: 'password', password } }));
+      }
+    } finally {
+      await supervisor.stopAllTunnels();
+    }
+  });
+
   it('isolates tunnel adoption and shutdown between daemon scopes sharing a data root', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-tunnel-scopes-'));
     vi.stubEnv('HAPPIER_HOME_DIR', home);

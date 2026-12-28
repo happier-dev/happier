@@ -120,7 +120,7 @@ export function useRemoteHostEditor(props: Readonly<{
         const existingIdentityPrivateKeyRef = existing?.ssh.identityPrivateKeySecretRef ?? null;
         const sshAuthMode = normalizeRemoteHostAuthMode(state.sshDraft.authMode);
         const target = buildSshTarget({ username: state.sshDraft.username.trim(), host: state.sshDraft.host.trim() });
-        const passwordRaw = String(state.sshDraft.password ?? '').trim();
+        const passwordRaw = state.sshDraft.password;
         const privateKeyRaw = String(state.privateKeyMaterialDraft ?? '').trim();
         const credentialChanges: RemoteHostCredentialChanges = effectiveSecretMaterialAllowed ? {
             ...(state.savePassword

@@ -2,8 +2,9 @@ import { expect, it } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createSystemTaskRunner } from '@/components/systemTasks/createSystemTaskRunner';
 import { buildRemoteSshManageHostSystemTaskSpec } from '@/components/systemTasks/specs/remoteSsh/buildRemoteSshManageHostSystemTaskSpec';
+import { resolveRemoteHostEffectiveSshConfig } from '@/sync/domains/remoteHosts/resolveRemoteHostEffectiveSshConfig';
 import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
-import { connectRemoteHostFromDevice, startAdmittedRemoteHostSystemTask } from './remoteHostTaskOperations';
+import { connectRemoteHostFromDevice, startAdmittedRemoteHostSystemTask, startRemoteHostMaintenanceTask } from './remoteHostTaskOperations';
 
 it('cancels the accepted task if its captured Account retires before runner acceptance returns', async () => {
     const acceptance = createDeferred<string>();
@@ -72,4 +73,35 @@ it.each([false, true])('starts desktop Connect with the saved key when no local 
     } else {
         expect(started[0]?.params).toMatchObject({ ssh: { identityPrivateKey: keyMaterial } });
     }
+});
+
+it.each([
+    { label: 'padded', password: '  fixture-ssh  ' },
+    { label: 'spaces only', password: '   ' },
+    { label: 'empty', password: '' },
+])('uses a changed $label value when testing the connection again', async ({ password }) => {
+    const started: SystemTaskSpec[] = [];
+    const runner = createSystemTaskRunner({ mode: 'tauri', bridge: {
+        start: async spec => { started.push(spec); return `connection-${started.length}`; },
+        subscribe: async () => () => {},
+        cancel: async () => {},
+        respond: async () => {},
+    } });
+    const host = { id: 'host-a', name: 'Host', createdAt: 1, updatedAt: 1, lastUsedAt: null,
+        ssh: { target: 'dev@example.test', authMode: 'password' as const,
+            passwordSecretRef: 'happier:shared-secret:v1:ssh-password' } };
+    let savedValue = 'previous-fixture';
+    const testConnection = async () => {
+        const config = await resolveRemoteHostEffectiveSshConfig({ remoteHost: host, localOverrides: null,
+            secretMaterialAllowed: true, readSavedSecretValue: async () => ({ ok: true, value: savedValue }) });
+        if (!config.ok) throw new Error(config.error.code);
+        await startRemoteHostMaintenanceTask({ runner, action: 'testConnection', assertCurrent: () => {}, config: config.value });
+    };
+    await testConnection();
+    savedValue = password;
+    await testConnection();
+    expect(started[0]?.params).toHaveProperty('ssh.password', 'previous-fixture');
+    expect(started[1]?.params).toHaveProperty('action', 'testConnection');
+    if (password === '') expect(started[1]?.params).not.toHaveProperty('ssh.password');
+    else expect(started[1]?.params).toHaveProperty('ssh.password', password);
 });

@@ -139,11 +139,11 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                 let passwordAnswered = false;
                 const finish = () => {
                     const snapshot = runner.getSnapshot(taskId);
-                    if (!submitted.savedHostId && submitted.password.trim() && !passwordAnswered
+                    if (!submitted.savedHostId && submitted.password && !passwordAnswered
                         && resolveRemoteSshBootstrapPrompt(snapshot)?.kind === 'ssh.password' && lifetime?.isCurrent()
                         && areAccountSettingsScopesEqual(storage.getState().settingsScope, scope)) {
                         passwordAnswered = true;
-                        void runner.respond(taskId, { password: submitted.password.trim() }).catch(() => { passwordAnswered = false; });
+                        void runner.respond(taskId, { password: submitted.password }).catch(() => { passwordAnswered = false; });
                     }
                     const result = snapshot?.result;
                     if (!result || settled) return;
@@ -269,7 +269,7 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
         }
         if (answer.kind === 'ssh.password') {
             return runWithForm(handle.sshSubmission, async form => {
-                const password = form.sshPassword.trim();
+                const password = form.sshPassword;
                 if (!password) return fail('ssh_password_required');
                 assertCurrent();
                 try { await handle.runner.respond(taskId, { password }); }

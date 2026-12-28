@@ -632,7 +632,11 @@ describe('RemoteSshChecklistStep', () => {
         expect(screen.findByTestId('remote-ssh-step-execution')).toBeTruthy();
     });
 
-    it('hands on the Home it made, saved as that server described it', async () => {
+    it.each([
+        { label: 'padded', password: '  fixture-ssh  ' },
+        { label: 'spaces only', password: '   ' },
+        { label: 'empty', password: '' },
+    ])('hands off the created Home and resolves a $label relay password on explicit use', async ({ password }) => {
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',
@@ -659,7 +663,7 @@ describe('RemoteSshChecklistStep', () => {
             runner: runnerHarness.runner,
             initialDraft: {
                 username: 'dev',
-                host: 'example.test',
+                host: 'example.test', authMode: 'password', password,
             },
             onCompleted: (payload) => {
                 completed.push(payload);
@@ -688,13 +692,23 @@ describe('RemoteSshChecklistStep', () => {
         expect(completed).toEqual([
             expect.objectContaining({
                 home: expect.objectContaining({ name: 'example.test', homeConnectionDescriptor: createdSshHomeDescriptor }),
-                relayAccessTarget: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'agent' } },
+                relayAccessTarget: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'password' } },
             }),
         ]);
         expect(screen.getTextContent()).not.toContain('127.0.0.1');
+        const run = completed[0]?.runWithRelayAccessTarget;
+        expect(run).toBeTypeOf('function');
+        const target = run!((target) => Promise.resolve(target));
+        if (password === '') await expect(target).rejects.toThrow('relay_access_target_unavailable');
+        else await expect(target).resolves.toEqual({
+            kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'password', password },
+        });
     });
 
-    it('uses wizard chrome actions for SSH password prompts', async () => {
+    it.each([
+        { label: 'padded', password: '  fixture-ssh  ' },
+        { label: 'spaces only', password: '   ' },
+    ])('enables the wizard SSH password action for $label input', async ({ password }) => {
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',
@@ -766,7 +780,7 @@ describe('RemoteSshChecklistStep', () => {
         expect(screen.findByTestId('remote-ssh-step-prompt-password')).toBeTruthy();
 
         await act(async () => {
-            screen.changeTextByTestId('remote-ssh-step-prompt-password', 'hunter2');
+            screen.changeTextByTestId('remote-ssh-step-prompt-password', password);
         });
         expect(requirePrimary().disabled).toBe(false);
 
@@ -774,7 +788,7 @@ describe('RemoteSshChecklistStep', () => {
             await (requirePrimary().onPress as any)?.();
         });
 
-        expect(runnerHarness.respondSpy).toHaveBeenCalledTimes(1);
+        expect(runnerHarness.respondSpy).toHaveBeenCalledExactlyOnceWith(expect.any(String), { password });
 
         await act(async () => {
             requireSkip().onPress?.();

@@ -201,7 +201,7 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
         }
 
         latestPasswordDraftRef.current = '';
-        const password = String(params.sshPassword ?? '').trim();
+        const password = params.sshPassword ?? '';
         if (!password) {
             throw new Error('SSH password is required.');
         }
@@ -241,7 +241,7 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
         if (!activeTaskId || answeredPasswordPromptTaskIdRef.current === activeTaskId) {
             return;
         }
-        const password = latestPasswordDraftRef.current.trim();
+        const password = latestPasswordDraftRef.current;
         if (!password) {
             return;
         }

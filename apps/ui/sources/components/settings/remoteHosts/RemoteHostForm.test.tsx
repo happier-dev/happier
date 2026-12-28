@@ -142,15 +142,19 @@ describe('RemoteHostEditorSections', () => {
         expect(second.getCurrent().buildSavePayload()?.remoteHost.id).not.toBe(firstSubmission?.remoteHost.id);
     });
 
-    it('keeps newly typed credentials out of the durable host and passes them separately to the atomic save owner', async () => {
+    it.each([
+        { label: 'padded', password: '  fixture-ssh  ' },
+        { label: 'spaces only', password: '   ' },
+        { label: 'empty', password: '' },
+    ])('keeps a $label password out of the durable host and stages nonempty input for save', async ({ password }) => {
         const { useRemoteHostEditor } = await import('./RemoteHostForm');
         const hook = await renderHook(() => useRemoteHostEditor({ remoteHost: null, catalogRevision: 'absent', localOverrides: null, secretMaterialAllowed: true }));
         await act(async () => hook.getCurrent().setState(current => ({ ...current, name: 'Saved host', savePassword: true,
-            sshDraft: { ...current.sshDraft, username: 'root', host: 'example.test', authMode: 'password', password: 'private-password' } })));
+            sshDraft: { ...current.sshDraft, username: 'root', host: 'example.test', authMode: 'password', password } })));
         const payload = hook.getCurrent().buildSavePayload();
-        expect(payload).toMatchObject({ credentialChanges: { password: { kind: 'new', value: 'private-password' } } });
+        expect(payload?.credentialChanges).toEqual(password === '' ? undefined : { password: { kind: 'new', value: password } });
         expect(payload?.remoteHost.ssh).not.toHaveProperty('passwordEnc');
-        expect(JSON.stringify(payload?.remoteHost)).not.toContain('private-password');
+        expect(JSON.stringify(payload?.remoteHost)).not.toContain('fixture-ssh');
     });
 
     it('retains captured references while credentials are unavailable and emits clear only for an explicit credential edit', async () => {

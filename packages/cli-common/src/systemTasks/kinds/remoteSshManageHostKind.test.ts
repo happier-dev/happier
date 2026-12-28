@@ -1019,7 +1019,13 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(trustAccept).not.toHaveBeenCalled();
   });
 
-  it('prompts for an SSH password when missing and passes it to the install step', async () => {
+  it.each([
+    { label: 'supplied padded', supplied: '  fixture-ssh  ', answer: '' },
+    { label: 'supplied spaces only', supplied: '   ', answer: '' },
+    { label: 'prompted padded', supplied: '', answer: '  fixture-ssh  ' },
+    { label: 'prompted spaces only', supplied: '', answer: '   ' },
+    { label: 'prompted empty', supplied: '', answer: '' },
+  ])('handles a $label password at the install boundary', async ({ supplied, answer }) => {
     const installRemoteCli = vi.fn(async () => {});
     const kind = createRemoteSshManageHostTaskKind({
       resolveHostTrust: async () => ({ status: 'trusted' }),
@@ -1047,34 +1053,32 @@ describe('createRemoteSshManageHostTaskKind', () => {
         ssh: {
           target: 'dev@example.test',
           auth: 'password',
+          password: supplied,
         },
       },
     });
 
-    const firstPoll = await waitForPendingPrompt(runner, { taskId: 'password-prompt', cursor: 0 });
-    expect(firstPoll.pendingPrompt).toEqual({
-      kind: 'ssh.password',
-      data: {
-        target: 'dev@example.test',
-      },
-    });
+    let cursor = 0;
+    if (!supplied) {
+      const prompt = await waitForPendingPrompt(runner, { taskId: 'password-prompt', cursor });
+      expect(prompt.pendingPrompt).toEqual({ kind: 'ssh.password', data: { target: 'dev@example.test' } });
+      cursor = prompt.nextCursor;
+      await runner.respond({ taskId: 'password-prompt', answer: { password: answer } });
+    }
 
-    await runner.respond({
-      taskId: 'password-prompt',
-      answer: { password: 'secret-password' },
-    });
-
-    const finalPoll = await waitForResult(runner, { taskId: 'password-prompt', cursor: firstPoll.nextCursor });
-    expect(finalPoll.result?.ok).toBe(true);
-    expect(installRemoteCli).toHaveBeenCalledWith(expect.objectContaining({
-      ssh: expect.objectContaining({
-        target: 'dev@example.test',
-      }),
-      auth: {
-        mode: 'password',
-        password: 'secret-password',
-      },
-    }));
+    const poll = await waitForResult(runner, { taskId: 'password-prompt', cursor });
+    const expected = supplied || answer;
+    if (expected === '') {
+      expect(poll.result).toMatchObject({ ok: false, error: { code: 'password_required' } });
+      expect(installRemoteCli).not.toHaveBeenCalled();
+    } else {
+      expect(poll.result?.ok).toBe(true);
+      expect(installRemoteCli).toHaveBeenCalledWith(expect.objectContaining({
+        auth: { mode: 'password', password: expected },
+      }));
+      if (supplied) expect(poll.events.some(event => event.type === 'prompt')).toBe(false);
+      if (expected.includes('fixture')) expect(JSON.stringify(poll.events)).not.toContain('fixture-ssh');
+    }
   });
 
   it('accepts publicdev as an alias for the dev channel label', async () => {

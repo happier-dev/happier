@@ -51,7 +51,7 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
         host,
     });
     const port = portText ? Number.parseInt(portText, 10) : Number.NaN;
-    const password = String(params.sshPassword ?? '').trim();
+    const password = params.sshPassword ?? '';
     const identityPrivateKey = String(params.identityPrivateKey ?? '').trim();
     const identityFile = String(params.identityFilePath ?? '').trim();
 

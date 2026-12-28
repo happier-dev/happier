@@ -46,7 +46,7 @@ export function buildRemoteSshBootstrapMachineSystemTaskSpec(params: Readonly<{
     });
     const port = portText ? Number.parseInt(portText, 10) : Number.NaN;
     const serviceMode = params.serviceMode === 'none' ? 'none' : 'user';
-    const passwordRaw = typeof params.sshPassword === 'string' ? params.sshPassword.trim() : '';
+    const passwordRaw = typeof params.sshPassword === 'string' ? params.sshPassword : '';
     const identityPrivateKeyRaw = typeof params.identityPrivateKey === 'string' ? params.identityPrivateKey.trim() : '';
 
     return {

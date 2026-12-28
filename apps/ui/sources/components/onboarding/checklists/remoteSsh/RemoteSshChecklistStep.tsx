@@ -128,7 +128,7 @@ function buildRelayAccessTargetFromResolvedFormState(params: Readonly<{
     const target = username ? `${username}@${host}` : host;
     const portText = params.sshPort.trim();
     const port = parseSshPortNumber(portText);
-    const password = params.sshPassword.trim();
+    const password = params.sshPassword;
     const identityFile = params.identityFilePath.trim();
 
     if (params.sshAuth === 'keyfile' && !identityFile) {
@@ -741,7 +741,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                     : prompt.kind === 'releaseChannel.switchDefaultForSetup'
                         ? t('common.continue')
                     : t('settings.machineSetupRemotePromptReplaceServicesAction');
-            const passwordRequired = prompt.kind === 'ssh.password' && draft.password.trim().length === 0;
+            const passwordRequired = prompt.kind === 'ssh.password' && draft.password.length === 0;
             props.onWizardPrimaryChange?.({
                 label: primaryLabel,
                 disabled: isStarting || passwordRequired,

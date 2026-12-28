@@ -1002,7 +1002,7 @@ async function resolveRemoteSshAuth(params: Readonly<{
   identityPrivateKey?: string | null;
 }>): Promise<Readonly<{ auth: RemoteSshAuth; cleanup: (() => Promise<void>) | null }>> {
   if (params.ssh.auth === 'password') {
-    const passwordFromParams = typeof params.ssh.password === 'string' ? params.ssh.password.trim() : '';
+    const passwordFromParams = typeof params.ssh.password === 'string' ? params.ssh.password : '';
     if (passwordFromParams) {
       return {
         auth: {
@@ -1021,7 +1021,7 @@ async function resolveRemoteSshAuth(params: Readonly<{
         target: params.ssh.target,
       },
     }) as { password?: unknown };
-    const password = typeof answer?.password === 'string' ? answer.password.trim() : '';
+    const password = typeof answer?.password === 'string' ? answer.password : '';
     if (!password) {
       throw new SystemTaskExecutionError('password_required', 'SSH password is required.');
     }

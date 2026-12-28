@@ -69,7 +69,7 @@ function buildOpenSshTransportArgs(params: Readonly<{
   if (params.auth.mode === 'keyFile' && !String(params.auth.privateKeyPath ?? '').trim()) {
     throw new Error('privateKeyPath is required for keyFile auth');
   }
-  if (params.auth.mode === 'password' && !String(params.auth.password ?? '').trim()) {
+  if (params.auth.mode === 'password' && !params.auth.password) {
     throw new Error('password is required for password auth');
   }
 
