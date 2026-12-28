@@ -526,7 +526,8 @@ describe('SessionModelPicker source browsing', () => {
     expect(await run('providers.models.projection', { agentTargetKey: AGENT, sourceConnectionId: connectionId })).toMatchObject({ ok: true,
       result: { groups: [{ authorization: { authorized: false, error: { code: 'provider_not_enabled_on_machine' } } }] } });
     expect(await run('providers.connections.describe', { connectionId })).toMatchObject({ ok: true,
-      result: { connections: [{ scope: 'machine', authorized: false, grants: { machineState: 'absent' } }] } });
+      result: { connections: [{ scope: 'machine', authorized: false, grants: { machineState: 'absent' },
+        authorizationError: { code: 'provider_not_enabled_on_machine', connectionId, machineId: machine.id } }] } });
     const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })
       .find(candidate => candidate.backendTargetKey === AGENT);
     const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
@@ -536,19 +537,51 @@ describe('SessionModelPicker source browsing', () => {
     const { NewSessionEngineOptionDetail } = await import('../new/components/NewSessionEngineOptionDetail');
     const screen = await renderScreen(<InjectedAuthProvider credentials={{ token, secret: encodeBase64(e2eeSecret, 'base64url') }}>
       <NewSessionEngineOptionDetail backendTarget={entry.backendTarget}
-        selectedMachineId={machine.id} capabilityServerId={guest.serverId} includeProviderConnectedAccounts />
+        selectedMachineId={machine.id} capabilityServerId={guest.serverId} includeProviderConnectedAccounts
+        selectedModelId="gpt-5.4" />
     </InjectedAuthProvider>);
     const moreSourceId = `model-picker-hidden-source:${connectionId}`;
     const model = { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId: 'deepseek-guest' };
     const row = `model-picker-overlay-option:${sessionModelSelectionKey(model)}`;
     await waitForHomeGovernance(() => expect(screen.findByTestId(moreSourceId)).not.toBeNull());
     expect(screen.findByTestId(row)).toBeNull();
+    await waitForHomeGovernance(() => {
+      expect(screen.getTextContent()).toContain(t('settingsProviders.errors.notEnabledOnMachineTitle'));
+      const enable = screen.findByTestId('provider-error-action:provider_not_enabled_on_machine');
+      expect(enable?.props.accessibilityLabel).toBe(t('settingsProviders.errors.actions.enableOnMachine'));
+    });
     await screen.pressByTestIdAsync(moreSourceId);
     await waitForHomeGovernance(() => {
       expect(screen.getTextContent()).toContain(t('settingsProviders.errors.notEnabledOnMachineTitle'));
       expect(screen.getTextContent()).toContain(t('settingsProviders.errors.actions.enableOnMachine'));
     });
     await screen.pressByTestIdAsync('model-picker-source-scope-back');
+
+    const { ExistingSessionModelPicker } = await import('./ExistingSessionModelPicker');
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {} };
+    function RunningSessionPicker() {
+      const currentSelection = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'gpt-5.4' };
+      const projection = useProviderModelProjection({ enabled: true, machineId: machine.id, serverId: guest.serverId,
+        agentTargetKey: AGENT, connectedServices, includeSavedConnections: true, currentSelection });
+      return <ExistingSessionModelPicker agentTargetKey={AGENT} backend={entry} canEditFavorites={false}
+        sessionAccountScope={{ serverId: guest.serverId, accountId: guest.accountId }}
+        connectedServices={connectedServices} includeProviderConnectedAccounts nativeModels={[{ label: 'GPT-5.4', value: 'gpt-5.4' }]}
+        providerGroups={projection.data?.groups ?? []} providerProjectionAuthoritative={projection.status === 'success'}
+        combinedProjectionRequested={projection.combinedProjectionRequested} projectionFailures={projection.refreshFailures}
+        projectionError={projection.error} sourceBrowse={{ machineId: machine.id, serverId: guest.serverId }}
+        selected={currentSelection} onSelect={() => {}} />;
+    }
+    const running = await renderScreen(<InjectedAuthProvider credentials={{ token, secret: encodeBase64(e2eeSecret, 'base64url') }}>
+      <RunningSessionPicker />
+    </InjectedAuthProvider>);
+    await waitForHomeGovernance(() => {
+      expect(running.getTextContent()).toContain(t('settingsProviders.errors.notEnabledOnMachineTitle'));
+      expect(running.findByTestId('provider-error-action:provider_not_enabled_on_machine')?.props.accessibilityLabel)
+        .toBe(t('settingsProviders.errors.actions.enableOnMachine'));
+    });
+    expect(running.findByTestId(row)).toBeNull();
+    await running.unmount();
+
     expect(await run('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, connectionId }))
       .toMatchObject({ ok: true, result: { connection: { authorized: true, grants: { machineState: 'valid', enabledMachineIds: [machine.id] } } } });
 

@@ -77,7 +77,7 @@ describe('provider error presentation', () => {
         const withheld = { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable', errorClass: 'Error',
             httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 };
         expect(presentProviderError({ ...createProviderErrorV1('agent_error'), failureCause: withheld }).descriptionKey)
-            .toBe('settingsProviders.errors.ownComputerNeededDescription');
+            .toBe('settingsProviders.errors.encryptedProviderOnSharedMachine');
     });
 
     it('classifies stale Account grants separately from stale Machine grants', () => {

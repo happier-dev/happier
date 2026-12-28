@@ -320,8 +320,16 @@ function severityFor(error: ProviderErrorV1): ProviderErrorPresentation['severit
     return error.retryable ? 'neutral' : 'warning';
 }
 
+export function isProviderRequesterSettingsWithheld(error: ProviderErrorV1 | null | undefined): boolean {
+    const cause = error?.failureCause;
+    return cause !== undefined && 'nativeErrorReason' in cause
+        && cause.nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1;
+}
+
 /** A refusal no Provider setting can fix: the reason itself, without a repair. */
-function resolveRefusalDescriptionKey({ code, failureCause, savedSecretReason }: ProviderErrorV1): TranslationKeyNoParams | null {
+function resolveRefusalDescriptionKey(error: ProviderErrorV1): TranslationKeyNoParams | null {
+    if (isProviderRequesterSettingsWithheld(error)) return 'settingsProviders.errors.encryptedProviderOnSharedMachine';
+    const { code, failureCause, savedSecretReason } = error;
     if (savedSecretReason === 'reference_forbidden') return 'settingsProviders.errors.secretNotSharedDescription';
     // Nothing about the connection helps here: the sentence says which computer to choose.
     if (code === 'provider_own_machine_required') return PRESENTATIONS[code].descriptionKey;
@@ -412,10 +420,6 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
         } : {}),
         // A typed transport cause that names the fix replaces the generic sentence (an unknown host: the Base URL).
         ...(error.failureCause?.errorCode === 'ENOTFOUND' ? { descriptionKey: 'settingsProviders.errors.hostNotFoundDescription' as const } : {}),
-        // Somebody else's computer holds none of this person's Account.
-        ...(error.failureCause && 'nativeErrorReason' in error.failureCause
-            && error.failureCause.nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 ? {
-                titleKey: 'common.unavailable' as const, descriptionKey: 'settingsProviders.errors.ownComputerNeededDescription' as const } : {}),
         ...(error.failureCause?.errorCode === 'machine_manage_required' ? { descriptionKey: 'toolView.actionOutcome.cause.machineManageRequired' as const } : {}),
         ...(error.failureCause?.phase === 'execution_authorization'
             && 'nativeErrorReason' in error.failureCause

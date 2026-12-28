@@ -840,6 +840,13 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             ...(observeSavedCatalogs ? { observedCatalogs } : {}),
             ...(notAsked && machineAccess ? { machine: { machineId: notAsked.machineId,
               readError: connection => machineAccess.find(access => access.connection.id === connection.id)!.error } } : {}) });
+          // The picker drops sources without selectable rows. Carry their machine refusal in the
+          // same channel as other source failures so the person can still open the existing recovery.
+          if (machineAccess && !sourceConnectionId && (request.input.mode === undefined || request.input.mode === 'picker')) {
+            for (const { connection, error } of machineAccess) {
+              if (error?.code === 'provider_not_enabled_on_machine') refreshFailures.push({ connectionId: connection.id, error });
+            }
+          }
           output = projection.status === 'success' && refreshFailures.length > 0 ? { ...projection, refreshFailures } : projection;
           break;
         }

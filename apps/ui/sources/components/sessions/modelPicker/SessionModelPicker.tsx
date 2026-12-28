@@ -31,7 +31,7 @@ import type {
 import { TeamCredentialRecipientQuotaRows } from '@/components/settings/teams/credentials/TeamCredentialRecipientQuotaRows';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
-import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { isProviderRequesterSettingsWithheld, presentProviderError } from '@/providers/connection/errorPresentation';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
@@ -493,17 +493,21 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
             scope={browseScope} onExit={exitBrowse} attachEntry={attachEntry} />;
     }
     // Provider discovery is a separate catalog from the authored native probe. Its failures
-    // describe the selected Provider (or an empty picker), never the selected native catalog.
-    // Browsing a source above retains that source's own projection and recovery.
+    // describe the selected Provider (or an empty picker). A saved Provider that's off on
+    // this computer still has a named recovery while the Agent's own models are shown.
     const nativeCatalogSelected = !(props.selected && isSessionModelRefSourceBound(props.selected))
         && !props.selectedTeamCredentialModel
         && (Boolean(props.selected) || props.nativeModels.some((model) => model.value !== 'default'));
     const nativeCatalogReady = nativeCatalogSelected && !props.probe?.failed
         && props.nativeModels.some((model) => model.value !== 'default');
     return <SessionModelPickerPane {...props}
-        projectionError={nativeCatalogSelected && (props.projectionError?.connectionId || nativeCatalogReady)
+        projectionError={nativeCatalogSelected && !isProviderRequesterSettingsWithheld(props.projectionError)
+            && (props.projectionError?.connectionId || nativeCatalogReady)
             ? null : props.projectionError}
-        projectionFailures={nativeCatalogSelected ? undefined : props.projectionFailures}
+        projectionFailures={nativeCatalogSelected
+            ? props.projectionFailures?.filter(({ error }) => error.code === 'provider_not_enabled_on_machine'
+                || isProviderRequesterSettingsWithheld(error))
+            : props.projectionFailures}
         onBrowseSource={props.sourceBrowse ? openHiddenSource : undefined}
         onAddProvider={addTarget ? addProvider : undefined}
         focusOrigin={focusOriginId === null ? undefined : { connectionId: focusOriginId, attachOrigin }} />;

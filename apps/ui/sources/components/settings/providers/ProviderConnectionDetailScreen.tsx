@@ -54,7 +54,7 @@ import {
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
-import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { isProviderRequesterSettingsWithheld, presentProviderError } from '@/providers/connection/errorPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import {
     presentProviderConnectionDetail,
@@ -1049,6 +1049,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     if (!connection && !query.data && !query.error) {
         return <ItemList>{machineSection(null)}</ItemList>;
     }
+    const machineSettingsWithheld = isProviderRequesterSettingsWithheld(query.machineError) ? query.machineError : null;
     const displayFailure = pickerVisibility?.error
         ? { error: providerErrorFromRpcFailure(pickerVisibility.error, { connectionId: props.connectionId }),
             reviewCurrentState: pickerVisibility.reviewCurrentState }
@@ -1060,9 +1061,11 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         }
         : query.error
             ? { error: query.error, retry: refreshConnectionQuery }
-            : connection?.authorizationError
-                ? { error: connection.authorizationError, retry: refreshConnectionQuery }
-                : null;
+            : machineSettingsWithheld
+                ? { error: machineSettingsWithheld, retry: undefined }
+                : connection?.authorizationError
+                    ? { error: connection.authorizationError, retry: refreshConnectionQuery }
+                    : null;
     // A stale Account grant is repaired by Use on all machines, so it is said once, under that switch (the
     // page is where its "Review account access" leads); only a failed write keeps its own card and Retry.
     const accountGrantStaleShownAtControl = accountGrantStale && displayFailure !== null
@@ -1255,7 +1258,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     );
     const onThisComputerRows = machineId ? (
         <>
-            {query.machineError ? <ProviderErrorItems error={query.machineError} layout="inline" retry={refreshConnectionQuery} /> : null}
+            {query.machineError && query.machineError !== displayError
+                ? <ProviderErrorItems error={query.machineError} layout="inline" retry={refreshConnectionQuery} /> : null}
             {focused && serverId && addressedScope && usageDeclaration?.definition.batch ? (
                 <ProviderConnectionBatchRows key={JSON.stringify([serverId, addressedScope.accountId, machineId, connection.connectionId])}
                     connectionId={connection.connectionId} machineId={machineId} serverId={serverId} runBatch={runProviderBatch} />
@@ -1870,16 +1874,16 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                     && machineView?.grants.machineState === 'valid';
                                 // On or off for all machines together (a public address, a gateway that is on for the Account): no switch of its own here.
                                 const gatewayOnForAccount = gateway !== null && machineView?.grants.accountState === 'valid';
-                                const sharedAccess = (machineView?.scope === 'account' || gatewayOnForAccount)
+                                const machineError = machineViewState?.status === 'error' ? machineViewState.error : null;
+                                const settingsWithheld = isProviderRequesterSettingsWithheld(machineError);
+                                const cannotRunHere = settingsWithheld || machineView?.authorizationError?.code === 'provider_own_machine_required';
+                                const sharedAccess = !cannotRunHere && (machineView?.scope === 'account' || gatewayOnForAccount)
                                     && machineView?.authorizationError?.code !== 'provider_not_enabled_on_machine'
                                     ? machineView?.authorized || gatewayOnForAccount ? t('settingsProviders.detail.onForAllMachines') : t('common.off') : undefined;
                                 const machineEndpoint = machineView?.endpoints
                                     .flatMap((endpoint) => endpoint.baseUrl ? [endpoint.baseUrl] : [])
                                     .join(' · ');
-                                const machineError = machineViewState?.status === 'error' ? machineViewState.error : null;
-                                // This gateway can't run there whatever the person answers, so the row says why and asks nothing.
-                                const cannotRunHere = machineView?.authorizationError?.code === 'provider_own_machine_required';
-                                const machineErrorPresentation = presentProviderError(cannotRunHere ? machineView?.authorizationError : machineError);
+                                const machineErrorPresentation = presentProviderError(machineError ?? (cannotRunHere ? machineView?.authorizationError : null));
                                 return (
                                     <React.Fragment key={rowKey}>
                                         <Item
@@ -1906,7 +1910,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                             showChevron={!selected}
                                             onPress={!selected ? () => machineChoices.selectTarget(row.target) : undefined}
                                         />
-                                        {machineError ? (
+                                        {machineError && !settingsWithheld ? (
                                             <ProviderErrorItems
                                                 error={machineError}
                                                 layout="inline"

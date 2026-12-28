@@ -4,7 +4,8 @@ import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -1247,6 +1248,43 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(screen.findAll(node => node.props.diagnosticCode === 'provider_own_machine_required')[0]?.props)
             .toMatchObject({ reason });
         expect(screen.findByTestId('provider-error-action:provider_own_machine_required')).toBeNull();
+    });
+
+    it('shows the shared-machine refusal on a saved gateway even when its Account grant is on', async () => {
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Subscriptions', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, revision: 3, createdAt: 1, updatedAt: 1 });
+        state.connection = createProviderConnectionViewFixture({ connectionId: saved.id,
+            contributionKey: 'happier.provider.cliproxyapi/cliproxyapi', revision: saved.revision, displayName: saved.displayName,
+            displayNameMode: saved.displayNameMode, role: saved.role,
+            deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null } });
+        let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+        expect(await createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+            readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+            readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+            writeCatalog: async (input) => { catalog = input.catalog; return { status: 'updated' }; },
+        })(parseProviderActionRequestV1('providers.connections.enabled.set', { action: 'setEnabled', connectionId: saved.id,
+            scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
+        await account.restore({ accountId: 'account-gateway-withheld', catalog, machines });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, 'machine-a');
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () => ({
+            status: 'error',
+            error: providerErrorFromRpcFailure({
+                ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable',
+                details: { requirement: 'requester_account_settings' },
+                failureCause: { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable',
+                    errorClass: 'Error', httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+            }, { connectionId: saved.id, machineId: 'machine-a' }),
+        }));
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => {
+            const notice = screen.findAll(node => node.props.diagnosticCode === 'requester_account_material_unavailable')[0];
+            expect(notice?.props.reason).toBe('settingsProviders.errors.encryptedProviderOnSharedMachine');
+        });
     });
 
     it('explains why a Restricted Machine cannot check the saved connection', async () => {
