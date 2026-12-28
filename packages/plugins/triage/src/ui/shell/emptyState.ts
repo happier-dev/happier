@@ -1,6 +1,7 @@
 import type { HappierSceneId } from '@happier-dev/plugin-ui';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { planTriageTaskViewInventoryV1 } from '../list/viewInventory.js';
 import type { TriageLensNarrowingV1 } from '../state/narrowing.js';
 import {
     readTriageListFailureNotice,
@@ -308,16 +309,27 @@ export function readTriageQuietGroupClaimV1(
 export function readTriageListEmptyState(
     state: TriageListShellStateV1,
     rowCount: number,
-    options: Readonly<{ narrowing: TriageLensNarrowingV1; text?: TriageTextResolverV1; locale?: string }>,
+    options: Readonly<{
+        narrowing: TriageLensNarrowingV1;
+        readKinds?: Parameters<typeof planTriageTaskViewInventoryV1>[0];
+        text?: TriageTextResolverV1;
+        locale?: string;
+    }>,
 ): TriageListEmptyStateV1 | null {
     if (state.kind !== 'window' || rowCount > 0) return null;
+    const readKinds = options.narrowing.tasks ? options.readKinds : undefined;
+    const tasks = readKinds && planTriageTaskViewInventoryV1(readKinds);
     return resolveTriageListEmptyState({
         coverage: state.body.coverage,
         failure: state.failure,
         refreshing: state.refreshing,
         narrowing: options.narrowing,
-        taskInventoryEmpty: state.window.rows.length === 0,
-        taskTrackerConnected: state.window.lanes.some((lane) => !sameTriageSourceIdentity(lane.source, INTERNAL_TASK_SOURCE_V1)),
+        // A source nobody describes here (its plugin is off) may be a tracker: only a known one without tasks is left out.
+        ...(readKinds === undefined || tasks === undefined ? {} : {
+            taskInventoryEmpty: !state.window.rows.some(({ entryRef }) => readKinds(entryRef.source) === undefined || tasks.includesKind(entryRef)),
+            taskTrackerConnected: state.window.lanes.some(({ source }) => !sameTriageSourceIdentity(source, INTERNAL_TASK_SOURCE_V1)
+                && (readKinds(source) === undefined || tasks.includesSource(source))),
+        }),
         ...(options.locale === undefined ? {} : { locale: options.locale }),
     }, options.text ?? ENGLISH_TEXT);
 }

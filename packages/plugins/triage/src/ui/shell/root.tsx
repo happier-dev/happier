@@ -2676,7 +2676,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * and §6.2's reachability state 5, where the reader's pins are the only rows
    * and there is no window to make a freshness claim about.
    */
-  const empty = readTriageListEmptyState(state, rowCount, { narrowing, text, locale: surfaceContext.locale });
+  const empty = readTriageListEmptyState(state, rowCount, { narrowing, readKinds: source => readSourceDescriptor(source)?.kinds, text, locale: surfaceContext.locale });
   // Pins stay listed under a narrowing (applying the filter to them is a separate product call, left as is), so a
   // narrowing that removed every other row says so below them instead of ending in a blank canvas.
   const pinnedCount = items.reduce((count, item) => item.group === 'pinned' ? count + 1 : count, 0);

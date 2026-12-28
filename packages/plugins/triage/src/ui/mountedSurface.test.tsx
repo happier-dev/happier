@@ -15,6 +15,8 @@ import { defineUiSurface, formatHappierAsOfTime, type PluginUiEphemeralSharedSco
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { PluginUiContextEnrichmentV1, PluginUiUpdateEntityDragDropRequestV1, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
+    REVIEW_TRIAGE_SOURCE_V1,
+    reviewTriageLocalRefV1,
     TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
@@ -95,6 +97,7 @@ import { PLUGIN_MANIFEST } from '../manifest.js';
 import { TriageResourceSurface } from './resourceSurface.js';
 import { createTriageResolveResourceActionHandler } from '../actions/resolveResource.js';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceActionInputV1Schema } from '../actions/resolveResourceProtocol.js';
+import { REVIEW_DESCRIPTOR_V1 } from '../reviews/contribution.js';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../internalTasks/contribution.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, internalTaskStateV1, type TaskList } from '../internalTasks/source.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
@@ -205,6 +208,9 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
     unlinkedTaskOnFirstPage?: boolean;
     taskSourceB?: boolean;
     readInternalTasks?: () => Promise<TaskList>;
+    readReviews?: ScanFn;
+    noExternalSources?: boolean;
+    waitForTaskList?: () => Promise<void>;
     sourceSettings?: boolean;
     /** Derived from the existing 1,000-row store fixture, not an observed F cardinality. */
     mixedFailureScale?: boolean;
@@ -212,9 +218,9 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
     /** Source A answers one complete page that asks nothing of the reader. */
     quietFirstPage?: boolean; singleSource?: boolean; coldSourceAdmission?: boolean }> = {}) {
     const { collections, control } = createTestkitCorpusCollections();
-    control.sourceInstances.seed(toCorpusStoredValue(instanceRow('a', SOURCE_A, INSTANCE_A, 1,
+    if (!options.noExternalSources) control.sourceInstances.seed(toCorpusStoredValue(instanceRow('a', SOURCE_A, INSTANCE_A, 1,
         options.mixedFailureScale ? 'GitHub workspace' : LABEL_A)));
-    if (!options.singleSource) control.sourceInstances.seed(toCorpusStoredValue(instanceRow('b', SOURCE_B, INSTANCE_B, 2,
+    if (!options.singleSource && !options.noExternalSources) control.sourceInstances.seed(toCorpusStoredValue(instanceRow('b', SOURCE_B, INSTANCE_B, 2,
         options.mixedFailureScale ? 'Bitbucket workspace' : LABEL_B)));
     const acmeSource = { pluginId: 'happier.third.acme', localId: 'issues' };
     const acmeInstance = '33333333-3333-4333-8333-333333333333';
@@ -328,10 +334,16 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
         };
     };
 
-    const admitted = [admittedSource(SOURCE_A, scanA), ...(options.singleSource || options.sourceBUnavailable ? [] : [admittedSource(SOURCE_B, scanB)]),
+    const admitted = [
+        ...(options.noExternalSources ? [] : [admittedSource(SOURCE_A, scanA),
+            ...(options.singleSource || options.sourceBUnavailable ? [] : [admittedSource(SOURCE_B, scanB)])]),
         ...(options.readInternalTasks ? [{
             ...admittedSource(INTERNAL_TASK_SOURCE_V1, async () => { throw new Error('Expected the Account task inventory'); }),
             descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+        }] : []),
+        ...(options.readReviews ? [{
+            ...admittedSource(REVIEW_TRIAGE_SOURCE_V1, options.readReviews),
+            descriptor: REVIEW_DESCRIPTOR_V1,
         }] : []),
         ...(options.mixedFailureScale ? [admittedSource(acmeSource, async input => {
             const { offset, limit } = input.page.kind === 'initial'
@@ -481,6 +493,7 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
         const refused = parsed.sources.kind === 'selected' && parsed.sources.sourceInstances.length === 1
             ? state.listInvocationFailure?.(parsed.sources.sourceInstances.map(source => source.sourceInstanceId)[0]!) ?? null : null;
         if (refused !== null) throw refused;
+        if (taskOnly) await options.waitForTaskList?.();
         // External-only cases select the fixture inventory so allConfigured does
         // not add the built-in Account Task source without a fixture transport.
         return await listTriageEntries({ ...parsed, sources: parsed.sources.kind === 'allConfigured' && !options.readInternalTasks
@@ -1271,6 +1284,57 @@ describe('the mounted PRs & Issues surface', () => {
         await act(async () => { await shell.press(await shell.getByRole('radio', { name: 'PRs & Issues' })); });
         await vi.waitFor(() => expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))?.filters.tasks).toBeUndefined());
         expect(harness.accountKv.setCallCount()).toBe(writesBefore);
+    });
+
+    it.each([false, true])('shows Tasks setup during the view switch and after the read (Review row=%s)', async (hasReview) => {
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const title = 'Review the revised plan';
+        const scope = { serverId: 'home-a', accountId: 'account-a' };
+        const harness = createHarness({
+            noExternalSources: true,
+            readInternalTasks: async () => ({ status: 'ok', scope, todos: [], undoneOrder: [], completedOrder: [] }),
+            readReviews: async () => ({
+                kind: 'complete',
+                evidence: { kind: 'walkFinished' },
+                observations: hasReview ? [{
+                    ...presentObservation({ entryId: 'review-1', title, sourceUpdatedAtMs: 1, involvement: ['reviewRequested'] }),
+                    localRef: reviewTriageLocalRefV1('review-1'),
+                }] : [],
+            }),
+            waitForTaskList: () => { started.resolve(); return release.promise; },
+        });
+        const shell = await mountSurface(renderShellSurface, harness, `tasks-first-run-${hasReview}`, sourceContextFixture(harness));
+        await settleWindow('view', shell);
+        const snapshot = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+        expect(snapshot().window?.rows.map(row => row.entryRef)).toEqual(hasReview
+            ? [{ source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1('review-1') }] : []);
+        try {
+            await act(async () => { await shell.press(await shell.getByRole('radio', { name: 'Tasks' })); });
+            await started.promise;
+            expect(snapshot().pending).not.toBe('idle');
+            await expect(shell.getByText('Start with your own list')).resolves.toBeDefined();
+        } finally {
+            release.resolve();
+            await settleWindow('view', shell);
+        }
+        await expect(shell.getByText('Start with your own list')).resolves.toBeDefined();
+    });
+
+    it('keeps the ordinary Mine answer when a tracker task is outside that audience', async () => {
+        const scope = { serverId: 'home-a', accountId: 'account-a' };
+        const harness = createHarness({
+            tasks: true,
+            singleSource: true,
+            quietFirstPage: true,
+            readInternalTasks: async () => ({ status: 'ok', scope, todos: [], undoneOrder: [], completedOrder: [] }),
+        });
+        const shell = await mountSurface(renderShellSurface, harness, 'tasks-outside-mine', sourceContextFixture(harness),
+            { subPath: 'tasks,mine' });
+        await settleWindow('view', shell);
+        const snapshot = readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+        expect(snapshot.window?.rows.map(row => row.entryRef.kindId)).toEqual(['issue']);
+        await expect(shell.getByText('No tasks here')).resolves.toBeDefined();
     });
 
     it.each([false, true])('settles unavailable admission without a loading or confirmed-empty claim (Tasks=%s)', async tasks => {
