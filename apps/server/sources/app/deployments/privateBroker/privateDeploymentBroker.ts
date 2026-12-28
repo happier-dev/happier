@@ -31,6 +31,7 @@ import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerA
     DeploymentBrokerGrantCloseV1Schema, DeploymentBrokerGrantEffectV1Schema,
     SignedDeploymentBrokerGrantMutationV1Schema, openDeploymentBrokerGrantCredentialV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { createPrivateDeploymentGrant, digestDeploymentBrokerGrantEffect, projectPrivateVercelGrantEffect } from './privateDeploymentGrant';
+import { closeBrokerAccount } from './privateBrokerAccountStore';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { PrivateWebhookBrokerPinSchema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { registerPrivateWebhookBroker } from './privateWebhookBroker';
@@ -167,8 +168,10 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             if (!parsed.success) return reply.code(400).send(unavailable());
             const { homeId, accountId } = parsed.data;
             if (homeId !== authenticatedHome(request)) return reply.code(403).send(unavailable());
-            const closed = await Promise.all([store.closeAccount(homeId, accountId),
-                provisionStore.closeAccountForms(homeId, accountId)]).then(() => true, () => false);
+            const closed = await closeBrokerAccount(store.pool, { homeId, accountId }, async client => {
+                await store.eraseAccountCredentials(client, homeId, accountId);
+                await provisionStore.eraseAccountForms(client, homeId, accountId);
+            }).then(() => true, () => false);
             return closed ? { ok: true as const } : reply.code(503).send(uncertain());
         });
     } catch (error) {

@@ -14,6 +14,8 @@ import {
     type PrivateBrokerDataViewArmV1, type PrivateBrokerDataViewRequestV1,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 
+import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+
 import { createBrokerTestAccount, createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
 
@@ -146,6 +148,15 @@ describe('broker admission for scheduled Data Views', () => {
                 expect((await post(cancelPath, exact)).json()).toEqual({ ok: true });
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, signed)).statusCode).toBe(409);
                 expect((await run(definition)).json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
+
+                const late = await signDataView({ ...arm, ...time(), triggerId: 'late-trigger' });
+                const closed = await post(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+                    { operation: 'account.close', homeId: binding.homeId, accountId: binding.accountId });
+                expect(closed.json()).toEqual({ ok: true });
+                const refused = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, late);
+                expect.soft(refused.statusCode).toBe(409);
+                expect.soft(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                expect.soft((await storage.database.query("SELECT 1 FROM broker_data_view_arm WHERE trigger_id = 'late-trigger'")).rows).toEqual([]);
             } finally {
                 await broker.close();
             }

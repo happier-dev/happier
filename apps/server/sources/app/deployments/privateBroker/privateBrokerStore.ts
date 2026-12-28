@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 
 import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 
@@ -11,7 +11,9 @@ import type { PrivateBrokerDataViewArmV1, PrivateBrokerDataViewPinV1, PrivateBro
 import type { PrivateWebhookBrokerPin } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { PrivateBrokerOperationRequestV1, PrivateBrokerTargetPinV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
-const install = `
+import { admitBrokerAccount, brokerAccountClosureSchema } from './privateBrokerAccountStore';
+
+const install = `${brokerAccountClosureSchema}
     CREATE TABLE IF NOT EXISTS broker_credential_binding (
         resource_id text PRIMARY KEY,
         revision bigint NOT NULL CHECK (revision > 0),
@@ -81,8 +83,10 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         async pin(binding: PrivateBrokerCredentialBindingV1, target: BrokerTargetPin, publicKey: string, proofLifetimeMs: number) {
             const { resourceRevision, ...scope } = binding;
             if (isDeploymentBrokerGrantResourceIdV1(scope.resourceId)) throw new Error('Grant binding requires authenticated enrollment');
-            await pool.query(`INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, proof_lifetime_ms)
-                VALUES ($1, $2, $3, $4, $5, $6)`, [scope.resourceId, resourceRevision, scope, target, publicKey, proofLifetimeMs]);
+            const pinned = await admitBrokerAccount(pool, scope, client =>
+                client.query(`INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, proof_lifetime_ms)
+                    VALUES ($1, $2, $3, $4, $5, $6)`, [scope.resourceId, resourceRevision, scope, target, publicKey, proofLifetimeMs]));
+            if (!pinned) throw new Error('Broker Account is closed');
         },
         async read(resourceId: string): Promise<BindingRow | undefined> {
             if (isDeploymentBrokerGrantResourceIdV1(resourceId)) return undefined;
@@ -127,19 +131,22 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             envelope: PrivateBrokerCredentialEnvelopeV1 | null, enroll: boolean): Promise<boolean> {
             const { resourceRevision, ...scope } = input;
             const args = [scope.resourceId, resourceRevision, scope, target, publicKey, envelope, envelope === null];
-            const changed = enroll
-                ? await pool.query(`INSERT INTO broker_credential_binding
+            const write = async (database: Pick<Pool, 'query'>) => {
+                const changed = enroll
+                    ? await database.query(`INSERT INTO broker_credential_binding
                     (resource_id, revision, scope, target, signing_public_key, envelope, withdrawn)
                     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (resource_id) DO NOTHING`, args)
-                : await pool.query(`UPDATE broker_credential_binding
+                    : await database.query(`UPDATE broker_credential_binding
                     SET revision = $2, target = $4, envelope = $6, withdrawn = $7
                     WHERE resource_id = $1 AND revision = $2::bigint - 1 AND NOT withdrawn
                         AND scope = $3 AND signing_public_key = $5 AND target->>'kind' = 'deploymentGrant'`, args);
-            if (changed.rowCount === 1) return true;
-            const replay = await pool.query(`SELECT 1 FROM broker_credential_binding WHERE resource_id = $1
-                AND revision = $2 AND scope = $3 AND target = $4 AND signing_public_key = $5
-                AND envelope IS NOT DISTINCT FROM $6::jsonb AND withdrawn = $7`, args);
-            return replay.rowCount === 1;
+                if (changed.rowCount === 1) return true;
+                const replay = await database.query(`SELECT 1 FROM broker_credential_binding WHERE resource_id = $1
+                    AND revision = $2 AND scope = $3 AND target = $4 AND signing_public_key = $5
+                    AND envelope IS NOT DISTINCT FROM $6::jsonb AND withdrawn = $7`, args);
+                return replay.rowCount === 1;
+            };
+            return enroll ? (await admitBrokerAccount(pool, scope, write)) === true : await write(pool);
         },
         /** Closing only lowers authority: drop the sealed credential at the next revision, or report the already-closed one. */
         async closeGrant(resourceId: string, scope: GrantBinding['scope']): Promise<number | undefined> {
@@ -172,7 +179,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         }>) {
             const { resourceRevision, ...scope } = input.binding;
             const target = { provider: 'gsc-oauth', connectedAccountId: input.connectedAccountId, property: input.property };
-            const { rowCount } = await pool.query(`
+            const attempt = await admitBrokerAccount(pool, scope, client => client.query(`
                 WITH pinned AS (
                     INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, proof_lifetime_ms)
                     VALUES ($1, $2, $3, $4, $5, $6)
@@ -189,8 +196,8 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 ON CONFLICT (resource_id) DO UPDATE SET state_digest = EXCLUDED.state_digest,
                     verifier = EXCLUDED.verifier, expires_at = EXCLUDED.expires_at`,
             [scope.resourceId, resourceRevision, scope, target, input.accountSigningPublicKey, input.proofLifetimeMs,
-                input.stateDigest, input.verifier, input.expiresAt]);
-            if (rowCount !== 1) throw new Error('Search Console credential belongs to another enrollment');
+                input.stateDigest, input.verifier, input.expiresAt]));
+            if (attempt?.rowCount !== 1) throw new Error('Search Console credential belongs to another enrollment');
         },
         async consumeGscOAuthAttempt(digest: string, now: number) {
             const { rows } = await pool.query<{
@@ -208,14 +215,15 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 verifier: attempt.verifier };
         },
         /** Account erasure drops every sealed credential, pending enrollment and Data View arm this Home placed for the Account. */
-        async closeAccount(homeId: string, accountId: string): Promise<void> {
-            await pool.query(`DELETE FROM broker_gsc_oauth_attempt AS attempt USING broker_credential_binding AS binding
+        async eraseAccountCredentials(client: PoolClient, homeId: string, accountId: string): Promise<void> {
+            // Occurrence admission locks the schedule before the binding.
+            await client.query(`UPDATE broker_data_view_arm SET arm = NULL
+                WHERE home_id = $1 AND account_id = $2 AND arm IS NOT NULL`, [homeId, accountId]);
+            await client.query(`DELETE FROM broker_gsc_oauth_attempt AS attempt USING broker_credential_binding AS binding
                 WHERE binding.resource_id = attempt.resource_id AND binding.scope->>'homeId' = $1 AND binding.scope->>'accountId' = $2`,
             [homeId, accountId]);
-            await pool.query(`UPDATE broker_credential_binding SET envelope = NULL, withdrawn = true
+            await client.query(`UPDATE broker_credential_binding SET envelope = NULL, withdrawn = true
                 WHERE scope->>'homeId' = $1 AND scope->>'accountId' = $2 AND NOT withdrawn`, [homeId, accountId]);
-            await pool.query(`UPDATE broker_data_view_arm SET arm = NULL
-                WHERE home_id = $1 AND account_id = $2 AND arm IS NOT NULL`, [homeId, accountId]);
         },
         async writeStandingSchedule<T extends StandingMutation>(request: T, digest: string): Promise<{ startsAt?: number } | null> {
             const address = [request.homeId, request.accountId, request.triggerId, request.automationId, request.triggerRevision, digest];
@@ -232,7 +240,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                         'siteId' in request ? request.siteId : null]);
                 return result.rowCount === 1 ? {} : null;
             }
-            const { rows } = await pool.query<{ startsAt: number }>(`
+            const applied = await admitBrokerAccount(pool, request, client => client.query<{ startsAt: number }>(`
                 INSERT INTO broker_data_view_arm (home_id, account_id, trigger_id, automation_id, revision, digest, arm)
                 VALUES ($1, $2, $3, $4, $5, $6, $7)
                 ON CONFLICT (home_id, account_id, trigger_id) DO UPDATE
@@ -248,8 +256,8 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                             AND broker_data_view_arm.arm - 'startsAt' = EXCLUDED.arm - 'startsAt')
                     ))
                 )
-                RETURNING arm->'startsAt' AS "startsAt"`, [...address, request]);
-            return rows[0] ?? null;
+                RETURNING arm->'startsAt' AS "startsAt"`, [...address, request]));
+            return applied?.rows[0] ?? null;
         },
         async readStandingSchedule({ homeId, accountId, triggerId }: StandingAddress) {
             const { rows } = await pool.query<{

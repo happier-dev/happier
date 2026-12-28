@@ -150,8 +150,15 @@ analytics Data Views.
 #### Provision and enroll
 
 1. Provision the broker database on the isolation host. Give the worker its own
-   database login with access to the broker tables. Deny Home API and ordinary
-   worker identities network and database access to this store and its backups.
+   PostgreSQL login. Each Broker startup runs the credential and provisioning
+   schema bootstrap. The login needs `CONNECT` on the database, `USAGE` and
+   `CREATE` on the Broker schema, and ownership of the Broker tables (or the
+   rights of their owning role) for `ALTER TABLE` and the foreign key
+   references. Keep these rights for restarts. Once connected, ordinary requests
+   use `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the Broker tables.
+   The current startup path uses the same login for both.
+   Deny Home API and ordinary worker identities network and database access
+   to this store and its backups.
    Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL` only on the broker worker.
 2. Start the server binary with `SERVER_ROLE=worker` and
    `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_WORKER=1`. Set
@@ -279,7 +286,11 @@ reviewed Source and pinned repository to match the package.
 2. Restore the broker database into an isolated recovery environment. Retrieve
    the matching seed from Strongbox and mount it with read access limited to the
    broker service identity. Verify the derived public key against the enrollment
-   record before accepting requests.
+   record before accepting requests. Restore table ownership to the Broker
+   login or its owning role. On startup the Broker brings an older store up to
+   the current schema in place, keeping saved credentials, forms, and operation
+   results. Restart with the same schema rights and verify the restored data
+   before accepting traffic.
 3. Run a synthetic enrolled inspection and replay its signed operation. Confirm
    that restoration preserves the binding and recorded settlement. Quarantine
    any restored credential whose operation history could have been lost. The

@@ -375,11 +375,17 @@ describe('private Search Console credential enrollment', () => {
                     binding: binding(accountId), accountSigningPublicKey, connectedAccountId: 'connected-gsc',
                     property: 'sc-domain:example.test', proofLifetimeMs: 60_000,
                 })).searchParams.get('state')!;
+                const late = { binding: { ...binding('account-a'), resourceId: 'broker:gsc:late' },
+                    accountSigningPublicKey, connectedAccountId: 'connected-gsc', property: 'sc-domain:example.test', proofLifetimeMs: 60_000 };
                 const erasedState = await begin('account-a');
                 const keptState = await begin('account-b');
                 const closed = await broker.app.inject({ method: 'POST', url: DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
                     headers: { authorization: `Bearer ${token}` }, payload: { operation: 'account.close', homeId: 'home-a', accountId: 'account-a' } });
                 expect(closed.statusCode, closed.body).toBe(200);
+                const beginLate = broker.gscOAuth!.beginEnrollment(late).then(() => true, () => false);
+                await expect.soft(beginLate).resolves.toBe(false);
+                expect.soft((await storage.database.query("SELECT 1 FROM broker_credential_binding WHERE resource_id = 'broker:gsc:late'")).rows)
+                    .toEqual([]);
                 const attempts = await storage.database.query<{ resource_id: string }>('SELECT resource_id FROM broker_gsc_oauth_attempt');
                 expect(attempts.rows).toEqual([{ resource_id: 'broker:gsc:account-b' }]);
                 const route = new URL(redirectUri).pathname;
