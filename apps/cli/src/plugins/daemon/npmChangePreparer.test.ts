@@ -81,7 +81,7 @@ vi.mock('node:fs/promises', async (original) => {
 });
 
 describe('plugin download request lifetime', () => {
-  it.each(['archive', 'npm', 'marketplace', 'update', 'disk'] as const)(
+  it.each(['archive', 'npm', 'marketplace', 'listing', 'pointer', 'update', 'disk'] as const)(
     'closes the paused %s body when the operation ends',
     async (kind) => {
       const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-transfer-'));
@@ -98,7 +98,7 @@ describe('plugin download request lifetime', () => {
       let bodyClosed = false;
       const bodyStarted = Promise.withResolvers<void>();
       const upstream = createServer((request, response) => {
-        if (!request.url?.endsWith('.tgz')) {
+        if (!request.url?.endsWith('.tgz') && request.url !== '/listing') {
           response.setHeader('content-type', 'application/json');
           response.end(JSON.stringify(fixture.metadata));
           return;
@@ -117,6 +117,10 @@ describe('plugin download request lifetime', () => {
       // Use a real local socket at the registry client's native HTTP boundary.
       vi.spyOn(https, 'request').mockImplementation(((options: https.RequestOptions, callback?: (response: IncomingMessage) => void) =>
         httpRequest({ hostname: '127.0.0.1', port, path: options.path, method: options.method }, callback)) as typeof https.request);
+      if (kind === 'listing' || kind === 'pointer') {
+        const { fetch } = await vi.importActual<typeof import('undici')>('undici');
+        vi.mocked(undici.fetch).mockImplementation((_url, init) => fetch(`http://127.0.0.1:${port}/listing`, init));
+      }
       let unhandledDiskError = false;
       const diskWriteStarted = Promise.withResolvers<void>();
       if (kind === 'disk') {
@@ -172,8 +176,9 @@ describe('plugin download request lifetime', () => {
         paused = true;
         const request = kind === 'archive'
           ? { kind: 'installArchive', locator: `http://127.0.0.1:${port}/archive.tgz` }
-          : kind === 'marketplace'
+          : kind === 'marketplace' || kind === 'listing'
             ? { kind: 'installMarketplace', sourceId: source.id, pluginId }
+            : kind === 'pointer' ? { kind: 'installGit', source: { kind: 'gitCatalog', sourceId: source.id, itemId: pluginId } }
             : kind === 'update' ? { kind: 'update', pluginId } : { ...install, selector: updated.version };
         if (kind === 'disk') {
           const completed = Promise.withResolvers<{ statusCode: number; body: string }>();

@@ -88,6 +88,7 @@ export async function resolveExactMarketplaceListingForInstall(
     expectedSourceBinding?: Pick<ExpectedMarketplaceListingV1, 'source' | 'registryProfileId'>;
   }>,
   serviceOverride?: Pick<ReturnType<typeof createMarketplaceIndexService>, 'queryExactListing'>,
+  signal?: AbortSignal,
 ): Promise<
   | Readonly<{ ok: true; resolution: ExactMarketplaceListingResolution }>
   | Readonly<{ ok: false; code: 'install_unavailable' | 'source_changed'; message: string }>
@@ -110,7 +111,7 @@ export async function resolveExactMarketplaceListingForInstall(
     pluginId,
     ...(params.packageName ? { packageName: params.packageName } : {}),
     ...(params.version !== undefined ? { version: params.version } : {}),
-  });
+  }, signal);
   if (!exact.ok) {
     return exact;
   }

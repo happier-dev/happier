@@ -2210,7 +2210,8 @@ export async function startDaemon(
       },
       happyHomeDir: configuration.happyHomeDir,
       marketplaceRegistryHost: {
-        withSource: (sourceId, use) => runWithServerHttpBaseUrl(readPluginRegistrySourceHome(), () => pluginRegistrySourceHost.withSource(sourceId, use)),
+        withSource: (sourceId, use, signal) => runWithServerHttpBaseUrl(readPluginRegistrySourceHome(), () => (signal
+          ? createCliRegistryHostV1({ credentials, secretSources: authoritativeSecretSources, signal }) : pluginRegistrySourceHost).withSource(sourceId, use)),
       },
       ...(managedResourcePreflight ? { managedResourcePreflight } : {}),
       daemonDatabaseLimits: createMachinePluginDaemonDatabaseLimitsPolicy(),

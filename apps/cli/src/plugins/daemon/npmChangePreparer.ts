@@ -205,6 +205,7 @@ async function admitMarketplaceRequest(
   happyHomeDir: string,
   request: Extract<PluginChangeRequest, { kind: 'installNpm' | 'installMarketplace' }>,
   service?: Pick<ReturnType<typeof createMarketplaceIndexService>, 'queryExactListing'>,
+  signal?: AbortSignal,
 ): Promise<Extract<PluginChangeRequest, { kind: 'installNpm' }>> {
   const expected = request.kind === 'installNpm' ? request.expectedMarketplaceListing : undefined;
   if (request.kind === 'installNpm' && !expected) return request;
@@ -218,7 +219,7 @@ async function admitMarketplaceRequest(
     ...(pointer.packageName ? { packageName: pointer.packageName } : {}),
     ...(pointer.version !== undefined ? { version: pointer.version } : {}),
     ...(expected ? { expectedSourceBinding: expected } : {}),
-  }, service);
+  }, service, signal);
   if (!result.ok) {
     if (result.code === 'registry_profile_required') throw new PluginRegistryProfileRequiredError(result.requirement);
     throw new DaemonPluginChangePreparationError(result.code, result.message);
@@ -346,7 +347,7 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
       throw new Error(`Plugin change '${input.kind}' is not implemented by the npm candidate adapter`);
     }
     if (input.kind === 'installNpm') assertMarketplaceRequestMatchesListing(input);
-    const request = await admitMarketplaceRequest(params.happyHomeDir, input, marketplaceIndexService);
+    const request = await admitMarketplaceRequest(params.happyHomeDir, input, marketplaceIndexService, context?.signal);
     const installedUpdate = context?.installedUpdate;
     const requestedUpdatePolicy = installedUpdate?.updatePolicy
       ?? request.expectedMarketplaceListing?.updatePolicy
