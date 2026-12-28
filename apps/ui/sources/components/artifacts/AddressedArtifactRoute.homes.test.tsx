@@ -365,6 +365,22 @@ describe('A link to a kind with its own page', () => {
     await target.unmount();
   });
 
+  it('reads the new Home when the same approval pane is retargeted', async () => {
+    const { other, current, serverId } = await createHomes(approval);
+    const { ApprovalDetailPage } = await import('@/app/(app)/inbox/approvals/[id]');
+    navigation.params = { id: ID, serverId: current.fixture.scope.serverId };
+    const page = await current.fixture.render(<ApprovalDetailPage />);
+    await vi.waitFor(() => expect(bodyReads(current).map(read => read.accountId)).toContain('alice-on-current'), WAIT);
+    expect(bodyReads(other)).toEqual([]);
+
+    current.reads.length = 0;
+    navigation.params = { id: ID, serverId };
+    await page.update(current.fixture.wrap(<ApprovalDetailPage />));
+    await vi.waitFor(() => expect(bodyReads(other).map(read => read.accountId)).toContain('alice-on-other'), WAIT);
+    expect(bodyReads(current)).toEqual([]);
+    await page.unmount();
+  });
+
   it('reads a skill on the Home it names, also from the link of its own page', async () => {
     const { current, serverId } = await createHomes(skill);
     const { artifactViewRoute } = await import('./artifactViewRoute');

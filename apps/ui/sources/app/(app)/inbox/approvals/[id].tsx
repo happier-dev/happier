@@ -40,7 +40,10 @@ export function ApprovalDetailPage() {
     <>
       <Stack.Screen options={screenOptions} />
       <NavigationBackChromeProvider control={phoneBack ?? inheritedBack}>
-        {React.createElement(ApprovalDetailScreen, detailProps)}
+        {React.createElement(ApprovalDetailScreen, {
+          ...detailProps,
+          key: JSON.stringify([detailProps.serverId?.trim() || null, detailProps.artifactId]),
+        })}
       </NavigationBackChromeProvider>
     </>
   );
