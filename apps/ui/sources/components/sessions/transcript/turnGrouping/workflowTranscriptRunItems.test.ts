@@ -28,12 +28,14 @@ function start(runId: string, seq: number, carrier: 'dedicated' | 'generic'): Me
     return { kind: 'tool-call', id: `start-${seq}`, localId: null, seq, createdAt: seq, children: [], tool };
 }
 
+const WAKE_BY_OWNER_STATE = { waiting_for_review: 'needs_you', running: 'published', succeeded: 'finished' } as const;
+
 function notice(runId: string, seq: number, ownerState: 'waiting_for_review' | 'running' | 'succeeded'): Message {
     return { kind: 'agent-event', id: `notice-${seq}`, localId: null, seq, createdAt: seq, event: {
         type: 'worker-update',
         update: { v: 1, workerKind: 'workflow_run', workerId: runId, ownerState, headline: ownerState,
             canInspect: true, transcriptPointer: { kind: 'workflow_run', runId },
-            ...(ownerState === 'waiting_for_review' ? { wake: 'needs_you' } : {}) },
+            wake: WAKE_BY_OWNER_STATE[ownerState] },
     } };
 }
 
