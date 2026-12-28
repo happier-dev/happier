@@ -107,6 +107,7 @@ export function buildNewSessionTempDataFromSessionConfiguration(params: Readonly
             : rekeyCompatibilityModelSelection(snapshot.modelSelection, snapshot.agentTarget),
         capabilitySelection: snapshot.capabilitySelection,
         connectedServices: snapshot.connectedServices,
+        terminal: null,
         windowsRemoteSessionLaunchMode: null,
         windowsRemoteSessionConsole: null,
         windowsTerminalWindowName: null,

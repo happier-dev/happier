@@ -253,7 +253,7 @@ function FleetRolloutReview(
           layout="inline"
           size="line"
           title={
-            settled === null
+            rollout.kind === 'rolling'
               ? t(`${s}.rollingOut`, { count: rollout.count })
               : settled === 'succeeded'
                 ? t('workflows.runState.succeeded')

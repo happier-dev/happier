@@ -106,7 +106,7 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
   const projection = bound && demanded ? record.projection ?? null : null;
   const observation = publishedUpdates;
   return {
-    observation, status: observation?.status ?? 'unknown', reason: observation?.reason ?? null,
+    observation, status: observation?.status ?? 'unknown' as const, reason: observation?.reason ?? null,
     backend: observation?.backend ?? null,
     pendingSecurity: observation?.pendingSecurity ?? null, pendingAll: observation?.pendingAll ?? null,
     rebootNeeded: observation?.rebootNeeded ?? null,
