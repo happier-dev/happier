@@ -33,7 +33,7 @@ import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/present
 import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { useToolCallWaitsForMessage } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
-import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
+import { resolveToolActionFailure, toolActionOutcomeLabel } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { doesToolInlineBodyStateError, resolveToolInlineErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
@@ -360,8 +360,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     }
 
     const statusKind = resolveToolStatusIndicatorKind(toolForRendering, declinedApproval);
+    const actionFailure = statusKind === 'error' ? resolveToolActionFailure(toolForRendering) : null;
     // A typed refusal is the product working as designed: quiet ink, not the failure rose.
-    const isRefusal = statusKind === 'error' && resolveToolActionFailure(toolForRendering)?.outcome === 'refused';
+    const isRefusal = actionFailure?.outcome === 'refused';
     if (statusKind === 'permission_blocked' || statusKind === 'stopped') {
         statusIcon = <Icon name="minus-circle" size={20} color={theme.colors.text.secondary} />;
     } else if (statusKind === 'permission_pending') {
@@ -453,8 +454,16 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const bodyStatesError = errorDisplay && doesToolInlineBodyStateError(
         errorDisplay, { hasSpecificView: Boolean(getToolViewComponent(normalizedToolName)), minimal },
     );
-    const errorSummary =
-        statusKind === 'error' && !bodyStatesError ? (resolveToolErrorSummary(toolForRendering) ?? t('common.error')) : null;
+    let errorSummary: string | null = null;
+    if (statusKind === 'error' && !bodyStatesError) {
+        if (actionFailure) {
+            const outcome = toolActionOutcomeLabel(actionFailure.outcome, actionFailure.code);
+            const cause = actionFailure.summary;
+            errorSummary = cause && cause !== outcome ? `${outcome} · ${cause}` : outcome;
+        } else {
+            errorSummary = resolveToolErrorSummary(toolForRendering) ?? t('common.error');
+        }
+    }
     const coarsePrimaryPointer = useCoarsePrimaryPointer();
 
     return (

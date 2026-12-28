@@ -2,6 +2,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createUseSettingMock } from '@/dev/testkit/mocks/storage';
@@ -17,6 +18,7 @@ installToolShellCommonModuleMocks({
                     if (key === 'toolViewDetailLevelDefault') return 'title';
                     if (key === 'toolViewDetailLevelDefaultLocalControl') return 'title';
                     if (key === 'toolViewExpandedDetailLevelDefault') return 'full';
+                    if (key === 'toolViewExpandedDetailLevelByToolName') return { mcp__happier__action_execute: 'summary' };
                     if (key === 'toolViewTapAction') return 'expand';
                     return null;
                 } }),
@@ -81,6 +83,35 @@ describe('stored tool result presentation', () => {
         expect(openText).not.toContain('"value"');
         expect(openText).not.toContain('<tool_use_error>');
     });
+
+    it.each([
+        { errorCode: 'feature_disabled', details: { featureId: 'workflows' },
+            cause: 'automationPages.gate.serverTitle' },
+        { errorCode: 'unsupported_action', details: { cause: 'unfamiliar_policy' }, cause: null },
+    ])('shows the typed Action refusal ($errorCode) in the collapsed and expanded card',
+        async ({ errorCode, details, cause }) => {
+            const result = JSON.stringify({ ok: false, errorCode, error: errorCode, details });
+            const tool = {
+                ...readStoredCall('mcp__happier__action_execute', {
+                    content: [{ type: 'text', text: result }], structuredContent: null, text: result,
+                    _mcp: { serverId: 'happier', toolId: 'action_execute' },
+                }, false),
+                input: { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: {} },
+            };
+            const screen = await renderWithSessionTranscriptSource(<ToolView tool={tool} metadata={null} messageId="call" />);
+            expect(screen.getTextContent()).toContain('toolView.actionOutcome.refused');
+            if (cause) expect.soft(screen.getTextContent()).toContain(cause);
+
+            await act(async () => screen.pressByTestId('tool-view-header-primary'));
+            expect(screen.getTextContent()).toContain('toolView.actionOutcome.refused');
+            expect(screen.findByTestId('mcp-tool-action-failure-details')).toBeTruthy();
+            if (cause) {
+                expect(screen.getTextContent().split(cause)).toHaveLength(2);
+            } else {
+                expect(screen.findByTestId('mcp-tool-action-failure')).toBeTruthy();
+            }
+        },
+    );
 
     it.each(['db_query', mcp])('renders a wrapped text success for %s without the storage envelope', async (name) => {
         const screen = await renderStoredCall(name, { value: '3 rows', _acp: {} }, false);
