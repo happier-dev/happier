@@ -257,10 +257,19 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
   const trackActiveImportSession = (uploadId: string | Promise<unknown>, filesystemScope?: PreparedFilesystemTransferScope, nativeExpiresAt?: number, finiteImport?: FiniteImport): void => {
     let settle!: (result: PreparedImportTransferSettlement) => void;
     const settlement = new Promise<PreparedImportTransferSettlement>((resolve) => { settle = resolve; });
-    activeImportSessionIds.set(uploadId, { ...(filesystemScope ? { filesystemScope } : {}), settlement, settle,
+    const active = { ...(filesystemScope ? { filesystemScope } : {}), settlement, settle,
       ...(finiteImport ? { finiteImport } : {}),
-      ...(nativeExpiresAt !== undefined ? { nativeExpiry: { at: nativeExpiresAt } } : {}) });
-    if (typeof uploadId === 'string') publishActiveSessionCount(); else emitActivity();
+      ...(nativeExpiresAt !== undefined ? { nativeExpiry: { at: nativeExpiresAt } } : {}) };
+    activeImportSessionIds.set(uploadId, active);
+    if (typeof uploadId === 'string') {
+      // A dead worker can no longer finish this upload: end it now with an unknown outcome instead of at its expiry.
+      void filesystemScope?.nativeImport?.workerExit?.then(ended => {
+        if (!ended || activeImportSessionIds.get(uploadId) !== active) return;
+        settle({ success: false, error: 'Native import cleanup could not be confirmed', errorCode: 'indeterminate' });
+        untrackActiveImportSession(uploadId);
+      });
+      publishActiveSessionCount();
+    } else emitActivity();
   };
 
   const untrackActiveImportSession = (uploadId: string | Promise<unknown>): void => {

@@ -117,6 +117,7 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
       linuxProcessLaunchScope,
       retainLaunch: release => { releaseLaunch = release; } });
     channel = createFilesystemEffectChannel({ input: process.child.stdin, output: process.child.stdout,
+      workerExit: process.handle.waitForExit().then(({ observed }) => observed.kind !== 'failed'),
       privateUploadAdmission: { homeId: native.homeServerIdentityId, accountId: native.requesterIdentity.requester.accountId,
         grantId: operationKey },
       onDirectoryPreflightRefused: diagnostic => recordDirectoryPreflightRefusal(diagnostic, {
