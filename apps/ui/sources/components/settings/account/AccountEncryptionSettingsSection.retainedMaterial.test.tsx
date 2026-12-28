@@ -137,10 +137,10 @@ function retainedSession(sessionId: string, encryptionMode: 'plain' | 'e2ee') {
 }
 
 /** Replacement Homes have real token-only Accounts and complete empty bootstrap replies. */
-function restoreOtherHome(serverUrl: string) {
+function restoreOtherHome(serverUrl: string, features = createRootLayoutFeaturesResponse()) {
     return restoreServerAccountForTest({ serverUrl, request: async (url, init) => {
         const path = new URL(String(url)).pathname;
-        if (path === '/v1/features' || path === '/v1/features/authenticated') return json(createRootLayoutFeaturesResponse());
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return json(features);
         if (path === '/v1/account/encryption') return json(AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }));
         if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v1/account/profile') return json(AccountProfileSchema.parse({ ...profileDefaults, id: 'account-a' }));
@@ -1265,7 +1265,10 @@ describe('Account encryption historical material custody', () => {
     it('does not replace the newly selected Home mode with an old Home conversion acknowledgement', async () => {
         let other: Awaited<ReturnType<typeof restoreOtherHome>> | undefined;
         const h = await mount({ initialMode: 'plain', beforeMigrationAcknowledgement: async () => {
-            other = await restoreOtherHome(`https://conversion-ack-other-${crypto.randomUUID()}.test`);
+            other = await restoreOtherHome(`https://conversion-ack-other-${crypto.randomUUID()}.test`, createRootLayoutFeaturesResponse({
+                features: { encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: false } } },
+                capabilities: { encryption: { storagePolicy: 'optional' } },
+            }));
         } });
         try {
             await convertWithReview(h.screen, true);
