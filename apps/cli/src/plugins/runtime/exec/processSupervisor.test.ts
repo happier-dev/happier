@@ -557,13 +557,18 @@ describe('spawnSupervisedPluginProcess', () => {
         });
     });
 
-    it('preserves binary output, sequence order, and explicit truncation', async () => {
+    it.each([1, 4])('preserves identical binary output and truncation with up to %i bytes per chunk', async chunkSize => {
         const chunks: Array<{ sequence: number; stream: string; data: number[] }> = [];
         const supervised = spawnSupervisedPluginProcess({
             command: process.execPath,
             args: ['-e', [
-                'process.stdout.write(Buffer.from([0, 255, 1, 2]));',
-                'process.stderr.write(Buffer.from([3, 0, 254]));',
+                'const out=Buffer.from([0,255,1,2]), err=Buffer.from([3,0,254,4]);',
+                'let offset=0;',
+                'process.stdin.on("data", ([size])=>{',
+                'process.stdout.write(out.subarray(offset,offset+size));',
+                'process.stderr.write(err.subarray(offset,offset+size));',
+                'offset+=size;',
+                '});',
             ].join('')],
             env: {},
             maxStdoutBytes: 3,
@@ -573,20 +578,30 @@ describe('spawnSupervisedPluginProcess', () => {
             chunks.push({ sequence: chunk.sequence, stream: chunk.stream, data: [...chunk.data] });
         });
 
-        const result = await supervised.handle.wait();
+        try {
+            for (let offset = 0; offset < 4; offset += chunkSize) {
+                // Both pipes deliver each write before the next, so small writes cannot coalesce.
+                const arrived = Promise.all([once(supervised.child.stdout, 'data'), once(supervised.child.stderr, 'data')]);
+                await supervised.handle.write(Uint8Array.of(chunkSize));
+                await arrived;
+            }
+            await supervised.handle.closeStdin();
+            const result = await supervised.handle.wait();
 
-        expect(result.termination).toEqual({
-            observed: { kind: 'exit', exitCode: 0 },
-            requestedBy: { kind: 'none' },
-        });
-        expect([...result.stdout]).toEqual([0, 255, 1]);
-        expect([...result.stderr]).toEqual([3, 0]);
-        expect(result.stdoutTruncated).toBe(true);
-        expect(result.stderrTruncated).toBe(true);
-        expect(chunks.map((chunk) => chunk.sequence)).toEqual(
-            chunks.map((_, index) => index + 1),
-        );
-        expect(chunks.flatMap((chunk) => chunk.data)).toEqual([0, 255, 1, 2, 3, 0, 254]);
+            expect(result.termination).toEqual({
+                observed: { kind: 'exit', exitCode: 0 },
+                requestedBy: { kind: 'none' },
+            });
+            expect([...result.stdout]).toEqual([0, 255, 1]);
+            expect([...result.stderr]).toEqual([3, 0]);
+            expect(result.stdoutTruncated).toBe(true);
+            expect(result.stderrTruncated).toBe(true);
+            expect(chunks.map(chunk => chunk.sequence)).toEqual(chunks.map((_, index) => index + 1));
+            expect(chunks.filter(chunk => chunk.stream === 'stdout').flatMap(chunk => chunk.data)).toEqual([0, 255, 1, 2]);
+            expect(chunks.filter(chunk => chunk.stream === 'stderr').flatMap(chunk => chunk.data)).toEqual([3, 0, 254, 4]);
+        } finally {
+            await supervised.dispose();
+        }
     });
 
     it('does not relabel an observed exit when disposal happens before close reconciliation', async () => {

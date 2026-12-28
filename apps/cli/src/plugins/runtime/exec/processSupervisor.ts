@@ -182,15 +182,15 @@ type SpawnSupervisedPluginProcessInput = Readonly<{
 }>;
 
 function appendBounded(
-    chunks: readonly Buffer[],
+    chunks: Buffer[],
     currentBytes: number,
     chunk: Buffer,
     maximum: number,
-): Readonly<{ chunks: readonly Buffer[]; bytes: number; truncated: boolean }> {
+): Readonly<{ bytes: number; truncated: boolean }> {
     const remaining = Math.max(0, maximum - currentBytes);
     const retained = remaining === 0 ? Buffer.alloc(0) : chunk.subarray(0, remaining);
+    if (retained.byteLength > 0) chunks.push(retained);
     return {
-        chunks: retained.byteLength === 0 ? chunks : [...chunks, retained],
         bytes: currentBytes + retained.byteLength,
         truncated: chunk.byteLength > remaining,
     };
@@ -316,8 +316,8 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         && !input.terminateProcessTree && !input.processCustody;
     let leftInGroup: ReturnType<typeof captureEndedProcessGroup> | undefined;
     const outputListeners = new Set<(chunk: PluginProcessOutput) => void>();
-    let stdoutChunks: readonly Buffer[] = [];
-    let stderrChunks: readonly Buffer[] = [];
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let stdoutTruncated = false;
@@ -380,7 +380,6 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         if (!chunk.length) return;
         publishOutput('stdout', chunk);
         const next = appendBounded(stdoutChunks, stdoutBytes, chunk, stdoutMaximum);
-        stdoutChunks = next.chunks;
         stdoutBytes = next.bytes;
         stdoutTruncated ||= next.truncated;
         if (recordRuntimeLimitMeasurement && outputMeasurement) {
@@ -399,7 +398,6 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         if (!chunk.length) return;
         publishOutput('stderr', chunk);
         const next = appendBounded(stderrChunks, stderrBytes, chunk, stderrMaximum);
-        stderrChunks = next.chunks;
         stderrBytes = next.bytes;
         stderrTruncated ||= next.truncated;
         if (recordRuntimeLimitMeasurement && outputMeasurement) {
