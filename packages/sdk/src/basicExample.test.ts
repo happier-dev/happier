@@ -394,6 +394,31 @@ async function runBasicExample(
   }
 }
 
+function successfulSessionActionResponse(actionId: string): Readonly<Record<string, unknown>> {
+  if (actionId !== 'session.message.send') return successfulActionResponse(actionId);
+  return {
+    v: 1, actionId, execution: { ok: true, result: {
+      status: 'replied', localId: 'input-1',
+      outcome: { kind: 'answer', text: 'The requested task is complete.' },
+    } },
+  };
+}
+
+it.each([
+  { name: 'basic', examplePath: basicExamplePath, result: { status: 'failed', localId: 'input-1', code: 'session_input_turn_failed' }, reason: 'session_input_turn_failed' },
+  { name: 'comprehensive', examplePath: comprehensiveExamplePath, result: { status: 'replied', localId: 'confirm-finished', outcome: { kind: 'terminal_no_result' } }, reason: 'terminal_no_result' },
+])('reports a non-answer and stops the Session in the $name example', async ({ examplePath, result, reason }) => {
+  const example = await runBasicExample(actionId => actionId === 'session.message.send'
+    ? { v: 1, actionId, execution: { ok: true, result } }
+    : successfulSessionActionResponse(actionId), { examplePath });
+
+  expect(example.exitCode).toBe(1);
+  expect(example.stderr).toContain(reason);
+  expect(example.stdout).toBe('');
+  expect(example.actionIds).not.toContain('session.transcript.get');
+  expect(example.actionIds.at(-1)).toBe('session.stop');
+}, BASIC_EXAMPLE_TEST_TIMEOUT_MS);
+
 describe('comprehensive SDK example', () => {
   it('requires an explicit machine when several eligible server machines are available', async () => {
     const result = await runBasicExample(actionResponse, {
@@ -458,7 +483,7 @@ describe('comprehensive SDK example', () => {
   }, BASIC_EXAMPLE_TEST_TIMEOUT_MS);
 
   it('prints a compact semantic transcript summary instead of raw transcript payloads', async () => {
-    const result = await runBasicExample(successfulActionResponse);
+    const result = await runBasicExample(successfulSessionActionResponse);
 
     expect(result.exitCode, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
@@ -491,7 +516,7 @@ describe('comprehensive SDK example', () => {
 
 describe('basic SDK example', () => {
   it('prints the assistant result and exits after releasing follow and stopping the Session', async () => {
-    const result = await runBasicExample(successfulActionResponse, { examplePath: basicExamplePath });
+    const result = await runBasicExample(successfulSessionActionResponse, { examplePath: basicExamplePath });
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe('The requested task is complete.');
     expect(result.stdout).not.toContain(sensitivePayload);

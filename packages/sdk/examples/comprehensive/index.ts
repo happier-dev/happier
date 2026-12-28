@@ -64,10 +64,15 @@ try {
       break;
     }
 
-    await session.sendAndWait('Please confirm that you are finished.', {
+    const reply = await session.sendAndWait('Please confirm that you are finished.', {
       localId: 'confirm-finished',
       timeoutSeconds: 300,
     });
+    if (!('status' in reply)) throw new Error(`Session reply failed (${reply.kind}).`);
+    if (reply.status !== 'replied') {
+      throw new Error(`Session reply failed (${('code' in reply) ? reply.code : reply.status}).`);
+    }
+    if (reply.outcome.kind !== 'answer') throw new Error(`Session reply failed (${reply.outcome.kind}).`);
     const history = await session.history({
       limit: 3,
       roles: ['user', 'assistant'],
