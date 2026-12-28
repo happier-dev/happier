@@ -438,6 +438,10 @@ describe('DesktopWebViewEngine', () => {
         const page = new JSDOM('<button id="go">Go</button>', { url: 'https://example.com/', runScripts: 'outside-only' });
         // JSDOM has no native canvas renderer; report that platform capability as unavailable.
         vi.spyOn(page.window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+        // JSDOM supplies the guest DOM. Supply the visible button's native layout fragment.
+        const rect = new page.window.DOMRect(10, 10, 100, 25);
+        vi.spyOn(page.window.document.querySelector('#go')!, 'getClientRects')
+            .mockReturnValue(Object.assign([rect], { item: (index: number) => index === 0 ? rect : null }));
         const messages: string[] = [];
         Object.defineProperty(page.window, 'ipc', { value: { postMessage: (raw: string) => messages.push(raw) } });
         let clicks = 0;
