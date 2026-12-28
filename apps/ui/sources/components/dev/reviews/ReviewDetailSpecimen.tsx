@@ -8,6 +8,7 @@ import type { ReviewArtifactV1, ReviewRoundQualityV1 } from '@happier-dev/protoc
 import { ReviewRoundRuns } from '@/components/reviews/detail/ReviewDetailHost';
 import { reviewRoundReviewerRowCount } from '@/components/reviews/reviewRoundReviewers';
 import { ReviewChangesUnavailable } from '@/components/reviews/ReviewChangesHost';
+import { ReviewCommentReadControls } from '@/components/reviews/ReviewCommentReadControls';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -330,15 +331,17 @@ const SPECIMEN_RUNS_ROUND: ReviewArtifactV1['rounds'][number] = {
   ],
   runs: [{ kind: 'workflow', runId: 'run-workflow' }],
 };
-const retryNothing = () => undefined;
+const retryNothing = () => Promise.resolve();
 
 export function ReviewDetailSpecimen(
   props: Readonly<{ scene: string | null }>,
 ) {
   const scene = props.scene ?? 'findings';
   const checked = scene === 'checked';
+  const commentReadFailed = scene === 'comparison-comments-failed';
+  const commentPageFailed = scene === 'comparison-comments-more';
   const [tab, setTab] = React.useState<ReviewDetailTabId>(
-    scene === 'nomachine' ? 'changes' : scene === 'runs' ? 'runs' : 'findings',
+    scene === 'nomachine' || commentReadFailed || commentPageFailed ? 'changes' : scene === 'runs' ? 'runs' : 'findings',
   );
   const [openRowId, setOpenRowId] = React.useState<string | null>(
     scene === 'findings' || checked ? 'f1' : null,
@@ -609,14 +612,21 @@ export function ReviewDetailSpecimen(
           }}
         />
       ) : tab === 'changes' ? (
-        <ReviewChangesUnavailable
-          reason={null}
-          comments={NO_MACHINE_COMMENTS}
-          onOpenComment={(id) => {
-            setTab('findings');
-            setOpenRowId(id);
-          }}
-        />
+        <>
+          {commentReadFailed || commentPageFailed ? <ReviewCommentReadControls
+            comments={{ status: commentReadFailed ? 'failed' : 'loaded',
+              cursor: commentPageFailed ? 'next' : null, loadingMore: false, loadMoreFailed: commentPageFailed,
+              refresh: retryNothing, loadMore: retryNothing }}
+            retryTestID="review-round-changes:comments-retry" moreTestID="review-round-changes:comments-more" /> : null}
+          <ReviewChangesUnavailable
+            reason={null}
+            comments={commentReadFailed || commentPageFailed ? [] : NO_MACHINE_COMMENTS}
+            onOpenComment={(id) => {
+              setTab('findings');
+              setOpenRowId(id);
+            }}
+          />
+        </>
       ) : tab === 'runs' ? (
         <ReviewRoundRuns round={SPECIMEN_RUNS_ROUND} scope={null} subjectKind="comparison" onRetry={retryNothing} />
       ) : (

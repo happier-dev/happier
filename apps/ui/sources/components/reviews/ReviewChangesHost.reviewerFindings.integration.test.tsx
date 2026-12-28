@@ -284,6 +284,8 @@ it.each([
         }
 
         let capturedFile: ScmDiffFileResponse | undefined;
+        const commentRequests: Array<string | null> = [];
+        let testCommentRecovery = Boolean(retained);
         const createFixture = async (savedRound?: Awaited<ReturnType<typeof saveCapturedRound>>) => {
             const kv = savedRound ? createAccountKvHttpFixture() : null;
             const view = await createSessionFilesViewFixture({
@@ -303,6 +305,14 @@ it.each([
                         });
                     }
                     if (path === '/v1/reviews/comments') {
+                        if (testCommentRecovery) {
+                            const cursor = new URL(String(url)).searchParams.get('cursor');
+                            commentRequests.push(cursor);
+                            if (commentRequests.length === 1 || commentRequests.length === 3) {
+                                return Response.json({ error: 'unavailable' }, { status: 500 });
+                            }
+                            if (!cursor) return Response.json({ items: [], cursor: 'next' });
+                        }
                         return Response.json({ items: stored, cursor: null });
                     }
                     return kv ? kv.handleFetch(url, init) : Response.json({}, { status: 404 });
@@ -379,6 +389,26 @@ it.each([
                     }), 'the mounted Changes pane receives saved B from the daemon').toMatchObject({
                         requested: true, result: { success: true, diff: expect.stringContaining('+  return prices.reduce((sum, price) => sum - price, 0);') },
                     });
+                    if (testCommentRecovery) {
+                        const comparisonReads = [...view.requests];
+                        const retry = 'review-round-changes:comments-retry';
+                        const more = 'review-round-changes:comments-more';
+                        await expect.poll(() => panel.findByTestId(retry) !== null).toBe(true);
+                        await panel.pressByTestIdAsync(retry);
+                        await expect.poll(() => panel.findByTestId(more) !== null).toBe(true);
+                        expect(commentRequests).toEqual([null, null]);
+                        await panel.pressByTestIdAsync(more);
+                        await expect.poll(() => ({
+                            requests: [...commentRequests],
+                            recoveryVisible: panel.findByTestId(more) != null && panel.getTextContent().includes('Retry'),
+                        })).toEqual({ requests: [null, null, 'next'], recoveryVisible: true });
+                        expect(panel.findByTestId('captured-comparison-files')).not.toBeNull();
+                        await panel.pressByTestIdAsync(more);
+                        expect(commentRequests).toEqual([null, null, 'next', 'next']);
+                        await expect.poll(() => panel.findByTestId('review-finding-anchor:saved-claude')).not.toBeNull();
+                        expect(view.requests).toEqual(comparisonReads);
+                        testCommentRecovery = false;
+                    }
                     await expect.poll(() => panel.findByTestId('review-finding-anchor:saved-claude') !== null,
                         'the finding is visible in the captured gutter').toBe(true);
                 } finally {

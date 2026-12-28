@@ -77,6 +77,7 @@ import { filterReviewChangesComments, reviewChangesCommentEngineIds } from './re
 import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsRowSelection } from './ReviewFindingsList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { ReviewCommentReadControls } from '../ReviewCommentReadControls';
 import { createSessionAgentSignInRoute } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Typography } from '@/constants/Typography';
@@ -1148,13 +1149,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const overviewLeads = findings.rows.length === 0 && comments.status !== 'idle' && comments.status !== 'loading';
   const findingsEmptyLine = <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
     title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} />;
-  const commentReadControls = <>
-    {comments.status === 'failed' ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
-      action={{ label: t('common.retry'), testID: 'review-detail:comments-retry', onPress: () => void comments.loadMore().catch(() => undefined) }} /> : null}
-    {comments.status !== 'failed' && comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
-      label={t(comments.loadingMore ? 'common.loading' : comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')}
-      onPress={() => void comments.loadMore().catch(() => undefined)} /> : null}
-  </>;
+  const commentReadControls = <ReviewCommentReadControls comments={comments} retryTestID="review-detail:comments-retry"
+    moreTestID="review-findings-load-more-comments" />;
   // The findings, as the page's Findings tab and an embedded Review both draw them.
   const findingsBody = (
       <>

@@ -11,6 +11,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 import { ReviewChangesHost } from './ReviewChangesHost';
+import { ReviewCommentReadControls } from './ReviewCommentReadControls';
 import { ReviewReadFailure } from './ReviewReadFailure';
 import { filterReviewChangesComments } from './detail/reviewChangesComments';
 import { useReviewDetail } from './useReviewDetail';
@@ -84,16 +85,20 @@ export function ReviewRoundChanges(
     return <SurfaceStateCard kind="empty" size="line" title={t('artifacts.notFound')} />;
   }
   return (
-    <ReviewChangesHost
-      reviewId={record.reviewId}
-      roundOrdinal={roundOrdinal}
-      scope={scope}
-      capture={round?.comparisonCapture ?? null}
-      comments={roundComments}
-      view={view}
-      onSelectView={setView}
-      onOpenComment={openComment}
-      active={presented}
-    />
+    <>
+      <ReviewCommentReadControls comments={comments} retryTestID="review-round-changes:comments-retry"
+        moreTestID="review-round-changes:comments-more" />
+      <ReviewChangesHost
+        reviewId={record.reviewId}
+        roundOrdinal={roundOrdinal}
+        scope={scope}
+        capture={round?.comparisonCapture ?? null}
+        comments={roundComments}
+        view={view}
+        onSelectView={setView}
+        onOpenComment={openComment}
+        active={presented}
+      />
+    </>
   );
 }
