@@ -9,6 +9,7 @@ import { discardCapture } from '@/desktop/capture/nativeCapture';
 import { Modal } from '@/modal';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { desktopHostKind, invokeDesktopHost, isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -217,11 +218,11 @@ function TauriDesktopQuitHandoffRuntime(): null {
                 const activeServer = getActiveServerSnapshot();
                 const view = {
                     status,
-                    isDataReady: storage.isDataReady,
+                    activeServerId: activeServer.serverId,
+                    sessionListCoverage: sync?.readOrdinarySessionListCoverage(),
                     appAccountId: storage.profile?.id?.trim() || null,
                     activeRelayUrl: activeServer.serverUrl,
                     activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
-                    sessions: storage.sessions ?? null,
                 };
                 const { noManagedServicesRunning, visibleSessionCount } = readManagedServiceQuitImpact(view);
                 const decision = resolveDesktopQuitDecision({

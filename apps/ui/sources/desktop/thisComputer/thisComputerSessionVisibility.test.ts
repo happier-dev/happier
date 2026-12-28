@@ -24,18 +24,19 @@ const view = (overrides: Partial<AppHomeView> = {}, status: Record<string, unkno
         runningManagedServiceCount: 1,
         ...status,
     },
-    isDataReady: true,
+    activeServerId: 'home',
+    sessionListCoverage: { serverId: 'home', coverage: 'complete' },
     appAccountId: 'acct_app',
     activeRelayUrl: 'https://home.example.test',
     activeLocalRelayUrl: null,
-    sessions: {},
     ...overrides,
 });
 
 describe('this computer\'s session visibility (A13-01, A13-07)', () => {
     it('knows the app Home\'s sessions only for its own daemon, signed in to the app\'s account, once sessions loaded', () => {
         expect(readAppHomeSessionCount(view())).toBe(0);
-        expect(readAppHomeSessionCount(view({ isDataReady: false }))).toBeNull();
+        expect(readAppHomeSessionCount(view({ sessionListCoverage: { serverId: 'home', coverage: 'incomplete' } }))).toBeNull();
+        expect(readAppHomeSessionCount(view({ sessionListCoverage: { serverId: 'other', coverage: 'complete' } }))).toBeNull();
         expect(readAppHomeSessionCount(view({}, { daemonAccountId: 'acct_other' }))).toBeNull();
         expect(readAppHomeSessionCount(view({}, { daemonServerUrl: 'https://work.example.test' }))).toBeNull();
         expect(readAppHomeSessionCount(view({ status: null }))).toBeNull();
@@ -57,9 +58,9 @@ describe('this computer\'s session visibility (A13-01, A13-07)', () => {
 
     it('knows a stop ends no session when the complete inventory has nothing managed running, even unseen (N-15)', () => {
         const nothingRunning = { runningManagedServiceCount: 0, serviceRows: [managed('https://home.example.test', ['start'])], daemonRunning: false };
-        expect(readManagedServiceQuitImpact(view({ isDataReady: false, appAccountId: null }, nothingRunning)))
+        expect(readManagedServiceQuitImpact(view({ sessionListCoverage: undefined, appAccountId: null }, nothingRunning)))
             .toEqual({ noManagedServicesRunning: true, visibleSessionCount: 0 });
-        expect(readManagedServiceQuitImpact(view({ isDataReady: false }, { ...nothingRunning, serviceRowsComplete: false })))
+        expect(readManagedServiceQuitImpact(view({ sessionListCoverage: undefined }, { ...nothingRunning, serviceRowsComplete: false })))
             .toEqual({ noManagedServicesRunning: false, visibleSessionCount: null });
         expect(readManagedServiceQuitImpact(view())).toEqual({ noManagedServicesRunning: false, visibleSessionCount: 0 });
         expect(readManagedServiceQuitImpact(view({}, { runningManagedServiceCount: 2 })))

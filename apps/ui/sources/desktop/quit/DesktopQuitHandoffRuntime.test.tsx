@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -70,6 +71,8 @@ import { publishLocalDaemonStatus } from '@/components/settings/machines/localCo
 import { readLocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { createSystemTaskRunner } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { getStorage } from '@/sync/domains/state/storageStore';
 
@@ -125,9 +128,28 @@ function publishStatus(data: Record<string, unknown>) {
     if (status) publishLocalDaemonStatus(tasks.runner as SystemTaskRunner, status);
 }
 
-/** The app is on the Home whose daemon reports this account, with its session list loaded. */
+/** The app is on the Home whose daemon reports this account, after Settings and Profile have loaded. */
 function seeSessionsOfThisComputer() {
     getStorage().setState({ isDataReady: true, profile: { ...profileDefaults, id: 'acct_app' }, sessions: {} });
+}
+
+// Seed the facts the real Sync coverage reader consumes after an ordinary list settles.
+let restoreHomeListCoverage: (() => void) | undefined;
+async function publishCompletedHomeList(rows: SessionListRenderableSession[] = []) {
+    const { sync } = await import('@/sync/syncEngine');
+    const activeHome = getActiveServerSnapshot();
+    const snapshot = Reflect.get(sync, 'hasFetchedSessionsSnapshotForActiveServer');
+    const appliedTarget = Reflect.get(sync, 'appliedServerTarget');
+    restoreHomeListCoverage = () => {
+        Reflect.set(sync, 'hasFetchedSessionsSnapshotForActiveServer', snapshot);
+        Reflect.set(sync, 'appliedServerTarget', appliedTarget);
+    };
+    Reflect.set(sync, 'hasFetchedSessionsSnapshotForActiveServer', true);
+    Reflect.set(sync, 'appliedServerTarget', activeHome);
+    getStorage().getState().applyServerScopedSessionListRows(activeHome.serverId, rows, { source: 'ordinary', mode: 'replace' });
+    getStorage().setState({ concurrentSessionListCacheByServerId: {
+        [activeHome.serverId]: { serverName: 'Home', listObservation: { phase: 'ready', lastSuccessAt: 1 } },
+    } });
 }
 
 const stops = () => tasks.starts.filter((start) => start.kind === 'daemon.service.stop.v1');
@@ -175,6 +197,8 @@ describe('DesktopQuitHandoffRuntime (R16 a)', () => {
         modal.answer = 'keep';
         tasks.failStop = false;
         tasks.statusData = {};
+        restoreHomeListCoverage?.();
+        restoreHomeListCoverage = undefined;
         getStorage().setState(initialStorage, true);
     });
 
@@ -282,8 +306,30 @@ describe('DesktopQuitHandoffRuntime (R16 a)', () => {
         expect(host.invocations.at(-1)).toEqual({ command: 'desktop_finish_shutdown' });
     });
 
+    it('asks before stopping services when only Settings and Profile have loaded', async () => {
+        seeSessionsOfThisComputer();
+        publishStatus({ ...baseStatus, serviceAutostart: 'on-demand', serviceRows: [row('https://home.example.test')] });
+        await quit({ stopServices: false });
+        expect(modal.asked).toEqual(['settingsDesktop.tray.quitStopUnknownTitle']);
+        expect(stops()).toEqual([]);
+    });
+
+    it.each([
+        { machineId: 'machine_here', expectedTitle: 'settingsDesktop.tray.quitStopTitle' },
+        { machineId: null, expectedTitle: 'settingsDesktop.tray.quitStopUnknownTitle' },
+    ])('asks before stopping when an active list row precedes Session details ($expectedTitle)', async ({ machineId, expectedTitle }) => {
+        seeSessionsOfThisComputer();
+        const activeRow = createSessionListRenderableSessionFixture({ active: true });
+        await publishCompletedHomeList([{ ...activeRow, metadata: machineId && activeRow.metadata ? { ...activeRow.metadata, machineId } : null }]);
+        publishStatus({ ...baseStatus, serviceAutostart: 'on-demand', serviceRows: [row('https://home.example.test')] });
+        await quit({ stopServices: false });
+        expect(modal.asked).toEqual([expectedTitle]);
+        expect(stops()).toEqual([]);
+    });
+
     it('stops without asking when every running managed service is the app\'s own and no session runs there', async () => {
         seeSessionsOfThisComputer();
+        await publishCompletedHomeList();
         publishStatus({ ...baseStatus, serviceAutostart: 'on-demand', serviceRows: [row('https://home.example.test'), row('https://work.example.test', { state: 'offline', actions: ['start'] })] });
         await quit({ stopServices: false });
         expect(modal.asked).toEqual([]);
