@@ -84,7 +84,8 @@ function markHTML(it, size = '') {
 let DATA, ITEMS = [], BY_SLUG = new Map();
 const MOST_USED = Symbol('most-used');
 // The browse selection is all sources, one source, or Community listings ordered by use.
-const state = { kind: 'all', source: null, q: '', active: -1, limit: 0 };
+const state = { kind: 'all', source: null, q: '', active: -1, limit: 0, verifiedOnly: false };
+const matchesVerification = (it) => !state.verifiedOnly || Boolean(verifiedLabel(it));
 const storeData = createStoreData();
 const pageCache = new Map(), opened = new Map(), searchRows = new Map();
 const prepareRow = (it) => ({ ...it,
@@ -190,6 +191,7 @@ function search(q, kind) {
     ? KINDS.filter(k => searchedInAll(k.id)).flatMap(k => searchRows.get(k.id) || previewOf(k.id))
     : searchRows.get(kind) || previewOf(kind);
   for (const it of rows) {
+    if (!matchesVerification(it)) continue;
     let score = 0;
     for (const [t, word] of toks) {
       const s = it._t.startsWith(t) ? 12 : word.test(it._t) ? 9 : it._t.includes(t) ? 7
@@ -283,14 +285,14 @@ function boundHTML(k, { searched = false } = {}) {
 }
 
 function discoverHTML() {
-  const stops = tourStops();
+  const stops = state.verifiedOnly ? [] : tourStops();
   const used = new Set(stops.map((s) => s.slug));
   let html = stops.length ? tourHTML(stops) : '';
   let i = 1;
-  html += `<section class="sec" data-reveal style="--i:${i++}" aria-labelledby="h-jobs">${secHead('Browse by job', { id: 'h-jobs', desc: 'Start from what you want done. Each job gathers the apps, tools and skills that do it.' })}
+  if (!state.verifiedOnly) html += `<section class="sec" data-reveal style="--i:${i++}" aria-labelledby="h-jobs">${secHead('Browse by job', { id: 'h-jobs', desc: 'Start from what you want done. Each job gathers the apps, tools and skills that do it.' })}
     <div class="sec__body jobs">${DATA.jobs.map(jobCardHTML).join('')}</div></section>`;
   for (const k of KINDS) {
-    const all = previewOf(k.id);
+    const all = previewOf(k.id).filter(matchesVerification);
     if (!all.length) continue; // a kind this snapshot does not list yet has its own page (kindHTML), not an empty shelf
     const list = all.filter((it) => !used.has(it.slug));
     const shown = list.length <= SHELF + 2 ? list : list.slice(0, SHELF);
@@ -299,7 +301,7 @@ function discoverHTML() {
       ${secHead(k.label, { id: `h-${k.id}`, desc: esc(k.desc), all: { kind: k.id, n: countOf(k.id) } })}
       <div class="sec__body">${boundHTML(k)}${rowsHTML(shown)}</div></section>`;
   }
-  return html;
+  return html || '<p class="src" role="status">No verified creators in Discover. Choose a category to browse more listings.</p>';
 }
 
 function jobCardHTML(j) {
@@ -354,12 +356,15 @@ function kindHTML(kindId) {
   if (!countOf(kindId)) return emptyKindHTML(k);
   const v = viewOf(kindId, state.source);
   // Until the first page arrives, the shelf rows Discover already holds stand in (the page starts with the same rows).
-  const rows = v.rows.length ? v.rows : previewOf(kindId).filter((it) => !state.source || it.sourceId === state.source);
+  const loaded = v.rows.length ? v.rows : previewOf(kindId).filter((it) => !state.source || it.sourceId === state.source);
+  const rows = loaded.filter(matchesVerification);
+  const count = state.verifiedOnly ? plural(rows.length, 'verified listing shown', 'verified listings shown')
+    : v.more ? `Showing ${fmtN(v.rows.length)} of ${fmtN(v.total)}` : `Showing all ${fmtN(v.total)}`;
   const foot = failed.has(v.key)
     ? `<div class="more"><span class="more__n">This page didn’t load.</span><button class="btn btn--ghost" type="button" data-more>Try again</button></div>`
-    : v.n ? `<div class="more"><span class="more__n" role="status">${v.more ? `Showing ${fmtN(v.rows.length)} of ${fmtN(v.total)}` : `Showing all ${fmtN(v.total)}`}</span>${v.more ? `<button class="btn btn--ghost" type="button" data-more>Show more</button>` : ''}</div>` : '';
+    : v.n ? `<div class="more"><span class="more__n" role="status">${count}</span>${v.more ? `<button class="btn btn--ghost" type="button" data-more>Show more</button>` : ''}</div>` : '';
   return `<section class="sec">${secHead(k.label, { desc: esc(k.desc) })}
-    <div class="sec__body">${sourcesHTML(k)}${rows.length ? rowsHTML(rows) : '<div class="rows" aria-hidden="true"><div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>'}${foot}</div></section>`;
+    <div class="sec__body">${sourcesHTML(k)}${rows.length ? rowsHTML(rows) : v.n ? '' : '<div class="rows" aria-hidden="true"><div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>'}${foot}</div></section>`;
 }
 
 const GROUP = 6; // rows per kind when a search spans every kind; the kind's own tab shows the rest
@@ -386,6 +391,14 @@ const view = $('[data-view]');
 const input = $('#q');
 const searchBox = $('[data-search]');
 const kindsEl = $('[data-kinds]');
+kindsEl.insertAdjacentHTML('afterend',
+  '<div class="srcs"><button type="button" aria-pressed="false" data-verified-only>Verified creators</button></div>');
+const verifiedOnlyButton = $('[data-verified-only]');
+verifiedOnlyButton.addEventListener('click', () => {
+  state.verifiedOnly = !state.verifiedOnly;
+  verifiedOnlyButton.setAttribute('aria-pressed', String(state.verifiedOnly));
+  if (DATA) render();
+});
 let firstPaint = true;
 
 // An outage of the community index keeps what was loaded; the person sees it and can ask again.
@@ -498,7 +511,7 @@ async function showMore() {
   const { kind, source } = state;
   if (moreBusy || kind === 'all') return;
   const data = DATA;
-  const key = viewOf(kind, source).key, before = viewOf(kind, source).rows.length;
+  const key = viewOf(kind, source).key, before = rowsInView().length;
   const btn = view.querySelector('[data-more]'), hadFocus = btn && document.activeElement === btn;
   moreBusy = true; btn?.setAttribute('aria-busy', 'true'); if (btn) btn.textContent = 'Loading…';
   try { await loadMore(kind, source); failed.delete(key); } catch { failed.add(key); }
