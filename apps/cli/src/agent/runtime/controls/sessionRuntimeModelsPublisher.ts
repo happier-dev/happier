@@ -7,7 +7,7 @@ import type {
 import { projectSessionMetadataAgentVocabularyWriteCompatibilityV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol';
-import type { SessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, type SessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { applyActiveModelFacts, projectBoundModelDescriptor } from '@/providers/sessions/applyActiveModelFacts';
@@ -99,7 +99,7 @@ function mergeState(params: Readonly<{
   base: SessionModelsState | null;
   previous: SessionModelsState | null;
   runtime: AgentSessionModelsSnapshot;
-  authoritativeCurrentModelId?: string | null;
+  authoritativeSelection: SessionActiveModelSelection | null;
   observedAt: number;
 }>): SessionModelsState | null {
   if (params.runtime.models === null && !params.runtime.currentModel) return mergeBaseState(params.previous, params.base);
@@ -161,8 +161,22 @@ function mergeState(params: Readonly<{
     };
   }
   if (availableModels.length === 0 && preserveBaseCatalog && !params.runtime.currentModel) return params.base;
+  const active = params.authoritativeSelection;
+  const previousActive = params.previous?.activeSelectionV1;
+  if (params.runtime.catalogConfidence === 'account_unverified'
+    && active && 'connectedAccountSelection' in active
+    && previousActive && 'connectedAccountSelection' in previousActive
+    && areConnectedAccountSessionModelRefsEqual(active.connectedAccountSelection, previousActive.connectedAccountSelection)) {
+    // Private Agent telemetry cannot replace the catalog row admitted for this exact route.
+    const admitted = params.previous?.availableModels.find(model => model.id === active.selection.modelId);
+    if (admitted) {
+      const existingIndex = indexById.get(admitted.id);
+      if (existingIndex === undefined) availableModels.push(admitted);
+      else availableModels[existingIndex] = admitted;
+    }
+  }
   const candidates = [
-    params.authoritativeCurrentModelId ?? undefined,
+    active?.selection.modelId,
     params.runtime.currentModelId ?? undefined,
     params.previous?.currentModelId,
     params.base?.currentModelId,
@@ -368,8 +382,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
         previous: current,
         runtime,
         observedAt: runtimeObservedAt,
-        authoritativeCurrentModelId:
-          authoritativeSelection?.selection.modelId ?? null,
+        authoritativeSelection,
       });
       const desired = merged
         ? {

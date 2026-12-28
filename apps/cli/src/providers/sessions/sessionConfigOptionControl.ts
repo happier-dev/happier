@@ -37,6 +37,7 @@ import { updateSessionMetadataForTarget } from '@/session/services/updateSession
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { probeAgentModelsBestEffort } from '@/session/actions/cliActionDeps/resolveAgentProbeInventoryDeps';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
+import { logger } from '@/ui/logger';
 
 type ModelDescriptor = Readonly<{
   id: string;
@@ -187,6 +188,7 @@ export async function writeSessionConfigOptionForTarget(
           );
         }
         if (!effective.options.find(option => option.id === optionId)?.values.some(value => value.id === valueId)) {
+          logger.infoFile('[API] session_config_option_choice_not_offered', { code: 'invalid_parameters' });
           throw new RpcError('invalid_parameters', 'invalid_parameters');
         }
       }
