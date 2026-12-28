@@ -398,6 +398,34 @@ describe('SDKToLogConverter core conversion', () => {
       });
     });
 
+    it('attributes result usage to the main model when it runs as a [1m] variant beside a busier subagent model', () => {
+      converter.convert({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          model: 'claude-opus-4-6',
+          content: [{ type: 'text', text: 'Working' }],
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      } as SDKAssistantMessage);
+
+      expect(converter.convert({
+        type: 'result',
+        subtype: 'success',
+        num_turns: 1,
+        usage: { input_tokens: 10, output_tokens: 5 },
+        modelUsage: {
+          'claude-opus-4-6[1m]': { inputTokens: 10, contextWindow: 1_000_000 },
+          'claude-opus-5-5': { inputTokens: 90_000, contextWindow: 1_000_000 },
+        },
+        total_cost_usd: 0.01,
+        duration_ms: 100,
+        duration_api_ms: 90,
+        is_error: false,
+        session_id: 'result-session',
+      })).toMatchObject({ message: { model: 'claude-opus-4-6[1m]' } });
+    });
+
     it('does not use result usage telemetry as the next conversation parent', () => {
       converter.convert({
         type: 'assistant',

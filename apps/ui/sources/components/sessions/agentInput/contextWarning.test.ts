@@ -207,6 +207,25 @@ describe('context warning window resolution', () => {
         })).toBe(950_000);
     });
 
+    it.each([
+        { modelId: 'claude-next-1', contextWindowTokens: 500_000 },
+        { modelId: 'claude-opus-5-6', contextWindowTokens: 200_000 },
+    ])('uses the window saved for the running model when an alias is selected ($modelId)', ({ modelId, contextWindowTokens }) => {
+        expect(resolveContextWindowTokens({
+            agentId: 'claude',
+            metadata: {
+                modelOverrideV1: { v: 1, updatedAt: 1, modelId: 'opus' },
+                sessionModelsV1: {
+                    v: 1,
+                    provider: 'claude',
+                    updatedAt: 1,
+                    currentModelId: modelId,
+                    availableModels: [{ id: modelId, name: modelId, contextWindowTokens }],
+                },
+            } as any,
+        })).toBe(contextWindowTokens);
+    });
+
     it('keeps the legacy warning window for non-1M models', () => {
         expect(resolveContextWarningWindowTokens({
             agentId: 'claude',

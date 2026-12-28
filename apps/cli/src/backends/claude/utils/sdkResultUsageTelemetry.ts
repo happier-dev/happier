@@ -1,5 +1,6 @@
 import type { Usage } from '@/api/usage'
 import type { SDKResultMessage } from '@/backends/claude/sdk'
+import { providers } from '@happier-dev/agents'
 
 type ClaudeResultModelUsageEntry = NonNullable<SDKResultMessage['modelUsage']>[string]
 
@@ -38,10 +39,12 @@ function selectResultModelUsage(
     contextWindowTokens: number
 }> | null {
     if (!modelUsage) return null
-    const contextModelUsage = contextModelId ? modelUsage[contextModelId] : undefined
-    if (contextModelUsage && contextModelId) {
-        const contextWindowTokens = readPositiveInteger(contextModelUsage.contextWindow)
-        if (contextWindowTokens !== undefined) return { modelId: contextModelId, usage: contextModelUsage, contextWindowTokens }
+    // Claude replies with the base id but keys `modelUsage` by the `[1m]` variant when that is what runs.
+    const mainModelIds = contextModelId ? [contextModelId, providers.claude.toClaude1mModelId(contextModelId)] : []
+    for (const modelId of mainModelIds) {
+        const usage = modelUsage[modelId]
+        const contextWindowTokens = readPositiveInteger(usage?.contextWindow)
+        if (usage && contextWindowTokens !== undefined) return { modelId, usage, contextWindowTokens }
     }
 
     let selected: Readonly<{

@@ -314,7 +314,14 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     }
   });
 
-  it('keeps SDK presentation-only model annotations out of Running metadata', async () => {
+  it.each([
+    ['keeps SDK presentation-only model annotations out of Running metadata', [], undefined],
+    [
+      'saves the context window a finished turn reports for the replying model',
+      [{ type: 'assistant', message: { role: 'assistant', model: 'claude-next-1', content: [{ type: 'text', text: 'Hi' }] } }],
+      500_000,
+    ],
+  ])('%s', async (_name, reply, savedWindow) => {
     const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
@@ -327,7 +334,11 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       // effective-model owner and Session metadata remain real.
       async *[Symbol.asyncIterator]() {
         yield { type: 'system', subtype: 'init', model: 'claude-requested', session_id: 'model-proof-session' };
-        yield { type: 'result', subtype: 'success', is_error: false, result: 'Result-only response' };
+        yield* reply;
+        yield {
+          type: 'result', subtype: 'success', is_error: false, result: 'Response',
+          modelUsage: { 'claude-next-1': { contextWindow: 500_000 } },
+        };
         queryIdle = true;
         await finishQuery.promise;
       },
@@ -346,7 +357,10 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     const switchHandler = await switchHandlerReady;
     try {
       await vi.waitFor(() => expect(queryIdle).toBe(true));
-      expect(session.client.getMetadataSnapshot()?.sessionAppliedModelV1).toBeUndefined();
+      const metadata = session.client.getMetadataSnapshot();
+      expect(metadata?.sessionAppliedModelV1?.modelId).toBe(savedWindow ? 'claude-next-1' : undefined);
+      expect(metadata?.sessionModelsV1?.availableModels.find((model) => model.id === 'claude-next-1')?.contextWindowTokens)
+        .toBe(savedWindow);
     } finally {
       finishQuery.resolve(undefined);
       await Promise.all([Promise.resolve(switchHandler({ to: 'local' })), session.cleanup(), launcher]);
