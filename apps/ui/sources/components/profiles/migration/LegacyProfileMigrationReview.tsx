@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { AIBackendProfile} from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { slimLegacyProfile } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderWireProtocol } from '@happier-dev/protocol/providers/capabilities/v1';
 
@@ -205,7 +206,7 @@ export const LegacyProfileMigrationReview = React.memo(function LegacyProfileMig
             ...(draft.credentialEnvVarName ? [draft.credentialEnvVarName] : []),
         ];
         const projection = selectedModel ? slimLegacyProfile(props.profile, {
-            v: 1, ref: { ...selectedModel, providerConnectionId: connectionId }, updatedAt: connectionCreatedAt,
+            v: 1, ref: { ...selectedModel, providerConnectionId: ProviderConnectionIdSchema.parse(connectionId) }, updatedAt: connectionCreatedAt,
         }, moved) : props.profile;
         const retained = !credentialChoiceRequired && projection === props.profile;
         return { movedEnvironmentNames: new Set(retained ? [] : moved), retained };

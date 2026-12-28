@@ -82,7 +82,7 @@ export function useNewSessionConnectedServiceOptions(
             if (serviceId && requestedServiceIds.has(serviceId)) result[`revision:${JSON.stringify([serviceId, revision.profileId])}`] = revision;
         }
         return result;
-    }, [requestedServiceIds, selectedGroupKeys, scope, retainedProfile])), { profileScope: requestedServiceIds.size > 0 && scope !== undefined,
+    }, [requestedServiceIds, selectedGroupKeys, scope, retainedProfile])), { profileScope: requestedServiceIds.size > 0 && scope !== undefined ? true : [],
         profile: requestedServiceIds.size === 0 ? []
         : ['connectedAccountsV4', 'connectedAccountGroupsV4', 'connectedServiceCredentialRevisionsV1'] });
     const source = React.useMemo(() => {
