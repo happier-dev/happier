@@ -537,6 +537,7 @@ export interface ScmWorkingSnapshot {
         backendId?: ScmBackendId | null;
         mode?: '.git' | '.sl' | null;
         defaultBranch?: string | null;
+        defaultRef?: string | null;
         worktrees?: Array<{
             id?: string;
             path: string;

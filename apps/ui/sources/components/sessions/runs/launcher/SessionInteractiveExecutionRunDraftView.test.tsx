@@ -2118,6 +2118,51 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(captureRequests()).toHaveLength(requestsBeforeSummary);
     });
 
+    it.each(['session', 'workspace'] as const)('uses the fetched comparison base in a %s Review Start', async source => {
+        const scope = { serverId, machineId: 'machine_1', rootPath: '/repo' };
+        const rpc = transport.call.getMockImplementation()!;
+        let finishRefresh = () => {};
+        const refreshing = new Promise<void>(resolve => { finishRefresh = resolve; });
+        let warmed = false;
+        transport.call.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const response = ScmStatusSnapshotResponseSchema.parse(await rpc(request));
+                if (response.snapshot) return { ...response, snapshot: { ...response.snapshot,
+                    repo: { ...response.snapshot.repo, defaultBranch: 'main', defaultRef: 'refs/remotes/origin/main' },
+                    branch: { ...response.snapshot.branch, head: 'topic' },
+                } };
+                return response;
+            }
+            if (request.method === RPC_METHODS.SCM_BRANCH_LIST) {
+                if (warmed) await refreshing;
+                return { success: true, branches: (request.payload as { includeRemotes?: boolean }).includeRemotes
+                    ? [{ name: 'origin/main', type: 'remote' }, { name: 'origin/release', type: 'remote' }] : [] };
+            }
+            return rpc(request);
+        });
+        const response = ScmStatusSnapshotResponseSchema.parse(await transport.call({
+            method: RPC_METHODS.SCM_STATUS_SNAPSHOT, payload: {}, serverId, machineId: 'machine_1',
+        }));
+        const { mapProtocolSnapshotToUiSnapshot } = await import('@/scm/core/snapshotMappers');
+        projectManager.updateWorkspaceScmSnapshot(scope, mapProtocolSnapshotToUiSnapshot(response.snapshot!, scope.rootPath));
+        const { repoScmBranchService } = await import('@/scm/repository/repoScmBranchService');
+        await mount({ intent: 'review', sheet: { onFooterChange: vi.fn(), onCancel: vi.fn() },
+            ...(source === 'workspace' ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
+        if (source === 'session') await repoScmBranchService.fetchBranchesForSession({ sessionId: 'session_1', serverId, includeRemotes: true });
+        else await repoScmBranchService.fetchBranchesForMachinePath({ serverId, machineId: 'machine_1', path: '/repo', includeRemotes: true });
+        warmed = true;
+        try {
+            await screen.pressByTestIdAsync('review-start-subject-field.trigger');
+            const subject = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-subject-field.menu')!;
+            await act(async () => subject.props.onSelect('branch'));
+            const base = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-branch-base-select');
+            await waitFor(() => expect(base()?.props.selectedId).toBe('refs/remotes/origin/main'));
+            expect(base()?.props.items.map((item: { id: string }) => item.id)).toContain('origin/release');
+        } finally {
+            await act(async () => finishRefresh());
+        }
+    });
+
     it('A2: retains comparison-bound placement on a detached Start', async () => {
         let footer: React.ReactNode = null;
         const onFooterChange = vi.fn((next: React.ReactNode) => { footer = next; });

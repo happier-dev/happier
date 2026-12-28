@@ -62,7 +62,7 @@ export function useReviewStartBranchFacts(
   }, [snapshot]);
   return {
     head,
-    defaultBase: defaultBranch && defaultBranch !== head ? defaultBranch : null,
+    defaultBase: defaultBranch && defaultBranch !== head ? snapshot?.repo.defaultRef ?? defaultBranch : null,
     changes,
   };
 }
@@ -90,12 +90,14 @@ export function ReviewStartBranchBase(
         ? repoScmBranchService.readCachedBranchesForSession({
             sessionId,
             serverId,
+            includeRemotes: true,
           })
         : workspace
           ? repoScmBranchService.readCachedBranchesForMachinePath({
               serverId,
               machineId: workspace.machineId,
               path: workspace.cwd,
+              includeRemotes: true,
             })
           : NO_BRANCHES,
     [serverId, sessionId, workspace],
@@ -103,12 +105,13 @@ export function ReviewStartBranchBase(
   const fetch = React.useCallback(
     () =>
       sessionId
-        ? repoScmBranchService.fetchBranchesForSession({ sessionId, serverId })
+        ? repoScmBranchService.fetchBranchesForSession({ sessionId, serverId, includeRemotes: true })
         : workspace
           ? repoScmBranchService.fetchBranchesForMachinePath({
               serverId,
               machineId: workspace.machineId,
               path: workspace.cwd,
+              includeRemotes: true,
             })
           : Promise.resolve(NO_BRANCHES),
     [serverId, sessionId, workspace],

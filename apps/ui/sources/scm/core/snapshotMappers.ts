@@ -87,6 +87,7 @@ export function mapProtocolSnapshotToUiSnapshot(
             backendId: snapshot.repo.backendId,
             mode: snapshot.repo.mode,
             defaultBranch: snapshot.repo.defaultBranch ?? null,
+            defaultRef: snapshot.repo.defaultRef ?? null,
             worktrees: snapshot.repo.worktrees ?? [],
             remotes: snapshot.repo.remotes ?? [],
         },

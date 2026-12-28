@@ -144,6 +144,7 @@ export function buildSnapshotSignature(snapshot: ScmWorkingSnapshot): string {
     return [
         snapshot.repo.rootPath ?? '',
         snapshot.repo.defaultBranch ?? '',
+        snapshot.repo.defaultRef ?? '',
         remotesSig,
         snapshot.branch.head ?? '',
         snapshot.branch.headOid ?? '',
