@@ -166,7 +166,11 @@ export function useLocalNeuralModelPackState(params: {
       if (!current()) return;
       if (result.status === 'unavailable') {
         if (result.reason === 'model_runtime_unsupported') {
-          await Modal.alert(t('common.error'), t('settingsVoice.local.kokoro.alerts.runtimeUnsupported.body'));
+          if (role === 'stt_sherpa') {
+            await Modal.alert(t('common.unavailable'), t('settingsVoice.local.localNeuralStt.modelFiles.subtitle'));
+          } else {
+            await Modal.alert(t('common.error'), t('settingsVoice.local.kokoro.alerts.runtimeUnsupported.body'));
+          }
         } else if (result.reason === 'model_manifest_unavailable') {
           await Modal.alert(t('settingsVoice.local.kokoro.alerts.missingManifest.title'),
             t('settingsVoice.local.kokoro.alerts.missingManifest.body'));

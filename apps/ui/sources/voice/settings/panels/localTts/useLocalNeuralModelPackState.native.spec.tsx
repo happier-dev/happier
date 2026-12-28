@@ -27,6 +27,7 @@ const { createVoiceSettingsAccountTestHarness } = await import('../voiceSettings
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const input = { packId: KOKORO_DEFAULT_TTS_PACK_ID };
+const packIds = { stt_sherpa: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', tts_sherpa: input.packId };
 let account: Awaited<ReturnType<typeof createVoiceSettingsAccountTestHarness>>;
 
 describe('useLocalNeuralModelPackState (native)', () => {
@@ -38,7 +39,7 @@ describe('useLocalNeuralModelPackState (native)', () => {
     account = await createVoiceSettingsAccountTestHarness(settingsParse({
       actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'], 'settings.set': ['ui'] } },
       voice: { providerId: 'local_conversation', providers: { local_conversation: { schemaVersion: 1, config: {
-        stt: { provider: 'local_neural', localNeural: { execution: 'device', assetId: input.packId } },
+        stt: { provider: 'local_neural', localNeural: { execution: 'device', assetId: packIds.stt_sherpa } },
         tts: { provider: 'local_neural', localNeural: { execution: 'device', assetId: input.packId } },
       } } } },
     }));
@@ -207,8 +208,9 @@ describe('useLocalNeuralModelPackState (native)', () => {
   });
 
   it.each(['stt_sherpa', 'tts_sherpa'] as const)('refreshes resumable %s bytes after cancellation', async role => {
+    const packId = packIds[role];
     boundary.setNativeAvailable(true);
-    const scratch = `${filesystem.root}/.${input.packId}.scratch/model.bin`;
+    const scratch = `${filesystem.root}/.${packId}.scratch/model.bin`;
     filesystem.files.set(scratch, new Uint8Array([1]));
     const requested = createDeferred<AbortSignal>();
     vi.stubGlobal('fetch', vi.fn((_url: string, options: RequestInit) =>
@@ -219,7 +221,7 @@ describe('useLocalNeuralModelPackState (native)', () => {
         signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       })));
     const hook = await renderHook(useLocalNeuralModelPackState, { initialProps: {
-      ...input, role,
+      packId, role,
     } });
     expect(hook.getCurrent().installSummary?.partialBytes).toBe(1);
     let operation!: Promise<void>;
@@ -234,12 +236,13 @@ describe('useLocalNeuralModelPackState (native)', () => {
   });
 
   it.each(['stt_sherpa', 'tts_sherpa'] as const)('surfaces storage failure concurrent with %s cancellation', async role => {
+    const packId = packIds[role];
     boundary.setNativeAvailable(true);
-    const manifest = { packId: input.packId, kind: role, model: 'kokoro', version: '1',
+    const manifest = { packId, kind: role, model: 'kokoro', version: '1',
       files: [{ path: 'model.bin', url: 'https://example.test/model.bin', sha256: 'a'.repeat(64), sizeBytes: 1 }] };
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(manifest)));
     const hook = await renderHook(useLocalNeuralModelPackState, { initialProps: {
-      ...input, role,
+      packId, role,
     } });
     const BaseFile = filesystem.fs.File;
     class StorageFailureFile extends BaseFile {
@@ -263,15 +266,16 @@ describe('useLocalNeuralModelPackState (native)', () => {
   });
 
   it.each(['stt_sherpa', 'tts_sherpa'] as const)('keeps the installed %s pack ready after an update fails', async role => {
-    const manifest = { packId: input.packId, kind: role, model: 'kokoro', version: '1',
+    const packId = packIds[role];
+    const manifest = { packId, kind: role, model: 'kokoro', version: '1',
       files: [{ path: 'model.bin', url: 'https://example.test/model.bin', sha256: 'a'.repeat(64), sizeBytes: 1 }] };
-    filesystem.files.set(`${filesystem.root}/${input.packId}/pack.json`, new TextEncoder().encode(JSON.stringify({ manifest })));
-    filesystem.files.set(`${filesystem.root}/${input.packId}/model.bin`, new Uint8Array([1]));
+    filesystem.files.set(`${filesystem.root}/${packId}/pack.json`, new TextEncoder().encode(JSON.stringify({ manifest })));
+    filesystem.files.set(`${filesystem.root}/${packId}/model.bin`, new Uint8Array([1]));
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network_offline'); }));
     const alerted = createDeferred<void>();
     alert.mockImplementationOnce(() => alerted.resolve());
     const hook = await renderHook(useLocalNeuralModelPackState, { initialProps: {
-      ...input, role,
+      packId, role,
     } });
     expect(hook.getCurrent().modelStatus).toBe('ready');
     await act(async () => { hook.getCurrent().checkForUpdates(); });

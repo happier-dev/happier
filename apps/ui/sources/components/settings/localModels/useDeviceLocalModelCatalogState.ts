@@ -18,6 +18,7 @@ import type { DaemonVoiceModelCatalogState } from '@/voice/settings/panels/model
 import { useModelCatalogActionError } from '@/voice/settings/panels/modelCatalog/useModelCatalogActionError';
 import type { VoiceModelPackConfirmationPresentation } from '@/voice/settings/voiceDeviceModelPackOperation';
 import { describeModelPackInstallError } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
+import { supportsNativeSherpaStreamingStt } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 
 import { isDeviceCatalogEntry } from './invokeLocalModelPackSetting';
 import { LOCAL_MODELS_SETTINGS } from './localModelsSettings';
@@ -47,7 +48,7 @@ function toDeviceModelStatus(
         version: null,
         executionSupport: ['device'],
         runtimeFamily: entry.runtimeFamily,
-        runtimeSupported: true,
+        runtimeSupported: entry.kind !== 'stt_sherpa' || supportsNativeSherpaStreamingStt(entry),
         installState: install ? 'installing' : observation.installed ? 'installed' : 'not_installed',
         progress: install ? {
             phase: verifying ? 'verifying' : bytes ? 'downloading' : 'queued',

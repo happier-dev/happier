@@ -10,6 +10,7 @@ import { prepareKokoroTts } from '@/voice/kokoro/runtime/synthesizeKokoroWav';
 import { isKokoroRuntimeSupported } from '@/voice/kokoro/runtime/kokoroSupport';
 import { getModelPackCatalogEntry, isPublishedModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 import { confirmDiscardPartialDownload, readPartialDownloadBytes } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
+import { supportsNativeSherpaStreamingStt } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 import type { VoiceDeviceModelPackOperationInput } from './voiceDeviceModelPackOperation';
 
 const formatSize = (bytes: number) => formatAppDataBytes(bytes, { kind: 'storage' });
@@ -53,8 +54,11 @@ export async function invokeVoiceDeviceModelPackOperation(input: VoiceDeviceMode
         await removeModelPack({ packId: input.packId, signal });
         return await isCurrent() ? { status: 'completed' } : { status: 'cancelled' };
     }
+    const catalogEntry = getModelPackCatalogEntry(input.packId);
+    if (input.role === 'stt_sherpa' && catalogEntry && !supportsNativeSherpaStreamingStt(catalogEntry)) {
+        return { status: 'unavailable', reason: 'model_runtime_unsupported' };
+    }
     if (input.operation === 'prepare' && input.role === 'tts_sherpa') {
-        const catalogEntry = getModelPackCatalogEntry(input.packId);
         if (catalogEntry && !isPublishedModelPackCatalogEntry(catalogEntry) || !isKokoroRuntimeSupported()) {
             return { status: 'unavailable', reason: 'model_runtime_unsupported' };
         }
