@@ -4004,12 +4004,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         if (!capture) throw compositionError('relationship_not_ready', 'This Sync link is not set up on this computer');
         return capture;
       };
+      const isInstalledSessionLink = async (id: string, signal?: AbortSignal) =>
+        ownSessionGraph && !owned.some(value => value.relationshipId === id)
+        && (await refreshInstalledProjectRows(signal)).relationships.some(value => value.relationshipId === id);
       const stopLink: WorkspaceSyncRelationshipOwner['stop'] = async (id, signal, retirement) => {
-        if (ownSessionGraph && !retirement && !owned.some(value => value.relationshipId === id)) {
-          const current = await refreshInstalledProjectRows(signal);
-          if (current.relationships.some(value => value.relationshipId === id)) {
-            return createCanonicalRelationshipOwner({ retirementContext: context }).stop(id, signal);
-          }
+        if (!retirement && await isInstalledSessionLink(id, signal)) {
+          return createCanonicalRelationshipOwner({ retirementContext: context }).stop(id, signal);
         }
         const capture = retirement?.removeTargetCopy ? await requireForChange(id) : await openForChange(id);
         // The device's row is all that is left of a creation that never reached this computer.
@@ -4040,7 +4040,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           pause: async (id, signal) => { requireOwned(id); return controller.pause(id, signal); },
           resume: async (id, signal) => { requireOwned(id); return controller.resume(id, signal); },
           terminate: async (id, signal) => { requireOwned(id); return controller.terminate(id, signal); },
-          listConflicts: async (request, signal) => { requireOwned(request.relationshipId); return controller.listConflicts(request, signal); },
+          listConflicts: async (request, signal) => {
+            if (!await isInstalledSessionLink(request.relationshipId, signal)) requireOwned(request.relationshipId);
+            return controller.listConflicts(request, signal);
+          },
           listRelationships: async (request, signal) => {
             if (!ownSessionGraph) return controller.listRelationships(request, signal, ids, definitions);
             const current = await refreshInstalledProjectRows(signal);

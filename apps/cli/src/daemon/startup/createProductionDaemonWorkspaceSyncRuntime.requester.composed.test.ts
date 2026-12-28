@@ -2313,7 +2313,7 @@ it.skipIf(process.platform !== 'linux')('refuses a Move preparation for another 
 });
 
 it.skipIf(process.platform !== 'linux').each(['own Account', 'another Account'] as const)(
-  'scopes Agent list and approved Stop to the %s graph without a private capture', async account => {
+  'scopes Agent link and conflict lists and approved Stop to the %s graph', async account => {
     executionBoundary.member = false;
     const custodian = account === 'own Account' ? 'member-a' : 'requester';
     const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', sourceCustodianAccountId: custodian,
@@ -2342,12 +2342,21 @@ it.skipIf(process.platform !== 'linux').each(['own Account', 'another Account'] 
     const relationships = () => setup.fixture.parent.workspaceSync.controller.listRelationships({});
     const list = await (await requesterView('workspace.sync.relationships.list')).controller.listRelationships({}, signal);
     const stop = (await requesterView('workspace.sync.relationship.terminate')).relationshipOwner.stop;
+    const conflicts = (await requesterView('workspace.sync.conflicts.list')).controller.listConflicts;
+    const page = { relationshipId: created.relationshipId, limit: 50 };
     if (account === 'own Account') {
       expect(list.relationships.map(row => row.definition.relationshipId)).toEqual([created.relationshipId]);
+      expect(await setup.fixture.parent.workspaceSync.controller.listConflicts(page, signal)).toEqual({
+        status: 'page', relationshipId: created.relationshipId, totalCount: 0, nextCursor: null, conflicts: [],
+      });
+      await expect(conflicts(page, signal)).resolves.toMatchObject({ status: 'page', relationshipId: created.relationshipId });
+      await expect(conflicts({ ...page, relationshipId: 'unowned-link' }, signal))
+        .rejects.toMatchObject({ rpcErrorCode: 'relationship_not_owned' });
       await stop(created.relationshipId, signal);
       expect((await relationships()).relationships).toEqual([]);
     } else {
       expect(list.relationships).toEqual([]);
+      await expect(conflicts(page, signal)).rejects.toMatchObject({ rpcErrorCode: 'relationship_not_owned' });
       await expect(stop(created.relationshipId, signal)).rejects.toMatchObject({ rpcErrorCode: 'relationship_not_owned' });
       expect((await relationships()).relationships.map(row => row.definition.relationshipId)).toEqual([created.relationshipId]);
     }
