@@ -431,8 +431,8 @@ await import('@/sync/domains/settings/settings');
 const CASE_TIMEOUT_MS = 180_000;
 
 describe('Voice credential row → Connect → account-settings write', () => {
-    it.each(['not-required', 'executed', 'canceled'] as const)('saves a new dormant binding without changing the Connected Account source (approval: %s)', async approval => {
-        const approvalRequired = approval !== 'not-required';
+    it.each(['saved', 'not-required', 'executed', 'canceled'] as const)('updates a dormant binding without changing the Connected Account source (%s)', async approval => {
+        const approvalRequired = approval === 'executed' || approval === 'canceled';
         const onChanged = vi.fn();
         const purpose: ConnectedPurposeCatalogV1 = {
             v: 1,
@@ -454,7 +454,7 @@ describe('Voice credential row → Connect → account-settings write', () => {
             connectedPurposes: purpose,
             multiSource: true,
             initialRawSettings: {
-                secrets: [],
+                secrets: approval === 'saved' ? [SECRETS[1]!] : [],
                 voiceSettingsV1: {
                     credentialBindings: [{
                         contribution: CONTRIBUTION,
@@ -465,7 +465,13 @@ describe('Voice credential row → Connect → account-settings write', () => {
                 },
             },
         });
-        await enterNewKey('fixture-new-dormant-key');
+        const operation = vi.spyOn(await import('@/voice/settings/voiceSavedSecretSettingsOperation'), 'invokeVoiceSavedSecretSettingsOperation');
+        if (approval === 'saved') {
+            await openSavedKeys();
+            await selectSavedSecret(importedSecretRef(SECRETS[1]!.id));
+        } else {
+            await enterNewKey('fixture-new-dormant-key');
+        }
         if (approvalRequired) {
             await waitForTestEvent(subscribeDomMutations,
                 () => query('actions.confirmation-review.decision-approve'), node => node !== null);
@@ -505,8 +511,11 @@ describe('Voice credential row → Connect → account-settings write', () => {
         expect(binding).toMatchObject({ credentialSource: { kind: 'connectedAccount' } });
         const refs = binding?.credentialBindings as { account?: Record<string, string> } | undefined;
         expect(refs?.account?.['api-key'], voiceCredentialGestureRecords().join('\n'))
-            .toEqual(expect.stringMatching(/^happier:shared-secret:v1:/));
+            .toEqual(approval === 'saved' ? importedSecretRef(SECRETS[1]!.id) : expect.stringMatching(/^happier:shared-secret:v1:/));
         expect(account!.settingsWrites).toHaveLength(1);
+        // Whoever asked for the key learns that the Connected Account is still the one in use.
+        expect(await operation.mock.results.at(-1)!.value).toMatchObject({ value: { status: 'applied', selection: { kind: 'connectedAccount' } } });
+        operation.mockRestore();
         expect(account!.purposes!.value).toEqual(purpose);
         expect(account!.purposes!.writes).toHaveLength(0);
         expect(account!.persistedSettings.secrets.some((secret) => secret.encryptedValue.value === 'fixture-new-dormant-key')).toBe(false);

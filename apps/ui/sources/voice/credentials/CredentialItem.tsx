@@ -15,18 +15,15 @@ import { Item } from '@/components/ui/lists/Item';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { useSavedSecretCatalog, useSavedSecretCatalogName } from '@/components/secrets/useSavedSecretCatalog';
 import { Modal } from '@/modal';
-import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { storage, useSetting } from '@/sync/domains/state/storage';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
-import { sync } from '@/sync/sync';
-import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
 import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
-  bindAccountVoiceCredentialSavedSecret,
   resolveExactAccountVoiceCredentialSecretId,
   projectVoiceCredentialAccessReviewRequirement,
   resolveAccountVoiceCredential,
@@ -264,39 +261,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
         });
         if (selection.kind === 'dismissed') return;
         const selectedSecretId = selection.secretRef;
-        if (selection.kind === 'connected' && !props.credentialSourcePurpose) {
-          // Adding a dormant slot must preserve the selected Connected Account.
-          // The sheet already created the resource; this writer only links its reference.
-          const expectedSettingsVersion = readCurrentSettings().settingsVersion;
-          if (expectedSettingsVersion === null) throw new Error('account_settings_version_unavailable');
-          const result = await sync.mutateAccountSettingsOnce({
-            expectedSettingsScope,
-            expectedSettingsVersion,
-            mutate: raw => ({
-              settings: bindAccountVoiceCredentialSavedSecret({
-                settings: settingsParse(raw), contribution,
-                credentialSlotId: props.credentialSlotId, machineId: props.machineId,
-                secretId: selectedSecretId, expectedSecretId, expectedSecretUpdatedAt,
-              }).accountSettings,
-              value: undefined,
-            }),
-          });
-          if (result.status === 'outcomeUnknown') {
-            await reportVoiceCredentialMutationOutcomeUnknown(contribution, gesture, 'saved_secret_binding_outcome_unknown');
-            return;
-          }
-          requireOneShotAccountSettingsMutationApplied(result);
-          props.onChanged?.();
-          return;
-        }
-        // Connect owns creation; this handler links its reference.
-        // An explicit selection always writes the state it asserts, including
-        // when the slot already names this record: the row reports the source
-        // that is in effect, and a slot can hold an id whose source is dormant
-        // or whose record is gone. Re-asserting it is idempotent at the owner
-        // and is the only gesture that can repair either state.
-        // Both paths are checked against the same question the row asks:
-        // does this slot now USE the chosen record?
+        // The Settings operation owns whether this reference is active or dormant.
         const usesSelectedSecret = (produced: Settings): boolean => resolveAccountVoiceCredential(
           produced,
           contribution,
