@@ -58,6 +58,7 @@ const { SessionTranscriptSourceProvider } = await import('@/components/sessions/
 const { ToolInlineBody } = await import('./ToolInlineBody');
 const { resolveToolErrorSummary } = await import('../presentation/resolveToolErrorSummary');
 const { ToolDetailsPageHeader } = await import('../presentation/ToolDetailsPageHeader');
+const { projectToolFindText } = await import('../../renderers/core/toolDisplayText');
 
 function headerOutcome(screen: Awaited<ReturnType<typeof renderScreen>>): string | undefined {
   return screen.tree.root.findAll((node) => node.props.testID === 'tool-details-outcome'
@@ -147,6 +148,95 @@ const createSessionPendingCall = makeToolCall({
       },
     ],
   },
+});
+
+// WALK19 Claude screenshot payload. The earlier engine replay covers the text-block-only envelope.
+const walk19McpFailure = makeToolCall({
+  name: claudeToolFailures.mcp.name,
+  input: claudeToolFailures.mcp.input,
+  state: 'error',
+  result: {
+    content: claudeToolFailures.mcp.reason,
+    tool_use_result: {
+      content: `Error: ${claudeToolFailures.mcp.reason}`,
+      _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'files' } },
+    },
+    _happier: claudeToolFailures.mcp.result._happier,
+  },
+});
+
+describe('WALK19 failed tools', () => {
+  it.each(['feed', 'card'] as const)('shows the Claude MCP failure once in the open %s', async (surface) => {
+    const props = {
+      tool: walk19McpFailure,
+      metadata: null,
+      displaySettings: { ...settingsDefaults, toolViewTapAction: 'expand' as const, toolViewDetailLevelDefault: 'summary' as const },
+    };
+    const screen = await renderScreen(surface === 'feed' ? <ToolTimelineRow {...props} /> : <ToolView {...props} />);
+    const reason = claudeToolFailures.mcp.reason;
+    expect(screen.getTextContent().split(reason)).toHaveLength(2);
+    expect(screen.findByTestId('tool-error-body')).toBeNull();
+
+    await screen.pressByTestIdAsync(surface === 'feed' ? 'tool-timeline-row' : 'tool-view-header-primary');
+    expect(screen.findByTestId('tool-error-body')).toBeTruthy();
+    expect(screen.getTextContent().split(reason)).toHaveLength(2);
+    expect(screen.getTextContent()).not.toContain('tool_use_result');
+  });
+
+  it('uses the same copyable reason for Find and details and keeps the raw record in Debug', async () => {
+    const reason = claudeToolFailures.mcp.reason;
+    expect.soft(projectToolFindText(walk19McpFailure).filter(({ text }) => text.includes(reason)).map(({ text }) => text)).toEqual([reason]);
+
+    const screen = await renderScreen(<ToolFullView tool={walk19McpFailure} owningMessageId="failed-tool" />);
+    expect.soft(screen.getTextContent().split(reason)).toHaveLength(2);
+    expect.soft(screen.getTextContent()).not.toContain('tool_use_result');
+    expect.soft(screen.tree.root.findAll((node) => typeof node.type === 'string'
+      && node.props.selectable === true && node.props.children === reason)).not.toHaveLength(0);
+
+    await screen.pressByTestIdAsync('tool-details-debug-toggle');
+    expect(screen.getTextContent()).toContain('"tool_use_result"');
+    expect(screen.getTextContent()).toContain('"io.modelcontextprotocol/serverInfo"');
+  });
+
+  it.each([
+    { preview: claudeToolFailures.mcp.reason },
+    { preview: claudeToolFailures.mcp.reason + 'No rows were returned.' },
+    { preview: '' },
+  ])('shows the ordered MCP text or the generic error for preview $preview', async ({ preview }) => {
+    const parts = preview ? [claudeToolFailures.mcp.reason, 'No rows were returned.'] : [];
+    const content = parts.map((text) => ({ type: 'text', text }));
+    const tool = makeToolCall({
+      ...walk19McpFailure,
+      result: { content: preview, tool_use_result: { content, isError: true, _meta: {} } },
+    });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="failed-tool" />);
+    expect(screen.getTextContent()).toContain(parts.length ? parts.join('\n') : 'common.error');
+    expect(screen.getTextContent()).not.toContain('tool_use_result');
+  });
+
+  it.each(['feed', 'card'] as const)('shows one Bash exit reason beside stderr in the open %s', async (surface) => {
+    const stderr = 'sample command could not read its input';
+    const reason = 'Exit code 2';
+    const tool = makeToolCall({
+      name: 'Bash',
+      state: 'error',
+      input: { command: 'sh sample.sh' },
+      result: { output: `Error: ${reason}\n${stderr}`, errorMessage: reason },
+    });
+    const props = {
+      tool,
+      metadata: null,
+      displaySettings: { ...settingsDefaults, toolViewTapAction: 'expand' as const, toolViewDetailLevelDefault: 'title' as const },
+    };
+    const screen = await renderScreen(surface === 'feed' ? <ToolTimelineRow {...props} /> : <ToolView {...props} />);
+    expect(screen.getTextContent().split(reason)).toHaveLength(2);
+    await screen.pressByTestIdAsync(surface === 'feed' ? 'tool-timeline-row' : 'tool-view-header-primary');
+    expect(screen.getTextContent()).toContain(`Error: ${reason}\n${stderr}`);
+    // The title retains its compact status. The command body and its Find projection each show it once.
+    expect.soft(screen.getTextContent().split(reason)).toHaveLength(3);
+    expect(projectToolFindText(tool).filter(({ text }) => text.includes(reason)).map(({ text }) => text))
+      .toEqual([`Error: ${reason}\n${stderr}`]);
+  });
 });
 
 describe('ToolFullView as the tool-details page', () => {

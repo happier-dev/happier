@@ -9,7 +9,7 @@ import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/derive
 import { resolveToolStatusIndicatorKind } from './resolveToolStatusIndicatorKind';
 import { resolveToolActionFailure } from './resolveToolActionFailure';
 
-import { formatRawResult, readToolFailure } from './toolResultDisplayText';
+import { readToolFailure, resolveToolErrorDetailsDisplay } from './toolResultDisplayText';
 
 export { resolveToolErrorDetailsDisplay, resolveToolFailureReason } from './toolResultDisplayText';
 
@@ -56,10 +56,10 @@ export function resolveToolInlineErrorDisplay(params: Readonly<{
     // A typed Action failure is said by its own presenter (sentence, code under Technical details), never as raw JSON.
     if (resolveToolActionFailure(params.tool)) return { override: null, append: null };
     const failure = readToolFailure(result, parsedError);
-    const fallbackText = failure.reasonOnly && failure.text ? failure.text : formatRawResult(result);
     const known: KnownToolDefinition | undefined = knownTools[params.normalizedToolName as keyof typeof knownTools];
-    const append = known?.hideDefaultError === true ? null
-        : resolveToolErrorDisplay(failure.reasonOnly ? fallbackText : failure.typedReason ?? fallbackText).text;
+    const append = known?.hideDefaultError === true ? null : resolveToolErrorDisplay(
+        failure.typedReason && !failure.reasonOnly ? failure.typedReason : resolveToolErrorDetailsDisplay(result, failure).text,
+    ).text;
     return { override: null, append, ...(failure.reasonOnly ? { reasonOnly: true } : {}) };
 }
 

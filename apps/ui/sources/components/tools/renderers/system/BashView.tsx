@@ -60,14 +60,21 @@ function getBashDisplay(tool: ToolCall, full: boolean) {
         ? storedOutput + '\n' + streamStdout
         : storedOutput || streamStdout || unparsedOutput;
     const stderr = parsedStreams?.stderr || null;
-    const trimmedStderr = stderr?.trim();
+    const trimmedError = error?.trim();
+    const visibleStdout = stdout?.trim() && stdout.trim() !== trimmedError ? stdout : null;
+    const visibleStderr = stderr?.trim() && stderr.trim() !== trimmedError ? stderr : null;
+    // Claude's stored command output can already start with the exit reason.
+    const outputStatesError = trimmedError && [visibleStdout, visibleStderr].some((stream) => {
+        const firstLine = stream?.trimStart().split(/\r?\n/, 1)[0]?.trimEnd();
+        return firstLine === trimmedError || firstLine === `Error: ${trimmedError}`;
+    });
     return {
         command, rawCommandTrimmed, didStripPrelude,
         workingDirectory: typeof cwd === 'string' && cwd.trim() ? t('tools.bashView.cwd', { cwd }) : null,
-        stdout: stdout?.trim() && stdout.trim() !== error?.trim() ? stdout : null,
+        stdout: visibleStdout,
         stdoutIsStream: Boolean(storedOutput || streamStdout),
-        stderr: trimmedStderr && trimmedStderr !== error?.trim() ? stderr : null,
-        error,
+        stderr: visibleStderr,
+        error: outputStatesError ? null : error,
     };
 }
 
