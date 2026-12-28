@@ -253,7 +253,7 @@ export async function observeAgentStreamTokenThroughRuntimeRegistry(
   runtimeRegistry: HookRuntimeRegistry,
   payload: HookPayload,
 ): Promise<void> {
-  await dispatchPluginHookEvent({
+  const result = await dispatchPluginHookEvent({
     runtimeRegistry,
     event: buildHookEnvelope({
       eventId: 'agent.stream.token',
@@ -263,6 +263,11 @@ export async function observeAgentStreamTokenThroughRuntimeRegistry(
     }),
     handlerTimeoutMs: AGENT_STREAM_TOKEN_HOOK_TIMEOUT_MS,
   });
+  if (result.validationError) {
+    logger.debug('[plugins] agent.stream.token payload validation failed (non-fatal)', {
+      error: result.validationError,
+    });
+  }
 }
 
 export async function observeAgentStreamTokenThroughPluginHooks(payload: HookPayload): Promise<void> {

@@ -90,7 +90,7 @@ describe('dispatchPluginHookEvent', () => {
     });
 
     try {
-      const result = await dispatchPluginHookEvent({
+      const dispatchInput = {
         runtimeRegistry: {
           hookHandlersByHookId: new Map([[
             'agent.stream.token',
@@ -126,8 +126,22 @@ describe('dispatchPluginHookEvent', () => {
           },
         },
         publishHookObservation,
+      } satisfies Parameters<typeof dispatchPluginHookEvent>[0];
+      const result = await dispatchPluginHookEvent(dispatchInput);
+      const malformedResult = await dispatchPluginHookEvent({
+        ...dispatchInput,
+        event: {
+          ...dispatchInput.event,
+          payload: { ...dispatchInput.event.payload, turnId: '' },
+        },
       });
 
+      expect(malformedResult).toMatchObject({
+        eventId: 'agent.stream.token',
+        matchedHandlerCount: 0,
+        outcomes: [],
+        validationError: expect.any(String),
+      });
       expect(handler).toHaveBeenCalledOnce();
       expect(tokenTextSeenByPlugin).toEqual([sensitiveTokenText]);
       expect(result.outcomes).toEqual([{
@@ -154,6 +168,7 @@ describe('dispatchPluginHookEvent', () => {
 
       const happierOwnedFailureSurfaces = JSON.stringify({
         result,
+        malformedResult,
         analytics: publishHookObservation.mock.calls,
         logs: logDebug.mock.calls,
       });

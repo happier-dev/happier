@@ -1,4 +1,5 @@
 import {
+  isTerminalWorkflowRunStatus as isTerminalRunStatus,
   isWorkflowRunSnapshotMaterialChange,
   SESSION_WORKFLOW_RUN_SNAPSHOT_PROJECTION_VERSION,
   SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX,
@@ -164,17 +165,6 @@ export type ClaudeWorkflowActivityTracker = Readonly<{
   /** Run ids whose latest published agents are workflow-owned (CWF4 suppression hook). */
   getWorkflowOwnedAgentToolUseIds(): ReadonlySet<string>;
 }>;
-
-const TERMINAL_RUN_STATUSES: ReadonlySet<SessionWorkflowRunStatusV1> = new Set([
-  'complete',
-  'failed',
-  'stopped',
-  'cancelled',
-]);
-
-function isTerminalRunStatus(status: SessionWorkflowRunStatusV1): boolean {
-  return TERMINAL_RUN_STATUSES.has(status);
-}
 
 const TERMINAL_AGENT_STATUSES: ReadonlySet<SessionWorkflowAgentStatusV1> = new Set([
   'complete',

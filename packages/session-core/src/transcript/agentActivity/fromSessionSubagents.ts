@@ -16,9 +16,7 @@ import {
  * and adds the two things the MERGE needs and a subagent row does not: the kind, and the handle the
  * two sources are joined on.
  *
- * The status goes through the protocol adapter `fromSubagentStatus` rather than a local mapping, so
- * a member added to `SessionSubagentStatus` fails to compile at the adapter instead of silently
- * becoming something else here.
+ * The Protocol adapter owns the mapping from the transcript vocabulary to activity status.
  */
 
 const ENTRY_KIND_BY_SUBAGENT_KIND: Record<SessionSubagentKind, AgentActivityEntryKind> = {

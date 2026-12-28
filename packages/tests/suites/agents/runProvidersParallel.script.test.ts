@@ -154,8 +154,8 @@ describe('providers parallel retry', () => {
   it('repeats the whole selection, so a scenario the first run never reached still decides', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-providers-retry-'));
     try {
-      const { tiersByAuthMode } = JSON.parse(await readFile(new URL('../../../plugins/claude/src/agent/e2e/providerScenarios.json', import.meta.url), 'utf8'));
-      const scenarios = tiersByAuthMode.env.extended.join(',');
+      const { tiers } = JSON.parse(await readFile(new URL('../../../plugins/claude/src/agent/e2e/providerScenarios.json', import.meta.url), 'utf8'));
+      const scenarios = tiers.extended.join(',');
       await writeFile(join(dir, 'child.mjs'), CHILD);
       vi.stubEnv('npm_execpath', join(dir, 'child.mjs'));
       vi.stubEnv('CHILD_CALLS', join(dir, 'calls'));
@@ -183,7 +183,7 @@ describe('providers parallel scenario registry filtering', () => {
     expect(filtered).toEqual(['kilo', 'codex']);
   });
 
-  it('keeps a provider whose scenario is listed for one kind of sign-in only', async () => {
+  it('keeps Claude when its extended scenario is explicitly selected', async () => {
     await expect(filterProviderIdsByScenarioRegistry({
       providerIds: ['claude', 'codex'], tier: 'extended', scenarioSelectionRaw: 'agent_sdk_read_known_file',
     })).resolves.toEqual(['claude']);

@@ -16,7 +16,6 @@ import { SessionCompactRequestV1Schema } from '@happier-dev/protocol/sessions/co
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { ManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
-import { validatePluginHookPayloadV1 } from '@happier-dev/protocol/plugins/hooks';
 import type { AgentSessionRuntimeEvent, SessionTurnFactsV1, SessionRolePromptContextV1 } from '@happier-dev/protocol';
 import type { render } from 'ink';
 import type React from 'react';
@@ -199,18 +198,8 @@ async function observeAgentStreamTokenEvent(params: Readonly<{
     streamKind: params.event.channel === 'reasoning' ? 'thinking' : 'assistant',
     timestampMs: params.event.emittedAtMs,
   };
-  const validation = validatePluginHookPayloadV1({
-    hookId: 'agent.stream.token',
-    payload,
-  });
-  if (!validation.success) {
-    logger.debug(`${params.uiLogPrefix} agent.stream.token payload validation failed (non-fatal)`, {
-      error: validation.message,
-    });
-    return;
-  }
   try {
-    await params.observeAgentStreamToken(validation.payload as Record<string, unknown>);
+    await params.observeAgentStreamToken(payload);
   } catch {
     logger.debug(`${params.uiLogPrefix} agent.stream.token observer failed (non-fatal)`);
   }

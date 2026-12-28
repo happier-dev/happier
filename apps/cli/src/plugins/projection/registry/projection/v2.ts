@@ -13,7 +13,7 @@ import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readMountedActionContributions } from './mountedActions';
 import { projectPluginContributionSource } from './sourceMetadata';
-import { isDynamicPluginResourceContributionV2, PluginAgentCapabilitiesV2Schema, PluginResourceKindV2Schema, PluginDynamicResourceScopeV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
+import { isDynamicPluginResourceContributionV2, PluginResourceKindV2Schema, PluginDynamicResourceScopeV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { PluginActionDeclaredExecutionV2Schema, PluginActionScopeV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { getPluginMachineExecutionOriginRef, PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginSettingsProjectionError } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -146,13 +146,6 @@ function readAgentProviderOwnedEnvironmentKeys(
     return Array.isArray(ownedEnvKeys)
         ? ownedEnvKeys.filter((key): key is string => typeof key === 'string')
         : [];
-}
-
-function projectAgentCapabilities(
-    agent: ResolvedAgentContribution,
-): PluginProjectionV2['agentsById'][string]['capabilities'] {
-    const capabilities = agent.richDefinition?.definition.capabilities;
-    return capabilities ? PluginAgentCapabilitiesV2Schema.parse(capabilities) : undefined;
 }
 
 /**
@@ -713,7 +706,7 @@ export function buildAgentsById(
         const projectionDefinition = readAgentProjectionDefinition(agent);
         const providerRequirements = AgentProviderRequirementsV1Schema.safeParse(projectionDefinition.providerRequirements);
         const externalSessions = projectAgentExternalSessions(agent, generation, externalSessionNativeImport);
-        const capabilities = projectAgentCapabilities(agent);
+        const capabilities = agent.richDefinition?.definition.capabilities;
         const connectedServiceIds = agent.catalogEntry?.connectedServiceIds ?? [];
         const connectedAccounts = projectAgentConnectedAccounts(agent);
         const uiBehavior = projectAgentUiBehavior(agent);

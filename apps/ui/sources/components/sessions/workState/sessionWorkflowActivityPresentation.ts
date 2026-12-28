@@ -1,6 +1,6 @@
 import { findWorkflowPhaseForAgent } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowPhases';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
-import { sortActiveWorkflowRunHeadlines } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineBuild';
+import { isTerminalWorkflowRunStatus, sortActiveWorkflowRunHeadlines } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineBuild';
 
 import type {
     WorkflowRunDetailState,
@@ -28,7 +28,6 @@ export function projectWorkflowRunDetail(runId: string, result: WorkflowRunSnaps
     return { state: 'missing', runId, reason: result.status };
 }
 
-const TERMINAL_RUN_STATUSES = new Set(['complete', 'failed', 'stopped', 'cancelled']);
 const UNASSIGNED_PHASE_ID = 'unassigned';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -99,7 +98,7 @@ export function resolveActiveWorkflowRunHeadlines(
 ): SessionWorkflowRunHeadlineV1[] {
     if (!headline) return [];
     return sortActiveWorkflowRunHeadlines(
-        headline.activeRuns.filter((run) => !TERMINAL_RUN_STATUSES.has(run.status)),
+        headline.activeRuns.filter((run) => !isTerminalWorkflowRunStatus(run.status)),
     );
 }
 
