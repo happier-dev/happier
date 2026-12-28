@@ -1933,7 +1933,7 @@ describe('GitHub pull-request review publication', () => {
       try {
         await vi.waitFor(() => {
           expect(entryReads(stub)).toHaveLength(1);
-          expect(collectionReads(stub, kind === 'review' ? `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}` : REPOSITORY_PATH)).toHaveLength(1);
+          expect(collectionReads(stub, `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)).toHaveLength(1);
           if (kind === 'reply') expect(stub.requests.some(request => new URL(request.url).pathname === GRAPHQL_PATH
             && String((readRecordedJsonBody(request) as { query: string }).query).includes('GithubReviewThread('))).toBe(true);
         });
@@ -3165,6 +3165,132 @@ describe('GitHub pull-request review publication', () => {
       }),
     });
   }
+
+  describe.each(['canonical body', 'named redirect', 'numeric redirect', 'different repository ID'] as const)(
+    'renamed pull-request writes (%s)', location => {
+      const ids = GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1;
+      const title = 'Updated after repository rename';
+      const actions = [
+        { action: ids.pullRequestThreadReply, input: threadReplyInput, writePath: GRAPHQL_PATH },
+        { action: ids.pullRequestMerge, input: mergeInput, suffix: '/merge',
+          after: pullRequestBody({ state: 'closed', merged: true }) },
+        { action: ids.pullRequestEdit, input: () => stateInput({ title }), suffix: '',
+          after: { ...pullRequestBody(), title } },
+        { action: ids.pullRequestUpdateBranch, input: () => stateInput({ headRevision: OBSERVED_HEAD }),
+          suffix: '/update-branch', before: pullRequestBody({ mergeableState: 'behind' }),
+          after: pullRequestBody({ headSha: ADVANCED_HEAD }) },
+        { action: ids.pullRequestReviewCommentCreate, input: standaloneInput, suffix: '/comments' },
+        { action: ids.pullRequestClose, input: stateInput, suffix: '', after: pullRequestBody({ state: 'closed' }) },
+        { action: ids.pullRequestConvertToDraft, input: stateInput, writePath: GRAPHQL_PATH,
+          after: pullRequestBody({ draft: true }) },
+        { action: ids.pullRequestEnqueue, input: () => stateInput({ expectedHeadSha: OBSERVED_HEAD }), writePath: GRAPHQL_PATH },
+      ] as const;
+
+      it.each(actions)('$action dispatches and confirms only against the verified target', async spec => {
+        const name = 'renamed-app';
+        const target = `${GITHUB_FIXTURE_OWNER}/${name}`;
+        const repositoryPath = `/repos/${target}`;
+        const targetPath = `${repositoryPath}/pulls/${PULL_REQUEST_REF.entryId}`;
+        const numericRepositoryPath = `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`;
+        const numericPath = `${numericRepositoryPath}/pulls/${PULL_REQUEST_REF.entryId}`;
+        const writePath = 'suffix' in spec ? `${targetPath}${spec.suffix}` : spec.writePath;
+        const before = 'before' in spec ? spec.before : pullRequestBody();
+        const after = 'after' in spec ? spec.after : before;
+        const foreign = location === 'different repository ID';
+        const repository = { ...GITHUB_REPOSITORY_RESPONSE, name, full_name: target };
+        let persisted = false;
+        let replyBody = '';
+        let commentBody = '';
+        const observed = (body: Readonly<Record<string, unknown>>) => ({
+          ...body,
+          url: `https://api.github.com${targetPath}`,
+          html_url: `https://github.com/${target}/pull/${PULL_REQUEST_REF.entryId}`,
+          base: {
+            ...(body.base as Readonly<Record<string, unknown>>),
+            repo: { ...repository, id: foreign ? 4310 : repository.id },
+          },
+        });
+        const redirect = (path: string) => ({ status: 301, headers: { Location: `https://api.github.com${path}` } });
+        const stub = transportFor({
+          reads: [before],
+          mergeStatuses: [{ mergeQueueEntry: null }, { mergeQueueEntry: { id: 'queue-entry', state: 'QUEUED', position: 2 } }],
+          respond: request => {
+            const path = new URL(request.url).pathname;
+            if (request.method === 'GET') {
+              if (path === PULL_REQUEST_PATH) {
+                if (location === 'canonical body' || foreign) return json(observed(persisted ? after : before));
+                return redirect(location === 'numeric redirect' ? numericPath : targetPath);
+              }
+              if (path === numericPath || path === targetPath) return json(observed(persisted ? after : before));
+              if (path === REPOSITORY_PATH) return redirect(repositoryPath);
+              if (path === repositoryPath || path === numericRepositoryPath) return json(repository);
+              if (path === `${targetPath}/comments`) return json(persisted ? [commentRecord(commentBody)] : []);
+            }
+            if (path === GRAPHQL_PATH && request.method === 'POST') {
+              const { query, variables } = readRecordedJsonBody(request) as {
+                query: string; variables: { body?: string; threadId?: string };
+              };
+              if (query.includes('GithubReviewThread(') || query.includes('GithubReviewThreadPublicationComments')) {
+                return json({ data: { node: {
+                  __typename: 'PullRequestReviewThread', id: REVIEW_THREAD_ID, isResolved: false,
+                  pullRequest: { number: Number(PULL_REQUEST_REF.entryId), repository: {
+                    databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID), name, owner: { login: GITHUB_FIXTURE_OWNER },
+                  } },
+                  comments: {
+                    nodes: persisted ? [{ id: 'relocated-reply', body: replyBody }] : [],
+                    pageInfo: { hasPreviousPage: false },
+                  },
+                } } });
+              }
+              if (/^\s*mutation\b/u.test(query)) {
+                persisted = true;
+                if (query.includes('GithubReplyToReviewThread')) {
+                  expect(variables.threadId).toBe(REVIEW_THREAD_ID);
+                  replyBody = variables.body ?? '';
+                  return json({ data: { addPullRequestReviewThreadReply: { comment: null } } });
+                }
+              }
+              return undefined;
+            }
+            if (request.method !== 'GET' && path.startsWith(PULL_REQUEST_PATH)) return redirect(writePath);
+            if (request.method === 'GET' || path !== writePath) return undefined;
+            persisted = true;
+            if (path.endsWith('/merge')) return json({ merged: true, sha: OBSERVED_HEAD });
+            if (path.endsWith('/update-branch')) return json({}, 202);
+            if (path.endsWith('/comments')) {
+              commentBody = (readRecordedJsonBody(request) as { body: string }).body;
+              return json({}, 201);
+            }
+            return json(observed(after));
+          },
+        });
+        const result = await invokeRegisteredGithubMutation(spec.action, spec.input(), stub);
+        const publication = spec.action === ids.pullRequestThreadReply || spec.action === ids.pullRequestReviewCommentCreate;
+        if (foreign) {
+          expect(result).toMatchObject({
+            kind: publication ? 'rejected' : 'failed', failure: { code: 'route-body-mismatch' },
+          });
+          expect(writes(stub)).toHaveLength(0);
+          expect(stub.claimedPlans).toHaveLength(0);
+          return;
+        }
+        expect(result).toMatchObject({
+          ...(publication ? { kind: 'settled', publication: { entries: [{ outcome: {
+            kind: 'published', externalRef: spec.action === ids.pullRequestThreadReply ? 'relocated-reply' : '992',
+          } }] } } : { kind: 'applied', effect: 'changed' }),
+          observation: { locator: { routingToken: target } },
+        });
+        expect(writes(stub).map(request => new URL(request.url).pathname)).toEqual([writePath]);
+        expect(entryReads(stub)).toHaveLength(1);
+        expect(stub.requests.some(request => request.method === 'GET' && new URL(request.url).pathname === targetPath)).toBe(true);
+        for (const request of stub.requests) {
+          if (new URL(request.url).pathname !== GRAPHQL_PATH) continue;
+          const body = readRecordedJsonBody(request) as { query: string };
+          if (body.query.includes('query Checks(')) expect(body).toMatchObject({ variables: { name } });
+        }
+      });
+    },
+  );
 
   it('publishes and reconciles one reply inside the exact GraphQL review thread', async () => {
     const stub = transportFor({

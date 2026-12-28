@@ -49,17 +49,18 @@ export function decodeGithubNodeEntry(entry: unknown, repository: unknown): Gith
  * Owner and repository compare case-insensitively because GitHub answers in its
  * canonical casing while the routing token is lowercased; the entry number is
  * the exact digits the local ref carries, and the numeric repository id guards
- * a path reused by another repository.
+ * a path reused by another repository. A route is optional for node-addressed
+ * writes whose separate entry admission already verifies the current path.
  */
 export function githubNodeEntryMatches(
   read: GithubNodeEntryV1,
   localRef: GithubTriageEntryLocalRefV1,
-  route: GithubRepositoryRouteV1,
+  route?: GithubRepositoryRouteV1,
 ): boolean {
   const expectedRepositoryId = readGithubRepositoryIdFromCollisionScope(localRef.collisionScope);
   return expectedRepositoryId !== null
     && read.repositoryId === expectedRepositoryId
-    && read.owner.toLowerCase() === route.owner.toLowerCase()
-    && read.repository.toLowerCase() === route.name.toLowerCase()
+    && (route === undefined || (read.owner.toLowerCase() === route.owner.toLowerCase()
+      && read.repository.toLowerCase() === route.name.toLowerCase()))
     && read.entryNumber === localRef.entryId;
 }

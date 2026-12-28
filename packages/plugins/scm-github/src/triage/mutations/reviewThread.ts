@@ -190,18 +190,17 @@ async function readGithubReviewThread(
   return Object.freeze({ ok: true as const, read });
 }
 
-/** Exact GraphQL identity preflight shared by resolution and publication. */
+/** Verify the reply node by immutable entry identity while the PR route is read. */
 export async function preflightGithubReviewThread(
   input: Readonly<{
     localRef: GithubTriageEntryLocalRefV1;
-    route: GithubRepositoryRouteV1;
     threadId: string;
   }>,
   dependencies: GithubReviewThreadDependenciesV1,
 ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>> {
   const current = await readGithubReviewThread(input.threadId, dependencies);
   if (!current.ok) return current;
-  return githubNodeEntryMatches(current.read, input.localRef, input.route)
+  return githubNodeEntryMatches(current.read, input.localRef)
     ? Object.freeze({ ok: true as const })
     : Object.freeze({ ok: false as const, failure: THREAD_NOT_ON_ENTRY_FAILURE });
 }

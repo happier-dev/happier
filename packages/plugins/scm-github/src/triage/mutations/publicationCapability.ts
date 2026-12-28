@@ -39,10 +39,8 @@ export async function preflightGithubPublicationCapability(
   // from its response body; it cannot stand in for the required current archive
   // and capability facts immediately before the durable Reviews claim.
   // The concurrent entity read can resolve a renamed repository. Read capability
-  // by ID for publications that dispatch through the verified route.
-  const repositoryId = input.operation === 'issueComment' || input.operation === 'pullRequestSubmitReview'
-    ? readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope)
-    : null;
+  // by ID so the old name cannot supply the capability facts.
+  const repositoryId = readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope);
   const repository = await createGithubRepositoryReader({
     client: dependencies.client,
     now: dependencies.now,
