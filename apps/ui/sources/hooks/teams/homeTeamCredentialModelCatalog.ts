@@ -32,7 +32,12 @@ type CatalogProjection = Readonly<{
     current: boolean;
 }>;
 
-export function projectHomeCatalogSnapshots(snapshots: readonly CatalogSnapshot[], demand: CatalogDemand, homeUnreachable = false): CatalogProjection {
+export function projectHomeCatalogSnapshots(
+    snapshots: readonly CatalogSnapshot[],
+    selections: readonly ReturnType<typeof homeTeamCredentialCatalogSelection>[],
+    demand: CatalogDemand,
+    homeUnreachable = false,
+): CatalogProjection {
     const resourceStatusByKey = new Map<string, TeamCredentialResourceStatus>();
     let current = true;
     for (const snapshot of snapshots) {
@@ -51,7 +56,11 @@ export function projectHomeCatalogSnapshots(snapshots: readonly CatalogSnapshot[
             }
         }
     }
-    const resourcesByKey = mergeTeamCredentialCatalogResourcesV1(snapshots.map(snapshot => snapshot?.data ?? []), demand?.connectedServiceKeys ?? null, {
+    const pages = snapshots.map((snapshot, index) => {
+        const resources = snapshot?.data ?? [];
+        return selections[index]?.application ? resources : { unqualifiedResources: resources };
+    });
+    const resourcesByKey = mergeTeamCredentialCatalogResourcesV1(pages, demand?.connectedServiceKeys ?? null, {
         requireProviderModels: Boolean(demand && demand.applications.length > 0),
         providerApplications: demand?.applications,
     });
@@ -96,7 +105,7 @@ export async function loadHomeTeamCredentialModelCatalog(input: Readonly<{
     }));
     input.assertCurrent();
     const projected = projectHomeCatalogSnapshots(targets.map(({ address, application, executionMachineId }) =>
-        getTeamCredentialResourceCatalogSnapshot(input.scope, address, application, executionMachineId)), demand,
+        getTeamCredentialResourceCatalogSnapshot(input.scope, address, application, executionMachineId)), targets, demand,
         directory?.error?.kind === 'unreachable');
     for (const team of directory?.data ?? []) teamNameById[team.id] = team.name;
     return { ...projected, teamNameById,

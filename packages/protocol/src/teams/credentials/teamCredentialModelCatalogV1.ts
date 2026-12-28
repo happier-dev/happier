@@ -145,13 +145,16 @@ function providerModelKey(model: TeamCredentialResourceCatalogEntryV1['providerM
  * Application/source alternatives stay with the Machine's canonical resolver.
  */
 export function mergeTeamCredentialCatalogResourcesV1(
-  pages: Iterable<readonly TeamCredentialResourceCatalogEntryV1[]>,
+  pages: Iterable<readonly TeamCredentialResourceCatalogEntryV1[]
+    | Readonly<{ unqualifiedResources: readonly TeamCredentialResourceCatalogEntryV1[] }>>,
   connectedServiceKeys: readonly string[] | null,
   options?: Readonly<{ requireProviderModels: boolean; providerApplications?: readonly TeamCredentialProviderApplicationQueryV1[] }>,
 ): Map<string, TeamCredentialResourceCatalogEntryV1> {
   const merged = new Map<string, TeamCredentialResourceCatalogEntryV1>();
+  const unqualifiedProjectionByKey = new Set<string>();
   for (const page of pages) {
-    for (const candidate of page) {
+    const unqualified = 'unqualifiedResources' in page;
+    for (const candidate of unqualified ? page.unqualifiedResources : page) {
       let resource = candidate;
       if (connectedServiceKeys !== null && resource.sourcePresentation?.kind === 'connected_service'
         && !connectedServiceKeys.includes(buildQualifiedPluginContributionKey(resource.sourcePresentation.service))) {
@@ -161,8 +164,11 @@ export function mergeTeamCredentialCatalogResourcesV1(
         resource = { ...resource, connectedServiceSelections: [], providerModels };
       }
       const key = `${resource.teamId}:${resource.id}`;
+      const unqualifiedProjection = unqualified && resource.readiness.kind === 'broker_unavailable'
+        && resource.readiness.reason === 'projection_unavailable';
       const previous = merged.get(key);
       if (!previous) {
+        if (unqualifiedProjection) unqualifiedProjectionByKey.add(key);
         merged.set(key, resource);
         continue;
       }
@@ -173,12 +179,17 @@ export function mergeTeamCredentialCatalogResourcesV1(
         modelKeys.add(modelKey);
         return true;
       });
-      // A usable application alternative wins. Generic discovery has no
-      // application observation, so its available/empty row cannot erase a
-      // refusal from an application catalog. Nor does an application this source
-      // never had: "incompatible" stands only when every application says so.
+      // Unqualified discovery can leave the projection unanswered. Application
+      // rows settle it. Among applications, prefer a usable alternative, then a
+      // concrete failure over an application this source never had.
+      const previousUnqualifiedProjection = unqualifiedProjectionByKey.has(key);
       let basis = previous;
-      if (resource.providerModels.some(model => model.availability === 'available')) {
+      if (previousUnqualifiedProjection !== unqualifiedProjection) {
+        if (previousUnqualifiedProjection) {
+          unqualifiedProjectionByKey.delete(key);
+          basis = resource;
+        }
+      } else if (resource.providerModels.some(model => model.availability === 'available')) {
         if (!previous.providerModels.some(model => model.availability === 'available')) basis = resource;
       } else if (previous.providerModels.length === 0 && (resource.providerModels.length > 0
         || (resource.readiness.kind !== 'available' && (previous.readiness.kind === 'available'

@@ -78,6 +78,49 @@ describe('Account-scoped Team credential catalog demand', () => {
         });
     });
 
+    it('uses the application refusal when unqualified discovery has no projection for a provider connection', async () => {
+        const agentTargetKey = 'agent:happier.agent.pi/pi';
+        const serverId = await home.addHome({ name: 'Team model Home', serverUrl: 'https://team-model.example.test',
+            accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        const discovery = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'shared-source', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Shared source'),
+            resourceRevision: 1, readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
+            recoveryAction: 'retry', mayBroker: true, mayReceiveDirect: true, directMaterialState: 'current',
+            sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [], sourcePresentation: null, providerModels: [],
+        });
+        const incompatible = { ...discovery,
+            readiness: { kind: 'broker_unavailable', reason: 'incompatible' },
+            deliveryUnavailableReason: 'provider_incompatible_with_agent', recoveryAction: 'choose_another_resource',
+        };
+        home.answer(serverId, LIST, { body: { resources: [discovery], nextCursor: null } });
+        home.answer(serverId, DISCOVER, { select: input => {
+            const page = { resources: [incompatible], nextCursor: null };
+            const requests = typeof input === 'object' && input !== null && 'applications' in input
+                && Array.isArray(input.applications) ? input.applications : [];
+            if (requests.length > 0) return { body: { resources: [discovery], nextCursor: null, failures: [], applicationPages: requests.map(() => page) } };
+            return { body: typeof input === 'object' && input !== null && 'application' in input && input.application != null
+                ? { ...page, failures: [] }
+                : { resources: [discovery], nextCursor: null, failures: [] } };
+        } });
+        const catalog = await renderHook(() => ({
+            models: useHomeTeamCredentialModelCatalog({ serverId, enabled: true, agentTargetKey, declarationProjection: null }),
+            generic: useHomeTeamCredentialModelCatalog({ serverId, enabled: true }),
+        }));
+
+        await waitForHomeGovernance(() => {
+            expect(catalog.getCurrent().generic.current).toBe(true);
+            expect(catalog.getCurrent().models.current).toBe(true);
+        });
+        expect(catalog.getCurrent().generic.resources[0]).toMatchObject({
+            readiness: discovery.readiness, recoveryAction: 'retry',
+        });
+        expect(catalog.getCurrent().models.resources[0]).toMatchObject({
+            readiness: incompatible.readiness, deliveryUnavailableReason: 'provider_incompatible_with_agent',
+            recoveryAction: 'choose_another_resource',
+        });
+    });
+
     it.each(['pi', 'codex', 'opencode'])('settles a completed empty broker catalog for %s and recovers on refresh', async agent => {
         const agentTargetKey = 'agent:happier.agent.' + agent + '/' + agent;
         const serverId = await home.addHome({ name: 'Empty broker catalog', serverUrl: 'https://empty-' + agent + '.example.test',

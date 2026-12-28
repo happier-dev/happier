@@ -177,7 +177,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             if (snapshot?.error && (!condition || condition.reason === 'loading')) condition = teamsUnavailableReason(snapshot.error);
             else if (snapshot?.status !== 'ready' && !condition) condition = { reason: 'loading', retryable: false };
         }
-        const projected = projectHomeCatalogSnapshots(pages, demand, unavailable?.reason === 'offline');
+        const projected = projectHomeCatalogSnapshots(pages, catalogSelections, demand, unavailable?.reason === 'offline');
         current = current && projected.current;
         const { resourceStatusByKey } = projected;
         // A generic source can change without altering this Agent's admitted rows.
@@ -207,7 +207,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             condition: current ? null : condition,
             reload: reloadHomeCatalog,
         });
-    }, [awaitingDeclarations, previewWithheld, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, scope, serverId, pages]);
+    }, [awaitingDeclarations, previewWithheld, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, scope, serverId, pages, catalogSelections]);
 
     const needsMachineProjection = Boolean(input.agentTargetKey && catalogMachineId
         && discovered.resources.some(resource => resource.providerModels.length > 0));
