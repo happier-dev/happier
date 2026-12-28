@@ -83,6 +83,33 @@ function wrapWithToolHeaderActions(child: React.ReactElement) {
     return React.createElement(Wrapper);
 }
 
+describe('EditView with ACP diff content', () => {
+    it.each(['running', 'completed'] as const)('renders and indexes all three files while %s', async (state) => {
+        const { EditView, projectEditDisplayText } = await import('./EditView');
+        const content = [
+            { type: 'diff', path: 'first.txt', oldText: 'before one', newText: 'after one' },
+            { type: 'diff', path: 'second.txt', oldText: 'before two', newText: 'after two' },
+            { type: 'diff', path: 'third.txt', oldText: null, newText: 'after three' },
+        ];
+        const tool = makeToolCall({
+            name: 'Edit', state,
+            input: state === 'running' ? { _acp: { content } } : {},
+            result: state === 'completed'
+                ? { output: [...content, { type: 'text', text: 'Applied patch' }] }
+                : undefined,
+        });
+        const { tree } = await renderScreen(<EditView {...makeToolViewProps(tool, { detailLevel: 'summary' })} />);
+
+        const indexed = projectEditDisplayText(tool);
+        expect(indexed).toEqual(expect.arrayContaining(content.map(({ newText }) =>
+            expect.objectContaining({ text: expect.stringContaining(newText) }),
+        )));
+        const card = collectHostText(tree).join(' ');
+        for (const { path } of content) expect(card).toContain(path);
+    });
+});
+
+
 describe('DiffView', () => {
     it('renders per-file diffs from old/new text pairs when unified diffs are unavailable', async () => {
         codeLinesSpy.mockClear();
