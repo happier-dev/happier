@@ -103,13 +103,8 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                 const deadline = due.get(check.checkId);
                 return pendingChecks.has(check.checkId) || deadline === undefined || deadline !== null && deadline <= time;
             });
-            // Consume only hints admitted to this read. A receipt arriving
-            // during it remains pending for the next finite observation.
-            for (const check of selected) pendingChecks.delete(check.checkId);
-            const results = manual ? [manual] : selected.length ? await context.services.healthChecks.read({
-                sourceInstanceId: definition.sourceInstanceId, checkIds: selected.map(check => check.checkId),
-            }, { signal: context.signal }) : [];
-            const commit = async (useCached: boolean) => {
+            const consumedHints = selected.filter(check => pendingChecks.delete(check.checkId));
+            const commit = async (useCached: boolean, results: Awaited<ReturnType<CheckNowRequest['read']>>) => {
                 let parsed: Cursor | undefined;
                 let version: number | 'absent';
                 if (useCached && state!.stored) {
@@ -265,14 +260,19 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const hadCached = Boolean(state.stored);
             let settled: Awaited<ReturnType<typeof commit>>;
             try {
-                settled = await commit(true);
-            } catch (error) {
-                state.stored = undefined;
-                if (hadCached && isPluginError(error) && error.code === 'plugin_account_kv_conflict') {
-                    settled = await commit(false);
-                } else {
-                    throw error;
+                const results = manual ? [manual] : selected.length ? await context.services.healthChecks.read({
+                    sourceInstanceId: definition.sourceInstanceId, checkIds: selected.map(check => check.checkId),
+                }, { signal: context.signal }) : [];
+                try {
+                    settled = await commit(true, results);
+                } catch (error) {
+                    state.stored = undefined;
+                    if (!hadCached || !isPluginError(error) || error.code !== 'plugin_account_kv_conflict') throw error;
+                    settled = await commit(false, results);
                 }
+            } catch (error) {
+                for (const check of consumedHints) pendingChecks.add(check.checkId);
+                throw error;
             }
             if (manual) request?.resolve(manual.result);
             const { cursor, version, pending, replaying, baselineChanged } = settled;

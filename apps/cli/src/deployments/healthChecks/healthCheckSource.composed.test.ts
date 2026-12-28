@@ -77,6 +77,7 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
     let status: HealthCheckResultV1['status'] = 'down';
     let safe = true;
     let refuseNextAdmission = false;
+    let failNextCheckpoint = false;
     let active = true;
     let watcher = materialization;
     let revision = 1;
@@ -91,6 +92,10 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         async list() { return { items: [...rows].map(([key, entry]) => ({ key, ...entry })) }; },
         async set(key: string, value: JsonValue, options: { expectedVersion: number | 'absent' }) {
             normalizePluginAccountStorageJsonValueV1(value);
+            if (failNextCheckpoint && key === healthResultCheckpointKey(definition.sourceInstanceId)) {
+                failNextCheckpoint = false;
+                throw new PluginError({ code: 'plugin_account_storage_unavailable', retryable: true });
+            }
             const previous = rows.get(key);
             if ((previous?.version ?? 'absent') !== options.expectedVersion) {
                 throw new PluginError({ code: 'plugin_account_kv_conflict', retryable: false });
@@ -172,6 +177,7 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         onSourceReport(listener: () => void) { sourceReports.add(listener); },
         configure(next: HealthCheckSourceConfigV1) { configuredSource = next; revision += 1; },
         arm(trigger: PluginCheckpointedEventSourceDefinitionV1) { linkedTrigger = trigger; revision += 1; },
+        failCheckpointOnce() { failNextCheckpoint = true; },
         refuseOnce() { refuseNextAdmission = true; },
         safe(value: boolean) { safe = value; }, remove() { active = false; revision += 1; },
         assign(machineId: string) { watcher = { ...materialization, machineId }; revision += 1; },
@@ -1028,17 +1034,20 @@ describe('saved health source registration and finite cycles', () => {
                 time: new Date(Date.UTC(2026, 10, 10) + receivedAtMs).toISOString().replace('T', ' ').replace('Z', ''), msg: 'private provider body' },
                 subject: { environmentId: 'forged-environment' } }
                 : { endpointGroup: '', endpointName: 'Shop', status: status === 'up' ? 'RESOLVED' : 'TRIGGERED', msg: 'private provider body' });
-            await kit.invokeAction(`health/${kind}/receive`, { v: 1, endpoint: {
+            expect(await kit.invokeAction(`health/${kind}/receive`, { v: 1, endpoint: {
                 webhookContribution: { pluginId: materialization.pluginId, localId: `health-${kind}` },
                 sourceInstanceId: definition.sourceInstanceId, webhookEndpointId: endpoint },
                 delivery: { deliveryId: `monitor-${receivedAtMs}`, providerDeliveryId: `monitor-${receivedAtMs}`, attempt: 1, replay: 0, receivedAtMs },
                 request: { contentType: 'application/json', headers: [], rawBodyBytes: Buffer.byteLength(raw), rawBodyBase64: Buffer.from(raw).toString('base64') },
-                verified: { verifier: 'capabilityUrl_v1' } });
-            await f.cycleWithExternalWake();
+                verified: { verifier: 'capabilityUrl_v1' } })).toMatchObject({ disposition: 'accepted' });
+            await new Promise<void>(resolve => setImmediate(resolve));
         };
-        const subscription = f.adapter.subscribeWake?.(async () => {});
+        const abort = new AbortController();
+        const started = new Promise<void>(resolve => f.onSourceReport(resolve));
+        const observing = runCheckpointedPluginEventObserverV1({ context: { ...f.context, signal: abort.signal },
+            source: f.adapter, now: f.now, sleep: async delay => { f.clock(f.now() + delay); } });
         try {
-            await f.cycleWithExternalWake();
+            await Promise.race([started, observing]);
             await deliver('down', 200); await deliver('down', 200);
             expect(f.admissions).toHaveLength(0);
             await deliver('down', 300);
@@ -1048,7 +1057,11 @@ describe('saved health source registration and finite cycles', () => {
             expect([...artifacts.rows.values()].map(row => decodePlainArtifactStoredContent(String(row.header))))
                 .toEqual([expect.objectContaining({ healthPhase: 'open', source: expect.objectContaining({ subject: expect.objectContaining({
                     kind: 'domain', environmentId: environment.environment.id, domainId: 'shop-domain', condition: 'domain_probe_failed' }) }) })]);
+            f.failCheckpointOnce();
             await deliver('up', 400);
+            const reports = f.context.services.actions.execute;
+            expect(vi.mocked(reports).mock.calls.map(([, input]) => input))
+                .toContainEqual(expect.objectContaining({ state: 'backingOff', code: 'plugin_account_storage_unavailable' }));
             expect(f.admissions).toHaveLength(2);
             await publish({ caller: materialization, definition: noticeDefinition, admitted: true, signal: new AbortController().signal,
                 observation: f.admissions[1]! });
@@ -1056,8 +1069,7 @@ describe('saved health source registration and finite cycles', () => {
             expect(headers).toEqual([expect.objectContaining({ healthPhase: 'recovered' })]);
             expect(JSON.stringify(headers)).not.toContain('private provider body');
             expect(JSON.stringify(headers)).not.toContain('forged-environment');
-            expect(f.errors).toEqual([]);
-        } finally { subscription?.dispose(); await kit.dispose(); }
+        } finally { abort.abort(); await observing; await kit.dispose(); }
     });
     it('counts distinct monitor receipts once and wakes the same observer without an idle timer', async () => {
         const endpoint = 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA';
