@@ -370,10 +370,12 @@ export function createConversationOutwardDeliverySupervisorRuntime(
               sessions.reconcile(observedBindings, observedDiscussions, { preserveBindingIds: pendingBindingIds });
               sessionStatus.reconcile(new Set([...observedBindings.keys(), ...pendingBindingIds]));
             }
-            for (const [rowId, observation] of pendingIngressObservations) {
-              if (observedPendingIngress.has(rowId)) continue;
-              observation.dispose();
-              pendingIngressObservations.delete(rowId);
+            if (runDeleteFinalization) {
+              for (const [rowId, observation] of pendingIngressObservations) {
+                if (observedPendingIngress.has(rowId)) continue;
+                observation.dispose();
+                pendingIngressObservations.delete(rowId);
+              }
             }
           } catch (error) {
             // Leave the cursor unchanged so a transient failure cannot skip

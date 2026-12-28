@@ -4306,7 +4306,7 @@ describe('Channels outward-delivery supervisor', () => {
   it.each([
     { scope: 'connection', resume: 'live host' }, { scope: 'binding', resume: 'live host' },
     { scope: 'connection', resume: 'next host start' }, { scope: 'binding', resume: 'next host start' },
-  ] as const)('finishes $scope deletion after ingress custody settles on $resume without requiring another structural change', async ({ scope, resume }) => {
+  ] as const)('finishes $scope deletion after ingress settles on $resume, with an unrelated Session wake on the live host', async ({ scope, resume }) => {
     vi.useFakeTimers();
     vi.setSystemTime(100);
     const state = new MemoryCollection({ enforceUniqueBatchRows: true });
@@ -4333,10 +4333,22 @@ describe('Channels outward-delivery supervisor', () => {
     const connectionId = scope === 'connection' ? FINALIZING_CONNECTION_ID : BINDING_DELETE_CONNECTION_ID;
     const bindingId = scope === 'connection' ? FINALIZING_BINDING_ID : BINDING_DELETE_BINDING_ID;
     let generation = new AbortController();
-    const execute = vi.fn();
+    let sessionChanged: (() => void) | undefined;
+    if (resume === 'live host') await seedProjectionState(state);
+    const execute = vi.fn(async (action: string) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      if (action === 'session.transcript.get') return { ok: true, projection: 'externalShareableV1',
+        sessionId: 'session-1', scannedThroughSeq: 0, nextCursor: '0', hasMore: false, items: [] };
+      throw new Error(`Unexpected Action ${action}`);
+    });
     const deliver = vi.fn();
     let context = { ...backgroundContext({ state, deliveries, execute,
-      executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), signal: generation.signal };
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+      watchSession: (listener, sessionId) => {
+        if (sessionId === 'session-1') sessionChanged = listener;
+        return { dispose() {} };
+      },
+    }), signal: generation.signal };
     const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
       deliveriesCollection: deliveries as never, signal: generation.signal, now: () => Date.now() });
     const custody = await store.ensure(scope === 'connection' ? finalizingOutwardObligation()
@@ -4347,9 +4359,11 @@ describe('Channels outward-delivery supervisor', () => {
     if (held.kind !== 'updated') throw new Error('Expected delivered custody.');
     const reads = vi.spyOn(state, 'query');
     let completedCycles = 0;
+    let sessionOnlyCycles = 0;
     const createSupervisor = () => createConversationOutwardDeliverySupervisor({ runCycle: async input => {
       const result = await runConversationOutwardDeliveryCycle(input);
       completedCycles += 1;
+      if (input.runDeleteFinalization === false && input.bindingIds?.includes('binding-1')) sessionOnlyCycles += 1;
       return result;
     } });
     let supervisor = createSupervisor();
@@ -4371,6 +4385,14 @@ describe('Channels outward-delivery supervisor', () => {
         generation.abort();
         await running;
         await supervisor.dispose();
+      }
+      if (resume === 'live host') {
+        if (sessionChanged === undefined) throw new Error('Expected the unrelated Session to be watched.');
+        const earlierCycles = sessionOnlyCycles;
+        sessionChanged();
+        await vi.waitFor(() => expect(sessionOnlyCycles).toBeGreaterThan(earlierCycles), { interval: 0 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(state.rows.get(bindingId)?.deleted).not.toBe(true);
       }
       const stoppedReads = reads.mock.calls.length;
       const row = [...state.rows.values()].find(row => row.value['record-kind'] === 'ingress-obligation');
@@ -4408,7 +4430,7 @@ describe('Channels outward-delivery supervisor', () => {
         payload: { state: 'delivered', providerMessageIds: ['settled-before-delete'] },
       });
       if (scope === 'binding') expect(state.rows.get(connectionId)?.deleted).not.toBe(true);
-      expect(execute).not.toHaveBeenCalled();
+      if (resume === 'next host start') expect(execute).not.toHaveBeenCalled();
       expect(deliver).not.toHaveBeenCalled();
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
   });
