@@ -219,6 +219,8 @@ function PhoneReviewFrame() {
     pending: false,
     reviewedEffect: undefined,
     noticeCode: null,
+    packageManagerVersion: undefined,
+    packageManagerBlocksRun: false,
     scope,
     setScope,
     run: () => {},
