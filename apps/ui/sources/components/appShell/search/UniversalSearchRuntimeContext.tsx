@@ -46,6 +46,7 @@ export type UniversalSearchOpenOptions = Readonly<{
 export type UniversalSearchRuntime = Readonly<{
     open(query?: string, scope?: UniversalSearchScopeSeed, options?: UniversalSearchOpenOptions): void;
     buildCommands(activeSessionId?: string | null, scope?: UniversalSearchScopeSeed, symbols?: WorkspaceSymbolSearchInput): readonly Command[];
+    subscribeSavedWorkflowCommands?(onChange: () => void): () => void;
     subscribeModelFavorites?(sessionId: string | null, serverId: string | null | undefined, onChange: () => void): (() => void) | undefined;
     /** Retained only while the native Search route owns this invocation. */
     routeSymbols?: WorkspaceSymbolSearchInput;

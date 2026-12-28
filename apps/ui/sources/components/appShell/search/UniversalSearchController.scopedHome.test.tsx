@@ -79,6 +79,7 @@ vi.mock('@/modal', async () => {
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: () => harness.pathname, params: () => harness.params,
+        segments: () => harness.pathname === '/search' ? ['(app)', 'search'] : [],
         segments: () => harness.pathname === '/search' ? ['(app)', 'search'] : ['(app)'],
         router: { push: harness.routerPush, navigate: harness.routerNavigate, canGoBack: () => true, back: harness.routerBack } }).module;
 });
@@ -127,6 +128,7 @@ const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/br
 let browserRuntime: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | undefined;
 
 const fixture = {
+    workflowHeaders: null as null | ((url: URL) => Promise<Response>),
     homeSearch: vi.fn<(request: Record<string, unknown>) => Promise<unknown>>(),
     daemonRpc: vi.fn(async (_request: { method: string; payload: unknown; serverId: string; accountId: string | null; machineId: string }) => DEFAULT_MEMORY_SETTINGS as unknown),
     featureEnabled: { search: true, 'memory.search': false } as Record<string, boolean>,
@@ -188,6 +190,7 @@ async function prepareControllerFixture() {
         profiles.push(home);
         const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId }, homeSearch: { enabled: true } } });
         tryWriteServerEnabledBitInPlace(features, 'search', fixture.featureEnabled.search);
+        tryWriteServerEnabledBitInPlace(features, 'workflows', fixture.featureEnabled.workflows === true);
         if (fixture.scopedPluginProjections.size) {
             tryWriteServerEnabledBitInPlace(features, 'plugins', true);
             tryWriteServerEnabledBitInPlace(features, 'plugins.ui', true);
@@ -213,6 +216,7 @@ async function prepareControllerFixture() {
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
             const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId }, homeSearch: { enabled: true } } });
             tryWriteServerEnabledBitInPlace(features, 'search', fixture.featureEnabled.search);
+            tryWriteServerEnabledBitInPlace(features, 'workflows', fixture.featureEnabled.workflows === true);
             tryWriteServerEnabledBitInPlace(features, 'plugins', fixture.scopedPluginProjections.size > 0);
             tryWriteServerEnabledBitInPlace(features, 'plugins.ui', fixture.scopedPluginProjections.size > 0);
             return Response.json(features);
@@ -231,6 +235,15 @@ async function prepareControllerFixture() {
                 && row.key.serverId === key.serverId && row.key.id === key.id);
             return Response.json(row ? { status: 'present', row } : { status: 'absent' });
         }
+        if (url.pathname === '/v1/artifacts' && fixture.workflowHeaders) {
+            const kinds: unknown = JSON.parse(url.searchParams.get('kinds') ?? '[]');
+            if (url.searchParams.get('kind') === 'other'
+                || (Array.isArray(kinds) && kinds.includes('workflow-definition.v1'))) {
+                return fixture.workflowHeaders(url);
+            }
+            return (await import('@/dev/testkit/harness/artifactStoreBoundary')).createArtifactListHttpResponse(url, []);
+        }
+        if (url.pathname === '/v3/automations' && fixture.workflowHeaders) return Response.json({ automations: [], nextCursor: null });
         if (url.pathname === '/v1/home/search') {
             const authorization = new Headers(init?.headers).get('Authorization');
             const accountId = authorization?.startsWith('Bearer ') ? parseToken(authorization.slice('Bearer '.length)) : null;
@@ -427,6 +440,11 @@ async function renderNativeSearch(
 ) {
     Platform.OS = 'ios';
     await prepareControllerFixture();
+    if (scope?.sessionId && scope.serverId) {
+        const { sync } = await import('@/sync/sync');
+        await sync.ensureSessionVisibleForMessageRoute(scope.sessionId, { serverId: scope.serverId, hydrateMessages: false });
+        expect(storage.getState().sessions[scope.sessionId]?.serverId).toBe(scope.serverId);
+    }
     const { CommandPaletteProvider } = await import('../commandPalette/CommandPaletteProvider');
     const { useUniversalSearchRuntime } = await import('./UniversalSearchRuntimeContext');
     const { CurrentRouteLocationProvider } = await import('../workspace/currentRouteLocation');
@@ -461,6 +479,7 @@ beforeEach(() => {
     retireActiveServerAccountScopeLifetime();
     clearDaemonMergedProjectionCacheForTests();
     storage.setState(storage.getInitialState(), true);
+    fixture.workflowHeaders = null;
     fixture.homeSearch.mockReset().mockResolvedValue({ v: 1, ok: true, hits: [] });
     fixture.daemonRpc.mockReset().mockResolvedValue(DEFAULT_MEMORY_SETTINGS);
     fixture.featureEnabled = { search: true, 'memory.search': false };
@@ -670,6 +689,71 @@ describe('UniversalSearchController exact Home scope', () => {
         await vi.waitFor(() => expect(harness.routerNavigate).toHaveBeenCalledWith(
             '/session/remote-quay?serverId=srv_fsp_controller_b', expect.objectContaining({ dangerouslySingular: expect.any(Function) }),
         ));
+    });
+
+    it.each(['first', 'second'] as const)('updates open native Search when the %s Workflow page arrives', async expectedPage => {
+        fixture.featureEnabled.workflows = true;
+        fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
+        const sessionId = 'workflow-search-session';
+        fixture.sessionListRows = [{ serverId: HOME_A, serverName: 'Home A', session: {
+            id: sessionId, updatedAt: 1, metadata: { name: 'Workflow planning', machineId: 'machine-a', path: '/repo/a' },
+        } }];
+        const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
+        resetWorkflowLibraryReadsForTests();
+        const { createArtifactListHttpResponse } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { deriveArtifactKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { workflowDefinitionPreviewStepsV1 } = await import('@happier-dev/protocol/workflows');
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const previewSteps = workflowDefinitionPreviewStepsV1(createWorkflowDefinitionFixture().blocks);
+        const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        const first = createDeferred<void>();
+        const second = createDeferred<void>();
+        const requests: (string | null)[] = [];
+        fixture.workflowHeaders = async url => {
+            const cursor = url.searchParams.get('cursor');
+            const limit = Number(url.searchParams.get('limit') ?? 500);
+            requests.push(cursor);
+            await (cursor ? second.promise : first.promise);
+            const artifacts = Array.from({ length: expectedPage === 'first' ? 1 : limit + 1 }, (_, index) => {
+                const definitionId = `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
+                const title = index === 0 ? 'Juniper Workflow first' : index === limit ? 'Juniper Workflow second' : `Filler ${index}`;
+                return {
+                    ...deriveArtifactKindV1({ kind: 'workflow-definition.v1' }),
+                    id: definitionId, ownerAccountId: 'account-a', access: 'owner' as const,
+                    encryptionMode: 'plain' as const, publicAudience: 'none' as const, seq: 1,
+                    header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId,
+                        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title }, previewSteps }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+                    createdAt: 1, updatedAt: limit + 1 - index,
+                };
+            });
+            return createArtifactListHttpResponse(url, artifacts);
+        };
+        try {
+            const { renders } = await renderNativeSearch('Juniper Workflow', {
+                accountId: 'account-a', serverId: HOME_A, sessionId, machineId: 'machine-a', rootPath: '/repo/a',
+            });
+            const workflowOptions = () => selectionListProps()?.rootStep.sections.flatMap(section =>
+                section.kind === 'static' ? section.options.filter(option => option.testID?.includes(':workflow:')) : []) ?? [];
+            const labels = () => workflowOptions().map(option => option.label);
+            await vi.waitFor(() => expect(requests, network.httpRequests.map(request => new URL(request.url).pathname).join(', ')).toEqual([null]));
+            const launchRenders = renders.mock.calls.length;
+            expect(labels()).not.toContain('Juniper Workflow first');
+            first.resolve();
+            if (expectedPage === 'second') {
+                await vi.waitFor(() => expect(requests).toEqual([null, expect.any(String)]));
+                expect(labels()).not.toContain('Juniper Workflow second');
+                second.resolve();
+            }
+            await vi.waitFor(() => expect(labels()).toContain(`Juniper Workflow ${expectedPage}`));
+            expect(selectionListProps()?.inputValue).toBe('Juniper Workflow');
+            expect(renders).toHaveBeenCalledTimes(launchRenders);
+            expect(requests).toHaveLength(expectedPage === 'first' ? 1 : 2);
+            expect(harness.routerPush).toHaveBeenCalledTimes(1);
+        } finally {
+            first.resolve();
+            second.resolve();
+        }
     });
 
     it('ranks Needs-you Session matches before newer matches using the shared work-status owner', async () => {

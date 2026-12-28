@@ -205,6 +205,14 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         configuredWorkflowIds,
         { demanded: savedWorkflowsDemanded },
     );
+    const savedWorkflowCommandListeners = React.useRef(new Set<() => void>());
+    const subscribeSavedWorkflowCommands = React.useCallback((listener: () => void) => {
+        savedWorkflowCommandListeners.current.add(listener);
+        return () => { savedWorkflowCommandListeners.current.delete(listener); };
+    }, []);
+    React.useEffect(() => {
+        for (const listener of savedWorkflowCommandListeners.current) listener();
+    }, [savedWorkflows.commands]);
     const { start: startAskHappier } = useAskHappierStarter();
     const openNewWorkflow = useCallback(() => { router.push('/workflows/new' as never); }, [router]);
     const compactAppDestinations = useCompactAppDestinations();
@@ -691,11 +699,12 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const universalSearchRuntime = useMemo<UniversalSearchRuntime>(() => ({
         open: showCommandPalette,
         buildCommands: buildRuntimeCommands,
+        subscribeSavedWorkflowCommands,
         subscribeModelFavorites: subscribeRuntimeModelFavorites,
         get routeSymbols() { return routeSymbolsRef.current; },
         releaseSessionCommands: () => { sessionCommandDemandRelease.current?.(); sessionCommandDemandRelease.current = null; },
         demandSavedWorkflows,
-    }), [buildRuntimeCommands, demandSavedWorkflows, showCommandPalette, subscribeRuntimeModelFavorites]);
+    }), [buildRuntimeCommands, demandSavedWorkflows, showCommandPalette, subscribeRuntimeModelFavorites, subscribeSavedWorkflowCommands]);
     textSearchOpener.current = (requestedScope, replace) => showCommandPalette(undefined, requestedScope, { source: 'fileContent', ...(replace ? { replace } : {}) });
     fileSearchOpener.current = (source, requestedScope, symbols) => showCommandPalette(undefined, requestedScope, { source, ...(symbols ? { symbols } : {}) });
 
