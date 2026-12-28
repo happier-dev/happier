@@ -4,7 +4,7 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { TRIAGE_LIST_NO_FILTERS_V1, type SurfaceFilterSelectionV1, type TriageListWindowV1 } from '../../projection/listWindow.js';
 import { UNREADABLE_IN_THIS_PASS_V1, type TriageListWindowErrorV1, type TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
-import { TRIAGE_PR_VIEW_INVENTORY_V1, type TriageListViewInventoryV1 } from '../list/viewInventory.js';
+import { TRIAGE_ALL_SOURCES_VIEW_INVENTORY_V1, TRIAGE_PR_VIEW_INVENTORY_V1, type TriageListViewInventoryV1 } from '../list/viewInventory.js';
 import { planTriageViewSourceSelectionV1 } from '../filters/plan.js';
 import { presentTriageSourceConnectionFailure } from '../configuration/sourceConnectionFailure.js';
 import { createTriageNameListFormatter } from './nameList.js';
@@ -682,7 +682,7 @@ export function resolveTriageListShellState(
     options.readSourceDescriptor?.(source.source)?.accountDataInstance === undefined;
   const includesSource = planTriageViewSourceSelectionV1(options.filters ?? TRIAGE_LIST_NO_FILTERS_V1,
     options.inventory ?? (options.tasks === true
-      ? { includesSource: () => true, includesKind: () => true } : TRIAGE_PR_VIEW_INVENTORY_V1));
+      ? TRIAGE_ALL_SOURCES_VIEW_INVENTORY_V1 : TRIAGE_PR_VIEW_INVENTORY_V1));
   const sourceMachineUnavailable = snapshot.sourceMachineUnavailable === true
     && snapshot.configuredSources.some(source => includesSource(source) && personConfigured(source));
   if (sourceMachineUnavailable && (options.durableStateReachable !== true || !window?.rows.length)) {

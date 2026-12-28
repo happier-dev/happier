@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import { CORPUS_DEFAULT_SMART_POLICY_V1 } from '../corpus/query/smartPolicy.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
 import { TRIAGE_LIST_NO_FILTERS_V1 } from '../projection/listWindow.js';
 import { resolveTriageEffectiveView } from './effectiveView.js';
 import { CORPUS_EMPTY_SAVED_VIEWS_V1, type CorpusSavedViewV1 } from './savedViews.js';
 
 const GITHUB = Object.freeze({ pluginId: 'happier.github', localId: 'github' });
 const SENTRY = Object.freeze({ pluginId: 'happier.sentry', localId: 'sentry' });
+
+const GITHUB_CONNECTION = { source: GITHUB, sourceInstanceId: 'work' };
+const SENTRY_CONNECTION = { source: SENTRY, sourceInstanceId: 'errors' };
 
 function view(overrides: Partial<CorpusSavedViewV1> = {}): CorpusSavedViewV1 {
     return {
@@ -25,7 +29,7 @@ describe('resolveTriageEffectiveView', () => {
         const resolved = resolveTriageEffectiveView({
             saved: { kind: 'absent', value: CORPUS_EMPTY_SAVED_VIEWS_V1 },
             selectedViewId: null,
-            configuredSources: [GITHUB],
+            configuredSources: [GITHUB_CONNECTION],
         });
 
         expect(resolved).toEqual({
@@ -45,7 +49,7 @@ describe('resolveTriageEffectiveView', () => {
         const resolved = resolveTriageEffectiveView({
             saved: { kind: 'parsed', value: { v: 1, views: [selected] } },
             selectedViewId: selected.viewId,
-            configuredSources: [GITHUB, SENTRY],
+            configuredSources: [GITHUB_CONNECTION, SENTRY_CONNECTION],
         });
 
         expect(resolved.viewId).toBe(selected.viewId);
@@ -64,7 +68,7 @@ describe('resolveTriageEffectiveView', () => {
             saved: { kind: 'parsed', value: { v: 1, views: [selected] } },
             selectedViewId: selected.viewId,
             // The user removed their GitHub source after saving this view.
-            configuredSources: [SENTRY],
+            configuredSources: [SENTRY_CONNECTION],
         });
 
         // Dropping the facet value would turn "pull requests from GitHub" into
@@ -73,6 +77,35 @@ describe('resolveTriageEffectiveView', () => {
         expect(resolved.filters).toEqual(selected.filters);
         expect(resolved.unavailableSources).toEqual([GITHUB]);
         expect(resolved.availability).toBe('saved');
+    });
+
+    it('distinguishes a removed connection from a configured source-wide filter', () => {
+        const selection = (sourceInstanceId?: string) => {
+            const selected = view({
+                filters: { ...TRIAGE_LIST_NO_FILTERS_V1, sources: [{ source: GITHUB, sourceInstanceId }] },
+            });
+            return resolveTriageEffectiveView({
+                saved: { kind: 'parsed', value: { v: 1, views: [selected] } },
+                selectedViewId: selected.viewId,
+                configuredSources: [GITHUB_CONNECTION],
+            }).unavailableSources;
+        };
+        expect(selection('personal')).toEqual([GITHUB]);
+        expect(selection('work')).toEqual([]);
+        expect(selection()).toEqual([]);
+    });
+
+    it('keeps a configured task source available outside the active view inventory', () => {
+        const selected = view({
+            filters: { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine', sources: [{ source: INTERNAL_TASK_SOURCE_V1 }] },
+        });
+        const resolved = resolveTriageEffectiveView({
+            saved: { kind: 'parsed', value: { v: 1, views: [selected] } },
+            selectedViewId: selected.viewId,
+            configuredSources: [{ source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: 'tasks' }],
+        });
+
+        expect(resolved.unavailableSources).toEqual([]);
     });
 
     it('reports every unavailable source across the source, type and scope facets exactly once', () => {
@@ -97,7 +130,7 @@ describe('resolveTriageEffectiveView', () => {
         const resolved = resolveTriageEffectiveView({
             saved: { kind: 'unreadable', value: CORPUS_EMPTY_SAVED_VIEWS_V1 },
             selectedViewId: null,
-            configuredSources: [GITHUB],
+            configuredSources: [GITHUB_CONNECTION],
         });
 
         // The list still works; the saved-view set is reported unavailable
@@ -113,7 +146,7 @@ describe('resolveTriageEffectiveView', () => {
         const resolved = resolveTriageEffectiveView({
             saved: { kind: 'parsed', value: { v: 1, views: [selected] } },
             selectedViewId: 'other',
-            configuredSources: [GITHUB],
+            configuredSources: [GITHUB_CONNECTION],
         });
 
         expect(resolved.viewId).toBeNull();

@@ -1219,16 +1219,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     if (text !== null) dispatch({ kind: 'searchComposing', text });
   }, []);
 
-  /**
-   * The sources currently configured, as the read-side saved-view resolver
-   * names them. A view is applied exactly as stored even when it names a source
-   * the reader has since removed, and this is what lets the surface say so
-   * rather than quietly widening the lens (`settings/effectiveView.ts`).
-   */
-  const configuredSourceIdentities = React.useMemo(
-    () => window.snapshot.configuredSources.map((summary) => summary.source),
-    [window.snapshot.configuredSources],
-  );
+  const configuredViewSources = window.snapshot.configuredSources;
   /**
    * The stored view the REDUCER names, resolved through the one read-side
    * owner. The reducer's id comes from the device's page location; Account KV
@@ -1240,9 +1231,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     return resolveTriageEffectiveView({
       saved,
       selectedViewId: surface.selectedViewId,
-      configuredSources: configuredSourceIdentities,
+      configuredSources: configuredViewSources,
     });
-  }, [configuredSourceIdentities, savedViews.saved, surface.selectedViewId]);
+  }, [configuredViewSources, savedViews.saved, surface.selectedViewId]);
   const selectedViewId = surface.selectedViewId;
   const chooseCollectionView = React.useCallback((view: TriageSavedViewPresentationV1) => {
     setViewChoice({ viewId: selectedViewId, view });
@@ -1262,7 +1253,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const effective = resolveTriageEffectiveView({
       saved: projection,
       selectedViewId: viewId,
-      configuredSources: configuredSourceIdentities,
+      configuredSources: configuredViewSources,
     });
     if (effective.viewId === null) return null;
     return {
@@ -1274,7 +1265,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       ...(effective.sort === undefined ? {} : { sort: effective.sort }),
       smartPolicy: effective.smartPolicy,
     };
-  }, [configuredSourceIdentities]);
+  }, [configuredViewSources]);
 
   const selectView = React.useCallback(async (viewId: string | null, signal: AbortSignal): Promise<TriageMountedUiResultV1> => {
     // A published Action may name a view created or changed by another mount.
