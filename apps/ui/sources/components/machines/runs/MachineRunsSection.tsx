@@ -5,7 +5,7 @@ import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/execu
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
+import { WindowedExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/readExecutionRunSessionAssociation';
 import { formatDaemonRunProcessFacts } from '@/components/sessions/runs/runListPresentation';
@@ -114,6 +114,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                         return left.localeCompare(right);
                     });
 
+                    let runIndex = 0;
                     return orderedSessionIds.flatMap((sessionId) => {
                         const runs = grouped.get(sessionId) ?? [];
                         runs.sort((a, b) => (a.startedAtMs ?? 0) - (b.startedAtMs ?? 0));
@@ -131,7 +132,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                             />
                         );
 
-                        const rows = runs.slice(0, 20).map((run) => {
+                        const rows = runs.map((run) => {
                             const canStop = run.status === 'running';
                             const onStop = async () => {
                                 if (!machineId) return;
@@ -210,8 +211,10 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                             };
 
                             return (
-                                <ExecutionRunRow
+                                <WindowedExecutionRunRow
                                     key={run.runId}
+                                    index={runIndex++}
+                                    addressKey={run.runId}
                                     run={run}
                                     serverId={machineServerId}
                                     machineId={machineId}

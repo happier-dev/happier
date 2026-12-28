@@ -2,6 +2,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { ScrollView } from 'react-native';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { DaemonExecutionRunEntrySchema, DaemonExecutionRunListResponseSchema, type DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
@@ -367,21 +368,28 @@ describe('Runs screen', () => {
         expect(headerRightScreen.findByProps({ accessibilityLabel: 'runs.a11y.refresh' })).toBeTruthy();
     });
 
-    it('shows running runs by default and every run once the page filter is set to all', async () => {
-        daemonListRpc.mockResolvedValue({
-            runs: [
-                createExecutionRun({ runId: 'run-live' }),
-                createExecutionRun({ runId: 'run-done', status: 'succeeded' }),
-            ],
-        });
+    it('reaches the newest Run and its details after scrolling past finished history', async () => {
+        const finished = Array.from({ length: 50 }, (_, index) =>
+            createExecutionRun({ runId: `run-done-${index}`, status: 'succeeded' }));
+        const live = createExecutionRun({ runId: 'run-live', startedAtMs: finished[0]!.startedAtMs + 1 });
+        daemonListRpc.mockResolvedValue({ runs: [...finished, live] });
         const screen = await renderRunsScreen();
-        const runIds = () => screen.findAllByType(ExecutionRunRow).map((row) => row.props.run.runId);
+        const rows = () => screen.findAllByType(ExecutionRunRow);
 
-        expect(runIds()).toEqual(['run-live']);
+        expect(rows().map(row => row.props.run.runId)).toEqual(['run-live']);
+        const scroller = screen.findAllByType(ScrollView).find(node => typeof node.props.onScroll === 'function')!;
         await act(async () => {
+            scroller.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 320 } } });
             screen.pressByTestId('runs.filter:all');
         });
-        expect(runIds()).toEqual(['run-live', 'run-done']);
+        expect(rows().length).toBeLessThan(finished.length);
+        await act(async () => {
+            scroller.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 3200 } } });
+        });
+        const runningRow = rows().find(row => row.props.run.runId === 'run-live');
+        expect(runningRow).toBeDefined();
+        await act(async () => { await runningRow!.props.onPress(); });
+        expect(routerPushSpy).toHaveBeenCalledWith('/session/sess-1/runs/run-live?serverId=srv_server-a');
     });
 
     it('says there are no machines when the signed-in Homes have none, and offers to add one', async () => {

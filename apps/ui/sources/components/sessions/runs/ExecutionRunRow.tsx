@@ -14,6 +14,8 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Item } from '@/components/ui/lists/Item';
+import { ITEM_COMPACT_MIN_HEIGHT_PX } from '@/components/ui/lists/itemDensityMetrics';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { resolveExecutionRunTitle } from './resolveExecutionRunTitle';
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel, type RunNativeModelCatalog } from './resolveExecutionRunSelectionLabel';
@@ -129,3 +131,13 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
         />
     );
 });
+
+export function WindowedExecutionRunRow({ index, addressKey, ...row }: React.ComponentProps<typeof ExecutionRunRow> & Readonly<{
+    index: number;
+    addressKey: string;
+}>) {
+    return <NearViewportWindow id={addressKey} testID="execution-run-window" pinned={row.selected === true}
+        estimatedTop={index * ITEM_COMPACT_MIN_HEIGHT_PX} estimatedHeight={ITEM_COMPACT_MIN_HEIGHT_PX}>
+        <ExecutionRunRow {...row} />
+    </NearViewportWindow>;
+}

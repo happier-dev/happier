@@ -8,7 +8,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
+import { WindowedExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/readExecutionRunSessionAssociation';
 import { aggregateMachineRunReads, executionRunMachineAddressKey, formatDaemonRunProcessFacts, selectMachineRunsForPresentation,
@@ -377,7 +377,7 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
     headerTitle: t('runs.title'),
     headerRight,
   }), [headerRight]);
-
+  let runIndex = 0;
   return (
     <View style={{ flex: 1 }}>
       <Stack.Screen options={screenOptions} />
@@ -447,7 +447,7 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                       />
                     )}
                   >
-                    {runs.slice(0, 50).map((run) => {
+                    {runs.map((run) => {
                         const sessionId = readExecutionRunSessionAssociation(run);
                         const canStop = run.status === 'running';
                         const runAddressKey = executionRunRowAddressKey(serverId, machineId, run.runId);
@@ -521,9 +521,11 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                         };
 
                         return (
-                          <ExecutionRunRow
-                            key={run.runId}
-                            run={run as any}
+                          <WindowedExecutionRunRow
+                            key={runAddressKey}
+                            index={runIndex++}
+                            addressKey={runAddressKey}
+                            run={run}
                             serverId={serverId}
                             machineId={machineId}
                             selected={run.runId === requestedRunId}
