@@ -2,6 +2,7 @@ import { createScmOperationUnknownOutcome, SCM_OPERATION_ERROR_CODES, ScmOperati
 import { getScmRpcSideEffectClass } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isRpcSessionMachineControlUnavailableError, readMachineRpcFailureReply, readRpcErrorCode, type RpcErrorCarrier } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isMachineRpcTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -70,8 +71,24 @@ function reconciliationFor({ method, request }: ScmRpcFailureContext): ScmOperat
     return { kind: 'repository_status', ...(request.cwd ? { cwd: request.cwd } : {}) };
 }
 
+/** Preserve the Machine RPC owner's pre-dispatch refusal through the SCM Action result schema. */
+export function readScmRpcTargetUnavailable(error: unknown): ScmRpcFailure | undefined {
+    const actionErrorCode = readRpcErrorCode(error);
+    if (actionErrorCode !== 'target_unavailable' || readRpcRequestDisposition(error) !== 'notSent') return;
+    return {
+        success: false,
+        error: actionErrorCode,
+        errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE,
+        actionErrorCode,
+        effectAttempted: false,
+    };
+}
+
 export function scmFallbackError(error: unknown, context: ScmRpcFailureContext): ScmRpcFailure {
     const isRead = getScmRpcSideEffectClass(context.method) === 'read';
+    // Describe is the check before a write. Other reads keep their own refresh failure: their pages say what is out of reach.
+    const unavailable = !isRead || context.method === RPC_METHODS.SCM_BACKEND_DESCRIBE ? readScmRpcTargetUnavailable(error) : undefined;
+    if (unavailable) return unavailable;
     const rpcErrorCode = readRpcErrorCode(error);
     if (isRead && rpcErrorCode === 'SOCKET_RPC_ABORTED') return {
         success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED, error: 'The read was cancelled.',

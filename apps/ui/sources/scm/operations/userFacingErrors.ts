@@ -73,7 +73,9 @@ export function getScmUserFacingError(input: {
         case SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED:
             return 'This operation is not supported by the active source control backend.';
         case SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE:
-            return 'The active source control backend is unavailable.';
+            return input.actionErrorCode === 'target_unavailable'
+                ? t('errors.daemonUnavailableBody')
+                : 'The active source control backend is unavailable.';
         case SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN:
             // The command was dispatched but its reply was lost: say so, never the raw code, and never claim it failed.
             return input.subject === 'message' ? t('errors.scmMessageOutcomeUnknown') : t('errors.scmOutcomeUnknown');

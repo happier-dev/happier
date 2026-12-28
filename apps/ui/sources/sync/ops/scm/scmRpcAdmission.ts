@@ -1,7 +1,7 @@
 import type { ScmCapabilities, ScmCommitCreateRequest, ScmRemotePolicy } from '@happier-dev/protocol/scm';
 import { admitScmCommitPolicy, admitScmCommitUndoLast, admitScmRemotePolicy, ScmBackendDescribeResponseSchema } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { assertScmResponse, scmFallbackError, type ScmRpcFailure } from './scmRpcFailure';
+import { assertScmResponse, readScmRpcTargetUnavailable, scmFallbackError, type ScmRpcFailure } from './scmRpcFailure';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 /** Transport admission refusals are Action receipts, not SCM domain outputs. */
@@ -65,6 +65,8 @@ export async function runScmRpcWithAdmission<T extends { success: boolean; error
             }
         } catch (error) {
             if (!undoAdmission.success) return scmFallbackError(error, { method: RPC_METHODS.SCM_BACKEND_DESCRIBE, request: input.request });
+            const unavailable = readScmRpcTargetUnavailable(error);
+            if (unavailable) return unavailable;
         }
         if (input.method === RPC_METHODS.SCM_COMMIT_CREATE) {
             const verifiedCommit = admitScmCommitPolicy(input.request, capabilities);
