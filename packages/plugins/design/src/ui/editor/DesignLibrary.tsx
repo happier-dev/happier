@@ -33,6 +33,15 @@ export type DesignLibraryDestination = Readonly<{
   audience?: string;
 }>;
 
+export function describeDesignLibraryAudience({ broad, team, grants, onlyYou }: Readonly<{
+  broad: boolean; team: boolean; grants?: string; onlyYou?: boolean;
+}>): string | undefined {
+  if (broad) return say('plugins.design.ui.shared', 'Shared');
+  if (team) return say('plugins.design.ui.sharedWithTeam', 'Shared with Team');
+  if (grants) return grants;
+  if (onlyYou) return say('plugins.design.ui.onlyYou', 'Only you');
+}
+
 export type DesignLibrarySaveCatalog = Readonly<{
   destinations: readonly DesignLibraryDestination[];
   forkSources: readonly (DesignLibraryDestination & { artifactId: string })[];
@@ -311,21 +320,23 @@ export function DesignSaveToLibrary({
   useEffect(() => {
     if (!open || !libraryId) return;
     const request = new AbortController();
-    void hostApi.executeAction('artifact.access.grants.list', { artifactId: libraryId, requestedAudience: [] }, { signal: request.signal })
+    void hostApi.executeAction('artifact.access.grants.list', { artifactId: libraryId }, { signal: request.signal })
       .then(result => {
         if (request.signal.aborted) return;
         const roster = ArtifactAccessActionOutputSchemasV1['artifact.access.grants.list'].safeParse(result).data;
         if (!roster) return;
-        const names = roster.grants.map(grant => grant.display.name ?? grant.display.username).filter(Boolean).join(', ');
+        const ownsLibrary = roster.access === 'owner';
+        const names = ownsLibrary
+          ? roster.grants.map(grant => grant.display.name ?? grant.display.username).filter(Boolean).join(', ')
+          : '';
         const sharedWithTeam = roster.owner?.kind === 'team' || roster.memberTeamIds?.length || roster.grants.some(grant => grant.principal.kind === 'team');
-        const audience = sharedWithTeam
-          ? say('plugins.design.ui.sharedWithTeam', 'Shared with Team')
-          : publicAudience === 'retained' || roster.inheritedAudienceAccess || roster.grants.length
-            ? names || say('plugins.design.ui.shared', 'Shared')
-            : publicAudience === 'none' && roster.access === 'owner'
-              ? say('plugins.design.ui.onlyYou', 'Only you')
-              : undefined;
-        setDestination(current => current?.artifactId === libraryId ? { ...current, audience } : current);
+        const audience = describeDesignLibraryAudience({
+          broad: publicAudience === 'retained' || Boolean(roster.inheritedAudienceAccess),
+          team: Boolean(sharedWithTeam),
+          grants: !ownsLibrary || roster.grants.length ? names || say('plugins.design.ui.shared', 'Shared') : undefined,
+          onlyYou: publicAudience === 'none' && ownsLibrary,
+        });
+        if (audience) setDestination(current => current?.artifactId === libraryId ? { ...current, audience } : current);
       }).catch(() => undefined);
     return () => request.abort();
   }, [open, libraryId, hostApi, publicAudience]);
@@ -362,6 +373,7 @@ export function DesignSaveToLibrary({
   const name = title.trim();
   const newName = draft.name.trim();
   const target: DesignLibraryDestination | undefined = mode === 'existing' ? destination : newName ? { title: newName } : undefined;
+  const targetAudience = target?.artifactId ? target.audience : target && say('plugins.design.ui.onlyYou', 'Only you');
   const canSave = open && !!target && !!name && !saving && (!libraryId || !!library) && (mode !== 'fork' || !!forkFromId);
   const submit = () => {
     if (!target || !canSave) return;
@@ -486,7 +498,7 @@ export function DesignSaveToLibrary({
                           className="dce-mi2"
                           onClick={() => {
                             close();
-                            setDestination(row);
+                            setDestination(current => current?.artifactId === row.artifactId ? current : row);
                           }}
                         >
                           <span className="t">
@@ -541,10 +553,8 @@ export function DesignSaveToLibrary({
             </select>
           </Field>
         ) : null}
-        {target ? <Field label={say('plugins.design.ui.access', 'Access')}>
-          <span>{target.artifactId
-            ? destination?.audience ?? say('plugins.design.ui.unknown', 'Unknown')
-            : say('plugins.design.ui.onlyYou', 'Only you')}</span>
+        {targetAudience ? <Field label={say('plugins.design.ui.access', 'Access')}>
+          <span>{targetAudience}</span>
         </Field> : null}
         <Field label={say('plugins.design.ui.folder', 'Folder')}>
           <button type="button" className="dce-fbox" aria-haspopup="dialog" disabled={saving} onClick={() => void chooseFolder()}>

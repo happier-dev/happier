@@ -333,7 +333,7 @@ describe('Studio component library', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     expect(host.querySelector('button[aria-label="Save to: My saved components"]')).not.toBeNull();
-    expect(host.querySelector(librarySheet)?.textContent).toContain('AccessUnknown');
+    expect(host.querySelector(librarySheet)?.textContent).not.toContain('AccessUnknown');
     expect(create).toHaveBeenCalledOnce();
   });
 
@@ -545,6 +545,45 @@ describe('Studio component library', () => {
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(false);
   });
 
+  it.each(['public link and direct grant', 'folder access and direct grant', 'public link and Team', 'direct grant as editor'] as const)(
+    'describes a library shared by %s as Shared', async scenario => {
+      const work = createPricingWork();
+      const nodeId = layerIdByName(work, frameId, 'Hero');
+      const team = scenario === 'public link and Team';
+      const publicLink = scenario === 'public link and direct grant' || scenario === 'public link and Team';
+      const accessLevel = scenario === 'direct grant as editor' ? 'edit' : 'owner';
+      const owner = team ? { kind: 'team', teamId: 'studio' } : { kind: 'account', accountId: 'designer' };
+      const roster = Promise.withResolvers<unknown>();
+      const { host } = await mount(placed(work, nodeId, 3), async id => {
+        if (id === 'discussion.list') return emptyDiscussions;
+        if (id === 'artifact.list') return { items: [
+          { artifactId: 'acme', owner, access: accessLevel, publicAudience: publicLink ? 'retained' : 'none', header: { title: 'Acme' } },
+        ], nextCursor: null };
+        if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: { headerVersion: 1, bodyVersion: 3 },
+          blocks: [{ id: 'cta', title: 'Hero CTA', revision: 3 }] };
+        throw new Error(id);
+      }, {}, {
+        executeAction: ({ action }) => {
+          if (action !== 'artifact.access.grants.list') throw new Error(String(action));
+          return roster.promise;
+        },
+      });
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+      await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+      const sheet = host.querySelector(librarySheet)!;
+      const access = () => /Access(Shared with Team|Shared|Anna|Only you)/.exec(sheet.textContent ?? '')?.[1];
+      expect(button(sheet, 'Publish update')).toBeDefined();
+      if (publicLink) expect(access()).toBe('Shared');
+      await act(async () => roster.resolve({
+        artifactId: 'acme', owner, access: accessLevel,
+        ...(scenario === 'folder access and direct grant' ? { inheritedAudienceAccess: 'view' } : {}),
+        grants: [{ principal: { kind: 'account', accountId: 'anna' }, accessLevel: 'view',
+          createdByAccountId: 'designer', createdAt: 1, display: { name: 'Anna' } }],
+      }));
+      expect(access()).toBe('Shared');
+    },
+  );
+
   it('publishes a placed copy back to its component and links the copy to the new revision', async () => {
     const work = createPricingWork();
     const nodeId = layerIdByName(work, frameId, 'Hero');
@@ -556,7 +595,7 @@ describe('Studio component library', () => {
       if (id === 'discussion.list') return emptyDiscussions;
       if (id === 'artifact.list') return { items: [
         { artifactId: 'other', access: 'owner', header: { title: 'Other library' } },
-        { artifactId: 'acme', access: 'owner', header: { title: 'Acme' } },
+        { artifactId: 'acme', access: 'owner', publicAudience: 'none', header: { title: 'Acme' } },
       ], nextCursor: null };
       if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: { headerVersion: 1, bodyVersion: blockRevision },
         blocks: home('acme').artifactId === (value as { ref: { artifactId: string } }).ref.artifactId ? [block()] : [] };
@@ -569,7 +608,14 @@ describe('Studio component library', () => {
       throw new Error(id);
     }, { reopen: async () => ({
       artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work: placed(work, nodeId, 4, 2),
-    }) });
+    }) }, {
+      executeAction: ({ action, input }) => {
+        if (action !== 'artifact.access.grants.list') throw new Error(String(action));
+        // A hosted read can list the roster, but an audience review requires higher authority.
+        if (Object.hasOwn(input as object, 'requestedAudience')) throw new PluginError({ code: 'permission_denied' });
+        return { artifactId: 'acme', owner: { kind: 'account', accountId: 'designer' }, access: 'owner', grants: [] };
+      },
+    });
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     const sheet = host.querySelector(librarySheet)!;
@@ -578,6 +624,11 @@ describe('Studio component library', () => {
     expect([...component.options].map(option => option.textContent)).toEqual(['New component', 'Hero CTA · Marketing']);
     expect(component.value).toBe('cta');
     expect(sheet.querySelector<HTMLInputElement>('input[aria-label="Name"]')!.value).toBe('Hero CTA');
+    expect(sheet.textContent).toContain('AccessOnly you');
+    await act(async () => sheet.querySelector<HTMLButtonElement>('button[aria-label="Save to: Acme"]')!.click());
+    await act(async () => [...sheet.querySelectorAll<HTMLButtonElement>('[role=radio]')]
+      .find(row => row.textContent?.includes('Acme'))!.click());
+    expect(sheet.textContent).toContain('AccessOnly you');
     await act(async () => button(sheet, 'Publish update')!.click());
     await vi.waitFor(() => expect(statuses.at(-1)).toBe('Updated Hero CTA in Acme. Designs that use it can take the update.'));
     expect(calls.find(([id]) => id === DESIGN_BLOCK_ACTION_IDS.put)?.[1]).toMatchObject({

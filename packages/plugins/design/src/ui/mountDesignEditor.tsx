@@ -33,7 +33,7 @@ import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
-import type { DesignLibraryContents, DesignLibraryDestination, DesignLibraryDestinationPage, DesignLibraryInsertItem, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
+import { describeDesignLibraryAudience, type DesignLibraryContents, type DesignLibraryDestination, type DesignLibraryDestinationPage, type DesignLibraryInsertItem, type DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
@@ -2145,11 +2145,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function describeLibrary(row: DesignCatalogRow, projectSystemId?: string) {
     const attached = row.id === projectSystemId;
+    const audience = describeDesignLibraryAudience({
+      broad: row.publicAudience === 'retained',
+      team: row.team || Boolean(row.ownership.teamId),
+    });
     return {
       destination: {
         artifactId: row.id,
         title: row.title,
         publicAudience: row.publicAudience,
+        ...(audience ? { audience } : {}),
         ...(attached ? { context: say('plugins.design.ui.projectLibrary', 'Project library') }
           : row.team ? { context: say('plugins.design.ui.sharedWithTeam', 'Shared with Team') } : row.projectKey ? { context: say('plugins.design.ui.linkedToAProject', 'Linked to a Project') } : {}),
       },
