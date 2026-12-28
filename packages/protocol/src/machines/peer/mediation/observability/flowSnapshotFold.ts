@@ -26,8 +26,8 @@ import type {
  *   (`bytesByTunnelId`, `bytesByStreamId`, `state.bytesRelayed`), so the latest sample replaces the
  *   previous one. Summing them double-counts: a tunnel that emits `cap.exceeded` and then
  *   `flow.closed` at the same 1 000-byte total would otherwise report 2 000.
- * - `requestBytes` / `responseBytes` are PER-REQUEST increments. The server's HTTP events use the
- *   tunnel id as the flow id, so one flow carries many requests and their bytes must accumulate.
+ * - `requestBytes` / `responseBytes` are PER-REQUEST increments and accumulate within the flow
+ *   identified by the producer.
  */
 const CUMULATIVE_BYTES_IN_KEY = 'bytesIn';
 const CUMULATIVE_BYTES_OUT_KEY = 'bytesOut';

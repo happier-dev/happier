@@ -125,7 +125,7 @@ describe("server peer mediation observability", () => {
         expect(event.scope).toEqual({ kind: "machine", accountId: "account_1", machineId: "machine_1" });
         expect(event.flow).toMatchObject({
             flowKind: "tcp_tunnel",
-            flowId: "tunnel_1",
+            flowId: "substream_1",
             routeKind: "server_relay",
             tunnelId: "tunnel_1",
             substreamId: "substream_1",
@@ -191,6 +191,35 @@ describe("server peer mediation observability", () => {
         expect(snapshot.flows.map((flow) => flow.flow.flowId)).toEqual(["flow_2", "flow_3"]);
     });
 
+    it("finishes a preview request without closing its tunnel or a sibling WebSocket", async () => {
+        const events = await import("./events");
+        const { createPeerMediationObservabilityStore } = await import("./store");
+        const store = createPeerMediationObservabilityStore({ nowMs: () => 3_000 });
+        const scope = { kind: "machine" as const, accountId: "account_1", machineId: "machine_1" };
+        const preview = { ...scope, previewId: "preview_1", tunnelId: "tunnel_1" };
+
+        store.publish(events.createPeerMediationFlowEvent({
+            ...scope, flowKind: "tcp_tunnel", flowId: preview.tunnelId, kind: "flow.ready", nowMs: 1_000,
+        }));
+        store.publish(events.createPeerMediationWebSocketEvent({
+            ...preview, substreamId: "websocket_1", kind: "websocket.opened", socketId: "socket_1",
+            url: "/socket", headers: {}, nowMs: 1_010,
+        }));
+        store.publish(events.createPeerMediationHttpRequestFinishedEvent({
+            ...preview, substreamId: "http_1", requestId: "request_1", method: "GET", url: "/resource",
+            statusCode: 200, durationMs: 10, nowMs: 1_020,
+        }));
+
+        const { flows } = store.snapshot(scope);
+        expect(flows.find((flow) => flow.flow.flowId === preview.tunnelId)?.lifecycleState).toBe("ready");
+        expect(flows.find((flow) => flow.flow.substreamId === "websocket_1")).toMatchObject({
+            lifecycleState: "active", flow: { tunnelId: preview.tunnelId },
+        });
+        expect(flows.find((flow) => flow.flow.substreamId === "http_1")).toMatchObject({
+            lifecycleState: "closed", closedAtMs: 1_020, flow: { tunnelId: preview.tunnelId },
+        });
+    });
+
     it("records WebSocket aborted and errored events as terminal snapshot lifecycle states", async () => {
         const events = await loadEventsModule();
         const storeMod = await loadStoreModule();
@@ -243,7 +272,7 @@ describe("server peer mediation observability", () => {
         }));
 
         const flows = store.snapshot(scope).flows;
-        expect(flows.find((flow) => flow.flow.flowId === "tunnel_aborted")).toMatchObject({
+        expect(flows.find((flow) => flow.flow.flowId === "substream_1")).toMatchObject({
             lifecycleState: "aborted",
             closedAtMs: 1_025,
             abortReasonCode: "upstream_response_invalid",
@@ -252,7 +281,7 @@ describe("server peer mediation observability", () => {
                 reasonCode: "upstream_response_invalid",
             }),
         });
-        expect(flows.find((flow) => flow.flow.flowId === "tunnel_errored")).toMatchObject({
+        expect(flows.find((flow) => flow.flow.flowId === "substream_2")).toMatchObject({
             lifecycleState: "errored",
             closedAtMs: 1_031,
             errorReasonCode: "preview_websocket_adapter_error",
