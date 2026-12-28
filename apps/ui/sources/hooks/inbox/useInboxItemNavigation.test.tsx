@@ -81,6 +81,30 @@ describe('Inbox selection through the shared keyboard runtime', () => {
     });
     afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); storage.setState({ settings: initialSettings }); });
 
+    it('moves past a folded child once and keeps identical Session ids on different Homes distinct', async () => {
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        const child = initialItems[0]!;
+        await act(async () => state!.setItems([
+            { ...child, key: 'held-workflow', source: { kind: 'workflow_run', serverId: 'home-a', id: 'run' } },
+            child,
+            { ...child, key: 'other-home', source: { ...child.source, serverId: 'home-b' },
+                focus: { kind: 'session', serverId: 'home-b', id: child.focus.id }, pageRoute: '/session/first?serverId=home-b' },
+            initialItems[1]!,
+        ]));
+        await act(async () => key('ArrowDown'));
+        expect(state?.focus).toEqual(child.focus);
+        await act(async () => key('ArrowDown'));
+        expect(state?.focus).toEqual({ kind: 'session', serverId: 'home-b', id: child.focus.id });
+        await act(async () => key('ArrowDown'));
+        expect(state?.focus).toEqual(initialItems[1]!.focus);
+        await act(async () => key('ArrowUp'));
+        await act(async () => key('Enter'));
+        expect(opened).toEqual(['/session/first?serverId=home-b']);
+        await act(async () => key('ArrowUp'));
+        await act(async () => key('u'));
+        expect(triaged).toEqual([{ key: child.key, action: 'read.toggle' }]);
+    });
+
     it('keeps local navigation available and respects the letter-key preference', async () => {
         storage.setState({ settings: { ...initialSettings, keyboardSingleKeyShortcutsEnabled: false } });
         await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);

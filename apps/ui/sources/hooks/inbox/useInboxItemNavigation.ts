@@ -45,8 +45,7 @@ export function useInboxItemNavigation(options: Readonly<{
         const active = current.current;
         if (!active.enabled || getMaxEscapeKeyBlockerPriority() > ESCAPE_LAYER_PRIORITIES.pane) return 'pass';
         const items = selectInboxItemsForView(active.items, active.view);
-        const focused = findInboxItemForFocus(items, active.focus);
-        const next = moveInboxItem(items, focused?.key ?? null, direction);
+        const next = moveInboxItem(items, active.focus, direction);
         if (!next) return 'pass';
         active.select(next.focus);
         return 'handled';
@@ -66,12 +65,12 @@ export function useInboxItemNavigation(options: Readonly<{
         const items = selectInboxItemsForView(active.items, active.view);
         const focused = findInboxItemForFocus(items, active.focus);
         if (!focused || !action) return 'pass';
-        const next = items[items.indexOf(focused) + 1];
+        const next = moveInboxItem(items, focused.focus, 1);
         void action(focused).then(applied => {
             const latest = current.current;
             if (!applied || verb === 'read.toggle' || !latest.enabled || latest.view !== active.view
                 || selectionKey(latest.focus) !== selectionKey(focused.focus)) return;
-            const survivor = next && findInboxItemForFocus(selectInboxItemsForView(latest.items, latest.view), next.focus);
+            const survivor = next && next !== focused && findInboxItemForFocus(selectInboxItemsForView(latest.items, latest.view), next.focus);
             if (survivor) latest.select(survivor.focus);
             else latest.close();
         });

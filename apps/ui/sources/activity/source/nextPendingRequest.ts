@@ -9,7 +9,7 @@ import { selectInboxItemsForView, type InboxItem } from '@/components/inbox/inbo
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import type { AnsweredPendingRequests } from './pendingNavigationRuntime';
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
-import { findInboxItemForFocus } from '@/components/inbox/inboxItemNavigation';
+import { selectDistinctInboxItems } from '@/components/inbox/inboxItemNavigation';
 
 type RequestTarget = Readonly<{ kind: 'target'; unavailableCount: number;
     details: Extract<PendingNavigationDetailsResult, { kind: 'available' }> } & PendingNavigationTarget>;
@@ -29,8 +29,10 @@ export function selectNextPendingInboxItems(items: readonly InboxItem[], exclusi
     /** The Inbox item just decided, which may still read as waiting until its owner's projection catches up. */
     excludingItem?: InboxItemFocus | null;
 }>): readonly InboxItem[] {
-    const decided = findInboxItemForFocus(items, exclusions.excludingItem ?? null);
-    return selectInboxItemsForView(items, 'needs_you', exclusions.excluding, exclusions.onScreenApprovalIds).filter(item => item !== decided);
+    return selectDistinctInboxItems(
+        selectInboxItemsForView(items, 'needs_you', exclusions.excluding, exclusions.onScreenApprovalIds),
+        exclusions.excludingItem,
+    );
 }
 
 export async function nextPendingRequest(params: Readonly<{

@@ -88,7 +88,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   // An answered attention item may still be an unread Update. The receipt describes
   // clearing this view and always requires the source owner's positive disposition.
   const resolved = props.resolvedReceipt !== false && positivelyResolved && selected?.view !== view;
-  const next = resolved && model ? moveInboxItem(selectInboxItemsForView(model.items, view), selected?.key ?? null, 1) : null;
+  const next = resolved && model ? moveInboxItem(selectInboxItemsForView(model.items, view), null, 1) : null;
   const scopeKey = `inbox-detail:${React.useId()}`;
   const listedNotice = focus.kind === 'notice'
     ? model?.accountNotices.find(entry => entry.artifact.id === focus.id)?.header
