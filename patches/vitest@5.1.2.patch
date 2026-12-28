@@ -68,6 +68,15 @@ diff --git a/dist/chunks/index.6pLw0FLK.js b/dist/chunks/index.6pLw0FLK.js
  		const imports = this.getCachedImports(environment, moduleGraphModule);
  		const map = moduleGraphModule.transformResult?.map;
  		const mappings = map && !("version" in map) && map.mappings === "";
+@@ -1123,6 +1125,8 @@
+ 		const { urls, ids } = cachedModule.imports;
+ 		const importedModules = await Promise.all(urls.map(async (url) => {
+ 			const id = Object.hasOwn(ids, url) ? ids[url] : urlToId(environment, url);
++			// A file that is gone may be made again while the importer is translated. Asking the module graph first would keep its name as unresolvable.
++			if (url[0] === "/" && url[1] !== "@" && !Object.hasOwn(ids, url) && !existsSync(id.replace(/[?#].*$/, ""))) return null;
+ 			const moduleNode = await environment.moduleGraph.ensureEntryFromUrl(url).catch(() => null);
+ 			if (!moduleNode || moduleNode.id !== id || url.startsWith("/@fs/") && moduleNode.file != null && !existsSync(moduleNode.file)) {
+ 				debugFs?.(`${$.red("[stale]")} ${cachedModule.id} imports ${url}, which no longer resolves to ${id}`);
 diff --git a/dist/chunks/cli-api.9v9AxcPO.js b/dist/chunks/cli-api.9v9AxcPO.js
 --- a/dist/chunks/cli-api.9v9AxcPO.js
 +++ b/dist/chunks/cli-api.9v9AxcPO.js

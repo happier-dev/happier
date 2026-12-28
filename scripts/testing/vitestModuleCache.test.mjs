@@ -44,6 +44,29 @@ export default { plugins: [{ name: 'edit', enforce: 'pre', ${hook} {
   assert.match(run('landed', ''), /Tests +1 passed/);
 });
 
+test('a file that is made while its importer is translated is made again where it is missing', t => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vitest-module-cache-')));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  symlinkSync(packages, join(folder, 'node_modules'));
+  const write = (name, text) => writeFileSync(join(folder, name), text);
+  write('package.json', '{"type":"module"}');
+  write('load.js', "export const load = () => import('./made.js');");
+  write('value.test.js', `import { expect, test } from 'vitest';
+import { load } from './load.js';
+test('value', async () => { expect((await load()).value).toBe('made'); });
+`);
+  write('vitest.config.js', `import { writeFileSync } from 'node:fs';
+export default { plugins: [{ name: 'make', enforce: 'pre', transform(code, id) {
+  if (id.endsWith('/load.js')) writeFileSync(new URL('made.js', import.meta.url), 'export const value = "made";');
+} }], test: { fsModuleCache: true, fsModuleCachePath: './cache' } };
+`);
+  for (const round of ['first', 'second']) {
+    const { stdout, stderr } = spawnSync(process.execPath, [join(packages, 'vitest/vitest.mjs'), 'run'], { cwd: folder, env: { ...ownEnvironment(), NO_COLOR: '1' }, encoding: 'utf8' });
+    assert.match(`${stdout}${stderr}`, /Tests +1 passed/, `the ${round} round`);
+    rmSync(join(folder, 'made.js'));
+  }
+});
+
 test('copies of a checkout in different folders share what was translated, and each runs its own files', t => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'vitest-module-cache-')));
   t.after(() => rmSync(base, { recursive: true, force: true }));
