@@ -183,6 +183,58 @@ it('preserves selected path bytes and keeps the originating send blocked until t
     }
 });
 
+it('allows the waiting Send after takeover completes while the transcript page is still loading', async () => {
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const transcript = createDeferred<void>();
+    const startedPage = vi.fn();
+    const send = vi.fn();
+    const controller = new AbortController();
+    const respond = answerRpc;
+    const hook = await mount();
+    homes.answer(serverId, `GET /v1/sessions/${sessionId}/messages`, {
+        select: () => {
+            startedPage();
+            return { respondAfter: transcript.promise, body: { messages: [], hasMore: false } };
+        },
+    });
+    answerRpc = (request, context) => {
+        const response = respond(request, context) as { ok: true; progress: unknown };
+        const progress = ExternalSessionOperationProgressV1Schema.parse({
+            ...ExternalSessionOperationProgressV1Schema.parse(response.progress),
+            status: 'completed', phase: 'finalizing', currentStorageState: 'hosted',
+        });
+        installSessionActionFixture({ homes, storage, serverId, session: {
+            id: sessionId, active: true, currentStorageState: 'hosted',
+            metadata: { path: targetDirectory, host: 'tester.local', machineId },
+        } });
+        return { ok: true, progress };
+    };
+    modal.spies.show.mockImplementationOnce(config => {
+        const choose = config.props?.onResolve;
+        if (typeof choose !== 'function') throw new Error('Expected the mounted takeover chooser');
+        choose({ action: 'persisted', targetDirectory });
+        return 'takeover-dialog';
+    });
+    let pending: Promise<void> | undefined;
+    try {
+        await act(async () => {
+            pending = hook.getCurrent().ensureReadyForSend({
+                signal: controller.signal, readPresentation: () => null,
+            }).then(ready => { if (ready) send(); });
+        });
+        await vi.waitFor(() => expect(startRequests()).toHaveLength(1));
+        expect(modal.spies.alert.mock.calls).toEqual([]);
+        await vi.waitFor(() => expect(startedPage).toHaveBeenCalled());
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        expect(startRequests()).toHaveLength(1);
+    } finally {
+        controller.abort();
+        transcript.resolve();
+        await act(async () => { await pending; });
+        await hook.unmount();
+    }
+});
+
 it('refuses the chooser intent when its Account differs from the signed-in Home Account', async () => {
     const hook = await mount({ accountLifetime: {
         scope: { serverId, accountId: 'different-account' },

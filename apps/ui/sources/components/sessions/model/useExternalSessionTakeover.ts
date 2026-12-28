@@ -244,7 +244,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             }
 
             // A transcript catch-up failure cannot undo the takeover.
-            await sync.refreshSessionMessages(normalizedSessionId).catch(() => {});
+            await sync.refreshSessionMessages(normalizedSessionId, { awaitQueue: false }).catch(() => {});
 
             return result.presentation;
         } catch (error) {
