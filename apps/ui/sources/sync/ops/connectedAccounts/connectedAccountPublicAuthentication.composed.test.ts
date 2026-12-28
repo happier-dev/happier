@@ -1115,7 +1115,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     const service = manualProviderInventory.get(provider as ManualProvider) ?? (isVercel ? inventories.vercel : isClaude ? inventories.claude
         : requireAccountConfiguration ? inventories.staging : inventories.public);
     const { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema,
-        QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema } =
+        QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedProviderAccountUsageWriteV4Schema } =
         await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
     const { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretDeleteInputV1Schema,
         SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
@@ -1161,6 +1161,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     let machineRpcs = 0;
     const bootstrapMachineRead = createDeferred<void>();
     const observations: unknown[][] = [];
+    const usageWrites: ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>[] = [];
     for (const method of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation((...values) => { observations.push(values); });
     connection = await restoreServerAccountForTest({ serverUrl: url, accountId, credentials,
         serverIdentityId: homeId,
@@ -1182,7 +1183,15 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 if (provider === 'Anthropic') expect(headers.get('x-api-key') === sentinel).toBe(true);
                 if (provider === 'OpenRouter') expect(headers.get('authorization') === `Bearer ${sentinel}`).toBe(true);
                 vendorCalls += 1;
-                return Response.json(probe.body);
+                return Response.json(provider === 'OpenRouter' && vendorCalls === 2
+                    ? { data: { usage: 1, limit: 10, limit_remaining: 9 } } : probe.body);
+            }
+            if (provider === 'OpenRouter') {
+                expect(new Headers(init?.headers).get('authorization') === `Bearer ${sentinel}`).toBe(false);
+                if (method === 'POST' && request.pathname === '/v4/connect/qualified/provider-account-usage') {
+                    usageWrites.push(QualifiedProviderAccountUsageWriteV4Schema.parse(await new Response(init?.body).json()));
+                    return Response.json({ success: true, source: { status: 'linked' } });
+                }
             }
             if (request.origin === 'https://api.vercel.com') {
                 expect(isVercel).toBe(true);
@@ -1317,7 +1326,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 return Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [...resources.values()]
                     .filter(row => !resourceId || ('resourceId' in row && row.resourceId === resourceId)) }));
             }
-            if (remove && request.pathname === '/v1/account/saved-secrets/resources') {
+            if ((remove || provider === 'OpenRouter') && request.pathname === '/v1/account/saved-secrets/resources') {
                 return Response.json({ resources: [...resources.values()].map(row => row.entry) });
             }
             if (remove && method === 'GET' && request.pathname === PROFILE_ROWS_ROUTE_V1) {
@@ -1473,6 +1482,24 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         expect(opened.ok).toBe(true);
         if (!opened.ok) throw new Error('Promoted Saved Secret could not be reopened');
         expect(opened.values.get(references[0]!)?.value === sentinel).toBe(true);
+        if (provider === 'OpenRouter') {
+            const refreshed = await createDefaultActionExecutor(acceptedUserConfirmation)
+                .execute('connectedServices.quota.refresh', { account: reopened.ref, scope: 'account' }, context);
+            expect(refreshed.ok ? 'accepted' : refreshed.errorCode, `OpenRouter requests: ${vendorCalls}`).toBe('accepted');
+            expect(refreshed).toMatchObject({ ok: true, result: { applied: true } });
+            expect(vendorCalls).toBe(2);
+            expect(machineReads).toBe(0);
+            expect(machineRpcs).toBe(0);
+            expect(usageWrites).toHaveLength(1);
+            expect(usageWrites[0]).toMatchObject({
+                source: { ref: reopened.ref, bindingKind: 'account' },
+                expectedCredentialRevision: reopened.credentialRevision,
+                expectedConfigurationRevision: reopened.configurationRevision,
+                payloadMode: 'plain_json_v1',
+                snapshot: { meters: [expect.objectContaining({ meterId: 'openrouter_key_limit', unit: 'usd', used: 1, limit: 10, remaining: 9 })] },
+            });
+            expect(JSON.stringify([refreshed, usageWrites, observations]).includes(sentinel)).toBe(false);
+        }
         if (requireAccountConfiguration) {
             const configuration = await persistence.readConfiguration(reopened.ref);
             if (!configuration) throw new Error('Staged account configuration was not committed');

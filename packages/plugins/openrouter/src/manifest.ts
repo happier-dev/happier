@@ -28,6 +28,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       declaration: {
         title: { key: 'bundledPlugins.openrouter.text.openrouterApiKey', fallback: 'OpenRouter API key' },
         ui: { iconResourceId: 'service-mark', shortName: 'OpenRouter' },
+        capabilities: ['usage'],
+        accountQuota: true,
         authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
           id: 'token', kind: 'manual', apiKey: true, outcomeReconciliation: 'none',
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
