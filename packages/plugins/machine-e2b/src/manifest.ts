@@ -16,7 +16,8 @@ import { createE2bPreparationClient, E2B_PREPARATION_HOME, E2bPreparationInputSc
 import { BILLING, E2B_BASE_TEMPLATE, reference, RETENTION, sized, type E2bTemplateSize, CONTRIBUTION, ROLE_SCHEMAS, RECONCILIATION, E2bLaunchSchema, E2bOptionsSchema, E2bResourceSchema, E2bOperationSchema } from './machine/schemas.js';
 
 export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
-const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
+// People reach these through the machine form and page, not Search.
+const defaults = { scopes: ['global'], placementBindings: [], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
 const confirmation = { title: { key: 'plugins.machineE2b.text.manageThisE2bSandboxQuestion', fallback: 'Manage this E2B sandbox?' }, body: { key: 'plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory', fallback: 'E2B bills running compute. Pause preserves memory and disk; delete permanently removes both.' } };

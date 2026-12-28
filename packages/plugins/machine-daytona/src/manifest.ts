@@ -15,7 +15,8 @@ import { createDaytonaPreparationClient, DAYTONA_PREPARATION_HOME, DaytonaPrepar
 import { BILLING, CONTRIBUTION, DaytonaLaunchSchema, DaytonaOptionsSchema, DaytonaResourceSchema, DaytonaOperationSchema, ROLE_SCHEMAS, RECONCILIATION } from './machine/schemas.js';
 
 export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
-const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
+// People reach these through the machine form and page, not Search.
+const defaults = { scopes: ['global'], placementBindings: [], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
 const DEFAULT_SNAPSHOT = 'daytona-small';

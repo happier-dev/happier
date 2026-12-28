@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonProjectionSectionBodyResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { manifest as e2bManifest, MACHINE_PROVISIONER } from '@happier-dev/plugins-machine-e2b';
 
 import { createDeferred, createHydratedPlainMachineFixture, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -175,11 +176,21 @@ it('localizes an Account release Action in Home Search and retires its removed f
         dangerLevel: 'safe', available: true,
         inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] },
     } satisfies PluginUiActionProjection;
+    const e2bOptions = e2bManifest.contributes.actions.find(action => action.id === MACHINE_PROVISIONER.actions.options)!;
+    const e2bCustody = { ...sourceCustody, pluginId: e2bManifest.id };
+    const e2bOrigin = { ...hostAccountOrigin, custodyId: 'machine-e2b-release', sourceCustody: e2bCustody };
+    const e2bAction = { id: e2bOptions.id, pluginId: e2bManifest.id, occurrenceId: e2bOrigin.custodyId,
+        hostAccountOrigin: e2bOrigin, title: e2bOptions.title, scopes: e2bOptions.scopes, surfaces: e2bOptions.surfaces,
+        placementBindings: e2bOptions.placementBindings, execution: e2bOptions.execution,
+        dangerLevel: e2bOptions.dangerLevel, available: true,
+    } satisfies PluginUiActionProjection;
     const declaration = normalizePluginUiProjection({ v: 2, generation: 1,
-        installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Account Search', enabled: true, version: '1.0.0',
+        installedPackagesById: { [e2bManifest.id]: { id: e2bManifest.id, displayName: 'E2B Machines',
+            enabled: true, version: e2bManifest.version, source: { kind: 'archive', locator: 'machine-e2b.tgz' },
+            occurrenceId: e2bOrigin.custodyId, sourceCustody: e2bCustody }, [pluginId]: { id: pluginId, displayName: 'Account Search', enabled: true, version: '1.0.0',
             source: { kind: 'archive', locator: 'account-search.tgz' }, occurrenceId: hostAccountOrigin.custodyId, sourceCustody } },
         agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {},
-        actionsById: { [`${pluginId}/echo`]: action },
+        actionsById: { [`${pluginId}/echo`]: action, [`${e2bManifest.id}/${e2bOptions.id}`]: e2bAction },
     });
     let projection = { ...declaration, translationsByPluginId: { [pluginId]: {
         id: 'echo-translations', pluginId, contributionKind: 'translations' as const, locales: ['de'],

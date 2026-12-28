@@ -16,7 +16,8 @@ import { createSuperservePreparationClient, SUPERSERVE_PREPARATION_HOME, Superse
 import { BILLING, CONTRIBUTION, SuperserveLaunchSchema, SuperserveOptionsSchema, SuperserveResourceSchema, SuperserveOperationSchema, ROLE_SCHEMAS, RECONCILIATION } from './machine/schemas.js';
 
 export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
-const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
+// People reach these through the machine form and page, not Search.
+const defaults = { scopes: ['global'], placementBindings: [], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
 const confirmation = { title: { key: 'plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion', fallback: 'Manage this Superserve sandbox?' }, body: { key: 'plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains', fallback: 'Superserve charges for sandbox resources. Pausing retains memory and disk; deleting permanently removes both.' } };
