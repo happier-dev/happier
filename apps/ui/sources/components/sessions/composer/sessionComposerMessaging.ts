@@ -47,9 +47,15 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
         execute: FrontDoorActionExecute; actionInput: Readonly<Record<string, unknown>>; context: Parameters<FrontDoorActionExecute>[2];
         /** Captured Home/Account authority survives presentation retirement, never Account retirement. */
         isAccountCurrent: () => boolean;
+        preserveDraft?: boolean;
         draftRepository?: Pick<SessionDraftRepository, 'readSessionMessagingDraftMutationAttempt' | 'retainSessionMessagingDraftCustody' | 'saveSessionDraftsForSend'>;
     }>): Promise<ActionExecuteResult> {
     if (!input.isCurrent()) throw new Error('Composer submission retired');
+    if (input.preserveDraft && input.intent.kind !== 'ask_new_session') {
+        const result = await input.execute('session.message.send', input.actionInput, input.context);
+        await recordSessionComposerMessageResult({ ...input, intent: input.intent, result, isCurrent: input.isAccountCurrent });
+        return result;
+    }
     const repository = input.draftRepository ?? { readSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftCustody, saveSessionDraftsForSend };
     const attempt = repository.readSessionMessagingDraftMutationAttempt(input);
     if (!attempt || attempt.localId !== input.localId) throw new Error('Composer draft attempt unavailable');

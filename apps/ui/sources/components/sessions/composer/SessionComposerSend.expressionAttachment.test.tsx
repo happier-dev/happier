@@ -22,6 +22,14 @@ import { SessionSendUserTextInputSchema } from '@happier-dev/protocol/actions/sp
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
+import type { AgentInputExtraActionChip } from '../agentInput/agentInputContracts';
+import { SESSION_RECIPIENT_CHIP_KEY } from '../agentInput/definitions/createRecipientActionChip';
+import { SessionTalkPicker } from '../agentInput/routing/SessionTalkPicker';
+import { DESIGN_PLUGIN_ID } from '../../../../../../packages/plugins/design/src/actions/designActionIds';
+import { DESIGN_MIX_ATTACHMENT_ID } from '../../../../../../packages/plugins/design/src/actions/designAttachmentIds';
+import { designExploreBadge, DesignExploreAttachmentValueSchema } from '../../../../../../packages/plugins/design/src/artifacts/designExplore';
+import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { writeSessionDraftValue } from '@/dev/testkit/sessionDraftRepositoryTestkit';
 import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,10 +76,12 @@ const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionP
 const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
 const machine = { ...createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }),
     installationId: 'expression-test-installation', installationPublicKey: encodeBase64(installation.publicKey),
-    operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+    operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } },
     operationProtocolCapabilitiesRevision: 1,
 };
 const submitted: Array<ReturnType<typeof SessionSendUserTextInputSchema.parse>> = [];
+const sourceInvocationWrites: string[] = [];
+let refuseSend = false;
 let pendingReply: ReturnType<typeof createDeferred<void>> | undefined;
 const sockets = new Set<Socket>();
 const actionPaths = new Set<string>();
@@ -91,6 +101,12 @@ const runtime = installSessionPaneRuntimeTestHarness({
             results: [{ machineId: machine.id, status: 'found', machine }],
         });
         if (path === '/v1/machines/managed/actions/list') return Response.json({ machines: [] });
+        if (path === '/v2/sessions/s1/messages' && init?.method === 'POST') {
+            const { localId } = JSON.parse(String(init.body));
+            sourceInvocationWrites.push(localId);
+            return Response.json({ didWrite: true, message: { id: localId, seq: 3, localId, createdAt: 3 } });
+        }
+        if (path.startsWith('/v2/sessions/s1/messages/by-local-id/')) return new Response(null, { status: 404 });
         if (!path.startsWith('/v1/actions/action.spec.get') && !path.startsWith('/v1/actions/session.message.send')) return null;
         const actionId = path.startsWith('/v1/actions/action.spec.get') ? 'action.spec.get' : 'session.message.send';
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
@@ -109,6 +125,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
             const message = SessionSendUserTextInputSchema.parse(envelope.input);
             submitted.push(message);
             await pendingReply?.promise;
+            if (refuseSend) return Response.json({ v: 1, actionId, requestId: envelope.requestId,
+                execution: { ok: false, errorCode: 'forbidden', error: 'forbidden' } });
             result = { status: 'accepted', localId: message.localId };
         }
         return Response.json({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result } });
@@ -122,16 +140,17 @@ const { SessionView } = await import('../shell/SessionView');
 describe('Main Session composer expression send', () => {
     it('delivers only the sticker and keeps the draft when the Home echoes before replying and the Session reopens', async () => {
         submitted.length = 0;
+        sourceInvocationWrites.length = 0;
         const scope = runtime.accountScope;
         if (!scope) throw new Error('Expected the restored Account');
-        storage.getState().applySessions([createSessionFixture({
-            id: 's1', serverId: runtime.serverId, active: true,
+        storage.getState().applySessions(['s1', 's2'].map(id => createSessionFixture({
+            id, serverId: runtime.serverId, active: true,
             pendingVersion: 2, pendingCount: 0, agentState: { controlledByUser: true },
             metadata: {
                 machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp',
                 version: MINIMUM_CLI_PENDING_QUEUE_V2_VERSION,
             },
-        })]);
+        })));
         storage.getState().applyMachines([createMachineFixture({
             id: 'm1', activeAt: Date.now(),
             access: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }).access,
@@ -171,7 +190,22 @@ describe('Main Session composer expression send', () => {
             });
             expect(readInput().props.hasSendableAttachments).toBe(true);
 
-            // 2. Sticker with delivery='send' submits standalone while preserving the live draft text.
+            const explore = DesignExploreAttachmentValueSchema.parse({
+                intent: 'explore', mode: 'approaches', previous: { runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ab', round: 1 }, parts: [],
+            });
+            const badge = {
+                v: 1 as const, instanceId: 'draft-explore', key: 'exploration', value: explore,
+                attachment: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_MIX_ATTACHMENT_ID },
+                presentation: { label: designExploreBadge(explore).label, typeLabel: 'Design selection' },
+            };
+            const draftAttachments = () => getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })
+                ?.composer.attachments.value;
+            await act(async () => {
+                writeSessionDraftValue(scope, 's1', 'structuredInput.composerAttachments', [customEmoji, badge]);
+            });
+            expect(draftAttachments()).toEqual([customEmoji, badge]);
+
+            // 2. Sticker with delivery='send' submits standalone while preserving the live draft.
             await act(async () => {
                 (readInput().props.onChangeText as (value: string) => void)('Keep my draft');
             });
@@ -217,7 +251,70 @@ describe('Main Session composer expression send', () => {
             screen = await openSession();
             expect(readText()).toBe('Keep my draft');
             expect(readInput().props.hasSendableAttachments).toBe(true);
+
+            expect(draftAttachments()).toEqual([customEmoji, badge]);
+
+            pendingReply.resolve();
+            pendingReply = undefined;
+            refuseSend = true;
+            const sendExpression = () => (readInput().props.onExpressionAttachment as ExpressionAttachmentHandler)(sticker, 'send');
+            await act(async () => sendExpression());
+            await vi.waitFor(() => expect(modalMock.alert).toHaveBeenCalled());
+            expect(submitted).toHaveLength(2);
+            expect(readText()).toBe('Keep my draft');
+            expect(readInput().props.hasSendableAttachments).toBe(true);
+            expect(draftAttachments()).toEqual([customEmoji, badge]);
+            refuseSend = false;
+
+            // The seeded Design badge is retained even without its contributor installed in this Home.
+            // Remove it explicitly before using the ordinary send path with the supported custom emoji.
+            await act(async () => {
+                writeSessionDraftValue(scope, 's1', 'structuredInput.composerAttachments', [customEmoji]);
+            });
+            const sendDraft = () => (readInput().props.onSend as () => void)();
+            await act(async () => sendDraft());
+            await vi.waitFor(() => expect(readText()).toBe(''));
+            expect(submitted).toHaveLength(3);
+            expect(submitted[2]).toMatchObject({ message: 'Keep my draft',
+                structuredInput: { composerAttachments: [expect.objectContaining({ instanceId: customEmoji.instanceId })] } });
+            expect(readInput().props.hasSendableAttachments).toBe(false);
+
+            const chooseTalk = (kind: 'send' | 'ask') => {
+                const chips = readInput().props.extraActionChips as readonly AgentInputExtraActionChip[];
+                const renderTalk = chips.find(chip => chip.key === SESSION_RECIPIENT_CHIP_KEY)?.collapsedContentPopover?.renderContent;
+                const picker = typeof renderTalk === 'function'
+                    ? renderTalk({ presentation: 'popover', requestClose: () => {}, maxHeight: 450 })
+                    : renderTalk;
+                if (!React.isValidElement<React.ComponentProps<typeof SessionTalkPicker>>(picker) || picker.type !== SessionTalkPicker) {
+                    throw new Error('Expected the mounted composer to offer Talk');
+                }
+                picker.props.onIntentChange({ kind, target: 's2' });
+            };
+            await act(async () => chooseTalk('send'));
+            await act(async () => sendExpression());
+            await vi.waitFor(() => expect(submitted).toHaveLength(4), { timeout: 5000 });
+            expect(submitted[3]).toMatchObject({ sessionId: 's2', message: '', reply: 'none',
+                structuredInput: { composerAttachments: [expect.objectContaining({ instanceId: sticker.instanceId })] } });
+            expect(readText()).toBe('');
+            expect(readInput().props.hasSendableAttachments).toBe(false);
+            await vi.waitFor(() => expect(sourceInvocationWrites).toHaveLength(1));
+
+            for (const kind of ['send', 'ask'] as const) {
+                const message = kind === 'send' ? 'Send this into Talk' : 'Ask a question in Talk';
+                await act(async () => {
+                    chooseTalk(kind);
+                    (readInput().props.onChangeText as (text: string) => void)(message);
+                });
+                await act(async () => sendDraft());
+                await vi.waitFor(() => expect(readText()).toBe(''));
+                expect(submitted.at(-1)).toMatchObject({ sessionId: 's2', message,
+                    ...(kind === 'ask' ? { reply: 'return', returnToSessionId: 's1' } : { reply: 'none' }) });
+                expect(submitted.at(-1)?.structuredInput?.composerAttachments ?? []).toEqual([]);
+            }
+            expect(submitted).toHaveLength(6);
+            expect(sourceInvocationWrites).toHaveLength(3);
         } finally {
+            refuseSend = false;
             pendingReply?.resolve();
             pendingReply = undefined;
             await screen.unmount();

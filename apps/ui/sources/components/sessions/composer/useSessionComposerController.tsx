@@ -8423,7 +8423,8 @@ export function useSessionComposerController({
                             sendIntent?.sessionMessage ?? recipientState.sessionMessage ?? undefined);
                         if (sessionMessaging) {
                             if (redirectTargets) return;
-                            if (resetStart || (sessionMessaging.kind === 'post_update' && (hasAttachments || hasIncludedReviewCommentDrafts))) {
+                            if (resetStart || (sendIntent?.preserveDraft && sessionMessaging.kind === 'ask_new_session')
+                                || (sessionMessaging.kind === 'post_update' && (hasAttachments || hasIncludedReviewCommentDrafts))) {
                                 Modal.alert(t('common.error'), t('common.unavailable'));
                                 return;
                             }
@@ -8467,18 +8468,21 @@ export function useSessionComposerController({
                             });
                             setIsComposerSending(true);
                             try {
-                                const attempt = sessionMessaging.kind === 'post_update' ? null : getOrCreateSessionMessagingDraftMutationAttempt({
+                                const attempt = sessionMessaging.kind === 'post_update' || sendIntent?.preserveDraft
+                                    ? null : getOrCreateSessionMessagingDraftMutationAttempt({
                                     scope: outboundAccountLifetime.scope, sessionId,
                                     currentness: semanticDraftSnapshot.repositoryCurrentness, intent: sessionMessaging,
                                 });
-                                if (sessionMessaging.kind !== 'post_update' && !attempt) return;
-                                await saveSessionDraftsForSend({ scope: outboundAccountLifetime.scope });
+                                const messageLocalId = sessionMessaging.kind === 'post_update' ? null
+                                    : sendIntent?.preserveDraft ? randomUUID() : attempt?.localId;
+                                if (sessionMessaging.kind !== 'post_update' && !messageLocalId) return;
+                                if (attempt) await saveSessionDraftsForSend({ scope: outboundAccountLifetime.scope });
                                 if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) return;
                                 await submitComposerSnapshot({
-                                    snapshot: sourceComposerSubmissionSnapshot,
+                                    snapshot: submittedSnapshot,
                                     attachmentDraftIds: submittedAttachmentDrafts.map(draft => draft.id),
                                     signal: composerPluginActionScopeSignal,
-                                    additionalSendableContent: hasAttachments || shouldSendReviewComments,
+                                    additionalSendableContent: hasAttachments || hasComposerAttachments || shouldSendReviewComments,
                                     route: { kind: 'session', ref: { kind: 'session', sessionId },
                                         readCurrentExecutionTarget: () => composerPluginActionScopeSignal.aborted
                                             ? null : { serverId: sessionRouteServerId, machineId },
@@ -8486,11 +8490,11 @@ export function useSessionComposerController({
                                             if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) {
                                                 return { status: 'rejected' };
                                             }
-                                            const captured = attempt ? await captureSessionComposerMessageAttachments({
-                                                structuredInput, sourceComposerRef: snapshot.ref, messageLocalId: attempt.localId,
+                                            const captured = messageLocalId ? await captureSessionComposerMessageAttachments({
+                                                structuredInput, sourceComposerRef: snapshot.ref, messageLocalId,
                                                 signal: composerPluginActionScopeSignal, isCurrent: outboundAccountLifetime.isCurrent,
                                             }) : null;
-                                            if (attempt && !captured) return { status: 'rejected' };
+                                            if (messageLocalId && !captured) return { status: 'rejected' };
                                             try {
                                             const targetedExecute = hasAttachments || captured?.structuredInput?.composerAttachments?.length
                                                 ? createSessionDraftMessageExecute({
@@ -8505,13 +8509,14 @@ export function useSessionComposerController({
                                                     expectedAccountId: outboundAccountLifetime.scope.accountId, signal: composerPluginActionScopeSignal,
                                                 })
                                                 : await submitSessionComposerMessagingAction({ execute: targetedExecute,
-                                                    scope: outboundAccountLifetime.scope, sessionId, localId: attempt!.localId,
+                                                    scope: outboundAccountLifetime.scope, sessionId, localId: messageLocalId!,
+                                                    preserveDraft: sendIntent?.preserveDraft,
                                                     text: snapshot.text, intent: sessionMessaging,
                                                     isCurrent: () => outboundAccountLifetime.isCurrent() && !composerPluginActionScopeSignal.aborted,
                                                     isAccountCurrent: acceptedOutboundAccountLifetime.isCurrent,
                                                     actionInput: {
                                                     ...(sessionMessaging.kind !== 'ask_new_session' ? { sessionId: sessionMessaging.target } : {}), message: reviewedMessage,
-                                                    ...(attempt ? { localId: attempt.localId } : {}),
+                                                    localId: messageLocalId,
                                                     requestedAction: { v: 1, kind: 'send_now' },
                                                     ...(submittedPermissionMode ? { permissionModeOverride: submittedPermissionMode } : {}),
                                                     ...(captured?.structuredInput ? { structuredInput: captured.structuredInput } : {}),
@@ -8557,7 +8562,7 @@ export function useSessionComposerController({
                                         },
                                     },
                                     clearAcceptedSnapshot: (acceptedSnapshot) => {
-                                        if (!acceptedOutboundAccountLifetime.isCurrent()) return false;
+                                        if (sendIntent?.preserveDraft || !acceptedOutboundAccountLifetime.isCurrent()) return false;
                                         clearSubmittedBrowserContext();
                                         const cleared = clearSubmittedDraft({
                                             repositoryFieldIds: sessionMessaging.kind !== 'post_update' && submittedPermissionMode !== null
