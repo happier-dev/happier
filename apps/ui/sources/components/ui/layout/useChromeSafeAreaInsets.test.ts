@@ -140,6 +140,39 @@ describe('useChromeSafeAreaInsets helpers', () => {
         expect(hook.getCurrent()).toEqual({ top: 50, bottom: 18, left: 0, right: 0 });
     });
 
+    it('uses the live safe area for both rotations without restoring portrait startup padding', async () => {
+        vi.resetModules();
+        const portrait = { top: 47, bottom: 34, left: 0, right: 0 };
+        const landscape = { top: 0, bottom: 21, left: 47, right: 47 };
+        const zero = { top: 0, bottom: 0, left: 0, right: 0 };
+        let insets = zero;
+        let size = { width: 390, height: 844, scale: 1, fontScale: 1 };
+        vi.doMock('react-native', async () => {
+            const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+            return createReactNativeWebMock({ Platform: { OS: 'ios' }, Dimensions: { get: () => size } });
+        });
+        vi.doMock('react-native-safe-area-context', () => ({
+            useSafeAreaInsets: () => insets,
+            initialWindowMetrics: { insets: portrait },
+        }));
+        const { useChromeSafeAreaInsets } = await import('./useChromeSafeAreaInsets');
+        const hook = await renderHook(() => useChromeSafeAreaInsets());
+        expect(hook.getCurrent()).toEqual(portrait);
+
+        size = { ...size, width: 844, height: 390 };
+        insets = landscape;
+        await hook.rerender();
+        expect(hook.getCurrent()).toEqual(landscape);
+        insets = zero;
+        await hook.rerender();
+        expect(hook.getCurrent()).toEqual(landscape);
+
+        size = { ...size, width: 390, height: 844 };
+        insets = portrait;
+        await hook.rerender();
+        expect(hook.getCurrent()).toEqual(portrait);
+    });
+
     it('reuses the last native safe-area inset for a same-viewport zero-inset frame', async () => {
         vi.resetModules();
         const safeAreaState = {
