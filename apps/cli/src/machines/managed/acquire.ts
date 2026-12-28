@@ -10,6 +10,7 @@ import { projectManagedMachineRolePurposeBindingsV1 } from '@happier-dev/cli-com
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { isMachineProvisionerWorkspaceAttachmentV1, MachineProvisionerSnapshotResultV1Schema, readMachineProvisionerSessionPlacementV1, type MachineProvisionerSnapshotResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isExternalActionManagedWakeRootV1, readExternalActionManagedRetryGuestCliV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1048,7 +1049,21 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     && isDeepStrictEqual(row.resource, correlation.resource)) return;
                 try { current = await admit(decision); authority.assertManagedTargetCurrent(correlation.resource.value); }
                 catch { revoked.abort(); }
-            }, () => undefined);
+            }, error => {
+                if (observationLifetime.aborted) return;
+                const { kind, statusCode } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+                if (kind === 'network' || kind === 'timeout' || (statusCode !== undefined && statusCode >= 500 && statusCode < 600)) {
+                    // A failed read has no decision to apply. Leave the page for the Account feed to replay.
+                    throw error;
+                }
+                if (kind === 'auth_failed' || statusCode === 404 || statusCode === 410
+                    || (error instanceof ManagedMachineControllerError
+                        && (error.code === 'controller_retired' || error.code === 'controller_unavailable'))) {
+                    revoked.abort();
+                    return;
+                }
+                logger.warn('[MANAGED MACHINE] Target policy read failed', { managedId: request.managedId, kind, statusCode });
+            });
         });
         if (unsubscribe) observationLifetime.addEventListener('abort', () => unsubscribe(), { once: true });
         const wrapCommand = readManagedGuestCommandWrapper(current.enrollmentIdentity);

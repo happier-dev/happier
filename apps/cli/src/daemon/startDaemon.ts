@@ -37,6 +37,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createExecutionRunLiveWorkProducer } from './executionRunRegistry';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './startup/managedMachinePolicyRuntime';
+import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { createRecoveredSessionMachineControlReconciler } from './sessions/reconcileRecoveredSessionMachineControl';
 import { settleRequesterPendingSessionPreparationRefusal } from './sessions/pendingSessionActivationRecovery';
 import type { ApiMachineClient, ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
@@ -1994,7 +1995,7 @@ export async function startDaemon(
       const origin = await resolveCurrentMachineExecutionOriginContext(signal);
       const controller = readCurrentManagedPolicyController();
       if (!controller || !origin || origin.serverIdentityId !== controller.homeId || origin.machineId !== controller.controller.machineId) {
-        throw Object.assign(new Error('controller_unavailable'), { code: 'controller_unavailable' });
+        throw new ManagedMachineControllerError('controller_unavailable');
       }
       return await readManagedMachinePolicyCensus({ ...controller, signal, ...selection });
     };

@@ -1,5 +1,6 @@
 import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { logger } from '@/ui/logger';
+import * as persistence from '@/persistence';
 import { encodeStoredCredentials } from '@/persistence';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -23,6 +24,8 @@ import type { ManagedMachineAcquisitionDriverInput } from './acquire';
 import { ApiMachineClient, type ManagedMachinePolicyInvalidation } from '@/api/apiMachine';
 import { UpdateSchema, type Update } from '@/api/types';
 import { createDeferred } from '@/testkit/async/deferred';
+import { readManagedMachinePolicyCensus } from '@/daemon/startup/managedMachinePolicyRuntime';
+import { ManagedPolicyCensusInputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { createManagedNativeInvocation, reconcileManagedMachine } from './reconcile';
 import { createManagedMachineAcquisitionDriver, createManagedMachineControllerClient } from './acquire';
 import { ensureAcceptedManagedWorkspaceTarget, registerSessionTargetWorkspace, resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
@@ -2019,6 +2022,97 @@ describe('Session placement on a managed target (driver)', () => {
         }
         expect(reads).toEqual([...admissions, ...admissions.slice(1)]);
     });
+
+    it.each(['connection reset', 503, 401, 403, 404, 409, 410, 429, 'unchanged'] as const)(
+        'settles a target policy read with %s without losing the next Account changes page',
+        async failure => {
+            const h = harness({ holdStream: true, guest: true });
+            const client = new ApiMachineClient(h.input.token, { id: h.input.controller.machineId, encryptionMode: 'plain',
+                metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+            const feed = client as unknown as {
+                startChangesSyncWithRetry(demand: { reason: 'live'; requestedCursor: number }): void;
+            };
+            const session = new AbortController();
+            onTestFinished(async () => { session.abort(); await client.shutdown(); });
+            const otherRow = { ...machine, id: 'other-target' };
+            const retryable = failure === 'connection reset' || failure === 503;
+            const keepsChannel = failure === 'unchanged' || failure === 429;
+            let storedCursor = 0;
+            let availableCursor = 0;
+            const requestedCursors: number[] = [];
+            const policyReads: string[] = [];
+            vi.spyOn(persistence, 'readAccountChangesCursor').mockImplementation(async () => storedCursor);
+            vi.spyOn(persistence, 'writeAccountChangesCursor').mockImplementation(async (_account, cursor) => { storedCursor = cursor; });
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                const route = new URL(url);
+                if (route.pathname === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
+                if (route.pathname !== '/v2/changes') throw new Error(`Unexpected Home read ${url}`);
+                const after = Number(route.searchParams.get('after'));
+                requestedCursors.push(after);
+                const changes = [machine, otherRow].flatMap((row, index) => {
+                    const cursor = index + 1;
+                    return cursor > after && cursor <= availableCursor
+                        ? [{ cursor, kind: 'account', entityId: row.id, changedAt: cursor, hint: { managedMachinePolicy: true } }]
+                        : [];
+                });
+                return { status: 200, data: { changes, nextCursor: changes.at(-1)?.cursor ?? after } };
+            });
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                if (!url.endsWith('/v1/machines/managed/controller/policies')) throw new Error(`Unexpected Home write ${url}`);
+                const { managedId, target } = ManagedPolicyCensusInputV1Schema.parse(body);
+                const row = managedId === machine.id ? machine : otherRow;
+                if (availableCursor > 0) policyReads.push(row.id);
+                if (availableCursor > 0 && row === machine && policyReads.length === 1) {
+                    if (failure === 'connection reset') throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+                    if (typeof failure === 'number') {
+                        const data = failure === 403 ? { code: 'permission_denied' }
+                            : failure === 404 ? { code: 'managed_not_found' }
+                                : failure === 409 ? { code: 'controller_retired' } : {};
+                        return { status: failure, data };
+                    }
+                }
+                return { status: 200, data: { machines: [row], targets: [], targetAdmitted: row === machine
+                    ? target?.requesterAccountId === 'team-member' && (availableCursor === 0 || failure === 'unchanged')
+                    : target?.requesterAccountId === 'owner' } };
+            });
+            const privateKey = nacl.sign.keyPair().secretKey;
+            const driver = createManagedMachineAcquisitionDriver({ ...h.input,
+                subscribeManagedMachineChanges: listener => client.onManagedMachinePolicyInvalidated(listener),
+                readTargetCurrent: async (managedId, target, signal) => {
+                    const { machines: [row], targetAdmitted } = await readManagedMachinePolicyCensus({
+                        ...h.input, custodianAccountId: 'owner', privateKey, managedId, target, signal });
+                    return row && targetAdmitted !== undefined ? { machine: row, admitted: targetAdmitted } : null;
+                },
+            });
+            const open = async (id: string, requesterAccountId: string) => {
+                const target = await driver.openSessionTarget({ managedId: id, sessionId: id, requesterAccountId,
+                    lifetime: session.signal, holder });
+                const channel = target.openChannel(['holder', 'attach'], session.signal);
+                channel.resume();
+                return { target, channel };
+            };
+            const member = await open(machine.id, 'team-member');
+            const owner = await open(otherRow.id, 'owner');
+            await expect.poll(() => h.calls.filter(role => role === 'stream')).toHaveLength(2);
+
+            availableCursor = 1;
+            feed.startChangesSyncWithRetry({ reason: 'live', requestedCursor: 1 });
+            await vi.waitFor(() => expect(storedCursor).toBe(1), { timeout: 3500 });
+            expect(requestedCursors).toEqual(retryable ? [0, 0] : [0]);
+            expect(policyReads).toEqual(retryable ? [machine.id, machine.id] : [machine.id]);
+            expect(member.target.lifetime.aborted).toBe(!keepsChannel);
+            if (keepsChannel) expect(member.channel.destroyed).toBe(false);
+            else await expect.poll(() => member.channel.closed).toBe(true);
+            expect(owner.channel.destroyed).toBe(false);
+
+            availableCursor = 2;
+            feed.startChangesSyncWithRetry({ reason: 'live', requestedCursor: 2 });
+            await vi.waitFor(() => expect(storedCursor).toBe(2));
+            expect(requestedCursors.at(-1)).toBe(1);
+            expect(policyReads.at(-1)).toBe(otherRow.id);
+            expect(owner.channel.destroyed).toBe(false);
+        },
+    );
 
     it('keeps an admitted owner Session transport available for Stop after Forget archives its attachment', async () => {
         const h = harness({ holdStream: true, guest: true });
