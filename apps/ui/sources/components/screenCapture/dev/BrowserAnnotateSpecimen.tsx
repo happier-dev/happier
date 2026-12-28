@@ -49,6 +49,7 @@ export function BrowserAnnotateSpecimen() {
     }, []);
     const session = React.useMemo<BrowserAnnotatorSession | null>(() => (open ? {
         source: BROWSER_PAGE_SOURCE,
+        draftId: 'specimen',
         document,
         comment,
         pageLabel: 'Fieldnote — Checkout',
@@ -64,7 +65,7 @@ export function BrowserAnnotateSpecimen() {
     const { annotator, onAnnotator, control } = useBrowserAnnotatorHost(session, null);
     return (
         <View style={styles.root}>
-            {session ? <BrowserAnnotatorMount session={session} onAnnotator={onAnnotator} /> : null}
+            {session ? <BrowserAnnotatorMount session={session} onAnnotator={onAnnotator} editingPaused={control.attach.busy} /> : null}
             {phone ? null : (
                 <View style={[styles.session, { borderRightColor: theme.colors.border.default }]}>
                     <Text variant="heading" style={{ color: theme.colors.text.primary }}>Fix checkout total clipping</Text>

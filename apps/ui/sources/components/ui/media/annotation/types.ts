@@ -30,6 +30,8 @@ export type ImageAnnotatorOptions = Readonly<{
   source: ImageAnnotationSource;
   initial?: ImageMarksDocumentV1;
   tools?: Readonly<{ crop?: boolean; element?: ElementPicker }>;
+  /** Read the host's current edit pause before accepting local input. */
+  isEditingPaused?: () => boolean;
   onDocumentChange?: (document: ImageMarksDocumentV1, cause: AnnotationChangeCause) => void;
   /** Marks another author draws on the same picture. Each one is a step of the same undo; the host keeps the document. */
   guidance?: ImageMarksDocumentV1;

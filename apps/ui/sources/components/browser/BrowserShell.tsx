@@ -982,7 +982,8 @@ export function BrowserShell(props: Readonly<{
         <View ref={browserRootRef} testID={testID}
             style={[stylesheet.root, clearsBottomChrome ? [stylesheet.clearedRoot, { paddingBottom: bottomClearance }] : null]}
             onLayout={chromeDensity.onLayout}>
-            {annotatorSession ? <BrowserAnnotatorMount key={annotatorSession.heldPictureId ?? annotatorSession.draftId} session={annotatorSession} onAnnotator={onAnnotator} /> : null}
+            {annotatorSession ? <BrowserAnnotatorMount key={annotatorSession.heldPictureId ?? annotatorSession.draftId} session={annotatorSession}
+                onAnnotator={onAnnotator} editingPaused={annotatorControl.attach.busy} /> : null}
             {annotating ? (
                 <View
                     testID={`${testID}-annotator-bar`}

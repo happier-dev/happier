@@ -838,6 +838,77 @@ describe('BrowserShell', () => {
     } finally { await screen.unmount(); vi.unstubAllGlobals(); }
   });
 
+  it('keeps a new annotation editable when a discarded draft is still uploading', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const { BrowserAnnotatorBar } = await import('./annotation/BrowserAnnotator');
+    const { MultiTextInput } = await import('@/components/ui/forms/MultiTextInput');
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const scope = { serverId: (await addBrowserHome('https://browser-shell-reattach.example.test')).id, accountId: 'viewer-account' };
+    const shellState = await createAnnotationCapableShellState();
+    const view = shellState.viewsById.view_1!;
+    const capabilities = { ...contextCapabilities, supportedContextKinds: ['browserPageReference', 'browserAnnotation'],
+      screenshot: { supported: true, requiresAttachmentUploads: true } } satisfies BrowserContextCapabilities;
+    installImageAnnotationCanvasBoundary();
+    const captureProvider = createBrowserAnnotationCaptureProvider({ captureScreenshot: async () => ({ ok: true,
+      snapshot: { bytes: new Uint8Array([1, 2, 3]), mimeType: 'image/png', width: 40, height: 30, sizeBytes: 3 } }) });
+    const uploading = createDeferred<BrowserAnnotationCommitInput>();
+    const finishUpload = createDeferred<void>();
+    const committed = createDeferred<void>();
+    const commitAnnotation = async (input: BrowserAnnotationCommitInput) => {
+      uploading.resolve(input);
+      await finishUpload.promise;
+      return { ok: true as const, imageRef: { mediaId: 'flattened_first', mediaKind: 'image' as const,
+        width: input.width, height: input.height, sizeBytes: input.png.length } };
+    };
+    const execute = createFrontDoorRuntimeActionExecutor(createDefaultActionExecutor());
+    let contextState = createBrowserContextState();
+    function Harness() {
+      const [state, publish] = React.useState(contextState);
+      return <BrowserShell browserSessionId={view.browserSessionId} platform="web" state={shellState}
+        onCommand={vi.fn()} testID="browser-shell" browserContext={{ accountScope: scope,
+          state, readState: () => contextState, contextCapabilities: capabilities, attachmentsUploadsEnabled: true,
+          annotationCaptureProvider: captureProvider, commitAnnotation, queryElementAtPoint: async () => null,
+          annotationRuntimeActionExecute: execute, onStateChange: next => {
+            contextState = next;
+            publish(next);
+            if (next.attachmentOrder.length === 1) committed.resolve();
+          } }} />;
+    }
+
+    const screen = await renderScreen(<Harness />);
+    const annotator = (): ImageAnnotator => screen.tree.root.findByType(BrowserAnnotatorBar).props.annotator;
+    const comment = () => screen.tree.root.findByType(MultiTextInput);
+    try {
+      await screen.pressByTestIdAsync('browser-shell-mark-up');
+      await flushHookEffects();
+      await act(async () => {
+        annotator().setTool('arrow');
+        comment().props.onChangeText('First picture');
+      });
+      await screen.pressByTestIdAsync('browser-annotator-attach');
+      const first = await uploading.promise;
+      expect(comment().props.editable).toBe(false);
+      await screen.pressByTestIdAsync('browser-annotator-close');
+      await screen.pressByTestIdAsync('browser-annotator-discard');
+      expect(contextState.annotationDraftByViewId[view.viewId]).toBeUndefined();
+
+      await screen.pressByTestIdAsync('browser-shell-mark-up');
+      await flushHookEffects();
+      const replacement = contextState.annotationDraftByViewId[view.viewId]!;
+      expect(replacement.annotationId).not.toBe(first.annotationId);
+      expect.soft(comment().props.editable).toBe(true);
+      expect.soft(annotator().store.getState().tool).toBe('element');
+      await act(async () => { comment().props.onChangeText('Second picture'); });
+      await act(async () => { finishUpload.resolve(); await committed.promise; });
+
+      expect(contextState.annotationDraftByViewId[view.viewId]).toBe(replacement);
+      expect(comment().props.value).toBe('Second picture');
+      expect(comment().props.editable).toBe(true);
+      expect(annotator().store.getState().tool).toBe('element');
+      expect(contextState.itemsById[contextState.itemOrder[0]!]).toMatchObject({ annotationId: first.annotationId });
+    } finally { finishUpload.resolve(); await screen.unmount(); vi.unstubAllGlobals(); }
+  });
+
   it.each(['ui', 'agent'] as const)('admits mounted page and draft attachments from %s before capture, media or composer effects', async (surface) => {
     const { BrowserShell } = await import('./BrowserShell');
     const { BrowserAnnotatorBar } = await import('./annotation/BrowserAnnotator');
