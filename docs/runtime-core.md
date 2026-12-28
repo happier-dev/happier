@@ -4627,8 +4627,9 @@ foreground CLI sessions without a daemon. It uses the common recovery scheduler
 and control router. At a scheduled reset the router uses a native quota probe
 when available. A reported reset can drive continuation for a provider without
 a probe. Codex readiness and Claude wait timing use the latest reset across
-exhausted windows. If an exhausted window has no known reset, the wait uses
-the existing recovery backoff. Transient probe failures retain the authorized wait. Inactive waits are
+exhausted windows. When Claude supplies only reset text, Happier interprets the
+time using the provider's time zone at the reset, including clock changes.
+If an exhausted window has no known reset, the wait uses the existing recovery backoff. Transient probe failures retain the authorized wait. Inactive waits are
 restored after machine-control registration and wake through fresh session
 resolution. Native quota and credential failures without a Connected Account selection do not enter
 Connected Account authentication recovery.

@@ -121,18 +121,22 @@ function zonedLocalDateTimeToUtcMs(params: Readonly<{
   timeZone: string;
 }>): number | null {
   const desiredAsUtc = Date.UTC(params.year, params.month - 1, params.day, params.hour, params.minute, 0, 0);
-  const observed = readZonedParts(desiredAsUtc, params.timeZone);
-  if (!observed) return null;
-  const observedAsUtc = Date.UTC(
-    observed.year,
-    observed.month - 1,
-    observed.day,
-    observed.hour,
-    observed.minute,
-    0,
-    0,
-  );
-  return desiredAsUtc + (desiredAsUtc - observedAsUtc);
+  function readOffsetAt(instantMs: number): number | null {
+    const parts = readZonedParts(instantMs, params.timeZone);
+    if (!parts) return null;
+    return instantMs - Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+  }
+
+  const offset = readOffsetAt(desiredAsUtc);
+  if (offset === null) return null;
+  const candidate = desiredAsUtc + offset;
+  if (candidate === desiredAsUtc) return candidate;
+  const candidateOffset = readOffsetAt(candidate);
+  if (candidateOffset === null || candidateOffset === offset) return candidate;
+
+  const corrected = desiredAsUtc + candidateOffset;
+  // A skipped wall time has no exact result. Keep the existing fallback in that case.
+  return readOffsetAt(corrected) === candidateOffset ? corrected : candidate;
 }
 
 const MONTH_NAMES = [
