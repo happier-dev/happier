@@ -29,6 +29,7 @@ import {
   type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 
+import { useTriagePageRefresh } from './activityAgent.js';
 import { useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from './evidenceDisclosure.js';
 import { useTriagePostMutationCompletion } from './postMutation.js';
 import { TriageSourceReadFailureDetails } from './readFailure.js';
@@ -162,10 +163,12 @@ type Settled = Readonly<{
   settlement: TriageSourceWriteSettlementV1;
 }>;
 
-/**
- * One group of writes on one entry: their host controls and the one line their last outcome
- * earns. Remount the group (key it by the entry's observation) to lift an uncertain hold.
- */
+function TriageSourceWriteRefresh({ refresh }: Readonly<{ refresh: () => Promise<void> }>): null {
+  useTriagePageRefresh(refresh);
+  return null;
+}
+
+/** One group of writes on one entry, with a shared hold after an uncertain result. */
 export function TriageSourceWrites({
   writes,
   sourceName,
@@ -175,6 +178,7 @@ export function TriageSourceWrites({
   children,
   renderControls = true,
   headerWrite,
+  refreshFirstPage,
 }: Readonly<{
   writes: readonly TriageSourceWriteV1[];
   /** The provider's name, as the outcome line names it ("Sentry"). */
@@ -193,6 +197,8 @@ export function TriageSourceWrites({
     settle: (id: string, execution: SourceWriteExecution) => TriageSourceWriteSettlementV1 | null;
   }>) => React.ReactNode;
   renderControls?: boolean;
+  /** Opts into the page refresh and resolves true when the source accepts a new first page. */
+  refreshFirstPage?: () => Promise<boolean>;
   /**
    * The id of the one write the entry header draws beside its actions (lab p7Issues/issue: Resolve beside
    * Investigate). The group then offers it to the mounted detail header with its outcome line, and draws nothing in
@@ -227,6 +233,14 @@ export function TriageSourceWrites({
       void latest.current.completePostMutation().catch(() => undefined);
     return settlement;
   }, []);
+
+  const refresh = refreshFirstPage === undefined ? undefined : async () => {
+    const wasHeld = heldRef.current;
+    if (await refreshFirstPage() && wasHeld) {
+      heldRef.current = false;
+      setHeld(false);
+    }
+  };
 
   const controllers = React.useMemo(() => {
     const byId = new Map<string, PluginUiActionControlController>();
@@ -404,6 +418,7 @@ export function TriageSourceWrites({
   if (!entry && !(renderControls && controls) && feedback === undefined) return null;
   return (
     <Stack gap="small">
+      {refresh === undefined ? null : <TriageSourceWriteRefresh refresh={refresh} />}
       {entry}
       {renderControls ? controls : null}
       {feedback}
@@ -425,6 +440,7 @@ export function TriageSourceCommentComposer({
   readResult,
   unavailableReason,
   onPublished,
+  refreshFirstPage,
   internal,
 }: Readonly<{
   action: PluginUiActionReference;
@@ -440,6 +456,7 @@ export function TriageSourceCommentComposer({
   unavailableReason?: string | null;
   /** The confirmed comment, with the Action's own result, so the source can show it before the next read. */
   onPublished?: (result: unknown) => void;
+  refreshFirstPage?: () => Promise<boolean>;
   /** The entry these comments are about; its private Internal thread sits beside the source. */
   internal: Readonly<{ anchor: TriageEntryRefV1 }>;
 }>): React.ReactElement {
@@ -478,7 +495,7 @@ export function TriageSourceCommentComposer({
   const reason = unavailableReason ?? undefined;
   return (
     <TriageSourceWrites writes={writes} sourceName={sourceName} {...(sourceUrl === undefined ? {} : { sourceUrl })}
-      onSettled={onSettled} renderControls={false}>
+      onSettled={onSettled} renderControls={false} {...(refreshFirstPage === undefined ? {} : { refreshFirstPage })}>
       {({ held, settle, controls }) => {
         const fallback = (
           <Card padding="small" testID="triage-source-comment-card">

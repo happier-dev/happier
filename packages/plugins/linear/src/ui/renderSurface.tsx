@@ -42,13 +42,13 @@ function DetailSection({ input, section }: { input: TriageDetailSurfaceInputV1; 
     const current = ++token.current;
     // A read from the first page replaces the walk (a reread after a comment); a continuation extends it.
     dispatch({ kind: after === undefined ? 'refreshStarted' : 'requestStarted', token: current });
-    void execute({ v: 1, ...request, section, ...(after === undefined ? {} : { after }) }, { signal: activeSignal }).then((execution) => {
-      if (activeSignal.aborted || current !== token.current) return;
+    return execute({ v: 1, ...request, section, ...(after === undefined ? {} : { after }) }, { signal: activeSignal }).then((execution) => {
+      if (activeSignal.aborted || current !== token.current) return false;
       const parsed = execution.status === 'success' ? LinearDetailResultSchema.safeParse(execution.result) : undefined;
       if (!parsed?.success || parsed.data.kind === 'failed') {
         dispatch({ kind: 'pageFailed', token: current, failure: parsed?.success && parsed.data.kind === 'failed'
           ? parsed.data.failure : { class: 'transient', code: 'linear/detailUnavailable' } });
-        return;
+        return false;
       }
       const result = parsed.data;
       dispatch({ kind: 'pageSettled', token: current, page: {
@@ -56,8 +56,10 @@ function DetailSection({ input, section }: { input: TriageDetailSurfaceInputV1; 
         omittedRowCount: 0, projectionTruncated: result.truncated === true,
         continuation: result.continuation ?? null, incomplete: null,
       } });
+      return true;
     }).catch(() => {
       if (!activeSignal.aborted && current === token.current) dispatch({ kind: 'pageFailed', token: current, failure: { class: 'transient', code: 'linear/detailUnavailable' } });
+      return false;
     });
   }, [activeSignal, execute, request, section]);
   React.useEffect(() => {
@@ -73,6 +75,7 @@ function DetailSection({ input, section }: { input: TriageDetailSurfaceInputV1; 
   const composer = section !== 'comments' ? null : <TriageSourceCommentComposer action={commentAction}
     buildInput={(body) => { const parsed = LinearCommentInputSchema.safeParse({ v: 1, ...request, body }); return parsed.success ? parsed.data : null; }}
     sourceName="Linear" {...(webUrl === undefined ? {} : { sourceUrl: webUrl })} onPublished={() => load()}
+    refreshFirstPage={() => load()}
     {...(input.observation.locator.displayPath === undefined ? {} : { destination: input.observation.locator.displayPath })}
     internal={{ anchor: input.observation.entryRef }} />;
   if (section === 'comments') return <LinearActivity state={state} load={load} composer={composer} />;
@@ -130,8 +133,6 @@ function LinearActivity({ state, load, composer }: Readonly<{
       key: 'comments', title: 'Show more comments', titleKey: 'plugins.linear.activity.more', pending: state.pending,
       onLoadMore: () => load(state.continuation ?? undefined),
     }] : []}
-    refresh={{ label: 'Re-read the comments from Linear', labelKey: 'plugins.linear.activity.refresh', pending: state.pending,
-      onRefresh: () => load() }}
     footer={composer}
   />;
 }

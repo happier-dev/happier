@@ -22,6 +22,7 @@ import { LINEAR_ACTIONS, LINEAR_DETAIL_SECTIONS, LINEAR_PLUGIN_ID } from '../con
 import { host, instance, issue, localRef, page as connectionPage } from '../fixtures.test-support.js';
 import { LINEAR_PLUGIN } from '../manifest.js';
 import { activate as activateAccount } from '../accountRuntime.js';
+import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
 import { renderSurface } from './renderSurface.js';
 
 /**
@@ -155,7 +156,7 @@ it.each(LINEAR_DETAIL_SECTIONS)('opens only Linear %s and leaves no work after c
   expect(provider.request).toHaveBeenCalledTimes(1);
 });
 
-async function mountComments(answer: Parameters<typeof host>[0]) {
+async function mountComments(answer: Parameters<typeof host>[0], realDetail = false) {
   const provider = host(answer);
   const backend = await createPluginTestkit({ manifest: LINEAR_PLUGIN.manifest,
     module: { activate: LINEAR_PLUGIN.activate, activateAccount }, services: provider.context.services });
@@ -163,6 +164,8 @@ async function mountComments(answer: Parameters<typeof host>[0]) {
   const controls = new Map<string, Bound>();
   const prepared: unknown[] = [];
   let detailReads = 0;
+  let refreshGeneration = 0;
+  const context = createSurfaceContextFixture();
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
@@ -171,17 +174,22 @@ async function mountComments(answer: Parameters<typeof host>[0]) {
         mountNonce: 'linear-comments-mount',
       },
       authorPlugin: { id: LINEAR_PLUGIN_ID, version: '0.0.0' },
-      surface: renderSurface,
-      surfaceContext: createSurfaceContextFixture(),
+      surface: realDetail ? defineUiSurface(surfaceContext => (
+        <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration }}>
+          {renderSurface(surfaceContext) as React.ReactElement}
+        </TriageActivityAgentProvider>
+      )) : renderSurface,
+      surfaceContext: context,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: INPUT as unknown as JsonValue,
       handlers: {
-        executeAction: async ({ action }) => {
+        executeAction: async ({ action, input, signal }) => {
           expect(action).toEqual({
             pluginId: LINEAR_PLUGIN_ID,
             localId: LINEAR_ACTIONS.detail,
           });
           detailReads += 1;
+          if (realDetail) return backend.invokeAction(LINEAR_ACTIONS.detail, input!, { surface: 'ui', signal });
           return {
             kind: 'ready',
             entries: [{ id: 'comment-0', title: 'Mara', body: 'Earlier note' }],
@@ -231,6 +239,10 @@ async function mountComments(answer: Parameters<typeof host>[0]) {
     prepared,
     publishControl,
     reads: () => detailReads,
+    refresh: async () => {
+      refreshGeneration += 1;
+      await act(async () => { await fixture.updateSurface({ ...context }); });
+    },
   };
 }
 
@@ -393,6 +405,7 @@ describe('the Linear comment composer', () => {
 
   it('keeps the draft and withholds publishing after an unconfirmed comment', async () => {
     let writes = 0;
+    let detailFails = false;
     const page = await mountComments(({ operationName }) => {
       if (operationName === 'LinearViewer')
         return { viewer: { id: 'viewer-1' } };
@@ -400,8 +413,14 @@ describe('the Linear comment composer', () => {
         writes += 1;
         throw new Error('answer lost');
       }
+      if (operationName === 'LinearDetail') {
+        if (detailFails) throw new Error('Comments unavailable');
+        return { issue: { ...issue, comments: connectionPage([
+          { id: 'comment-1', body: 'Earlier note', createdAt: '2026-10-02T09:30:00.000Z', user: { name: 'Mara' } },
+        ]) } };
+      }
       return { issue };
-    });
+    }, true);
     await expect(page.fixture.getByText('Earlier note')).resolves.toBeDefined();
     await typeComment('One comment');
     await vi.waitFor(() =>
@@ -420,6 +439,17 @@ describe('the Linear comment composer', () => {
     );
     await press(page.publishControl(), 'press-2');
     expect(page.prepared.at(-1)).toBeNull();
+    expect(writes).toBe(1);
+
+    detailFails = true;
+    await page.refresh();
+    expect(page.reads()).toBe(2);
+    expect(page.publishControl()?.presentation.disabled).toBe(true);
+    detailFails = false;
+    await page.refresh();
+    expect(page.reads()).toBe(3);
+    expect(page.publishControl()?.presentation.disabled).toBe(false);
+    expect(document.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('One comment');
     expect(writes).toBe(1);
   });
 });
