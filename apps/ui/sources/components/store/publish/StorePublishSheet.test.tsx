@@ -58,7 +58,8 @@ afterEach(async () => {
 });
 
 async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }, homeUrl = 'https://home.example.test',
-  destinations?: readonly StorePublishDestination[], mine: readonly unknown[] | Promise<readonly unknown[]> = []) {
+  destinations?: readonly StorePublishDestination[], mine: readonly unknown[] | Promise<readonly unknown[]> = [],
+  publishedAs?: { indexUrl: string; listingId: string }) {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
     homes: [{ key: 'home', serverUrl: homeUrl, accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
@@ -76,6 +77,7 @@ async function open(answer: (request: ServedHomeRequest) => Response, onPublishe
     publication,
     onPublished,
     ...(destinations ? { destinations } : {}),
+    ...(publishedAs ? { publishedAs } : {}),
   });
   const screen = await renderScreen(<ModalProvider />);
   return { screen, posts };
@@ -629,13 +631,13 @@ describe('Publish to Store', () => {
     }
   });
 
-  it('saves the listing as a catalog file that another catalog source reads back, publishing nothing', async () => {
+  it.each(['unlinked', 'linked'] as const)('saves a %s listing as a catalog file without publishing', async link => {
     saveClientFile.mockReset().mockResolvedValueOnce({ status: 'canceled' }).mockResolvedValueOnce({ status: 'saved' });
     // The first Action in this file loads its executor; that is not the wait under test.
     await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     // No Index answers here: a file needs none.
     const { screen, posts } = await open(() => Response.json({ error: 'not_found' }, { status: 404 }), undefined, null, undefined,
-      undefined, []);
+      undefined, [], [], link === 'linked' ? { indexUrl: 'https://old-index.example.test', listingId: 'original-icons' } : undefined);
     try {
       expect(screen.findByTestId('store.publish.notice')).toBeNull();
       // Nothing here is listed in a Store: no likes, and each hint speaks of the file.
@@ -658,7 +660,7 @@ describe('Publish to Store', () => {
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')).toBeNull());
       const { fileName, bytes } = saveClientFile.mock.calls[1]![0] as { fileName: string; bytes: Uint8Array };
-      expect(fileName).toBe(saveClientFile.mock.calls[0]![0].fileName);
+      expect({ fileName, bytes }).toMatchObject(saveClientFile.mock.calls[0]![0]);
       const catalog = parseHappierCatalogV1(JSON.parse(new TextDecoder().decode(bytes)));
       const itemId = catalog.items[0]!.summary.itemId;
       expect(fileName).toBe(`${itemId}.catalog.json`);

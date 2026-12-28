@@ -154,10 +154,11 @@ export function StorePublishSheet(
     [defaultDestination, props.destinations],
   );
   const [selectedDestinationId, setSelectedDestinationId] = React.useState<string | null>(null);
-  const selectedDestination = props.publishedAs
-    ? storePublishDestinationForListing(destinations, props.publishedAs)
+  const toFile = destinations.length === 0 || (!props.publishedAs && selectedDestinationId === CATALOG_FILE_DESTINATION_ID);
+  const publishedAs = toFile ? undefined : props.publishedAs;
+  const selectedDestination = publishedAs
+    ? storePublishDestinationForListing(destinations, publishedAs)
     : selectedDestinationId === null ? destinations[0] : destinations.find(item => item.id === selectedDestinationId);
-  const toFile = !props.publishedAs && (selectedDestinationId === CATALOG_FILE_DESTINATION_ID || destinations.length === 0);
   // A Crew's author can still write what it works best with, which freezes its copy again.
   const [publication, setPublication] = React.useState(props.publication);
   const [settled, setSettled] = React.useState(true);
@@ -167,7 +168,7 @@ export function StorePublishSheet(
   });
   const [previewState, setPreviewState] = React.useState<PublisherPreview | null>(null);
   const [previewAttempt, retryPreview] = React.useReducer(attempt => attempt + 1, 0);
-  const listingSlug = props.publishedAs?.listingId;
+  const listingSlug = publishedAs?.listingId;
   React.useEffect(() => {
     if (!selectedDestination) return;
     const request = new AbortController();
@@ -207,7 +208,7 @@ export function StorePublishSheet(
   }, []);
   const editableByline = draft.byline ?? activePreview?.suggestedByline ?? '';
   const byline = existingListing?.publisherByline ?? publicByline ?? editableByline.trim();
-  const { setChrome, onClose, publishedAs, onPublished, scope } = props;
+  const { setChrome, onClose, onPublished, scope } = props;
 
   const frozenGallery = !publishedAs && publication.payload.kind === 'designTemplate' ? publication.payload.contentBase64 : null;
   const [galleryCapture, setGalleryCapture] = React.useState<'preparing' | 'done' | { reason: StoreFrozenDesignGalleryFailure }>('preparing');
