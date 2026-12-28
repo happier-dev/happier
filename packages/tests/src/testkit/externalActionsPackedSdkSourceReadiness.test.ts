@@ -25,7 +25,7 @@ describe('packed SDK external Actions E2E source readiness', () => {
     expect(source).toContain('.then(() => pendingDaemonLaunchSpec?.cleanup?.())');
     const candidatePreparation = source.slice(resolveIndex, serverIndex);
     expect(candidatePreparation).toContain(
-      "HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'copy'",
+      "HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: sourceRetryOnly ? undefined : 'copy'",
     );
     expect(candidatePreparation).toContain(
       "HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0'",
@@ -73,7 +73,7 @@ describe('packed SDK external Actions E2E source readiness', () => {
     expect(source).toContain('EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1');
   });
 
-  it('keeps the generated packed driver syntax-safe while the one CLI flow proves stream cancellation plus compact, JSONL, and delegated PAT contracts', async () => {
+  it('keeps the packed Run journey and first-class CLI probes in the prepared candidate', async () => {
     const source = await readFile(resolve(
       repoRootDir(),
       'packages/tests/suites/core-e2e/externalActions.dualOrigin.packedSdk.slow.e2e.test.ts',
@@ -100,9 +100,10 @@ describe('packed SDK external Actions E2E source readiness', () => {
       "'  } else {',",
     ]);
     expect(driverLines[cleanupStart + 1]).not.toBe("'    } finally {',");
-    expect(driver).toContain("machine.runs.startStream(");
-    expect(driver).toContain("await iterator.return();");
     expect(driver).toContain('execution.run.start');
+    expect(driver).toContain('session.runs.get(startedRun.runId)');
+    expect(driver).toContain('await run.sendAndWait(');
+    expect(driver).toContain('await run.history(');
 
     const cliFlow = source.slice(cliFlowStart, cliFlowEnd);
     expect(cliFlow).toContain('parseSingleJsonRecord');
@@ -123,7 +124,7 @@ describe('packed SDK external Actions E2E source readiness', () => {
 
     const installStart = source.indexOf('async function installPackedSdkConsumer(');
     const basicExampleStart = source.indexOf('async function runPackedSdkBasicExample(', installStart);
-    const candidateModeStart = source.indexOf('const sdkCandidateTarballPath = resolveReleaseValidationSdkTarball();');
+    const candidateModeStart = source.indexOf('const sdkCandidateTarballPath = sourceRetryOnly ? null : resolveReleaseValidationSdkTarball();');
     const serverExampleStart = source.indexOf("logPrefix: 'server-shipped-basic-example'", candidateModeStart);
     const localExampleStart = source.indexOf("logPrefix: 'local-shipped-basic-example'", serverExampleStart);
 

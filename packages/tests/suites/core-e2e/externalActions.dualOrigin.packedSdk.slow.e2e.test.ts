@@ -95,11 +95,11 @@ const sourceRetryTestTitle = {
   'e2ee-opt-in': 'rejoins one E2EE Session through the opted-in source SDK after losing its sealed reply',
 } satisfies Record<NonNullable<typeof sourceRetryMode>, string>;
 
-const PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS = 300;
-const PACKED_SDK_SESSION_IDLE_WAITS_PER_FLOW = 2;
+const PACKED_SDK_SESSION_TIMEOUT_SECONDS = 300;
+const PACKED_SDK_SESSION_WAITS_PER_FLOW = 3;
 const PACKED_SDK_SESSION_FLOW_DRIVER_HEADROOM_MS = 30_000;
 const PACKED_SDK_SESSION_FLOW_DRIVER_TIMEOUT_MS = (
-  PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS * PACKED_SDK_SESSION_IDLE_WAITS_PER_FLOW * 1_000
+  PACKED_SDK_SESSION_TIMEOUT_SECONDS * PACKED_SDK_SESSION_WAITS_PER_FLOW * 1_000
 ) + PACKED_SDK_SESSION_FLOW_DRIVER_HEADROOM_MS;
 const LIVE_SESSION_FLOW_COUNT = 5;
 const DUAL_ORIGIN_E2E_NON_SESSION_HEADROOM_MS = 300_000;
@@ -162,13 +162,6 @@ type FakeClaudeSessionTurnSentinel = Readonly<{
   fakeClaudeSessionId: string;
   followUpMessage: string;
   initialMessage: string;
-}>;
-
-type PackedSdkRunStreamProbe = Readonly<{
-  cancelled: true;
-  firstEventType: string;
-  runId: string;
-  streamId: string;
 }>;
 
 type FirstClassCliSessionFlowResult = Readonly<{
@@ -287,7 +280,7 @@ function externalConsumerEnv(params: Readonly<{
 async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): Promise<string> {
   const driverPath = resolve(join(params.consumerDir, 'external-sdk-driver.mjs'));
   await writeFile(driverPath, [
-    'import { connect } from "@happier-dev/sdk";',
+    'import { connect, isHappierActionApprovalRequestCreated } from "@happier-dev/sdk";',
     '',
     'const request = JSON.parse(process.env.HAPPIER_E2E_SDK_DRIVER_REQUEST ?? "{}");',
     'const token = process.env.HAPPIER_TOKEN;',
@@ -325,6 +318,7 @@ async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): 
     '      request.workspaceDir,',
     '      request.initialMessage,',
     '      request.followUpMessage,',
+    '      request.runMessage,',
     '      request.fakeClaudePath,',
     '      request.fakeClaudeLogPath,',
     '      request.fakeClaudeInvocationId,',
@@ -347,51 +341,32 @@ async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): 
     '      },',
     '    });',
     '    try {',
-    `      await session.waitForIdle({ timeoutSeconds: ${PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS} });`,
+    `      await session.waitForIdle({ timeoutSeconds: ${PACKED_SDK_SESSION_TIMEOUT_SECONDS} });`,
     '      await session.send(request.followUpMessage);',
-    `      await session.waitForIdle({ timeoutSeconds: ${PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS} });`,
+    `      await session.waitForIdle({ timeoutSeconds: ${PACKED_SDK_SESSION_TIMEOUT_SECONDS} });`,
     '      const startedRun = await machine.actions.execute("execution.run.start", {',
     '        sessionId: session.id,',
-    '        intent: "voice_agent",',
+    '        intent: "agent",',
     '        backendTarget: { kind: "backend", backendId: "claude", sourceKind: "built_in" },',
     '        permissionMode: "read_only",',
     '        retentionPolicy: "resumable",',
     '        runClass: "long_lived",',
-    '        ioMode: "streaming",',
-    '        chatModelId: "packed-sdk-stream-chat",',
-    '        commitModelId: "packed-sdk-stream-commit",',
-    '        idleTtlSeconds: 300,',
-    '        initialContext: "Exercise the packed SDK execution-run stream.",',
-    '        verbosity: "short",',
+    '        ioMode: "request_response",',
     '      });',
+    '      if (isHappierActionApprovalRequestCreated(startedRun)) {',
+    '        throw Object.assign(new Error("Run start requires approval"), { code: "packed_sdk_run_approval_required" });',
+    '      }',
+    '      const run = session.runs.get(startedRun.runId);',
     '      try {',
-    '        const stream = await machine.runs.startStream({',
-    '          sessionId: session.id,',
-    '          runId: startedRun.runId,',
-    '          message: "Emit one stream event, then let the caller cancel it.",',
-    '        });',
-    '        const iterator = stream[Symbol.asyncIterator]();',
-    '        const first = await iterator.next();',
-    '        if (first.done || !first.value || typeof first.value.t !== "string") {',
-    '          throw new Error("packed_sdk_run_stream_emitted_no_event");',
-    '        }',
-    '        if (!iterator.return) throw new Error("packed_sdk_run_stream_is_not_cancellable");',
-    '        await iterator.return();',
+    `        const reply = await run.sendAndWait(request.runMessage, { timeoutSeconds: ${PACKED_SDK_SESSION_TIMEOUT_SECONDS} });`,
     '        result = {',
     '          sessionId: session.id,',
     '          transcript: await session.history({ limit: 10 }),',
-    '          runStream: {',
-    '            runId: stream.runId,',
-    '            streamId: stream.streamId,',
-    '            firstEventType: first.value.t,',
-    '            cancelled: true,',
-    '          },',
+    '          runReply: reply,',
+    '          runHistory: await run.history({ limit: 10 }),',
     '        };',
     '      } finally {',
-    '        await machine.actions.execute("execution.run.stop", {',
-    '          sessionId: session.id,',
-    '          runId: startedRun.runId,',
-    '        });',
+    '        await run.stop();',
     '      }',
     '    } finally {',
     '      await session.stop();',
@@ -561,8 +536,8 @@ async function runPackedSdkSessionFlow(params: Readonly<{
 }>): Promise<Readonly<{
   sessionId: string;
   transcript: unknown;
-  runStream: PackedSdkRunStreamProbe;
 }>> {
+  const runMessage = `Run message for ${params.fakeClaudeSentinel.fakeClaudeInvocationId}`;
   const response = await runExternalSdkDriver({
     consumer: params.consumer,
     endpoint: params.endpoint,
@@ -578,6 +553,7 @@ async function runPackedSdkSessionFlow(params: Readonly<{
       fakeClaudeSessionId: params.fakeClaudeSentinel.fakeClaudeSessionId,
       initialMessage: params.fakeClaudeSentinel.initialMessage,
       followUpMessage: params.fakeClaudeSentinel.followUpMessage,
+      runMessage,
     },
     logPrefix: params.logPrefix,
     timeoutMs: PACKED_SDK_SESSION_FLOW_DRIVER_TIMEOUT_MS,
@@ -586,19 +562,21 @@ async function runPackedSdkSessionFlow(params: Readonly<{
     throw new Error(`Packed SDK session flow failed (${response.code ?? 'unknown'})`);
   }
   const result = asRecord(response.result);
-  const runStream = asRecord(result?.runStream);
-  if (!result || !Object.hasOwn(result, 'transcript') || !runStream || runStream.cancelled !== true) {
-    throw new Error('Packed SDK session flow did not return transcript and cancelled stream evidence');
+  if (!result || !Object.hasOwn(result, 'transcript')
+    || !Object.hasOwn(result, 'runReply') || !Object.hasOwn(result, 'runHistory')) {
+    throw new Error('Packed SDK session flow did not return Session history, a Run reply, and Run history');
   }
+  expect(result.runReply).toMatchObject({
+    status: 'replied',
+    outcome: { kind: 'answer', text: expect.stringContaining('FAKE_CLAUDE_OK_') },
+  });
+  const runHistory = JSON.stringify(result.runHistory);
+  expect(runHistory).toContain(runMessage);
+  expect(runHistory).toContain('FAKE_CLAUDE_OK_');
+  expect(runHistory).not.toContain(params.fakeClaudeSentinel.followUpMessage);
   return {
     sessionId: requireNonEmptyString(result.sessionId, 'session-flow session id'),
     transcript: result.transcript,
-    runStream: {
-      runId: requireNonEmptyString(runStream.runId, 'session-flow stream run id'),
-      streamId: requireNonEmptyString(runStream.streamId, 'session-flow stream id'),
-      firstEventType: requireNonEmptyString(runStream.firstEventType, 'session-flow stream first event type'),
-      cancelled: true,
-    },
   };
 }
 
@@ -703,9 +681,9 @@ async function runFirstClassCliSessionFlow(params: Readonly<{
       'wait',
       sessionId,
       '--timeout',
-      String(PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS),
+      String(PACKED_SDK_SESSION_TIMEOUT_SECONDS),
       '--json',
-    ], PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS * 1_000 + 30_000);
+    ], PACKED_SDK_SESSION_TIMEOUT_SECONDS * 1_000 + 30_000);
     expect(initialIdle).toMatchObject({
       v: 1,
       ok: true,
@@ -753,9 +731,9 @@ async function runFirstClassCliSessionFlow(params: Readonly<{
       'wait',
       uniqueSessionPrefix,
       '--timeout',
-      String(PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS),
+      String(PACKED_SDK_SESSION_TIMEOUT_SECONDS),
       '--json',
-    ], PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS * 1_000 + 30_000);
+    ], PACKED_SDK_SESSION_TIMEOUT_SECONDS * 1_000 + 30_000);
     expect(followUpIdle).toMatchObject({
       v: 1,
       ok: true,
@@ -1749,7 +1727,7 @@ async function assertSourceSdkSessionCreation(params: Readonly<{
     });
     expect(retried.id === original.sessionId, 'SDK retry should rejoin the committed Session').toBe(true);
     expect(spawnRequestIds().map(id => id === original.requestId)).toEqual([true, true]);
-    await retried.waitForIdle({ timeoutSeconds: PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS }).catch((error: unknown) => {
+    await retried.waitForIdle({ timeoutSeconds: PACKED_SDK_SESSION_TIMEOUT_SECONDS }).catch((error: unknown) => {
       throw new Error('Retried Session did not become idle ' + JSON.stringify(describeSdkFailure(error)));
     });
     const after = await readHomeSessions();
@@ -1965,12 +1943,6 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       sentinel: serverFakeClaudeSentinel,
     });
     expect(JSON.stringify(serverSession.transcript)).toContain('FAKE_CLAUDE_OK_2');
-    expect(serverSession.runStream).toMatchObject({
-      cancelled: true,
-      runId: expect.any(String),
-      streamId: expect.any(String),
-      firstEventType: expect.any(String),
-    });
 
     const localEndpoint = `http://127.0.0.1:${daemon.state.httpPort}`;
     const localFakeClaudeSentinel = createFakeClaudeSessionTurnSentinel('local');
@@ -1991,12 +1963,6 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
     });
     expect(localSession.sessionId).not.toBe(serverSession.sessionId);
     expect(JSON.stringify(localSession.transcript)).toContain('FAKE_CLAUDE_OK_2');
-    expect(localSession.runStream).toMatchObject({
-      cancelled: true,
-      runId: expect.any(String),
-      streamId: expect.any(String),
-      firstEventType: expect.any(String),
-    });
 
     if (consumer.sdkCandidateTarballPath) {
       const serverBasicExample = await runPackedSdkBasicExample({

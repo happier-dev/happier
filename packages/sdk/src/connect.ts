@@ -41,9 +41,7 @@ import type {
 } from './machines.js';
 import {
   createTranscriptIterable,
-  startExecutionRunStream,
   type FollowTranscriptOptions,
-  type HappierExecutionRunStream,
 } from './subscriptions.js';
 import type {
   ActionExecute,
@@ -463,13 +461,6 @@ export type HappierMachineActions = MachineBoundActionMethods<ReturnType<typeof 
   ) => Promise<PublicActionExecutionResult<'action.invoke'>>;
 }>;
 
-export type HappierExecutionRuns<TOptions extends ActionExecutionOptions = ActionExecutionOptions> = Readonly<{
-  startStream: (
-    input: PublicActionInputById['execution.run.stream.start'],
-    options?: TOptions,
-  ) => Promise<HappierExecutionRunStream>;
-}>;
-
 /**
  * The endpoint does not serve the Machine bootstrap projection at all. That is
  * not evidence about the target Machine, so it must not be confused with a
@@ -486,8 +477,6 @@ function isMachineBootstrapNotServed(error: unknown): boolean {
   return error instanceof HappierTransportError
     && (error.status === 404 || error.status === 405);
 }
-
-export type HappierMachineExecutionRuns = HappierExecutionRuns<HappierMachineActionExecutionOptions>;
 
 /** Home-owned token operations, independent of a Machine or Action target. */
 export type HappierApiTokens = Readonly<{
@@ -511,16 +500,14 @@ export type HappierClient = Readonly<{
     list: (options?: MachineListOptions) => Promise<readonly HappierMachine[]>;
   }>;
   sessions: HappierSessions;
-  runs: HappierExecutionRuns;
   machine: (machineId: string) => HappierMachineClient;
   close: () => Promise<void>;
 }>;
 
 export type HappierMachineClient = Readonly<
-  Omit<HappierClient, 'actions' | 'machine' | 'sessions' | 'runs' | 'embed'> & Readonly<{
+  Omit<HappierClient, 'actions' | 'machine' | 'sessions' | 'embed'> & Readonly<{
     actions: HappierMachineActions;
     sessions: HappierMachineSessions;
-    runs: HappierMachineExecutionRuns;
     machine: (machineId: string) => HappierMachineClient;
   }>
 >;
@@ -1641,38 +1628,6 @@ function createClient(
     const result = await executeRequest('session.spawn_new', input, options, false, false, requestId);
     return { result: result as PublicActionResultById['session.spawn_new'], requestId };
   };
-  const createExecutionRuns = <TOptions extends ActionExecutionOptions>(params: Readonly<{
-    execute: ActionExecute;
-    cancel: (
-      input: PublicActionInputById['execution.run.stream.cancel'],
-      options: Readonly<Pick<ActionExecutionOptions, 'target'>>,
-    ) => Promise<void>;
-    sessionTarget?: (sessionId: string) => ActionTarget;
-  }>): HappierExecutionRuns<TOptions> => Object.freeze({
-    startStream: async (input, options) => {
-      const sessionId = typeof input.sessionId === 'string'
-        ? requireSessionId(input.sessionId) : undefined;
-      const scope = sessionId === undefined ? {} : { sessionId };
-      const target = options?.target ?? (sessionId === undefined ? undefined : params.sessionTarget?.(sessionId));
-      const routing = target === undefined ? {} : { target };
-      const effectiveOptions = target === undefined ? options : { ...(options ?? {}), target };
-      return await startExecutionRunStream({
-        runId: input.runId,
-        start: () => params.execute('execution.run.stream.start', input, effectiveOptions),
-        read: (readInput, signal) => params.execute('execution.run.stream.read', {
-          ...scope,
-          ...readInput,
-        }, { ...routing, signal }),
-        cancel: async (cancelInput) => {
-          await params.cancel({ ...scope, ...cancelInput }, routing);
-        },
-        closeSignal: lifecycle.controller.signal,
-        registerCloseCleanup: lifecycle.registerCloseCleanup,
-        signal: options?.signal,
-      });
-    },
-  });
-
   const createFollowTranscript = (
     transcriptExecute: ActionExecute,
     targetForSession: (sessionId: string) => ActionTarget,
@@ -1826,12 +1781,6 @@ function createClient(
         input, await bindMachineActionExecutionOptions(options, defaultTarget, getBareTarget),
       ),
     });
-    const runs = createExecutionRuns<HappierMachineActionExecutionOptions>({
-      execute: machineExecute,
-      cancel: async (input) => {
-        await executeRequest('execution.run.stream.cancel', input, { target: defaultTarget }, true);
-      },
-    });
     let cachedMachineActions: HappierMachineActions | undefined;
     return Object.freeze({
       get actions() {
@@ -1840,7 +1789,6 @@ function createClient(
       apiTokens,
       machines,
       sessions,
-      runs,
       machine,
       close: lifecycle.close,
     });
@@ -1881,14 +1829,6 @@ function createClient(
     listSessions: async (input, options) => (await getEmbed()).listSessions(input, options),
     createCredential: async (input, options) => (await getEmbed()).createCredential(input, options),
   });
-  const runs = createExecutionRuns<ActionExecutionOptions>({
-    execute,
-    sessionTarget,
-    cancel: async (input, options) => {
-      await executeRequest('execution.run.stream.cancel', input, options, true);
-    },
-  });
-
   let cachedActions: HappierActions | undefined;
   return Object.freeze({
     get actions() {
@@ -1898,7 +1838,6 @@ function createClient(
     embed,
     machines,
     sessions,
-    runs,
     machine,
     close: lifecycle.close,
   });

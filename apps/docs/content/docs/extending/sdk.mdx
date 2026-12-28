@@ -596,12 +596,10 @@ scope](/plugins/guides/composer#discussion-integration-development) remain
 integration work; their schemas and generated bindings alone do not establish
 a completed live journey.
 
-### Follow transcript and execution-run streams
+### Follow a Session transcript
 
-Streaming helpers compose the existing finite Actions rather than opening a
-second streaming protocol. Transcript iteration fetches only while the consumer
-asks for another item. Leaving the loop, aborting, or closing the client releases
-the follow lease.
+Transcript iteration fetches only while you ask for another item. Leaving the
+loop, aborting, or closing the client releases the follow lease.
 
 ```ts
 const session = happier.sessions.get('session-id');
@@ -615,23 +613,10 @@ for await (const item of session.followTranscript({
 }
 ```
 
-Execution runs use the same pattern. A machine-bound client keeps start, read,
-and cancel on that machine. Normal completion and early loop exit both cancel
-the canonical stream handle. On a root client, an input with `sessionId`
-automatically binds start, read, and cancel to that Session. A detached run still
-needs an explicit machine target at a server endpoint.
-
-```ts
-const stream = await happier.machine('machine-id').runs.startStream({
-  sessionId: 'session-id',
-  runId: 'run-id',
-  message: 'Continue the review.',
-});
-
-for await (const event of stream) {
-  console.log(event);
-}
-```
+For a Run in a Session, use `session.runs.get(runId)` as shown in the Run
+example above. Call `run.sendAndWait()` to get the reply to a message,
+`run.wait()` to wait for the Run to end, or `run.history()` to read its saved
+messages.
 
 ### Retry a pending Session creation
 
@@ -1197,9 +1182,9 @@ return Artifact references, use an existing stream Action, or design bounded or
 paginated reads instead of one oversized inline result.
 
 The SDK supports `AbortSignal`; `await close()` is idempotent and aborts
-outstanding calls. During shutdown, it gives active transcript and execution-run
-cleanup requests up to one second to settle before destroying its transport. It
-does not replay a mutation or move a failed mutation to another endpoint. For
+outstanding calls. During shutdown, it gives transcript cleanup requests up to
+one second to settle before destroying its transport. The SDK does not replay a
+mutation or move a failed mutation to another endpoint. For
 mutating Actions, the SDK generates a request ID when you do not supply one.
 To retain an ID before calling a mutation, generate it in your own code and
 pass it as `options.requestId`. The Action's contract determines whether the ID
@@ -1207,18 +1192,7 @@ can also be used for idempotent retry.
 
 `session.followTranscript()` is a finite, demand-driven async iterator. It
 pauses between pages while the consumer is not awaiting another item, and an
-early loop exit or `await close()` releases its canonical follow lease. For a
-genuine execution-run stream, use `client.runs.startStream(...)`. The returned
-handle has `runId`, `streamId`, `cancel()`, and an async iterator; normal
-completion, early return, caller abort, and `await close()` cancel that stream.
-On a machine-bound client, stream start, read, and cancel remain on its selected
-machine. Snapshot Actions remain ordinary methods.
-
-In development source, execution-run iterators wait for producer events through
-the existing stream-read Action, including detached runs and daemon-local endpoints.
-An idle read remains pending until events arrive, the stream finishes, or you cancel.
-There is no interval. A finite-only older producer reports
-`execution_run_stream_update_required`; update that daemon to use the iterator.
+early loop exit or `await close()` releases its follow lease.
 
 ## Server relay, readability, and revocation
 

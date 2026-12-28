@@ -134,7 +134,6 @@ import {
   HappierActionError,
   HappierAgentUnavailableError,
   HappierClientClosedError,
-  type HappierExecutionRunStream,
   HappierSessionInitialInputError,
   type HappierMachineClient,
   HappierSessionSpawnError,
@@ -230,6 +229,12 @@ function isHappierSessionInitialInputError(
 }
 
 describe('Happier SDK client', () => {
+  it('omits the Run streaming facade on both clients', () => {
+    const client = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN });
+    expect(client).not.toHaveProperty('runs');
+    expect(client.machine('machine-1')).not.toHaveProperty('runs');
+  });
+
   it('executes advertised Machine terminal business methods through the canonical Action ingress', async () => {
     const target = { serverId: 'home', machineId: 'machine' };
     const workspace = { ...target, workspaceId: 'accepted', rootPath: '/repo' };
@@ -1475,7 +1480,7 @@ describe('Happier SDK client', () => {
     expect(undiciAgent.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('finishes active transcript and execution-run cleanup before disposing its dispatcher', async () => {
+  it('finishes active transcript cleanup before disposing its dispatcher', async () => {
     const order: string[] = [];
     undiciAgent.destroy.mockImplementation(async () => {
       order.push('dispatcher.destroy');
@@ -1483,9 +1488,6 @@ describe('Happier SDK client', () => {
     const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
       const actionId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1) ?? '');
       order.push(actionId);
-      if (actionId === 'execution.run.stream.start') {
-        return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { streamId: 'stream-1' } } });
-      }
       if (actionId === 'transcript.follow') {
         return response({
           v: 1,
@@ -1499,7 +1501,6 @@ describe('Happier SDK client', () => {
     vi.stubGlobal('fetch', fetch);
 
     const client = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN });
-    await client.runs.startStream({ runId: 'run-1', message: 'Continue.' });
     const iterator = client.sessions.get('session-1').followTranscript()[Symbol.asyncIterator]();
     await expect(iterator.next()).resolves.toEqual({ done: false, value: { role: 'assistant' } });
 
@@ -1507,9 +1508,7 @@ describe('Happier SDK client', () => {
 
     const destroyIndex = order.indexOf('dispatcher.destroy');
     expect(notificationNetwork.sockets.every((socket) => !socket.connected)).toBe(true);
-    expect(order).toContain('execution.run.stream.cancel');
     expect(order).toContain('transcript.unfollow');
-    expect(destroyIndex).toBeGreaterThan(order.indexOf('execution.run.stream.cancel'));
     expect(destroyIndex).toBeGreaterThan(order.indexOf('transcript.unfollow'));
   });
 
@@ -3239,246 +3238,6 @@ describe('Happier SDK client', () => {
     for (const { body } of requests) {
       expect(body.target).toEqual({ kind: 'session', sessionId: (body.input as { sessionId: string }).sessionId });
     }
-  });
-
-  it('continues a Session-bound execution-run stream after an instruction preparation receipt', async () => {
-    const requests: Array<Readonly<{ actionId: string; body: Record<string, unknown> }>> = [];
-    let reads = 0;
-    const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
-      const actionId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1) ?? '');
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      requests.push({ actionId, body });
-      if (actionId === 'execution.run.stream.start') {
-        return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { streamId: 'stream-1' } } });
-      }
-      if (actionId === 'execution.run.stream.read') {
-        reads += 1;
-        return response({
-          v: 1,
-          actionId,
-          execution: {
-            ok: true,
-            result: {
-              streamId: 'stream-1',
-              preparedInstructionsFor: { serverId: 'home', sessionId: 'session-1' },
-              ...(reads === 1 ? { events: [], nextCursor: 0, done: false }
-                : reads === 2 ? { events: [{ t: 'delta', textDelta: 'hello' }], nextCursor: 1, done: false }
-                  : { events: [{ t: 'done', assistantText: 'hello' }], nextCursor: 2, done: true }),
-            },
-          },
-        });
-      }
-      return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { ok: true } } });
-    });
-    vi.stubGlobal('fetch', fetch);
-
-    const client = connect({ endpoint: 'https://api.example.test', token: TEST_API_TOKEN });
-    const stream = await client.runs.startStream({
-      sessionId: 'session-1',
-      runId: 'run-1',
-      message: 'Continue.',
-    });
-    expectTypeOf(stream).toEqualTypeOf<HappierExecutionRunStream>();
-    expect(stream).toMatchObject({ runId: 'run-1', streamId: 'stream-1' });
-
-    const iterator = stream[Symbol.asyncIterator]();
-    await expect(iterator.next()).resolves.toEqual({
-      done: false,
-      value: { t: 'delta', textDelta: 'hello' },
-    });
-    await expect(iterator.next()).resolves.toEqual({
-      done: false,
-      value: { t: 'done', assistantText: 'hello' },
-    });
-    await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
-
-    expect(requests.map(({ actionId }) => actionId)).toEqual([
-      'execution.run.stream.start',
-      'execution.run.stream.read',
-      'execution.run.stream.read',
-      'execution.run.stream.read',
-      'execution.run.stream.cancel',
-    ]);
-    expect(requests.filter(({ actionId }) => actionId === 'execution.run.stream.read').map(({ body }) => body.input))
-      .toEqual([0, 0, 1].map((cursor) => expect.objectContaining({ cursor, waitForEvents: true })));
-    for (const { body } of requests) {
-      expect(body.target).toEqual({ kind: 'session', sessionId: 'session-1' });
-    }
-  });
-
-  it('cancels an execution-run stream as soon as its terminal page is delivered', async () => {
-    const actionIds: string[] = [];
-    const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
-      const actionId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1) ?? '');
-      actionIds.push(actionId);
-      if (actionId === 'execution.run.stream.start') {
-        return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { streamId: 'stream-1' } } });
-      }
-      if (actionId === 'execution.run.stream.read') {
-        return response({
-          v: 1,
-          actionId,
-          execution: {
-            ok: true,
-            result: {
-              streamId: 'stream-1',
-              events: [{ t: 'done', assistantText: 'complete' }],
-              nextCursor: 1,
-              done: true,
-            },
-          },
-        });
-      }
-      return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { ok: true } } });
-    });
-    vi.stubGlobal('fetch', fetch);
-
-    const stream = await connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN }).runs.startStream({
-      runId: 'run-1',
-      message: 'Continue.',
-    });
-    const iterator = stream[Symbol.asyncIterator]();
-
-    await expect(iterator.next()).resolves.toEqual({
-      done: false,
-      value: { t: 'done', assistantText: 'complete' },
-    });
-
-    await vi.waitFor(() => expect(actionIds).toEqual([
-      'execution.run.stream.start',
-      'execution.run.stream.read',
-      'execution.run.stream.cancel',
-    ]));
-  });
-
-  it('delivers a terminal execution-run event before surfacing its cleanup failure', async () => {
-    const actionIds: string[] = [];
-    const cancellationFailure = new TypeError('connection reset');
-    const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
-      const actionId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1) ?? '');
-      actionIds.push(actionId);
-      if (actionId === 'execution.run.stream.start') {
-        return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { streamId: 'stream-1' } } });
-      }
-      if (actionId === 'execution.run.stream.read') {
-        return response({
-          v: 1,
-          actionId,
-          execution: {
-            ok: true,
-            result: {
-              streamId: 'stream-1',
-              events: [{ t: 'done', assistantText: 'complete' }],
-              nextCursor: 1,
-              done: true,
-            },
-          },
-        });
-      }
-      throw cancellationFailure;
-    });
-    vi.stubGlobal('fetch', fetch);
-
-    const stream = await connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN }).runs.startStream({
-      runId: 'run-1',
-      message: 'Continue.',
-    });
-    const iterator = stream[Symbol.asyncIterator]();
-
-    await expect(iterator.next()).resolves.toEqual({
-      done: false,
-      value: { t: 'done', assistantText: 'complete' },
-    });
-    await expect(iterator.next()).rejects.toMatchObject({
-      name: 'HappierTransportError',
-      cause: cancellationFailure,
-    });
-    expect(actionIds).toEqual([
-      'execution.run.stream.start',
-      'execution.run.stream.read',
-      'execution.run.stream.cancel',
-    ]);
-  });
-
-  it('cancels an execution-run stream when its iterator returns early', async () => {
-    const actionIds: string[] = [];
-    const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
-      const actionId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1) ?? '');
-      actionIds.push(actionId);
-      if (actionId === 'execution.run.stream.start') {
-        return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { streamId: 'stream-1' } } });
-      }
-      if (actionId === 'execution.run.stream.read') {
-        return response({
-          v: 1,
-          actionId,
-          execution: { ok: true, result: { streamId: 'stream-1', events: [{ t: 'delta', textDelta: 'hello' }], nextCursor: 1, done: false } },
-        });
-      }
-      return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { ok: true } } });
-    });
-    vi.stubGlobal('fetch', fetch);
-
-    const stream = await connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN }).runs.startStream({
-      runId: 'run-1',
-      message: 'Continue.',
-    });
-    const iterator = stream[Symbol.asyncIterator]();
-    await iterator.next();
-    await iterator.return?.();
-
-    expect(actionIds).toEqual([
-      'execution.run.stream.start',
-      'execution.run.stream.read',
-      'execution.run.stream.cancel',
-    ]);
-  });
-
-  it('cancels an execution-run stream when its caller aborts', async () => {
-    const actionIds: string[] = [];
-    const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
-      const actionId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1) ?? '');
-      actionIds.push(actionId);
-      if (actionId === 'execution.run.stream.start') {
-        return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { streamId: 'stream-1' } } });
-      }
-      return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { ok: true } } });
-    });
-    vi.stubGlobal('fetch', fetch);
-
-    const controller = new AbortController();
-    await connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN }).runs.startStream({
-      runId: 'run-1',
-      message: 'Continue.',
-    }, { signal: controller.signal });
-    controller.abort(new Error('caller stopped reading'));
-
-    await vi.waitFor(() => expect(actionIds).toEqual([
-      'execution.run.stream.start',
-      'execution.run.stream.cancel',
-    ]));
-  });
-
-  it('cancels an execution-run stream when its client closes', async () => {
-    const actionIds: string[] = [];
-    const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
-      const actionId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1) ?? '');
-      actionIds.push(actionId);
-      if (actionId === 'execution.run.stream.start') {
-        return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { streamId: 'stream-1' } } });
-      }
-      return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: { ok: true } } });
-    });
-    vi.stubGlobal('fetch', fetch);
-
-    const client = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN });
-    await client.runs.startStream({ runId: 'run-1', message: 'Continue.' });
-    await client.close();
-
-    expect(actionIds).toEqual([
-      'execution.run.stream.start',
-      'execution.run.stream.cancel',
-    ]);
   });
 
   it('binds the complete transcript lifecycle for a spawned machine Session', async () => {

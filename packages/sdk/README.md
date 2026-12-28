@@ -19,7 +19,7 @@ Happier exposes one Action contract through several clients:
 | --- | --- |
 | Human CLI | Interactive terminal work with compact output |
 | CLI JSON/JSONL | Shell and agent automation |
-| Fluent SDK | Session creation, messaging, history, live observation, and stream lifecycles |
+| Fluent SDK | Session creation, messaging, history, live observation, and Execution Runs |
 | Raw SDK | Typed or dynamic access to the complete public Action catalog |
 | HTTP | Non-Node.js clients and infrastructure tools |
 
@@ -414,9 +414,9 @@ The client accepts an API Token, including the development-only encryption-capab
 persists credentials, accepts an Account recovery/signing secret, retries a
 mutation, or fails a mutation over to another endpoint. Abort individual calls
 with `AbortSignal`; `await close()` aborts outstanding calls. During shutdown it
-gives active transcript and execution-run cleanup requests up to one second to
-settle before destroying its transport. Ordinary bearer-only server-mediated
-requests are readable by that server. The public endpoint is
+gives transcript cleanup requests up to one second to settle before destroying
+its transport. Ordinary bearer-only server-mediated requests are readable by
+that server. The public endpoint is
 `POST /v1/actions/:actionId`: use either a daemon-local
 `http://127.0.0.1:<daemon-port>` endpoint or a configured server origin. The
 server origin relays to the exact selected machine, so it works with a
@@ -485,24 +485,11 @@ store implicitly.
 
 `session.followTranscript()` is a finite, demand-driven async iterator: it does
 not keep fetching while its consumer is not awaiting the next item, and an
-early loop exit or `await close()` releases its `transcript.unfollow` lease. Use
-`runs.startStream({ runId, ... })` for a genuine execution-run stream. Its
-handle exposes `runId`, `streamId`, `cancel()`, and an async iterator; normal
-completion, early iterator return, an abort signal, and `await close()` all cancel
-the canonical stream. A machine-bound client's stream start, reads, and cancel
-stay on that same target. On a root client, a run input with `sessionId`
-automatically binds start, reads, and cancel to that Session; a detached run still
-needs an explicit machine target at a server endpoint. Snapshot Actions remain
-ordinary methods.
+early loop exit or `await close()` releases its `transcript.unfollow` lease.
 
-In development source, execution-run iterators wait on producer events through
-the existing `execution.run.stream.read` Action (`waitForEvents: true`), including
-detached runs and daemon-local endpoints. Idle reads stay pending until the stream
-owner appends events, finishes, or the caller cancels; no interval runs. A finite-only
-older producer returns `execution_run_stream_update_required` instead of starting
-an idle polling loop.
-Terminal reads retain the handle until its existing cancel operation releases it;
-the SDK does this automatically without cancelling an already-completed turn.
+For a Run in a Session, use `session.runs.get(runId)`. Use `run.sendAndWait()`
+to send a message and get that turn's reply, `run.wait()` to wait for the Run to
+end, and `run.history()` to read the Run's saved messages.
 
 ## Embed backend helpers (development)
 
