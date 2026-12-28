@@ -119,8 +119,9 @@ function reasonMessage(code: string): string {
         case 'already_under': return t('entityDragDrop.reasons.alreadyUnder');
         case 'archived': return t('entityDragDrop.reasons.archived');
         case 'different_home':
-        case 'scope-mismatch':
             return t('entityDragDrop.reasons.differentHome');
+        case 'scope-mismatch':
+            return t('entityDragDrop.surface.scopeMismatch');
         case 'unavailable':
         case 'admission-unavailable':
             return t('entityDragDrop.reasons.unavailable');

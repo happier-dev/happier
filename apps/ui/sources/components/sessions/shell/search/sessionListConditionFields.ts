@@ -436,7 +436,7 @@ export function restoreSessionListConditionToBase(
   const facet = fieldId as keyof SessionListViewFilters;
   const conditions = sessionWorkFilterFields.find((field) => field.id === fieldId)?.conditions;
   let value = input.base[facet];
-  if (conditions?.operators.includes('is') && conditions.operators.includes('is_not')) {
+  if (operator !== 'unavailable' && conditions?.operators.includes('is') && conditions.operators.includes('is_not')) {
     const current = toSessionListConditionFilter(input.filters, input.baseIncludeInactive);
     const base = toSessionListConditionFilter(input.base, input.baseIncludeInactive);
     const saved = conditions.project(base).find((condition) => condition.operator === operator);

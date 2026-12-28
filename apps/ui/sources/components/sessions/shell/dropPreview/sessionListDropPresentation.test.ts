@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { t } from '@/text';
 import { describeEntityDropOutcome } from '@/components/ui/treeDragDrop/ui/entityDropOutcome';
 
 import { describeSessionListDropReason, describeSessionListDropPreview, describeSessionListRefusedPutUnder, type SessionListDropTargetPreview } from './sessionListDropPresentation';
@@ -103,6 +104,11 @@ describe('describeSessionListDropReason', () => {
             expect(reason.message).not.toBe(code);
             expect(reason.message.length).toBeGreaterThan(0);
         }
+    });
+
+    it('speaks of reports only when a Session was put under another one', () => {
+        expect(describeSessionListDropReason('different_home').message).toBe(t('entityDragDrop.reasons.differentHome'));
+        expect(describeSessionListDropReason('scope-mismatch').message).toBe(t('entityDragDrop.surface.scopeMismatch'));
     });
 
     it('says why for the structural blocks the list tree emits, never the catch-all', () => {
