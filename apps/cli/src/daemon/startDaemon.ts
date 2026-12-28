@@ -5143,7 +5143,8 @@ export async function startDaemon(
                       transport: operation => ({
                         spawn: async (spawnRequest, options) => {
                           if (held && await current()) return await spawnSession({ ...spawnRequest, ...options,
-                            spawnActionContext: { ...options?.localActionContext, ...operation }, projectSetupOperation: operation });
+                            spawnActionContext: { ...options?.localActionContext, ...operation },
+                            projectSetupOperation: { ...operation, actionCaller: options?.localActionContext?.actionCaller } });
                           if (!prepared || !await current()) throw new Error('project_requester_credentials_unavailable');
                           // The person's own step starts as their click does, so the prepared custody goes to no Session.
                           startedAsOwn = await startsOnInstalledSignIn(credentials, prepared.admitted);

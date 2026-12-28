@@ -3,18 +3,22 @@ import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
   createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
+import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { writeSessionMarker } from '@/daemon/sessionRegistry';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { authorizeResolvedAgentNativeExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The private HTTP listener is the transport boundary. The daemon's dispatcher and Project owner stay real.
@@ -42,6 +46,18 @@ it.each(['while opening', 'first message'] as const)('opens a Session that start
   await openSession({ starts, answer: 'nobody', reopens: true });
 }, 120_000);
 
+it.each(['due Workflow', 'due Automation', 'Run Now'] as const)('opens a Session with the right Project setup behavior for %s', async launch => {
+  await openSession({ starts: 'while opening', answer: launch === 'Run Now' ? 'run' : 'nobody', reopens: false, launch });
+}, 120_000);
+
+it('runs the steps the person agreed to earlier when a due Workflow opens a Session in a new folder', async () => {
+  await openSession({ starts: 'while opening', answer: 'agreed earlier', reopens: false, launch: 'due Workflow' });
+}, 120_000);
+
+it('ends the start of a due Workflow when its agreed steps change the setup and nobody can answer', async () => {
+  await openSession({ starts: 'while opening', answer: 'agreed earlier', reopens: false, launch: 'due Workflow', change: 'ask again' });
+}, 120_000);
+
 it.each(['ask again', 'saved choice'] as const)('continues a held Session start when the setup recipe changes during its first step (%s)', async change => {
   await openSession({ starts: 'while opening', answer: 'run', reopens: false, change });
 }, 120_000);
@@ -50,8 +66,9 @@ it('explains a late setup change and reviews the current steps when a message re
   await openSession({ starts: 'while opening', answer: 'run', reopens: false, lateChange: true });
 }, 120_000);
 
-async function openSession({ starts, answer, reopens, change, lateChange }: Readonly<{ starts: 'while opening' | 'beside opening' | 'first message';
-  answer: 'skip' | 'run' | 'agreed earlier' | 'nobody'; reopens: boolean; change?: 'ask again' | 'saved choice'; lateChange?: true }>): Promise<void> {
+async function openSession({ starts, answer, reopens, change, lateChange, launch }: Readonly<{ starts: 'while opening' | 'beside opening' | 'first message';
+  answer: 'skip' | 'run' | 'agreed earlier' | 'nobody'; reopens: boolean; change?: 'ask again' | 'saved choice'; lateChange?: true;
+  launch?: 'due Workflow' | 'due Automation' | 'Run Now' }>): Promise<void> {
   let changeDuringEnvironmentProduction: (() => Promise<void>) | undefined;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined, {
     externalActionAccountId: 'requester', ordinaryAccountSession: true,
@@ -70,7 +87,17 @@ async function openSession({ starts, answer, reopens, change, lateChange }: Read
     startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
     runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
   const setupRan = join(cwd, 'setup-ran.txt');
-  await h.requireSetup('printf ran > setup-ran.txt');
+  if (launch || answer === 'nobody') {
+    await h.requireSetup('printf previous > previous-setup.txt');
+    await h.agreeToProject();
+    // Editing the Project leaves the former review in place.
+    const manifest = join(cwd, '.happier/project.json');
+    await writeFile(manifest, JSON.stringify({ version: 1,
+      toolchain: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
+      workspace: { setup: [{ kind: 'command', command: 'printf ran > setup-ran.txt' }] } }));
+  } else {
+    await h.requireSetup('printf ran > setup-ran.txt');
+  }
   const firstStep = join(cwd, 'first-step.txt');
   const releaseStep = join(cwd, 'release-step.txt');
   const oldSecondStep = join(cwd, 'old-second-step.txt');
@@ -110,7 +137,7 @@ async function openSession({ starts, answer, reopens, change, lateChange }: Read
       // The person presses Skip, or lets the steps run this time.
       await producer?.review({ reviewedEffectDigest: question.reviewedEffectDigest, skipForInvocation: !runs });
     } } });
-  if (answer !== 'nobody') tracked.projectSetupOperation = operation('start');
+  if (!launch && answer !== 'nobody') tracked.projectSetupOperation = operation('start');
 
   const launches: Promise<void>[] = [];
   const attested = Promise.withResolvers<void>();
@@ -161,7 +188,33 @@ async function openSession({ starts, answer, reopens, change, lateChange }: Read
     transcriptSession: session, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
     getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
   } as never);
-  const opening = open();
+  const opening = launch ? (async () => {
+    const cause = AutomationRunCauseSchema.parse(launch === 'Run Now' ? { kind: 'manual', invokedAt: 3000 } : {
+      kind: 'trigger', triggerId: 'schedule', triggerRevision: 1, triggerKind: 'schedule',
+      occurrenceKey: 'A'.repeat(43), occurredAt: 3000, evidence: { scheduledFor: 3000 },
+    });
+    const actionCaller = launch === 'due Automation'
+      ? { kind: 'automationRun' as const, automationId: 'automation', runId: 'run', cause }
+      : buildWorkflowActionContext({ runId: 'run', automationId: 'automation', automationCause: cause,
+        sessionStartup: true, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } }).actionCaller;
+    let opened: Awaited<ReturnType<typeof open>> | undefined;
+    const spawn = createSessionStartupProjectSpawn({
+      context: { signal, localActionContext: { ...operation('start'), actionCaller,
+        operationAcceptance: { operationId: 'start', actionId: 'session.spawn_new', accept: () => {} } } },
+      spawnSession: async options => {
+        tracked.projectSetupOperation = options.projectSetupOperation;
+        opened = await open();
+        return { type: 'success', sessionId };
+      },
+      stopSession: async () => true,
+      awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({
+        ...input, getTrackedSessions: () => [tracked], subscribeChanges: () => () => {},
+      }),
+    });
+    expect(await spawn({ directory: cwd })).toMatchObject({ type: 'success', sessionId });
+    if (!opened) throw new Error('Expected the Agent to open');
+    return opened;
+  })() : open();
   if (change) {
     try {
       await Promise.race([
@@ -172,6 +225,12 @@ async function openSession({ starts, answer, reopens, change, lateChange }: Read
       if (change === 'saved choice') await h.agreeToProject();
     } finally {
       await writeFile(releaseStep, '');
+    }
+    if (launch) {
+      await expect(opening).rejects.toThrow('project_setup');
+      expect(openedWhenAsked).toEqual([]);
+      expect(existsSync(setupRan)).toBe(false);
+      return;
     }
   }
   if (lateChange) {
@@ -200,6 +259,7 @@ async function openSession({ starts, answer, reopens, change, lateChange }: Read
   if (change) expect(existsSync(oldSecondStep)).toBe(true);
   // Skip leaves out the steps, not the Project's own tools. Without any answer both stay out.
   expect(existsSync(setupRan)).toBe(runs);
+  expect(existsSync(join(cwd, 'previous-setup.txt'))).toBe(false);
   expect(h.nativeEffects() > 0).toBe(answer !== 'nobody');
   // Only when nobody could be asked does the Session say that its steps were left out.
   expect(written.mock.calls).toEqual(answer === 'nobody'

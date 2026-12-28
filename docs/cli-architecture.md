@@ -4167,7 +4167,9 @@ uses the approving Account's existing Trust writer and remeasures that same
 producer. Cancellation cannot revive the original startup through a late decision.
 A Session that comes back with nobody to ask (its own restart after a crash or a
 daemon restart, or a wake) starts without setup that would still need an answer
-or a run, and without the Project's toolchain; nothing unapproved runs. When steps
+or a run, and without the Project's toolchain; nothing unapproved runs. A due
+Automation or Workflow runs approved setup and starts without unapproved setup.
+If approved steps change the setup while they run, that start fails. When steps
 were left out, one line in the Session says so. A resume
 that carries a person's operation asks as a start does. A Run in another person's
 Session can't ask them and starts the same way. A Session whose content this Machine

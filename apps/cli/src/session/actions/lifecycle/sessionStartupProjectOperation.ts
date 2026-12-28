@@ -27,6 +27,7 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
         ? { signal: context.signal, actionRequestId: local.actionRequestId ?? undefined,
             operationProgress: local.operationProgress, operationOwnerUpdate: local.operationOwnerUpdate,
             operationAcceptance: local.operationAcceptance, operationReview: local.operationReview,
+            ...(local.actionCaller ? { actionCaller: local.actionCaller } : {}),
             ...(local.setupAutostart ? { setupAutostart: local.setupAutostart } : {}),
             ...(authorization ? { externalActionExecutionAuthorization: authorization,
                 externalActionTarget: authorization.binding.target,

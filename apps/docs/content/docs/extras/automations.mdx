@@ -1827,6 +1827,10 @@ an originating Session.
 A native Agent step can also exceed the Agent Run instruction limit after
 preparation. Happier reports that the input is too large before the Agent starts.
 
+When a Workflow is due, a new Session starts even if the Project's setup commands
+need a new approval, for example after the commands change. The Session skips
+those commands and notes the skipped setup in its transcript.
+
 Parallel groups and item loops may include `maxConcurrent` as a positive integer.
 Omitting it means the Workflow adds no concurrency cap; the selected Session,
 provider, and machine still enforce their own real limits. A Session step may

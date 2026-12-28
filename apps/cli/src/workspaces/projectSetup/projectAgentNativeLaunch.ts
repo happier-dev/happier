@@ -22,6 +22,7 @@ import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/pre
 import { startProjectSetupAutostartServices, type ProjectSetupAutostartContext } from './projectSetupAutostart';
 import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWorktreeRuntime';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowActionAdmission';
 import { projectTerminalCustody } from '@/terminal/pty/custody';
 
 /** Setup each person chose to skip, by Session, Account and folder. A yes for "this time" is spent on the start it answers. */
@@ -185,8 +186,11 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 decision = answered;
                 await refresh();
             }
+            const automation = projectAutomationInvocationCaller(input.operation?.actionCaller);
+            // A due start can't be asked, but it runs the steps somebody agreed to earlier.
+            const startsWhenDue = automation !== undefined && automation.cause.kind !== 'manual';
             // An answer from this Session still counts here. Without one, setup and the Project's tools stay out.
-            if (needsSetup(prepared.outcome) && input.nobodyToAsk?.()) {
+            if (startsWhenDue && prepared.outcome.kind === 'pendingApproval' || needsSetup(prepared.outcome) && input.nobodyToAsk?.()) {
                 leavesSetupOut = true;
                 setupLeftOut = prepared.outcome.plan.commands.length > 0;
                 decision = undefined;
@@ -222,7 +226,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                             let current = await refresh();
                             while (needsSetup(current)) {
                                 if (current.kind === 'pendingApproval') {
-                                    if (!operation.operationReview) return { kind, result: { ok: false, errorCode: current.code, error: current.code } };
+                                    if (!operation.operationReview || startsWhenDue) return { kind, result: { ok: false, errorCode: current.code, error: current.code } };
                                     pendingPhase = 'setup_review';
                                     await operation.operationReview.waitForResume(pending(current), { review: selected => (async () => {
                                         const reviewed = await refresh();
