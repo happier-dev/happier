@@ -8,14 +8,12 @@ import {
     type KeyChallengeV2Audience,
 } from '@happier-dev/protocol/auth/keyChallenge';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { readHomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 
 import {
-    buildHomeConnectionDescriptorForProfile,
-    getSavedHomeConnectionAddress,
     getServerProfileById,
     isServerProfilePersonalHomeBootstrapCompleted,
+    resolveSavedHomeAuthenticationAddresses,
 } from '@/sync/domains/server/serverProfiles';
 
 export type ResolvedHomeAuthenticationTarget = Readonly<{
@@ -42,24 +40,8 @@ export function resolveHomeAuthenticationTarget(target: HomeTargetInput): Resolv
         const addressAnchorUrl = String(profile?.serverUrl ?? '').trim();
         const canonicalServerUrl = String(profile?.canonicalServerUrl ?? addressAnchorUrl).trim();
         if (!profile || !serverIdentityId || !addressAnchorUrl || !canonicalServerUrl) return null;
-        const endpointUrl = getSavedHomeConnectionAddress({ serverIdentityId, canonicalServerUrl });
-        const descriptor = buildHomeConnectionDescriptorForProfile(profile);
-        const addressSelection = readHomeAddressSelection(profile);
-        const advisoryOnly = profile.descriptorProvenance === 'advisory-only';
-        const selectedEnteredAddress = addressSelection?.enteredUrl === endpointUrl
-            && (!addressSelection.useCanonical || addressSelection.canonicalServerUrl === endpointUrl);
         return {
-            endpointUrl,
-            certificateTarget: resolveHomeCertificateTarget({
-                ...(advisoryOnly ? {
-                    // The address owner independently verified this entered URL.
-                    // The advisory descriptor supplies no certificate destination.
-                    applicationUrl: selectedEnteredAddress ? endpointUrl : null,
-                } : {
-                    applicationUrl: endpointUrl,
-                    descriptor,
-                }),
-            }),
+            ...resolveSavedHomeAuthenticationAddresses(profile),
             canonicalServerUrl,
             addressAnchorUrl,
             serverId: profile.id,

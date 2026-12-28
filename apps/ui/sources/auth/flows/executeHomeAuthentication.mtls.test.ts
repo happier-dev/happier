@@ -242,7 +242,7 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
-    it('stores a browser sign-in under the Home’s own address when the person kept another one', async () => {
+    it.each(['', '/'])('stores a browser sign-in under the Home’s own address with canonical suffix %j', async suffix => {
         const originalOs = Platform.OS;
         Platform.OS = 'web';
         const location = { origin: 'https://app.example.test', assign: vi.fn() };
@@ -254,10 +254,13 @@ describe('executeHomeAuthentication native mTLS', () => {
         const kept = 'https://kept-address.example.test:8443/happier';
         try {
             const home = await adoptHomeProfile({
-                descriptor: { serverUrl: own, canonicalServerUrl: own, homeServerIdentityId: 'srv_kept_certificate_home' },
-                source: 'manual',
+                descriptor: { v: 1, homeServerIdentityId: 'srv_kept_certificate_home', revision: 1,
+                    canonicalServerUrl: own + suffix, endpoints: [{ kind: 'https', url: own }] },
+                source: 'url',
+                descriptorAuthority: 'current_connection_observation',
                 addressSelection: { serverIdentityId: 'srv_kept_certificate_home', enteredUrl: kept, canonicalServerUrl: own, useCanonical: false },
             });
+            expect(home.homeConnectionDescriptor?.canonicalServerUrl).toBe(own + suffix);
             const saved = { kind: 'saved_profile' as const, profileRef: home.id };
             await expect(executeHomeAuthentication({
                 request: { ...request, authority: { purpose: 'home', target: saved }, intendedHome: saved },
@@ -525,17 +528,24 @@ describe('executeHomeAuthentication native mTLS', () => {
             addressSelection: { serverIdentityId, enteredUrl: kept, canonicalServerUrl: named, useCanonical: false },
         });
         const saved = { kind: 'saved_profile' as const, profileRef: home.id };
+        const localEndpoint = 'http://127.0.0.1:49151';
+        boundary.request.mockImplementation(async input => {
+            const url = new URL(String(input));
+            expect(url.origin).toBe(localEndpoint);
+            if (url.pathname === '/v1/features') {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+            }
+            if (url.pathname === '/health') return Response.json({});
+            expect(url.pathname).toBe('/v1/auth/mtls');
+            return Response.json({ error: 'restore-required' }, { status: 409 });
+        });
         await expect(executeHomeAuthentication({
             request: { ...request, authority: { purpose: 'home', target: saved }, intendedHome: saved },
             loginWithCredentials: vi.fn(),
-            onBrowserHandoff: vi.fn(),
             returnTo: '/setup/wizard',
-        })).resolves.toEqual({ kind: 'handled' });
-        // The phone asks for a certificate for that address again, in its own browser.
-        const start = new URL(boundary.openUrl.mock.calls[0]![0]);
-        expect(start.origin + start.pathname).toBe(`${named}/v1/auth/mtls/start`);
-        expect(boundary.startEndpoint).not.toHaveBeenCalled();
-        expect(boundary.request).not.toHaveBeenCalled();
+        })).resolves.toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+        expect(boundary.startEndpoint).toHaveBeenCalledWith(kept, 'approved');
+        expect(boundary.openUrl).not.toHaveBeenCalled();
     });
 
     it('rejects an explicit browser certificate choice when the approved gateway has a managed lock', async () => {

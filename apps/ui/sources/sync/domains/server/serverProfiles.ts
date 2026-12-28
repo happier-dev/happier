@@ -5,7 +5,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isHomeApplicationTransportDowngrade, isHttpHomeApplicationUrl, isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { HomeConnectionDescriptorV1Schema, StoredHomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import { resolveHomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
+import { resolveHomeCertificateTarget, type HomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
@@ -2097,8 +2097,12 @@ function resolveSavedHomeConnectionProfile(target: SavedHomeConnectionTarget): S
 /** The carrier policy consumes the profile owner's one selected-address reader. */
 export function getSavedHomeConnectionAddress(target: SavedHomeConnectionTarget, fallbackAddress = target.canonicalServerUrl): string {
     const profile = resolveSavedHomeConnectionProfile(target);
-    return profile ? readChosenHomeRuntimeOrigin(profile) ?? resolveLinkedHomeApplicationOrigin(profile)
-        ?? resolveHomeConnectionAddress(profile) : fallbackAddress;
+    return profile ? resolveSavedProfileConnectionAddress(profile) : fallbackAddress;
+}
+
+function resolveSavedProfileConnectionAddress(profile: ServerProfile): string {
+    return readChosenHomeRuntimeOrigin(profile) ?? resolveLinkedHomeApplicationOrigin(profile)
+        ?? resolveHomeConnectionAddress(profile);
 }
 
 /** The address the web app was opened with for this Home, whether or not the Home is reached there. */
@@ -2288,6 +2292,32 @@ export function buildHomeConnectionDescriptorForProfile(profile: ServerProfile):
     if (profile.descriptorProvenance === 'advisory-only') return null;
     const parsed = StoredHomeConnectionDescriptorV1Schema.safeParse(profile.homeConnectionDescriptor);
     return parsed.success ? parsed.data : null;
+}
+
+/** Project sign-in and certificate destinations from the saved Home's chosen address. */
+export function resolveSavedHomeAuthenticationAddresses(profile: ServerProfile): Readonly<{
+    endpointUrl: string;
+    certificateTarget: HomeCertificateTarget;
+}> {
+    const endpointUrl = resolveSavedProfileConnectionAddress(profile);
+    const selection = readHomeAddressSelection(profile);
+    const advisoryOnly = profile.descriptorProvenance === 'advisory-only';
+    const descriptor = buildHomeConnectionDescriptorForProfile(profile);
+    const keptEnteredAddress = selection?.enteredUrl === endpointUrl
+        && (!selection.useCanonical || selection.canonicalServerUrl === endpointUrl);
+    // A Home can publish an application endpoint separate from its canonical address.
+    // A plain address for that Home still needs its announced certificate gateway.
+    const hasSeparateGateway = descriptor
+        && normalizeUrl(resolveHomeRequestOrigin(descriptor)) !== normalizeUrl(descriptor.canonicalServerUrl);
+    const useKeptHttps = keptEnteredAddress && resolveHomeClientCertificateOrigin(endpointUrl) !== null
+        && (advisoryOnly || (endpointUrl !== selection.canonicalServerUrl && !hasSeparateGateway));
+    return {
+        endpointUrl,
+        certificateTarget: resolveHomeCertificateTarget({
+            applicationUrl: advisoryOnly && !useKeptHttps ? null : endpointUrl,
+            descriptor: useKeptHttps ? null : descriptor,
+        }),
+    };
 }
 
 /** The saved descriptor’s approved certificate gateway, if distinct from the chosen connection origin. */

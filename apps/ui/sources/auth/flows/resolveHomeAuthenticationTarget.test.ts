@@ -99,24 +99,46 @@ describe('resolveHomeAuthenticationTarget', () => {
     });
 
     it.each([
-        ['current_connection_observation', { status: 'ready', applicationUrl: 'https://named.example.test' }],
-        // Nobody checked that this description belongs to the Home, so it may not choose where a certificate goes.
-        ['advisory', { status: 'ready', applicationUrl: 'https://named.example.test:8443' }],
-    ] as const)('sends a certificate check to the address the Home names when the person kept another (%s)', async (descriptorAuthority, certificateTarget) => {
-        const serverIdentityId = `srv_kept_unnamed_${descriptorAuthority}`;
+        { authority: 'current_connection_observation', entered: 'https://named.example.test:8443', useCanonical: false,
+            endpoint: 'https://named.example.test:8443', certificate: 'https://named.example.test:8443' },
+        { authority: 'advisory', entered: 'https://named.example.test:8443', useCanonical: false,
+            endpoint: 'https://named.example.test:8443', certificate: 'https://named.example.test:8443' },
+        { authority: 'current_connection_observation', entered: 'http://127.0.0.1:3033', useCanonical: false,
+            endpoint: 'http://127.0.0.1:3033', certificate: 'https://named.example.test' },
+        { authority: 'current_connection_observation', entered: 'https://named.example.test:8443', useCanonical: true,
+            endpoint: 'https://named.example.test', certificate: 'https://named.example.test' },
+    ] as const)('uses the saved address $endpoint with certificate destination $certificate ($authority)', async ({
+        authority, entered, useCanonical, endpoint, certificate,
+    }) => {
+        const serverIdentityId = `srv_kept_unnamed_${authority}`;
         const canonicalServerUrl = 'https://named.example.test';
-        const enteredUrl = 'https://named.example.test:8443';
         const profile = await adoptHomeProfile({
             descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl,
                 endpoints: [{ kind: 'https', url: canonicalServerUrl }] },
             source: 'url',
-            descriptorAuthority,
-            addressSelection: { serverIdentityId, enteredUrl, canonicalServerUrl, useCanonical: false },
+            descriptorAuthority: authority,
+            addressSelection: { serverIdentityId, enteredUrl: entered, canonicalServerUrl, useCanonical },
         });
+        expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: profile.id })).toMatchObject({
+            endpointUrl: endpoint,
+            certificateTarget: { status: 'ready', applicationUrl: certificate },
+        });
+    });
 
+    it.each(['https://application.example.test', 'https://kept-application.example.test'])('uses a separate certificate gateway from %s', async enteredUrl => {
+        const serverIdentityId = 'srv_saved_split_gateway';
+        const canonicalServerUrl = 'https://application.example.test';
+        const gateway = 'https://certificates.example.test';
+        const profile = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl,
+                endpoints: [{ kind: 'https', url: gateway }] },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, enteredUrl, canonicalServerUrl, useCanonical: enteredUrl === canonicalServerUrl },
+        });
         expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: profile.id })).toMatchObject({
             endpointUrl: enteredUrl,
-            certificateTarget,
+            certificateTarget: { status: 'ready', applicationUrl: gateway },
         });
     });
 
