@@ -2670,8 +2670,9 @@ environment finishes successfully. A new explicit Setup request reviews and
 runs the setup again when it was already complete. An exact completion produced
 while the request was waiting can satisfy it. Dependent Script, Agent and
 Service launches can reuse an already completed setup. Changed bases and
-explicit teardown invalidate prior progress. A checkpoint write failure leaves
-the outcome uncertain and does not emit setup settlement. A settled setup process
+explicit teardown invalidate prior progress. A checkpoint write failure ends
+the setup as failed with `project_setup_success_unavailable`, which the App shows as
+not confirmed, and does not emit setup settlement. A settled setup process
 releases its worker slot even when its checkpoint cannot be saved. The worker
 does not automatically rerun that setup. Consent is not completion.
 
