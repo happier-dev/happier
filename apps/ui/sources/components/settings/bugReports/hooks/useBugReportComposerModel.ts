@@ -123,14 +123,13 @@ export function useBugReportComposerModel(input: Readonly<{
     whatChangedRecently: draftFields.whatChangedRecently,
     frequency: draftFields.frequency,
     severity: draftFields.severity,
-    includeDiagnostics,
   });
 
   const { collectDiagnosticsArtifacts, collectionStatuses } = usePreparedBugReportDiagnostics({
     machines: input.machines, includeDiagnostics, acceptedKinds: diagnosticsKinds,
     maxArtifactBytes: input.feature.maxArtifactBytes, contextWindowMs: input.feature.contextWindowMs,
     pastedCliDoctorSnapshotJson, sessionTarget: input.sessionTarget, logSelection,
-  });
+  }, draft.crashReportStatus === 'discarded');
 
   const { submitting, handleSubmit } = useBugReportComposerSubmit({
     feature: input.feature,

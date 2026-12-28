@@ -513,12 +513,11 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     expect(result.collectionStatuses[kind].status).toBe('collected');
   });
 
-  it('includes a pasted CLI doctor snapshot artifact when provided and daemon artifacts are accepted', async () => {
+  it.each([true, false])('uses the daemon artifact choice (%s) for an explicit CLI doctor paste with default log settings', async (allowDaemon) => {
     const result = await collectBugReportDiagnosticsArtifacts({
       machines: [createMachineFixture({ activeAt: Date.now() })],
       includeDiagnostics: true,
-      logSelection: { daemon: true, session: false, provider: false },
-      acceptedKinds: ['daemon', 'ui-mobile'],
+      acceptedKinds: allowDaemon ? ['daemon', 'ui-mobile'] : ['ui-mobile'],
       maxArtifactBytes: 128_000,
       pastedCliDoctorSnapshotJson: JSON.stringify({
         capturedAt: '2026-02-23T00:00:00.000Z',
@@ -535,11 +534,15 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
           knownAccountIds: ['acct_pasted_1'],
         },
       }),
-    } as any);
+    });
 
     const pasted = result.artifacts.find((artifact) => artifact.filename === 'pasted-cli-doctor-snapshot.json');
-    expect(pasted).toBeTruthy();
-    expect(String(pasted?.content ?? '')).toContain('acct_pasted_1');
+    expect(result.collectionStatuses.daemon.status).toBe('disabled');
+    if (allowDaemon) {
+      expect(pasted).toMatchObject({ content: expect.stringContaining('acct_pasted_1') });
+    } else {
+      expect(pasted).toBeUndefined();
+    }
   });
 
   it('skips server and machine diagnostics when accepted kinds exclude those sources', async () => {

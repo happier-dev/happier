@@ -8,7 +8,10 @@ import { resolveBugReportAccountIdForServer } from '../bugReportSessionTarget';
 
 type DiagnosticsResult = Awaited<ReturnType<typeof collectBugReportDiagnosticsArtifacts>>;
 
-export function usePreparedBugReportDiagnostics(input: Parameters<typeof collectBugReportDiagnosticsArtifacts>[0]) {
+export function usePreparedBugReportDiagnostics(
+    input: Parameters<typeof collectBugReportDiagnosticsArtifacts>[0],
+    savedCrashDiscarded = false,
+) {
     const selection = resolveBugReportLogSelection(input.logSelection);
     const kindsKey = JSON.stringify(input.acceptedKinds);
     const activeServer = getActiveServerSnapshot();
@@ -49,7 +52,7 @@ export function usePreparedBugReportDiagnostics(input: Parameters<typeof collect
         input.serverDiagnosticsTimeoutMs, input.logTailTimeoutMs, input.contextWindowMs, input.nowMs,
         input.sessionTarget?.sessionId, input.sessionTarget?.serverId,
         input.sessionTarget?.accountId, input.sessionTarget?.machineId,
-        selection.daemon, selection.session, selection.provider,
+        selection.daemon, selection.session, selection.provider, savedCrashDiscarded,
         activeServer.serverId, activeServer.generation, activeAccountId,
     ]);
     const activePrepared = React.useRef(prepared);
