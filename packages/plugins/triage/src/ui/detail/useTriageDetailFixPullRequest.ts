@@ -115,14 +115,18 @@ export function useTriageOffPageFixPullRequest(candidate: TriageFixPullRequestV1
   return settled !== null && settled.owner === owner && settled.host === host && settled.candidate === candidate ? settled.selected : null;
 }
 
+function matchesFixPullRequest(candidate: TriageFixPullRequestV1, selected: TriageSelectedObservationV1): boolean {
+  return sameTriageEntryRefV1(candidate.entryRef, selected.observation.entryRef)
+    && (candidate.sourceContext === undefined || candidate.sourceContext.sourceInstanceId === selected.sourceInstanceId);
+}
+
 export function useTriageFixPullRequestNavigationBinding(
   candidate: TriageFixPullRequestV1 | null,
   selected: TriageSelectedObservationV1 | null,
 ): TriageDetailFixPullRequestNavigationV1 | null {
   const host = usePluginHostApi();
   const owner = usePluginUiEphemeralSharedScope();
-  const matches = candidate !== null && selected !== null && sameTriageEntryRefV1(candidate.entryRef, selected.observation.entryRef)
-    && (candidate.sourceContext === undefined || candidate.sourceContext.sourceInstanceId === selected.sourceInstanceId);
+  const matches = candidate !== null && selected !== null && matchesFixPullRequest(candidate, selected);
   const observation = matches ? selected?.observation : undefined;
   // Native associations already admit their connection; an off-page snapshot supplies content, not navigation authority.
   const sourceInstanceId = candidate?.sourceContext?.sourceInstanceId ?? (matches ? selected?.sourceInstanceId : undefined);
@@ -191,12 +195,13 @@ export function useTriageDetailFixPullRequest(input: Readonly<{
 
   const primary = state?.kind === 'ready' ? state.primary : null;
   const primaryRow = primary === null ? null : findRow(rows, primary.entryRef);
-  const offPage = useTriageOffPageFixPullRequest(primaryRow === null ? primary : null, input.refreshGeneration);
-  const selected = useMemo(
-    () => primaryRow !== null ? readTriageSelectedObservationV1(primaryRow)
-      : offPage,
-    [offPage, primaryRow],
-  );
+  const selectedFromRow = useMemo(() => {
+    if (primary === null || primaryRow === null) return null;
+    const observed = readTriageSelectedObservationV1(primaryRow);
+    return observed !== null && matchesFixPullRequest(primary, observed) ? observed : null;
+  }, [primary, primaryRow]);
+  const offPage = useTriageOffPageFixPullRequest(selectedFromRow === null ? primary : null, input.refreshGeneration);
+  const selected = selectedFromRow ?? offPage;
   const detailSource = useMemo(() => (
     primary === null || selected === null
       ? null
