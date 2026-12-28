@@ -52,6 +52,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
   let cursorCol = 0;
   let state: ParserState = { kind: 'normal' };
   let savedCursor: { row: number; col: number } | null = null;
+  let lastPrintable = '';
   const displayModes = new Map<string, boolean>();
   // Main screen kept while the alternate screen (1047/1049) is active; Claude's
   // fullscreen renderer enters it at startup and leaves it on exit.
@@ -157,6 +158,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
     lines[cursorRow]![cursorCol] = char;
     if (width === 2) lines[cursorRow]![cursorCol + 1] = '';
     cursorCol += width;
+    lastPrintable = char;
   };
 
   const handleCsi = (buffer: string): void => {
@@ -203,6 +205,27 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
         if (mode === 2) clearLineRange(cursorRow, 0, cols - 1);
         else if (mode === 1) clearLineRange(cursorRow, 0, cursorCol);
         else clearLineRange(cursorRow, cursorCol, cols - 1);
+        break;
+      }
+      // Claude scrolls and draws rules with the next three when the terminal supports them.
+      case 'L':
+      case 'M': {
+        const count = Math.min(first, rows - cursorRow);
+        const blanks = Array.from({ length: count }, () => blankLine(cols));
+        if (parsed.final === 'L') {
+          lines.splice(cursorRow, 0, ...blanks);
+          lines.length = rows;
+        } else {
+          lines.splice(cursorRow, count);
+          lines.push(...blanks);
+        }
+        cursorCol = 0;
+        break;
+      }
+      case 'b': {
+        if (!lastPrintable) break;
+        const widths = new Map<string, number>();
+        for (let count = 0; count < first; count += 1) writePrintable(lastPrintable, widths);
         break;
       }
       case 'r':

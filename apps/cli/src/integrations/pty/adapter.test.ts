@@ -265,6 +265,46 @@ describe('createVirtualTerminalScreen', () => {
     expect(screen.capture()).toEqual({ text: 'abcd', cursor: { x: 4, y: 0 } });
   });
 
+  it('keeps a question readable when Claude scrolls by lines and repeats its rule', () => {
+    // Claude Code 2.1.358 uses these sequences when the terminal supports them, as Herdr Core does.
+    const screen = createVirtualTerminalScreen({ cols: 60, rows: 12 });
+    screen.write(['one', 'two', 'three', 'four'].map((line, row) => `\u001b[${row + 1};1H${line}`).join(''));
+    screen.write([
+      '\u001b[1H\u001b[2M\u001b[11H\u001b[2L',
+      '\u001b[4H─\u001b[59b',
+      '\u001b[5;1H  Ask · Header Color',
+      '\u001b[7;1H  │ Which probe color?',
+      '\u001b[8;1H  ❯ 1. Amber',
+      '\u001b[9;1H    2. Blue',
+      '\u001b[10;1H    3. Type something else',
+      '\u001b[12;1H  ↑/↓ to navigate · enter to select · esc to cancel',
+    ].join(''));
+
+    const state = parseCapturedScreen(screen);
+    expect(state.text.split('\n').slice(0, 4)).toEqual(['three', 'four', '', '─'.repeat(60)]);
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(state.nativeQuestionPresentation).toMatchObject({
+      question: 'Which probe color?', options: [{ label: 'Amber', focused: true }, { label: 'Blue' }, {}],
+    });
+  });
+
+  it('inserts and deletes whole lines from the cursor row down', () => {
+    const screen = createVirtualTerminalScreen({ cols: 4, rows: 4 });
+    screen.write('a\r\nb\r\nc\r\nd');
+    screen.write('\u001b[2;3H\u001b[L');
+    expect(screen.capture()).toEqual({ text: 'a\n\nb\nc', cursor: { x: 0, y: 1 } });
+    screen.write('\u001b[1;3H\u001b[2M');
+    expect(screen.capture()).toEqual({ text: 'b\nc', cursor: { x: 0, y: 0 } });
+    screen.write('\u001b[2H\u001b[99M');
+    expect(screen.capture().text).toBe('b');
+  });
+
+  it('repeats the last printed character by its terminal width', () => {
+    const screen = createVirtualTerminalScreen({ cols: 8, rows: 2 });
+    screen.write('x\u001b[2b日\u001b[1m\u001b[b');
+    expect(screen.capture()).toEqual({ text: 'xxx日日', cursor: { x: 7, y: 0 } });
+  });
+
   it('restores the cursor saved by DECSC around a scroll-region reset', () => {
     const screen = createVirtualTerminalScreen({ cols: 10, rows: 3 });
     screen.write('\u001b[2;4H\u001b7\u001b[r');
