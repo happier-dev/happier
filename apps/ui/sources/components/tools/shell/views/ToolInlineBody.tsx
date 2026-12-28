@@ -66,7 +66,7 @@ export function ToolCodeViewWithClamp(props: Readonly<{
 }>) {
     const [expanded, setExpanded] = React.useState(false);
     const find = useTranscriptFindRow(props.messageId);
-    const ranges = find?.ranges(props.blockId);
+    const ranges = props.blockId === undefined ? undefined : find?.ranges(props.blockId);
     const reveal = find?.reveal;
     const revealId = reveal && reveal.blockId === props.blockId ? reveal.requestId : undefined;
     const rowLayoutMutation = useTranscriptRowLayoutMutation();

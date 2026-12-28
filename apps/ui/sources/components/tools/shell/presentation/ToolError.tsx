@@ -13,7 +13,7 @@ export function ToolError(props: { message: string; messageId?: string; blockId?
     const { theme } = useUnistyles();
     const { isToolUseError, text: displayMessage } = resolveToolErrorDisplay(props.message);
     const find = useTranscriptFindRow(props.messageId);
-    const ranges = find?.ranges(props.blockId);
+    const ranges = props.blockId === undefined ? undefined : find?.ranges(props.blockId);
     const reveal = find?.reveal;
     const revealId = reveal && reveal.blockId === props.blockId ? reveal.requestId : undefined;
     const [expanded, setExpanded] = React.useState(false);
