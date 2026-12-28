@@ -2233,10 +2233,11 @@ describe('editor workflow composer', () => {
     });
 
     it.each(['debug replay', 'Last run inputs', 'Earlier run with Debug open', 'nested Earlier run with a Review edit',
-        'reopened private test', 'compact Result fields'] as const)(
+        'Earlier run with a cleared Boolean', 'reopened private test', 'compact Result fields'] as const)(
         'uses the selected step occurrence for %s', async (scenario) => {
         const useDebug = scenario === 'debug replay' || scenario === 'Earlier run with Debug open';
         const nested = scenario === 'nested Earlier run with a Review edit';
+        const cleared = scenario === 'Earlier run with a cleared Boolean';
         const reopened = scenario === 'reopened private test';
         if (scenario === 'compact Result fields') viewport.width = 390;
         const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
@@ -2260,7 +2261,9 @@ describe('editor workflow composer', () => {
         const projectForRun = (runId: string) => runId === latestRunId ? (reopened ? earlierRunProject : lastRunProject)
             : runId === earlierRunId ? earlierRunProject : project;
         const reviewBlock = { kind: 'wait', id: 'review', document: { text: 'Review input', references: [], attachments: [] } } satisfies WorkflowBlock;
-        const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'branch', valueType: 'string', required: false, default: 'main' }], blocks: [
+        const definition = createWorkflowDefinitionFixture({ inputs: cleared
+            ? [{ name: 'notify', valueType: 'boolean', required: false }]
+            : [{ name: 'branch', valueType: 'string', required: false, default: 'main' }], blocks: [
             { kind: 'wait', id: 'prepare', document: { text: 'Prepare input', references: [], attachments: [] } },
             nested ? { kind: 'loop', id: 'items', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [reviewBlock] } : reviewBlock,
         ] });
@@ -2274,7 +2277,8 @@ describe('editor workflow composer', () => {
         const historicalSeed = { seededFromRunId: earlierRunId, sourceAttemptId: `test-review-${earlierRunId}` };
         const historicalExecutionSeed = {
             kind: 'test_step', fromOccurrencePath: occurrencePath,
-            source: { ...historicalSeed, definition, frozenChildren: {}, inputs: { branch: 'maintenance' }, facts: [] },
+            source: { ...historicalSeed, definition, frozenChildren: {},
+                inputs: cleared ? { notify: true } : { branch: 'maintenance' }, facts: [] },
             mockOutputs: [pin],
         } satisfies WorkflowRunExecutionSeedV1;
         const debugRunSeedId = storeWorkflowDebugRunSeed({
@@ -2285,15 +2289,22 @@ describe('editor workflow composer', () => {
         const { createDeferred } = await import('@/dev/testkit');
         const earlierDetailRequested = createDeferred<void>();
         const releaseEarlierDetail = createDeferred<void>();
-        const detailFor = (runId: string) => WorkflowRunGetResultV1Schema.parse({
-            run: createWorkflowRunSummaryFixture({ id: runId, sourceArtifactId: definitionId, ownerAccountId: scope.accountId,
-                origin: { kind: 'direct' }, state: runId === sourceRunId ? 'failed' : 'succeeded', workflowCustodyState: 'settled' }),
-            callerAccess: { canEdit: true },
-            definition, authoredDefinition: definition, checkpoint: null,
-            acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: { branch: branchForRun(runId) }, machineId: project.machineId,
-                executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, materializedLeaves: [], frozenChildren: {},
-                workspaceTarget: { project: { ...projectForRun(runId), checkoutRootPath: projectForRun(runId).directory } } },
-        });
+        const releaseTestDetail = createDeferred<void>();
+        const detailFor = (runId: string) => {
+            const submitted = startRequests().find(request => request.runId === runId);
+            const testSourceRunId = submitted?.source.kind === 'inline' ? submitted.source.testStep?.seed?.seededFromRunId : undefined;
+            return WorkflowRunGetResultV1Schema.parse({
+                run: createWorkflowRunSummaryFixture({ id: runId, sourceArtifactId: definitionId, ownerAccountId: scope.accountId,
+                    origin: { kind: 'direct' }, state: runId === sourceRunId ? 'failed' : 'succeeded', workflowCustodyState: 'settled' }),
+                callerAccess: { canEdit: true },
+                definition, authoredDefinition: definition, checkpoint: null,
+                acceptedContext: { startedBy: 'user', source: { kind: 'inline' },
+                    inputs: submitted?.inputs ?? (cleared ? { notify: (testSourceRunId ?? runId) === earlierRunId } : { branch: branchForRun(runId) }),
+                    machineId: project.machineId,
+                    executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, materializedLeaves: [], frozenChildren: {},
+                    workspaceTarget: { project: { ...projectForRun(runId), checkoutRootPath: projectForRun(runId).directory } } },
+            });
+        };
         runStart.mockImplementation(async request => ({ admission: 'created', run: detailFor(request.runId).run }));
         const unexpectedOperations: string[] = [];
         const bodyReads: unknown[] = [];
@@ -2309,8 +2320,15 @@ describe('editor workflow composer', () => {
                     earlierDetailRequested.resolve();
                     await releaseEarlierDetail.promise;
                 }
-                return { body: await acceptedStorage(detailFor(String(fields.runId)),
-                    reopened && fields.runId === latestRunId ? historicalExecutionSeed : undefined) };
+                const submitted = startRequests().find(request => (nested || cleared) && request.runId === fields.runId);
+                if (submitted) await releaseTestDetail.promise;
+                const testStep = submitted?.source.kind === 'inline' ? submitted.source.testStep : undefined;
+                const executionSeed = testStep && testStep.seed ? {
+                    kind: 'test_step' as const, fromOccurrencePath: testStep.fromOccurrencePath,
+                    source: { ...historicalExecutionSeed.source, ...testStep.seed },
+                    mockOutputs: testStep.mockOutputs,
+                } : reopened && fields.runId === latestRunId ? historicalExecutionSeed : undefined;
+                return { body: await acceptedStorage(detailFor(String(fields.runId)), executionSeed) };
             }
             if (operation === 'run-key.census') return { body: runKeyCensus(String(fields.runId)) };
             if (operation === 'invocations.list') {
@@ -2347,9 +2365,10 @@ describe('editor workflow composer', () => {
             unexpectedOperations.push(String(operation));
             throw new Error(`Unexpected Test step storage request: ${String(operation)}`);
         } });
-        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, ...(useDebug ? { debugRunSeedId } : {}) }} /></AppPaneProvider>, {
+        const openEditor = () => renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, ...(useDebug ? { debugRunSeedId } : {}) }} /></AppPaneProvider>, {
             createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
         });
+        let screen = await openEditor();
         try {
             const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
             const { AgentInput } = await import('@/components/sessions/agentInput');
@@ -2394,7 +2413,7 @@ describe('editor workflow composer', () => {
                 expect(bodyReads).toEqual([expect.objectContaining({ runId: latestRunId, invocationId: `test-review-${latestRunId}` })]);
                 return;
             }
-            if (scenario === 'Earlier run with Debug open' || nested) {
+            if (scenario === 'Earlier run with Debug open' || nested || cleared) {
                 const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
                 const overlay = screen.root.findByType(WorkflowStepIoOverlay);
                 const earlier = await vi.waitFor(() => {
@@ -2419,18 +2438,63 @@ describe('editor workflow composer', () => {
             }
             if (!reopened) await act(async () => { pinWorkflowOutput(scope, definitionId, pin); });
             await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-step-io-test-step')).not.toBeNull());
-            async function testReview(count: number, expectedInput?: string) {
+            async function openTestReview() {
                 await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
                 await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
                 await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
-                if (expectedInput !== undefined) {
-                    const input = screen.root.findByType(WorkflowRunComposer).findByType(AgentInput);
-                    expect(input.props.value).toBe(expectedInput);
-                    if (nested) await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'manual'));
-                }
+            }
+            async function submitTestReview(count: number) {
                 await screen.pressByTestIdAsync('workflow-run-inputs-run');
                 await vi.waitFor(() => expect(startRequests()).toHaveLength(count));
                 return startRequests()[count - 1]!;
+            }
+            async function testReview(count: number, expectedInput?: string, editedInput?: string) {
+                await openTestReview();
+                if (expectedInput !== undefined) {
+                    const input = screen.root.findByType(WorkflowRunComposer).findByType(AgentInput);
+                    expect(input.props.value).toBe(expectedInput);
+                    if (editedInput !== undefined) await act(async () => invokeTestInstanceHandler(input, 'onChangeText', editedInput));
+                }
+                return await submitTestReview(count);
+            }
+            if (cleared) {
+                const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+                const overlay = () => screen.root.findByType(WorkflowStepIoOverlay);
+                const notify = 'workflow-run-inputs-notify';
+                const expectChecked = (choice: 'yes' | 'unset', phase: string) => {
+                    expect(screen.findHostByTestId(`${notify}:${choice}`)?.props.accessibilityState.checked, phase).toBe(true);
+                };
+                const openNotifyReview = async () => {
+                    await openTestReview();
+                    await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+                    await vi.waitFor(() => expect(screen.findHostByTestId(`${notify}:unset`)).not.toBeNull());
+                };
+                await openNotifyReview();
+                expectChecked('yes', 'source Run input');
+                await screen.pressByTestIdAsync(`${notify}:unset`);
+                expectChecked('unset', 'manually cleared in Review');
+                const first = await submitTestReview(1);
+                const expectedStep = { fromOccurrencePath: occurrencePath, seed: historicalSeed, mockOutputs: [pin] };
+                expect(first.source).toMatchObject({ kind: 'inline', testStep: expectedStep });
+                expect(first.inputs).toBeUndefined();
+
+                try {
+                    await vi.waitFor(() => expect(overlay().props.runId).toBe(first.runId));
+                    expect(overlay().props.runDetail?.run.id).not.toBe(first.runId);
+                    await openNotifyReview();
+                    expectChecked('yes', 'while the accepted Test Run detail is pending');
+                    await dismissReview();
+                } finally {
+                    releaseTestDetail.resolve();
+                }
+                await vi.waitFor(() => expect(overlay().props.runDetail?.run.id).toBe(first.runId));
+                await openNotifyReview();
+                expectChecked('yes', 'after the accepted Test Run detail arrives');
+                const repeated = await submitTestReview(2);
+                expect(repeated).toMatchObject({
+                    inputs: { notify: true }, source: { kind: 'inline', testStep: expectedStep },
+                });
+                return;
             }
             if (reopened) {
                 await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${latestRunId}`));
@@ -2442,12 +2506,40 @@ describe('editor workflow composer', () => {
                 return;
             }
             const recordedRunId = scenario === 'Last run inputs' ? latestRunId : earlierRunId;
-            const first = await testReview(1, scenario === 'debug replay' ? undefined : branchForRun(recordedRunId));
+            const first = await testReview(1, scenario === 'debug replay' ? undefined : branchForRun(recordedRunId), nested ? 'manual' : undefined);
             if (scenario !== 'debug replay') {
                 expect(first.inputs).toEqual({ branch: nested ? 'manual' : branchForRun(recordedRunId) });
                 expect(first.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath,
                     seed: { seededFromRunId: recordedRunId, sourceAttemptId: `test-review-${recordedRunId}` } } });
                 expect(runStart.mock.calls[0]?.[1]).toMatchObject(projectForRun(recordedRunId));
+                if (nested) {
+                    const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+                    const overlay = () => screen.root.findByType(WorkflowStepIoOverlay);
+                    expect(overlay().props.runId).toBe(first.runId);
+                    expect(overlay().props.runDetail?.run.id).not.toBe(first.runId);
+                    const repeated = await testReview(2, 'manual');
+                    const expectedStep = { fromOccurrencePath: occurrencePath, seed: historicalSeed, mockOutputs: [pin] };
+                    expect(repeated).toMatchObject({ inputs: { branch: 'manual' }, source: { kind: 'inline', testStep: expectedStep } });
+
+                    releaseTestDetail.resolve();
+                    recent.unshift({ ...recent[0]!, runId: repeated.runId });
+                    await screen.unmount();
+                    screen = await openEditor();
+                    await screen.pressByTestIdAsync('workflow-editor-wait-review-summary-prompt');
+                    if (screen.findByTestId('workflow-editor-step-io') === null) {
+                        await screen.pressByTestIdAsync('workflow-editor-wait-review-options');
+                    }
+                    await vi.waitFor(() => expect(overlay().props.runDetail?.run.id).toBe(repeated.runId));
+                    const afterReopen = await testReview(3, 'manual');
+                    expect(afterReopen).toMatchObject({ inputs: { branch: 'manual' }, source: { kind: 'inline', testStep: expectedStep } });
+
+                    await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+                    await openRunNow();
+                    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+                    await vi.waitFor(() => expect(startRequests()).toHaveLength(4));
+                    expect(startRequests()[3]?.inputs).toEqual({ branch: 'main' });
+                    expect(startRequests()[3]?.source).not.toHaveProperty('testStep');
+                }
                 if (scenario === 'Earlier run with Debug open') {
                     const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
                     const overlay = () => screen.root.findByType(WorkflowStepIoOverlay);
@@ -2519,6 +2611,7 @@ describe('editor workflow composer', () => {
             expect(startRequests()[2]?.inputs).toEqual({ branch: 'main' });
             expect(startRequests()[2]?.source).not.toHaveProperty('testStep');
         } finally {
+            releaseTestDetail.resolve();
             unpinWorkflowOutput(scope, definitionId, pin.occurrencePath);
             await screen.unmount();
         }

@@ -444,7 +444,9 @@ export function WorkflowStepIoOverlay(
               ? { seededFromRunId: selectedRunId, sourceAttemptId: invocationId } : undefined;
             const acceptedContext = selectedSeed ? selectedDetail?.acceptedContext : undefined;
             const seed = retainedSource?.seed ?? selectedSeed;
-            const sourceInputs = retainedSource?.sourceInputs ?? acceptedContext?.inputs;
+            const sourceInputs = retainedSource
+              ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
+              : acceptedContext?.inputs;
             const acceptedProject = acceptedContext?.workspaceTarget?.project;
             const sourceProject = retainedSource?.sourceProject
               ?? (acceptedProject === undefined ? undefined : projectAcceptedWorkflowRunTarget(acceptedProject));

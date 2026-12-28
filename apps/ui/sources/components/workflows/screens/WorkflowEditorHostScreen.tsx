@@ -1377,13 +1377,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (testDraft) setTestDraft(false);
         if (testingDraft && normalizedDefinition !== undefined) {
             const admittedTestStep = source.kind === 'inline' ? source.testStep : undefined;
+            const submittedInputs = retained === null ? inputs : retained.input.inputs;
+            const sourceInputs = submittedInputs ?? testStep?.sourceInputs;
             setTestRun({
                 runId: admitted.run.id,
                 definition: normalizedDefinition,
                 stepSource: admittedTestStep === undefined ? undefined : {
                     fromOccurrencePath: admittedTestStep.fromOccurrencePath,
                     ...(admittedTestStep.seed === undefined ? {} : { seed: admittedTestStep.seed }),
-                    ...(testStep?.sourceInputs === undefined ? {} : { sourceInputs: testStep.sourceInputs }),
+                    ...(sourceInputs === undefined ? {} : { sourceInputs }),
                     ...(testStepProject === undefined ? {} : { sourceProject: testStepProject }),
                 },
             });
