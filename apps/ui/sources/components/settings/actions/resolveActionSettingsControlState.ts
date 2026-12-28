@@ -231,8 +231,9 @@ export function resolveActionSettingsTargetPolicyInput(params: ApplyActionSettin
             : { ...params, settings: setActionTargetApprovalRequired({ ...params, approvalRequired: null }) });
         // Choosing a constant inherited answer restores inheritance, including after a waiver.
         // An explicit choice for an input-dependent default stays explicit, and so does every choice beside Voice's own default.
-        // Ask first stays too where the default question can be dropped: by a button of the App, or by a step of the person's own Workflow.
-        const keepsAskFirst = value === 'ask_first' && (surface === 'ui' || surface === 'agent' || surface === 'plugin');
+        // Ask first stays too where the default question can be dropped: by a button of the App, a step of the person's own Workflow, or a key with Approve.
+        const keepsAskFirst = value === 'ask_first' && (surface === 'ui' || surface === 'agent' || surface === 'plugin'
+            || surface === 'api' || surface === 'mcp');
         if (!keepsAskFirst && inheritedPolicy.spokenDefault === undefined && (value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy
             && inheritedPolicy.approvalAskedForInput !== true) value = 'default';
     }

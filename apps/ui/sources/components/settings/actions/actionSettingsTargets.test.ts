@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_ACTIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import {
     applyActionSettingsTargetControlState,
@@ -213,5 +214,28 @@ describe('actionSettingsTargets', () => {
         // "Use default" takes it back.
         const reset = applyActionSettingsTargetControlState({ settings: asks, ...choice, value: 'default' });
         expect(ownStepAsks(reset)).toBe(false);
+    });
+
+    it.each([
+        ['session.permission.respond', 'api', {}],
+        ['execution.run.permission.respond', 'mcp', { oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp:tools' } }],
+    ] as const)('keeps the Ask a person chooses for %s on %s, so a key with Approve asks too', (actionId, targetId, access) => {
+        const keyAsks = (settings: typeof DEFAULT_ACTIONS_SETTINGS_V1) => resolveActionApprovalRouting({
+            actionId, spec: getActionSpec(actionId), settings,
+            context: { surface: targetId, authority: 'account_automation',
+                externalActionCredential: { accountId: 'owner', principalId: 'key', credentialId: 'credential',
+                    grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true, ...access } } },
+        }).required;
+        expect(resolveActionSettingsTargetControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId }))
+            .toMatchObject({ value: 'default', approvalRequiredByPolicy: true });
+        expect(keyAsks(DEFAULT_ACTIONS_SETTINGS_V1)).toBe(false);
+
+        const asks = applyActionSettingsTargetControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId, value: 'ask_first' });
+        expect(resolveActionSettingsTargetControlState({ settings: asks, actionId, targetId })).toMatchObject({ value: 'ask_first' });
+        expect(keyAsks(asks)).toBe(true);
+
+        // "Use default" takes it back.
+        const reset = applyActionSettingsTargetControlState({ settings: asks, actionId, targetId, value: 'default' });
+        expect(keyAsks(reset)).toBe(false);
     });
 });

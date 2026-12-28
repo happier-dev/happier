@@ -902,8 +902,9 @@ inheritance when that answer matches the Action's default for that surface.
 The settings writer reads the shared approval policy, including contributed
 Action declarations and the Source Control confirmation preference; it clears
 only that surface's approval override or waiver and preserves neighbouring settings.
-For the App, Agents and plugins, Ask first is always stored: a button of the App or
-a step of the person's own Workflow drops a default Ask, never one the person chose.
+For the App, Agents, plugins, the API and MCP, Ask first is always stored: a button of
+the App, a step of the person's own Workflow or a key with Approve can drop a default
+Ask, never one the person chose.
 One exception keeps Allowed explicit: an Action may declare
 `approvalPolicy.agentDefaultForInput`, an Agent/MCP Ask default for inputs with
 one consequence only. `requiresDefaultApprovalFloor` applies it on the surfaces

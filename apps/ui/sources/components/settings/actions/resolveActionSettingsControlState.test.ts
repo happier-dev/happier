@@ -139,9 +139,9 @@ describe('resolveActionSettingsTargetControlState', () => {
         expect(allowed.scopedApprovalPreferences).toEqual([sibling, otherAction,
             { actionId, scope, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['mcp'] }]);
         const state = resolveControlState({ ...params, settings: allowed });
-        // The setting above already asks, so Keep Ask first returns this Machine to it rather than pinning an override.
+        // Keep Ask first stores this Machine's own choice, so a later Allowed on the setting above doesn't loosen it.
         expect(state).toMatchObject({ value: 'allowed', approvalRequiredByPolicy: false, permissionChanging: true,
-            approvalLooseningNotice: { keepAskFirst: { actionId, audience: 'mcp', scope, mode: 'default' } } });
+            approvalLooseningNotice: { keepAskFirst: { actionId, audience: 'mcp', scope, mode: 'ask_first' } } });
         if (state.kind !== 'approval' || !state.approvalLooseningNotice) throw new Error('Missing shared warning');
         const reverted = applyActionPolicyMutation(allowed, state.approvalLooseningNotice.keepAskFirst).settings;
         expect(resolveControlState({ ...params, settings: reverted })).toMatchObject({ approvalRequiredByPolicy: true });
@@ -203,7 +203,7 @@ describe('resolveActionSettingsTargetControlState', () => {
         const state = resolveControlState({ ...params, settings: allowed });
         expect(state).toMatchObject({ kind: 'approval', value: 'allowed' });
         expect(state).toMatchObject({ permissionChanging: true,
-            approvalLooseningNotice: { copy: 'databaseAccessMcp', keepAskFirst: { actionId, audience: 'mcp', mode: 'default' } } });
+            approvalLooseningNotice: { copy: 'databaseAccessMcp', keepAskFirst: { actionId, audience: 'mcp', mode: 'ask_first' } } });
         if (state.kind !== 'approval' || !state.approvalLooseningNotice) throw new Error('Missing Database Workbench access warning');
         const restored = applyActionPolicyMutation(allowed, state.approvalLooseningNotice.keepAskFirst).settings;
         expect(resolveControlState({ ...params, settings: restored })).toMatchObject({ approvalRequiredByPolicy: true });
@@ -229,19 +229,16 @@ describe('resolveActionSettingsTargetControlState', () => {
         expect(state).not.toHaveProperty('approvalLooseningNotice');
     });
 
-    it.each([
-        ['agent', { value: 'ask_first', override: true }],
-        ['mcp', { value: 'default', override: null }],
-    ] as const)('asks again when Ask first is chosen after Allowed on %s', (targetId, expected) => {
+    it.each(['agent', 'mcp'] as const)('asks again when Ask first is chosen after Allowed on %s', (targetId) => {
         const actionId = 'mcp.servers.signIn.start';
         const allowed = applyControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId, value: 'allowed' });
         expect(resolveControlState({ settings: allowed, actionId, targetId }))
             .toMatchObject({ value: 'allowed', approvalRequiredByPolicy: false });
 
         const restored = applyControlState({ settings: allowed, actionId, targetId, value: 'ask_first' });
-        expect(getActionTargetApprovalOverride({ settings: restored, actionId, targetId })).toBe(expected.override);
+        expect(getActionTargetApprovalOverride({ settings: restored, actionId, targetId })).toBe(true);
         expect(resolveControlState({ settings: restored, actionId, targetId }))
-            .toMatchObject({ value: expected.value, approvalRequiredByPolicy: true });
+            .toMatchObject({ value: 'ask_first', approvalRequiredByPolicy: true });
     });
 
     it('keeps Ask first in the App for an Action whose own button runs without a question', () => {
