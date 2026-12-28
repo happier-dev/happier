@@ -388,6 +388,46 @@ it('previews a priced read and runs a changed interactive statement without a ce
     } });
 });
 
+it('counts actual rows across uneven provider pages and resets for Write', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({
+            ...descriptor, engine: 'bigquery',
+            capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }],
+        }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target', 10);
+    const gesture = { signal: new AbortController().signal };
+    const run = console.run();
+    const next = console.next();
+    const settlePage = (control: typeof run, values: number[], cursor?: string) =>
+        control.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [{
+            columns: [{ name: 'value', nativeType: 'INT64', semanticType: 'integer' }],
+            rows: values.map(value => ({ cells: [{ type: 'integer', value: String(value) }] })),
+            completeness: cursor ? { complete: false, reason: 'page', continuation: {
+                kind: 'provider', input: 'original', request: { kind: 'page', cursor },
+            } } : { complete: true },
+        }] } });
+    await console.setText('select value from selected');
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: { mode: 'read' } });
+    settlePage(run, [1, 2], 'second-page');
+    expect(await next.controller.prepare(gesture)).toMatchObject({ input: { pricing: { kind: 'page', cursor: 'second-page' } } });
+    settlePage(next, [3], 'third-page');
+    expect.soft(console.execution.get('run').rowOffset).toBe(2);
+    expect(await next.controller.prepare(gesture)).toMatchObject({ input: { pricing: { kind: 'page', cursor: 'third-page' } } });
+    settlePage(next, [4, 5]);
+    expect.soft(console.execution.get('run').rowOffset).toBe(3);
+    await console.setText('update selected set value = 0 where value = 5');
+    console.setMode('write');
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: { mode: 'write' } });
+    run.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [{
+        columns: [], rows: [], affectedRows: '1', completeness: { complete: true },
+    }] } });
+    expect(console.execution.get('run').rowOffset).toBeUndefined();
+});
+
 it('reopens a priced revision and uses its pinned request without one-time pricing input', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'bigquery' } as const;

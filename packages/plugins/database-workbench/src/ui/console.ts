@@ -30,9 +30,11 @@ type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSa
 
 function nextStatementPage(result?: DatabaseOperationResultV1) {
     if (!result?.ok || result.operation !== 'statement.run') return undefined;
-    const completeness = result.results.at(-1)?.completeness;
-    if (completeness && !completeness.complete && (completeness.continuation?.kind === 'rerun' || completeness.continuation?.kind === 'provider')) {
-        return completeness.continuation;
+    const page = result.results.at(-1);
+    if (!page || page.completeness.complete) return undefined;
+    const { continuation } = page.completeness;
+    if (continuation?.kind === 'rerun' || continuation?.kind === 'provider') {
+        return { continuation, rowCount: page.rows.length };
     }
     return undefined;
 }
@@ -138,10 +140,13 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     const demand = subscriptionId === undefined ? {} : { subscriptionId };
                     execution.set('run', { mode, running: true, result: heldExecution.result,
                         ...(heldExecution.rowOffset ? { rowOffset: heldExecution.rowOffset } : {}) });
-                    requestedOffset = next.kind === 'rerun' && next.demand.window?.kind === 'rows' ? next.demand.window.offset : 0;
-                    const input = next.kind === 'provider'
-                        ? { ...read, ...demand, pricing: next.request }
-                        : { ...read, ...demand, demand: next.demand };
+                    const { continuation, rowCount } = next;
+                    requestedOffset = continuation.kind === 'provider'
+                        ? (heldExecution.rowOffset ?? 0) + rowCount
+                        : continuation.demand.window?.kind === 'rows' ? continuation.demand.window.offset : 0;
+                    const input = continuation.kind === 'provider'
+                        ? { ...read, ...demand, pricing: continuation.request }
+                        : { ...read, ...demand, demand: continuation.demand };
                     return { input: projectNativeJsonValueForTransport(input) };
                 }
                 const sql = text.get().sql;
