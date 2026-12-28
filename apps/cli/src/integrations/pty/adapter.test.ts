@@ -353,6 +353,31 @@ describe('createVirtualTerminalScreen', () => {
     expect(screen.capture().text).toBe('\nc\nd');
   });
 
+  it('keeps the composer readable when Claude sends an image to the terminal', () => {
+    // Claude Code 2.1.358 sends thumbnails as Kitty graphics where the terminal supports them.
+    const screen = createVirtualTerminalScreen({ cols: 40, rows: 8 });
+    const rule = '─'.repeat(40);
+    screen.write(`\u001b[4;1H${rule}\u001b[5;1H❯ Yes\u001b[6;1H${rule}\u001b[5;6H`);
+    const before = screen.capture();
+    screen.write(`\u001b_Ga=T,U=1,q=2,f=100,m=1;${'QUJD'.repeat(100)}`);
+    screen.write(`${'QUJD'.repeat(100)}\u001b`);
+    screen.write('\\');
+
+    expect(screen.capture()).toEqual(before);
+    expect(parseCapturedScreen(screen).composerContent).toBe('Yes');
+  });
+
+  it.each([
+    ['device control', 'P'], ['start of string', 'X'], ['privacy message', '^'], ['application program command', '_'],
+  ])('ignores the payload of a %s string and resumes after it', (_name, introducer) => {
+    const screen = createVirtualTerminalScreen({ cols: 10, rows: 2 });
+    screen.write(`a\u001b${introducer}hidden\u0007\r\npayload\u001b\\b`);
+    expect(screen.capture()).toEqual({ text: 'ab', cursor: { x: 2, y: 0 } });
+    // A new escape sequence or CAN also ends an unterminated string.
+    screen.write(`\u001b${introducer}hidden\u001b[1Cc\u001b${introducer}hidden\u0018d`);
+    expect(screen.capture().text).toBe('ab cd');
+  });
+
   it('restores the cursor saved by DECSC around a scroll-region reset', () => {
     const screen = createVirtualTerminalScreen({ cols: 10, rows: 3 });
     screen.write('\u001b[2;4H\u001b7\u001b[r');

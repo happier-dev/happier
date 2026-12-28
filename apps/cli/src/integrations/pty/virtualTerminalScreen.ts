@@ -14,6 +14,7 @@ type ParserState =
   | { kind: 'normal' }
   | { kind: 'escape' }
   | { kind: 'escapeIntermediate' }
+  | { kind: 'controlString' }
   | { kind: 'csi'; buffer: string }
   | { kind: 'osc'; buffer: string; sawEscape: boolean };
 
@@ -310,6 +311,9 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
             state = { kind: 'csi', buffer: '' };
           } else if (char === ']') {
             state = { kind: 'osc', buffer: '', sawEscape: false };
+          } else if (char === 'P' || char === 'X' || char === '^' || char === '_') {
+            // DCS, SOS, PM and APC carry data, not text; Claude sends image thumbnails this way.
+            state = { kind: 'controlString' };
           } else if (char === 'c') {
             displayModes.clear();
             mainScreen = null;
@@ -326,6 +330,12 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
             else if (char === '8') restoreCursor();
             state = { kind: 'normal' };
           }
+          continue;
+        }
+        if (state.kind === 'controlString') {
+          // ESC ends the string, either as its terminator (ESC \) or as the next sequence.
+          if (char === '\u001b') state = { kind: 'escape' };
+          else if (char === '\u0018' || char === '\u001a') state = { kind: 'normal' };
           continue;
         }
         if (state.kind === 'escapeIntermediate') {
