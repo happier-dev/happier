@@ -16,9 +16,10 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { canCallSessionScopedRpcMethod, canReadAccessKeyFromSessionScopedSocket, canRegisterSessionScopedRpcMethod,
+import { canCallSessionScopedRpcMethod, canRegisterSessionScopedRpcMethod,
     confirmSessionScopedMachineAccess, resolveSessionScopedSocketBinding, watchSessionScopedMachineAccess } from './sessionScopedBinding';
 import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
+import { accessKeyHandler } from './accessKeyHandler';
 import { sessionUpdateHandler } from './sessionUpdateHandler';
 
 /**
@@ -99,6 +100,7 @@ describe('Admitted Session publisher after Machine grant withdrawal', () => {
         if (!admitted.ok) throw new Error('Publisher admission failed');
         // Socket.IO is the transport boundary; the guest's UI socket stays connected throughout.
         const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'session-scoped', userId: guest.id,
+            authTokenKind: 'account',
             sessionScopedBinding: admitted.binding } }), { disconnect: () => { socket.connected = false; } });
         const connection: ClientConnection = { connectionType: 'session-scoped', userId: guest.id,
             machineId: machine.id, sessionId: session.id, socket: socket as unknown as Socket };
@@ -107,6 +109,7 @@ describe('Admitted Session publisher after Machine grant withdrawal', () => {
             socket: uiSocket as unknown as Socket };
         const presence = createSessionPublisherPresence();
         sessionUpdateHandler(guest.id, connection.socket, connection, { presence, binding });
+        accessKeyHandler(guest.id, connection.socket, connection);
         eventRouter.clearIo();
         eventRouter.addConnection(guest.id, connection);
         // The connect owner's push subscription and post-join confirmation (api/socket.ts).
@@ -127,6 +130,8 @@ describe('Admitted Session publisher after Machine grant withdrawal', () => {
             createdAt: 1, updatedAt: 1, provenance: { kind: 'non_dependent', source: 'external' } });
         const observeFollow = () => emit(SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, { v: 1, sessionId: session.id });
         try {
+            expect(await emit('access-key-get', { sessionId: session.id, machineId: machine.id }))
+                .toMatchObject([{ ok: true, accessKey: { data: 'guest-binding' } }]);
             expect(await activity('active')).toEqual([expect.objectContaining({ status: 'applied' })]);
             const counter = countAccessKeyReads();
             let publisherEventReads: number;
@@ -154,8 +159,8 @@ describe('Admitted Session publisher after Machine grant withdrawal', () => {
                     method: `${session.id}:execution.run.start` })).toBe(false);
                 expect(refusalCounter.count()).toBe(0);
             } finally { refusalCounter.restore(); }
-            expect(await canReadAccessKeyFromSessionScopedSocket({ socket: socket as unknown as Socket, connection,
-                sessionId: session.id, machineId: machine.id })).toBe(false);
+            expect(await emit('access-key-get', { sessionId: session.id, machineId: machine.id }))
+                .toEqual([{ ok: false, error: 'Forbidden' }]);
             // The admitted publisher's next events are accepted.
             expect(await reply('after-withdrawal', 'still finishing')).toEqual([expect.objectContaining({ ok: true })]);
             expect(await observeFollow()).toEqual([expect.not.objectContaining({ error: 'forbidden' })]);
