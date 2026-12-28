@@ -9,12 +9,12 @@ const CUTS = [{ ask: 'Shorter, please.', say: 'Two tests still fail.' }, { ask: 
 const PATIENCE = 11, STAY = 6.5;
 
 export const html = `<div class="vpl"><canvas aria-hidden="true"></canvas><p class="v-hide">Voice: “${LONG}” You: “${CUTS[0].ask}” Voice: “${CUTS[0].say}”</p>
-  <div class="vpl__g"><svg viewBox="0 0 1600 200" preserveAspectRatio="none" aria-hidden="true"><path d="M0 92Q260 20 560 74T1080 60Q1360 6 1600 78V200H0z" fill="#79b36c"/><path d="M0 128Q300 70 700 108T1240 100Q1440 84 1600 122V200H0z" fill="#5d9a55"/></svg>
+  <div class="vpl__g"><svg viewBox="0 0 1600 200" preserveAspectRatio="none" aria-hidden="true"><path d="M0 92Q260 20 560 74T1080 60Q1360 6 1600 78V200H0z" fill="var(--hill)"/><path d="M0 128Q300 70 700 108T1240 100Q1440 84 1600 122V200H0z" fill="var(--hill-2)"/></svg>
     <div class="vpl__me"><p aria-hidden="true">“${CUTS[0].ask}”</p>${person('#f2c14e')}</div>${keys('Talk over it', CUTS.map((x) => `“${x.ask}”`), -1)}</div></div>`;
 
 export function mount(host) {
   const el = host.querySelector('.vpl'), canvas = el.querySelector('canvas'), buttons = [...el.querySelectorAll('button')], shout = el.querySelector('.vpl__me p');
-  let W = 0, H = 0, size = 30, font = '', wide = new Map(), plane = null, falling = [], state = 'long', since = 0, now = 0, pick = STILL ? -1 : 0, clouds = [];
+  let W = 0, H = 0, size = 30, font = '', wide = new Map(), plane = null, falling = [], state = 'long', since = 0, now = 0, pick = STILL ? -1 : 0, clouds = [], cloud, rope;
   const w = (c, ch) => { if (!wide.has(ch)) { c.font = font; wide.set(ch, c.measureText(ch).width); } return wide.get(ch); };
   const length = (c, text) => [...text].reduce((n, ch) => n + w(c, ch), 0) + size * 2.2;
   /** The cloth behind the plane: a waving strip with its words on it. x is its front edge. */
@@ -39,10 +39,10 @@ export function mount(host) {
   let ctx = null;
   const scene = {
     el, canvas, still: 0, threshold: 0.3,
-    layout(width, height, phone) { W = width; H = height; size = phone ? 18 : clamp(W / 56, 24, 32); font = `500 ${size}px ${getComputedStyle(el).fontFamily}`; wide = new Map(); clouds = Array.from({ length: phone ? 5 : 9 }, (_, i) => ({ x: hash(i, 3) * (W + 300), y: H * (0.08 + (0.84 * ((i * 5) % 9)) / 9), s: (phone ? 0.4 : 0.55) + hash(i, 7) * (phone ? 0.4 : 0.7) })); if (!plane) plane = { x: phone ? W * 0.12 : W * 0.72, pick: 0 }; },
+    layout(width, height, phone) { const v = getComputedStyle(el), [r, g, b, a] = v.getPropertyValue('--cloud').split(','); cloud = (k) => `rgba(${r},${g},${b},${k * (a ?? 1)})`; rope = v.getPropertyValue('--rope').trim(); W = width; H = height; size = phone ? 18 : clamp(W / 56, 24, 32); font = `500 ${size}px ${getComputedStyle(el).fontFamily}`; wide = new Map(); clouds = Array.from({ length: phone ? 5 : 9 }, (_, i) => ({ x: hash(i, 3) * (W + 300), y: H * (0.08 + (0.84 * ((i * 5) % 9)) / 9), s: (phone ? 0.4 : 0.55) + hash(i, 7) * (phone ? 0.4 : 0.7) })); if (!plane) plane = { x: phone ? W * 0.12 : W * 0.72, pick: 0 }; },
     frame(c, t, dt) {
       ctx = c; now = t; const u = t - since, k = size / 30, bob = Math.sin(t * 1.7) * 7, pace = W < 820 ? 92 : 150;
-      for (const q of clouds) { q.x = (q.x + dt * 34 * q.s) % (W + 300); c.fillStyle = `rgba(255,255,255,${0.26 + 0.24 * q.s})`; const x = q.x - 180; c.beginPath(); c.roundRect(x, q.y, 160 * q.s, 34 * q.s, 17 * q.s); c.moveTo(x + 80 * q.s, q.y + 4 * q.s); c.arc(x + 54 * q.s, q.y + 4 * q.s, 26 * q.s, 0, TAU); c.moveTo(x + 130 * q.s, q.y); c.arc(x + 97 * q.s, q.y, 33 * q.s, 0, TAU); c.fill(); }
+      for (const q of clouds) { q.x = (q.x + dt * 34 * q.s) % (W + 300); c.fillStyle = cloud(0.26 + 0.24 * q.s); const x = q.x - 180; c.beginPath(); c.roundRect(x, q.y, 160 * q.s, 34 * q.s, 17 * q.s); c.moveTo(x + 80 * q.s, q.y + 4 * q.s); c.arc(x + 54 * q.s, q.y + 4 * q.s, 26 * q.s, 0, TAU); c.moveTo(x + 130 * q.s, q.y); c.arc(x + 97 * q.s, q.y, 33 * q.s, 0, TAU); c.fill(); }
       let y = sky() + bob, lean = Math.sin(t * 1.7 + 1) * 0.03, text = LONG;
       if (STILL) { text = pick < 0 ? LONG : CUTS[pick].say; plane.x = Math.max(24, state === 'long' ? W * 0.06 : (W - length(c, text) - tow * k) / 2); }
       else if (state === 'long') { plane.x -= pace * dt; if (u > PATIENCE) cut(c, 0); }
@@ -50,7 +50,7 @@ export function mount(host) {
       else { text = CUTS[pick].say; const home = Math.max(20, (W - length(c, text) - tow * k) / 2); if (u < STAY) plane.x += (home - plane.x) * (1 - Math.exp(-dt * 2.4)); else { plane.x -= pace * (1 + (u - STAY) * 3) * dt; if (plane.x + tow * k + length(c, text) < -60) enter(c, 'long'); } }
       if (state === 'long' && !STILL && plane.x < -W * 3) enter(c, 'long');
       falling = falling.filter((f) => { f.age += dt; f.y += (40 + f.age * 210) * dt; c.globalAlpha = clamp(1.8 - f.age); banner(c, f.text, f.x + f.age * 30, f.y, t * 1.6, 1.8); c.globalAlpha = 1; return f.age < 1.8; });
-      if (text) { c.strokeStyle = 'rgba(28,47,74,.55)'; c.lineWidth = 1.6; const x1 = plane.x + tow * k; c.beginPath(); c.moveTo(plane.x + 118 * k, y); c.lineTo(x1, y - size * 0.9); c.moveTo(plane.x + 118 * k, y); c.lineTo(x1, y + size * 0.9); c.stroke(); banner(c, text, x1, y, t); }
+      if (text) { c.strokeStyle = rope; c.lineWidth = 1.6; const x1 = plane.x + tow * k; c.beginPath(); c.moveTo(plane.x + 118 * k, y); c.lineTo(x1, y - size * 0.9); c.moveTo(plane.x + 118 * k, y); c.lineTo(x1, y + size * 0.9); c.stroke(); banner(c, text, x1, y, t); }
       aeroplane(c, plane.x, y, t, lean);
     },
   };

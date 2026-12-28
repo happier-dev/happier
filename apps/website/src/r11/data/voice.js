@@ -1,20 +1,24 @@
-// Voice: a colleague you talk with, who knows every session. Live scenes (../scenes/voice) open the chapters; real screenshots and
-// details follow. Seeing and using the screen belongs to /features/voice-control: this page opens the door and links.
+// Voice: somebody you talk with, who knows every page of the app, your computer's screen and all your sessions. Live scenes (../scenes/voice)
+// open the chapters; real screenshots and details follow. /features/voice-control is the deep page about the screen: how it shows, acts and stops.
+// Truth for the screen: .project/plans/2026-12-16-voice-visual-assistance-and-control and apps/docs/content/docs/voice.
 // What the page may say: Happier Voice is named only while the production Home runs it (HOSTED), and nobody behind it ever is; no speed
 // numbers; Codex Live reads requests aloud and its approvals stay tap-only; a message goes to the one session its name identifies.
 import { facts } from '../scenes/markup.js';
+import * as buttons from '../scenes/voice/buttons.js';
 import * as cans from '../scenes/voice/cans.js';
 import { facesHTML, mount as mountFaces } from '../scenes/voice/faces.js';
+import * as find from '../scenes/voice/find.js';
+import * as mouse from '../scenes/voice/mouse.js';
 import * as plane from '../scenes/voice/plane.js';
 import * as radio from '../scenes/voice/radio.js';
 import * as stove from '../scenes/voice/stove.js';
 import * as street from '../scenes/voice/street.js';
+import * as thisOne from '../scenes/voice/this.js';
 import * as valley from '../scenes/voice/valley.js';
 import { CATALOG } from './cloudPlans.ts';
 
 // The app's screens. Every crop ends in a gap of the app, with some of its own background around what it shows.
 const ISLAND = { lab: 'voice/island', size: [2880, 1880] };
-const BRIEF_ME = { lab: 'voice/brief-me', size: [2882, 1880] };
 const TRANSCRIPT = { lab: 'voice/transcript', size: [2880, 1880] };
 const NEEDS_YOU = { lab: 'voice/needs-you', size: [2882, 1880] };
 const SETUP_TRYIT = { r11: 'voice/setup-tryit', size: [1440, 940], density: 1 };
@@ -117,17 +121,73 @@ Say this now · stop playback`,
 
 export default {
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'voice-app'],
 
   hero: {
     layout: 'center',
-    title: 'Talk to your agents.<br>They talk back.',
-    lede: 'Voice is a colleague who knows all your sessions. Ask how it’s going, think out loud, say what should happen, and hear the answer.',
+    title: 'Talk to your agents.<br>Talk to your screen.',
+    lede: 'Voice is a colleague who knows all your sessions, and sees what you show it. Ask how it’s going, or what this button does. It talks back, points, and does it for you.',
     scene: cans.html,
     mount: cans.mount,
   },
 
   sections: [
+    {
+      type: 'custom',
+      id: 'knows-the-page',
+      title: 'Say “this”.<br>It knows which one.',
+      lede: 'Every page of the app tells Voice and Side Chat what you are looking at. Ask about it, or ask for a change. You never explain where you are.',
+      html: `${thisOne.html}<p class="ed-more">${link('/features/sessions#side-chat', 'More on Side Chat')}</p>`,
+      mount: thisOne.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'finds-it',
+      title: 'Don’t look for it.<br>It takes you there.',
+      lede: 'Ask where something is, and the app goes there by itself and rings it. Or have Voice do it for you: it can do almost everything you can do in Happier.',
+      html: find.html,
+      mount: find.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'draws-on-your-screen',
+      title: 'Too many buttons?<br>It circles yours.',
+      lede: 'Share any program on your computer and ask. Voice draws right on it: a ring, an arrow, a number for each step. You can draw too.',
+      html: buttons.html,
+      mount: buttons.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'does-it',
+      title: 'You talk.<br>It moves the mouse.',
+      lede: 'Voice clicks, types and drags in your browser and your programs. Say “wait” and it stops in mid-air. Take the mouse and it lets go. Sending, buying and deleting wait for your yes.',
+      html: `${mouse.html}${facts([
+        ['You pick what it sees', 'One browser tab, one window or the whole screen. Choose See, or See and use. Nothing is shared by itself.'],
+        ['It needs a model with eyes', 'To look at your screen, Voice uses a model that reads images. You choose which one.'],
+        ['From your phone too', 'Talk on your phone, and it works on your computer at home. <a href="/features/voice-control">Everything about voice control</a>.'],
+        ['Agents can do it as well', 'Your sessions can use a computer too, to test and finish work. <a href="/features/computer-use">See computer use</a>.'],
+      ])}`,
+      mount: mouse.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'pipeline',
+      title: 'Choose who thinks,<br>hears and speaks.',
+      lede: `Your subscriptions, your own keys, or all of it on your own computer${HOSTED ? '. Or Happier Voice, included with every paid plan' : ''}. The same choice decides who sees your screen. Switch any time.`,
+      html: facesHTML({ engines: ENGINES, start: ENGINES.findIndex((e) => e.id === 'pipeline'), label: 'Mix cloud realtime voice, local neural speech packs, or your own speech server',
+        after: `<p class="vfa__all">${HOSTED ? 'Three ways to run the voice engine: your own setup, a realtime provider, or Happier Voice. All three' : 'Two ways to run the voice engine: your own setup, or a realtime provider you bring. Both'} work with your coding sessions and Happier Actions; approval and history controls follow each engine’s capabilities.</p>${HOSTED ? `<p class="ed-more">${link('/plans', 'See Happier Cloud plans')}<span>Export or self-host anytime.</span></p>` : ''}` }),
+      mount: mountFaces,
+      bleed: true,
+    },
+
     {
       type: 'custom',
       id: 'voice-agent',
@@ -194,17 +254,6 @@ export default {
           pic: { ...ISLAND, crop: [690, 92, 2092, 1108], mcrop: [2136, 196, 632, 640], alt: 'A Happier session on the desktop with a live Voice conversation in the Companion: the Daybreak dot mark, Speaking, what you asked, the spoken answer, the Relay retry work it is watching, and Mute, Interrupt and End.' },
         },
       ],
-    },
-
-    {
-      type: 'custom',
-      id: 'pipeline',
-      title: 'Choose who thinks,<br>hears and speaks.',
-      lede: HOSTED ? 'Three ways to run the voice engine: your own setup, a realtime provider, or Happier Voice, included with every paid plan. Switch any time.' : 'Two ways to run the voice engine: your own setup, or a realtime provider you bring. Switch any time.',
-      html: facesHTML({ engines: ENGINES, start: ENGINES.findIndex((e) => e.id === 'pipeline'), label: 'Mix cloud realtime voice, local neural speech packs, or your own speech server',
-        after: `<p class="vfa__all">${HOSTED ? 'All three' : 'Both'} work with your coding sessions and Happier Actions; approval and history controls follow each engine’s capabilities.</p>${HOSTED ? `<p class="ed-more">${link('/plans', 'See Happier Cloud plans')}<span>Export or self-host anytime.</span></p>` : ''}` }),
-      mount: mountFaces,
-      bleed: true,
     },
 
     {
@@ -329,9 +378,9 @@ export default {
       title: 'Talk to it. Show&nbsp;it.<br>Let&nbsp;it&nbsp;do&nbsp;it.',
       lede: 'Three ways it helps, one conversation. Voice knows your sessions and the page you have open, answers out loud, shows you where to click, and does it for you when you say so.',
       items: [
-        { href: '#voice-agent', title: 'Talk to it', text: '“What needs me?” Hear what’s waiting, think out loud, and answer or steer any session without opening it.', pic: { ...BRIEF_ME, crop: [1010, 130, 1240, 930], alt: '' } },
-        { href: '/features/voice-control#show-me', title: 'Show it something', text: '“Why is this red?” Share a tab, a window or your screen. It explains, and rings the button you need.', pic: { r11: 'voice/see-answer', size: [2880, 1800], crop: [1780, 640, 1060, 795], alt: '' } },
-        { href: '/features/voice-control', title: 'Let it do it', text: '“Write to Nora about the payout.” It clicks and types in your app while you watch, and asks before it sends.', pic: { r11: 'voice-control/steps', size: [2880, 1800], crop: [1230, 240, 1090, 817], alt: '' } },
+        { href: '#voice-agent', title: 'Talk to it', text: '“What needs me?” Hear what’s waiting, think out loud, and answer or steer any session without opening it.' },
+        { href: '/features/voice-control#show-me', title: 'Show it something', text: '“Why is this red?” Share a tab, a window or your screen. It explains, and rings the button you need.' },
+        { href: '/features/voice-control', title: 'Let it do it', text: '“Write to Nora about the payout.” It clicks and types in your app while you watch, and asks before it sends.' },
       ],
     },
 

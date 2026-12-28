@@ -10,7 +10,7 @@ it('has every chapter a jump link or a saved link points to', () => {
     page();
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     // Other pages, the docs and older links use these.
-    for (const id of [...jumps, 'talk-show-do', 'voice-agent', 'two-ways', 'ecosystem', 'pipeline', 'across-sessions', 'spotlights', 'steering', 'brief-me', 'transcripts', 'setup-recovery', 'voice-tools', 'everything-else', 'under-the-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'knows-the-page', 'finds-it', 'draws-on-your-screen', 'does-it', 'talk-show-do', 'voice-agent', 'two-ways', 'ecosystem', 'pipeline', 'across-sessions', 'spotlights', 'steering', 'brief-me', 'transcripts', 'setup-recovery', 'voice-tools', 'everything-else', 'under-the-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
     const ids = [...document.querySelectorAll('[id]')].map((n) => n.id);
     expect(new Set(ids).size).toBe(ids.length);
 });
@@ -22,15 +22,15 @@ it('reads completely before a script runs', () => {
 });
 
 /** A scene in its settled state, as somebody who asked for less motion sees it. */
-async function settled(name: 'stove' | 'faces' | 'valley') {
+async function settled(name: 'stove' | 'faces' | 'valley' | 'mouse' | 'this') {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise(() => {}) } });
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     vi.resetModules();
-    const { mount } = await { stove: () => import('./stove.js'), faces: () => import('./faces.js'), valley: () => import('./valley.js') }[name]();
+    const { mount } = await { stove: () => import('./stove.js'), faces: () => import('./faces.js'), valley: () => import('./valley.js'), mouse: () => import('./mouse.js'), this: () => import('./this.js') }[name]();
     page();
-    const section = document.getElementById({ stove: 'voice-agent', faces: 'pipeline', valley: 'two-ways' }[name])!;
+    const section = document.getElementById({ stove: 'voice-agent', faces: 'pipeline', valley: 'two-ways', mouse: 'does-it', this: 'knows-the-page' }[name])!;
     mount(section);
     return section;
 }
@@ -65,4 +65,21 @@ it('mutes and ends a call, and dictation never sends', async () => {
     button(section, 'End').click();
     expect(note()).toContain('Call ended.');
     expect(section.querySelector<HTMLElement>('.vva__i')!.inert).toBe(true);
+});
+
+it('answers the same question from the page you are on', async () => {
+    const section = await settled('this'), says = () => section.querySelector('.vx-bar__a span')!.textContent, pages = section.querySelectorAll<HTMLElement>('.vth__k button');
+    pages[1]!.click();
+    expect(says()).toContain('Rye flour');
+    pages[3]!.click();
+    expect(says()).toContain('Previews');
+});
+
+it('sends the message to the team only after your yes', async () => {
+    const section = await settled('mouse'), desk = section.querySelector<HTMLElement>('.vmo')!;
+    expect(desk.dataset.s).toBe('ask');
+    section.querySelector<HTMLElement>('[data-no]')!.click();
+    expect(desk.dataset.s).toBe('kept');
+    section.querySelector<HTMLElement>('[data-yes]')!.click();
+    expect(desk.dataset.s).toBe('sent');
 });
