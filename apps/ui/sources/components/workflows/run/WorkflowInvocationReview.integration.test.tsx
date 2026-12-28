@@ -591,7 +591,8 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         const problem = h.screen.findHostByTestId('workflow-review-action-error')!;
         expect(typeof problem.props.children).toBe('string');
         expect(problem.props.children.length).toBeGreaterThan(0);
-        expect(problem.props.accessibilityRole).toBe('alert');
+        // A Home that switched Workflows off is a state, so it is announced without interrupting.
+        expect(problem.props).toMatchObject({ role: 'status', accessibilityLiveRegion: 'polite' });
         expect(h.screen.findHostByTestId('workflow-review')!.findAll(node => node.props.testID === 'workflow-review-action-error').length).toBeGreaterThan(0);
         expect(h.onSettled).not.toHaveBeenCalled();
         expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(0);
