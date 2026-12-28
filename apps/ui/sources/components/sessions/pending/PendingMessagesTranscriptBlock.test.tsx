@@ -3356,7 +3356,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             pendingDeliveryRuntimeIssue: {
                 v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
                 code: 'agent_session_error', occurredAt: 2, inputRejected: true,
-                failureCause: { phase: 'turn', code: 'agent_session_error', providerErrorCode: 'model_not_found' },
+                failureCause: { phase: 'turn', failureReason: 'unknown', code: 'agent_session_error', providerErrorCode: 'model_not_found' },
             },
         };
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {

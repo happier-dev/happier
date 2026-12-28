@@ -43,9 +43,9 @@ afterEach(async () => {
 });
 
 it.each([
-  { actionId: 'account.name.set', actionArgs: { name: 'Avery' }, lead: () => 'Avery' },
-  { actionId: 'account.username.set', actionArgs: { username: 'avery' }, lead: () => 'avery' },
-  { actionId: 'account.name.set', actionArgs: { name: null }, lead: () => 'Clears Name' },
+  { actionId: 'account.name.set', actionArgs: { name: 'Avery' }, lead: (): string => 'Avery' },
+  { actionId: 'account.username.set', actionArgs: { username: 'avery' }, lead: (): string => 'avery' },
+  { actionId: 'account.name.set', actionArgs: { name: null }, lead: (): string => 'Clears Name' },
 ] as const)('shows the proposed profile change beside reachable decision pills ($actionId, $actionArgs)', async ({ actionId, actionArgs, lead }) => {
   const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
   const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,

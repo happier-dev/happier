@@ -4,10 +4,11 @@ import * as React from 'react';
 import { act } from 'react';
 import { View } from 'react-native';
 import { expect, it, vi } from 'vitest';
-import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import {
     TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1, TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
@@ -65,7 +66,7 @@ it.each([0, 260])("scrolls a phone task's last lines clear of its pinned actions
         activeSourceInstanceIds: [sourceInstanceId], lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 1_760_000_100_000,
     }).rows[0]!;
     const actions: TriageMountedActionsV1 = {
-        read: { kind: 'parsed', value: { v: 1, actions: TRIAGE_DEFAULT_ACTIONS_V1 }, revision: 'rev-1' }, revision: 'rev-1',
+        read: { kind: 'parsed', value: { v: 1, actions: TRIAGE_DEFAULT_ACTIONS_V1 } }, revision: 'rev-1',
         actions: TRIAGE_DEFAULT_ACTIONS_V1, loaded: true, busy: false, notice: null, unavailableReason: null, retry() {},
         resolveForExecution: async () => ({ status: 'missing' }), administer: async () => null,
     };
@@ -90,7 +91,7 @@ it.each([0, 260])("scrolls a phone task's last lines clear of its pinned actions
         ui: { renderers: [{ id: identity.localId, kind: 'declarative', root: { kind: 'text', text: 'Task notes' } }] } }).manifest;
     const descriptor = TriageSourceDescriptorV1Schema.parse({ ...triage.descriptor,
         kinds: [{ id: 'issue', task: true, workflowSubject: 'issue', displayName: 'Issue' }] });
-    let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
+    let fixture!: PluginUiTestkit;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'task-detail-footer', mountNonce: 'task-detail-footer' },
@@ -106,7 +107,7 @@ it.each([0, 260])("scrolls a phone task's last lines clear of its pinned actions
                 </View>
             </HappierPageBarFrameProvider></AppBar>),
             surfaceContext: createSurfaceContextFixture({ targetedContributions: { target, points: [{ pointId: point.pointId,
-                protocols: [{ protocol, contributions: [{ contributor, protocol, descriptor, operations: [],
+                protocols: [{ protocol, contributions: [{ contributor, protocol, descriptor: PluginJsonValueV2Schema.parse(descriptor), operations: [],
                     surfaces: [{ point, contributor, role: TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1, presentation: 'content' }] }] }] }] } }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({
                 ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(), sessions: true, overlays: true,
@@ -119,7 +120,7 @@ it.each([0, 260])("scrolls a phone task's last lines clear of its pinned actions
             handlers: { executeAction: async ({ action }) => {
                 const id = typeof action === 'string' ? action : action.localId;
                 if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
-                    return { kind: 'read', instance: triage.configuredInstance, linkedSessions: [] } as unknown as JsonValue;
+                    return PluginJsonValueV2Schema.parse({ kind: 'read', instance: triage.configuredInstance, linkedSessions: [] });
                 }
                 throw new Error(`Action not offered here: ${id}`);
             } },

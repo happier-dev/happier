@@ -683,7 +683,7 @@ function LifecycleSendControls({ draftScope, draftId }: {
     selectedMachineId: machine.id, selectedMachine: machine, selectedPath: '/Users/tester/project',
     targetServerId: draftScope.serverId, allowedTargetServerIds: [draftScope.serverId],
     setIsCreating, setIsResumeSupportChecking: () => {}, selectedProfileId: null, profileMap: new Map(),
-    recentMachinePaths: [], agentType: 'codex', staticAgentId: 'codex', permissionMode: 'default', modelMode: 'default', promptStore,
+    agentType: 'codex', staticAgentId: 'codex', permissionMode: 'default', modelMode: 'default', promptStore,
     resumeSessionId: '', agentNewSessionOptions: null,
     machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
     secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {},

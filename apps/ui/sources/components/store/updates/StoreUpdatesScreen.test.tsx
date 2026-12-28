@@ -192,10 +192,12 @@ async function renderExtensionUpdate(partial = false, selectedMachine = false) {
     }
     const { storeMachineRouteParams } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
     const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { machine: machineParam } = storeMachineRouteParams({ serverId: 'srv_store_updates', machineId });
+    if (machineParam === undefined) throw new Error('Expected the selected machine route parameter');
     const navigation = { push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
     const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
         {selectedMachine ? <DestinationInstanceHost tabId="updates" pathname="/plugins"
-            ref={{ kind: 'plugins', params: { view: 'updates', ...storeMachineRouteParams({ serverId: 'srv_store_updates', machineId }) } }}
+            ref={{ kind: 'plugins', params: { view: 'updates', machine: machineParam } }}
             focused visible navigation={navigation}>
             <StoreUpdatesScreen />
         </DestinationInstanceHost> : <StoreUpdatesScreen />}

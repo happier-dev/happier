@@ -37,11 +37,11 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { storage } from '@/sync/domains/state/storageStore';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
+const accounting = { v: 1, totals: { eventCount: 1,
   tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
   cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } }, breakdowns: { agent: [{ key: 'claude', eventCount: 1,
   tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
-  cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } }] } };
+  cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } }] } } satisfies UsageAnalyticsQueryResponse;
 const shownQuery = normalizeUsageQuery({ period: { startMs: 100, endMs: 900 }, agents: ['claude'],
   machines: ['pinned-machine'], projects: ['opaque-project'], sources: ['native'], session: ['s1'],
   workspaceIds: ['workspace'], modelIds: ['model'], backendModes: ['remote'], timeZoneOffsetMinutes: 120,
@@ -62,7 +62,7 @@ afterEach(async () => { standardCleanup(); retireActiveServerAccountScopeLifetim
   portal?.restore(); restoreFrames?.(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function mount(denied = false, queryResponse?: () => Response | Promise<Response>, hasAccounting = true, requestedQuery = shownQuery,
-  accountingStatus: 'available' | 'pending' | 'error' = 'available', shownAccounting = accounting, storySlice?: UsageQueryResultSlice,
+  accountingStatus: 'available' | 'pending' | 'error' = 'available', shownAccounting: UsageAnalyticsQueryResponse = accounting, storySlice?: UsageQueryResultSlice,
   lendCaption?: (caption: string | null) => void) {
   // Load the real lazy Action entry before a short assertion wait; no internal owner is mocked.
   await import('@/sync/ops/actions/defaultActionExecutor');
@@ -191,7 +191,7 @@ it('plays measured agent mix, linked Work, and recorded night activity from the 
 });
 
 it.each([true, false])('keeps legacy tokens in Recap totals without naming or counting them as an Agent (attributed usage: %s)', async (hasAttributed) => {
-  const agent = { ...accounting.breakdowns.agent![0]!, key: 'codex' };
+  const agent = { ...accounting.breakdowns.agent[0]!, key: 'codex' };
   const legacy = { ...agent, key: 'legacy', tokens: { ...agent.tokens, input: 100, total: 102 } };
   const tokens = hasAttributed ? 114 : 102;
   const value: UsageAnalyticsQueryResponse = { ...accounting,

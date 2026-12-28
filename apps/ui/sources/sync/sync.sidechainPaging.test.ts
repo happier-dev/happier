@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -390,7 +391,7 @@ describe('sync sidechain paging', () => {
             const list = screen.findByType('LegendList');
             expect(list.props.data.length).toBeLessThan(50);
             let host = list.parent;
-            while (host && host.type !== 'View') host = host.parent;
+            while (host && host.type !== View) host = host.parent;
             expect(host?.props.onLayout).toBeTypeOf('function');
             await act(async () => {
                 host!.props.onLayout({ nativeEvent: { layout: { height: 286 } } });

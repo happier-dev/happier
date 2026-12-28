@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import {
     TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
@@ -49,8 +50,8 @@ function taskSourceContributions() {
     return {
         target: { pluginId: 'happier.triage', occurrenceId: 'triage-one', sourceCustody: custody('triage-source') },
         points: [{ pointId: point.pointId, protocols: [{ protocol, contributions: [{ contributor, protocol,
-            descriptor: TriageSourceDescriptorV1Schema.parse({ ...descriptor, kinds: [{ id: 'issue', task: true, workflowSubject: 'issue',
-                displayName: 'Issue', taskCapabilities: { createFields: ['title', 'body'] } }] }),
+            descriptor: PluginJsonValueV2Schema.parse(TriageSourceDescriptorV1Schema.parse({ ...descriptor, kinds: [{ id: 'issue', task: true, workflowSubject: 'issue',
+                displayName: 'Issue', taskCapabilities: { createFields: ['title', 'body'] } }] })),
             operations: ['create', 'get'].map((role) => ({ point, contributor, role, action: { pluginId: source.pluginId, localId: role } })),
             surfaces: [],
         }] }] }],
@@ -82,7 +83,8 @@ it.each([
         identity: { instanceId: 'task-form-footer', mountNonce: 'task-form-footer' },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => <AppPieces><View testID="form" style={{ width: width - PAGE_GUTTER * 2, height: 600 }}>
-            <TriageCreateTaskFields sources={[{ configured: source, sourceInstanceId: source.instance.sourceInstanceId, displayLabel: 'Engineering' }]}
+            <TriageCreateTaskFields sources={[{ configured: source, sourceInstanceId: source.instance.sourceInstanceId,
+                configurationRowId: 'engineering-source-row', displayLabel: 'Engineering' }]}
                 sourcesLoaded sourcesUnavailableReason={null} pushed draft={{ title: 'Fix checkout' }} onApplied={async () => undefined}
                 onClose={() => undefined} />
         </View></AppPieces>),

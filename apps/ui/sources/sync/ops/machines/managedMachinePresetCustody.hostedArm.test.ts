@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationScheduleTriggerInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { writeAgentConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
@@ -215,7 +216,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                     broker: { brokerId: 'private-broker', keyId: 'test-key', publicKey: binding.xWingDraft11Pk },
                     home: { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: 'https://hosted-preset-arm.example',
                         revision: 1, endpoints: [{ kind: 'https' as const, url: 'https://hosted-preset-arm.example' }] },
-                    triggerId: 'trigger-for-terms',
+                    triggerId: AutomationTriggerIdSchema.parse('trigger-for-terms'),
                     trigger: AutomationScheduleTriggerInputSchema.parse({ kind: 'schedule', enabled: true, schedule: {
                         kind: 'interval', everyMs: 900_000, scheduleExpr: null, timezone: null } }),
                     withdrawalPublicKey: binding.mlDsa65Pk,
