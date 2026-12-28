@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowV1';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { HappierApprovalFirstFactContext } from '@happier-dev/plugin-ui/presentation';
@@ -18,9 +19,12 @@ import { HappierApprovalFirstFactContext } from '@happier-dev/plugin-ui/presenta
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
+import { useWorkflowReferenceDefinition } from '@/components/workflows/presentation/useWorkflowReferenceDefinition';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { formatWorkflowValueReference } from '@/components/workflows/presentation/workflowValuePresentation';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
 import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
 import type { ApprovalFieldsPresentation } from './approvalFieldRows';
@@ -94,19 +98,33 @@ function readStepFields(
   block: Extract<WorkflowBlock, { kind: 'action' }>,
 ): ApprovalFieldsPresentation {
   const readings = new Map(Object.entries(block.input).map(([name, binding]) => [name, readBinding(definition, binding)]));
-  const presentation = describeApprovalActionFields({
-    actionId: block.actionId,
-    actionArgs: Object.fromEntries([...readings].map(([name, reading]) =>
-      [name, 'fixed' in reading ? reading.fixed : reading.words])),
-  });
+  const actionArgs = Object.fromEntries([...readings].map(([name, reading]) =>
+    [name, 'fixed' in reading ? reading.fixed : reading.words]));
+  let presentation = describeApprovalActionFields({ actionId: block.actionId, actionArgs });
+  const symbolicRows: ApprovalFieldsPresentation['rows'][number][] = [];
+  if (presentation.unrepresentable) {
+    // A structured binding is a description of a future value, so it cannot pass a concrete input projection.
+    const fields = findActionSpec(block.actionId)?.inputHints?.fields ?? [];
+    for (const field of fields) {
+      const reading = readings.get(field.path);
+      if (field.widget !== 'json' || field.required || !reading || !('words' in reading)) continue;
+      delete actionArgs[field.path];
+      symbolicRows.push({ kind: 'value', path: field.path, title: localizeBuiltinInputFieldTitle(field.title),
+        value: reading.words, lead: true });
+    }
+    if (symbolicRows.length > 0) {
+      const fixedPresentation = describeApprovalActionFields({ actionId: block.actionId, actionArgs });
+      if (!fixedPresentation.unrepresentable) presentation = fixedPresentation;
+    }
+  }
   return {
     unrepresentable: null,
-    rows: presentation.rows.map((row) => {
+    rows: [...presentation.rows.map((row): ApprovalFieldsPresentation['rows'][number] => {
       const reading = readings.get(row.path);
       return reading && 'words' in reading
         ? { kind: 'value', path: row.path, title: row.title, value: reading.words, lead: true }
         : { ...row, lead: true };
-    }),
+    }), ...(!presentation.unrepresentable ? symbolicRows : [])],
   };
 }
 
@@ -124,6 +142,7 @@ export const ApprovalCheckReviewSteps = React.memo(
         status: 'idle' | 'loading' | 'failed' | 'ready';
         retry: () => void;
       }>;
+      title?: string | null;
       changedBlockIds: ReadonlySet<string>;
       /** The approval's Home: a value that is one of its Sessions or Machines reads by its name. */
       serverId: string | null;
@@ -158,6 +177,7 @@ export const ApprovalCheckReviewSteps = React.memo(
     }
     return (
       <View style={styles.list} testID={props.testID}>
+        {props.title ? <Text variant="body" emphasis="medium">{props.title}</Text> : null}
         {workflowDefinitionInvocationBlocksV1(definition).map((block, index) => {
           const [, ...inside] = walkWorkflowBlocks([block], 'execution');
           const isChanged = (id: string) => props.changedBlockIds.has(id);
@@ -190,6 +210,18 @@ export const ApprovalCheckReviewSteps = React.memo(
     );
   },
 );
+
+export function ApprovalCheckChildReviewSteps(props: Readonly<{
+  sourceKey: string;
+  changedBlockIds: ReadonlySet<string>;
+  accountLifetime: ServerAccountScopeLifetime | null;
+  serverId: string | null;
+  testID?: string;
+}>) {
+  const review = useWorkflowReferenceDefinition(props.sourceKey, true, props.accountLifetime);
+  return <ApprovalCheckReviewSteps review={review} title={review.title} changedBlockIds={props.changedBlockIds}
+    serverId={props.serverId} testID={props.testID} />;
+}
 
 function ReviewStepTitle(props: Readonly<{ block: WorkflowBlock; changed: boolean; emphasis?: 'medium' }>) {
   const styles = stylesheet;

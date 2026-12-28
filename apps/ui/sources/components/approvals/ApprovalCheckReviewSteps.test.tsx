@@ -42,6 +42,16 @@ describe('ApprovalCheckReviewSteps', () => {
     expect(screen.getTextContent()).toContain('cat kitchen-ready.txt');
   });
 
+  it('shows a fixed command with an environment value from the Before event', async () => {
+    const step = command('check', 'printenv DEPLOY_PHASE');
+    const screen = await renderSteps([{ ...step, input: { ...step.input, env: {
+      kind: 'object', fields: { DEPLOY_PHASE: { kind: 'trigger_event',
+        event: { kind: 'action', phase: 'before' }, path: ['phase'] } },
+    } } }]);
+    expect(screen.getTextContent()).toContain('printenv DEPLOY_PHASE');
+    expect(screen.getTextContent()).toMatch(/DEPLOY_PHASE: Before Action.*phase/i);
+  });
+
   it('shows the code of a Code step', async () => {
     const screen = await renderSteps([{ kind: 'code', id: 'sum', code: 'return 40 + 2' }]);
     expect(screen.getTextContent()).toContain('return 40 + 2');

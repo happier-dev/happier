@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
 import { useWorkflowReferenceDefinition } from '@/components/workflows/presentation/useWorkflowReferenceDefinition';
@@ -33,10 +34,16 @@ export function useApprovalAutomaticCheckDetails(input: Readonly<{
     return () => controller.abort();
   }, [runIds, binding]);
   const review = useWorkflowReferenceDefinition(reviewWorkflowId, true, binding);
-  const active = summaries.get(runIds[0] ?? '');
+  const outstandingRunId = runIds.find(runId => {
+    const state = summaries.get(runId)?.state;
+    return state === undefined || (state !== 'interrupted' && !isTerminalAutomationRunStateV3(state));
+  }) ?? null;
+  const active = outstandingRunId ? summaries.get(outstandingRunId) : null;
   return {
+    outstandingRunId,
     progress: active?.state === 'running' ? describeWorkflowRunProgress(active.stepProgress) : null,
     summaries,
     review,
+    binding,
   };
 }
