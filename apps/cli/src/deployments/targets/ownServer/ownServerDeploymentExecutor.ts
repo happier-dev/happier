@@ -29,7 +29,7 @@ import { createDeploymentPhaseGrantCustodyForHost, prepareEnvironmentSecretBindi
 import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 import { createDeploymentSettlementNotices, createBackupSettlementNotices, readEnvironmentAlertDeliveryForHost } from '@/deployments/deploymentSettlementNotices';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1,
-    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { NativeComposeRouteSwitchResult } from '@/daemon/local/services/launch/nativeComposeStartFirst';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
@@ -78,7 +78,7 @@ import { createOwnServerExpectedDownPublisher, createOwnServerExpectedStops } fr
 import { createOwnServerDatabaseUsernameReaderForHost, hasOwnServerBackupDataOperands, resolveOwnServerDatabaseRestoreTargetForHost,
     resolveOwnServerPreMigrationBackupReview, selectRestoreSafetyBackupForHost } from './backupDestination';
 export { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
-import { executeOwnServerRollout, recordOwnServerCandidateCleanup, projectOwnServerCandidateCleanupFailure, OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID } from './ownServerRollout';
+import { executeOwnServerRollout, readOwnServerRolloutMembers, recordOwnServerCandidateCleanup, projectOwnServerCandidateCleanupFailure, OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID } from './ownServerRollout';
 import type { OwnServerDeploymentRequest, OwnServerDeploymentReviewRequest, OwnServerDeploymentRuntimeRequest, OwnServerDeploymentResult, OwnServerDeploymentReview,
     OwnServerDeploymentTargetForHost, OwnServerDeploymentTargetHostInput, OwnServerDeploymentMemberRequest,
     OwnServerDeploymentMemberReviewRequest, OwnServerDeploymentRuntimeAcquisition, OwnServerDeploymentReceipt,
@@ -177,12 +177,12 @@ function servingRuntimeVariableLookups(changedVariables: ReturnType<typeof chang
     return new Map(changedVariables.map(binding => [binding.name, NATIVE_COMPOSE_BINDING_LOOKUP]));
 }
 
-function readServingVariablesRefusal(error: unknown, changedVariables: DeploymentBindings) {
+function readServingVariablesRefusal(error: unknown, changedVariables: DeploymentBindings, forJoin = false) {
     if (!(error instanceof PluginError) || error.code !== 'secret_missing') return undefined;
     const missing = DeploymentMissingRequiredSecretsV1Schema.safeParse(error.details);
     if (missing.success && missing.data.missingRequiredSecretNames.length && missing.data.missingRequiredSecretNames.every(name =>
         changedVariables.some(binding => binding.purpose === 'variable' && binding.name === name))) {
-        return createDeploymentServingReleaseVariablesRefusalV1();
+        return createDeploymentServingReleaseVariablesRefusalV1(forJoin);
     }
     return undefined;
 }
@@ -1325,7 +1325,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // The rendered address is the host's own; what the app got is known only from the serving release.
             const servingReferences = servingReceipt?.content.ownServer?.referenceAddresses;
             const servingBindings = servingReceipt?.content.ownServer?.approvedInputBasis?.bindings;
-            const changedVariables = servingBindings && content.onFailure === 'rollbackAll'
+            const { joining, enrollAfterActivate } = readOwnServerRolloutMembers(current.link, servingReceipt);
+            const joinNeedsServingVariables = request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && !enrollAfterActivate
+                && joining.some(member => member.machineId === host.machineId);
+            const changedVariables = servingBindings && (joinNeedsServingVariables || content.onFailure === 'rollbackAll')
                 ? changedServingRuntimeVariables(servingBindings, snapshot.environment.content.bindings) : [];
             let automaticRecoveryUnavailable: ReturnType<typeof createDeploymentServingReleaseVariablesRefusalV1> | undefined;
             if (changedVariables.length) {
@@ -1340,8 +1343,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         }
                     } finally { observed.dispose(); }
                 } catch (error) {
-                    automaticRecoveryUnavailable = readServingVariablesRefusal(error, changedVariables);
-                    if (!automaticRecoveryUnavailable) throw error;
+                    const refusal = readServingVariablesRefusal(error, changedVariables, joinNeedsServingVariables);
+                    if (!refusal) throw error;
+                    if (joinNeedsServingVariables) throw createActionExecuteFailureError(refusal);
+                    automaticRecoveryUnavailable = refusal;
                 }
             }
             const reviewedEffect = projectOwnServerDeploymentReview({

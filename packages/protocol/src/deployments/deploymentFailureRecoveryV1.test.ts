@@ -359,6 +359,7 @@ describe('deployment failure recovery', () => {
     it.each([
         ['cloudflare_selection_required', 'domains'], ['domain_ingress_required', 'domains'],
         ['activeDomainMembers', 'deploy'], ['servingReleaseVariables', 'deploy'], ['memberCaddyObservation', 'machines'],
+        ['joiningServingReleaseVariables', 'settings'],
         ['publicCaddyObservation', 'machines'], ['edgeCaddyMachine', 'domains'],
         ['privateCaddyListener', 'domains'], ['publicCaddyListener', 'domains'],
         ['sharedTunnelOrigin', 'domains'], ['cloudflarePreparation', 'domains'],

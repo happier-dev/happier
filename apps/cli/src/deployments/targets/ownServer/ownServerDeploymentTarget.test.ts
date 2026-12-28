@@ -386,6 +386,7 @@ describe('own-server target at the Action host boundary', () => {
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         { scenario: 'candidate_start_first_fresh_stateful' as const, sourceKind: 'repository' as const },
         { scenario: 'candidate_start_first_review_stateful' as const, sourceKind: 'repository' as const },
+        { scenario: 'joining_current_changed_secret' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_legacy_vault_over_quota' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_stop_after_writers' as const, sourceKind: 'repository' as const },
@@ -5311,11 +5312,44 @@ describe('own-server target at the Action host boundary', () => {
             }
             const review = await target.review({ actionId: request.actionId, input: request.input, content: receipt.content, context: sourceContext });
             if (scenario.startsWith('joining_current')) {
+                const previousSource = serving.content.sourceIntent;
                 // The joining installation has never hosted U or B. Restore
                 // consumes U's immutable artifacts without expecting a B incumbent.
                 serving.content = { ...structuredClone(receipt.content), ownServer: { approvedInputBasis: {
                     ...structuredClone(review.inputBasis), members: [{ machineId: 'machine-b', installationId: 'installation-b' }],
                 } } };
+                if (scenario === 'joining_current_changed_secret') {
+                    serving.content.sourceIntent = previousSource;
+                    serving.content.ownServer!.approvedInputBasis.sourceIntent = previousSource;
+                    const { targetLink } = environment.targetLinks[0];
+                    targetLink.activeDeploymentId = serving.deployment.id;
+                    targetLink.members[0].state = 'joining';
+                    targetLink.machines.push('machine-b');
+                    targetLink.members.push({ machineId: 'machine-b', installationId: 'installation-b', state: 'active' });
+                    receipt.content.machines = targetLink.members.map(member => member.machineId);
+                    receipt.content.onFailure = 'keepPartial';
+                    await saveAppSecretChange('replace');
+                    const receiver = createOwnServerDeploymentTargetForHost({
+                        ...measuredHost,
+                        async dispatchMember() { throw new Error('Review must not dispatch an effect'); },
+                    });
+                    const before = (await docker.readInvocations()).length;
+                    await expect(receiver.reviewMember({
+                        machineId: 'machine-a', installationId: 'installation-a', request: {
+                            actionId: request.actionId,
+                            input: { ...request.input, expectedRevision: environment.environment.revision },
+                            content: receipt.content, context: sourceContext,
+                        },
+                    })).rejects.toMatchObject({
+                        code: 'required_fact_unavailable', effectAttempted: false,
+                        details: { requiredFact: 'joiningServingReleaseVariables',
+                            remedy: expect.stringMatching(/Remove the pending computer .* deploy .* then add/i) },
+                    });
+                    expect(transitionWrites).toBe(0);
+                    expect((await docker.readInvocations()).slice(before).some(call =>
+                        ['up', 'stop', 'down', 'build', 'pull', 'run', 'create'].some(command => call.args.includes(command)))).toBe(false);
+                    return;
+                }
                 if (scenario === 'joining_current_successor') {
                     const predecessorTargetLinkId = 'prior-runtime-link';
                     environment.targetLinks[0].targetLink.predecessorTargetLinkId = predecessorTargetLinkId;

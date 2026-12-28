@@ -324,6 +324,7 @@ const missingFacts = {
     domain_ingress_required: recovery('Choose how this address reaches the app before adding it to an Environment with several machines.', 'domains', 'Choose address route'),
     activeDomainMembers: recovery('Nothing is serving this app yet. Deploy it, then add the address.', 'deploy', 'Deploy'),
     servingReleaseVariables: recovery('Deploy the saved changes first.', 'deploy', 'Deploy'),
+    joiningServingReleaseVariables: recovery('Remove the pending computer from this Environment, deploy the saved changes, then add the computer again.', 'settings', 'Environment settings'),
     cloudflareTunnelConnectorLimit: recovery('Cloudflare limits the total connectors per tunnel. Lower the connector count per Machine or reduce the number of serving Machines, then apply again.', 'settings', 'Environment settings'),
     memberCaddyObservation: recovery('Happier could not read the address proxy on a serving machine. Reconnect the machine and check its services.', 'machines', 'Check address proxy'),
     publicCaddyObservation: recovery('Happier could not read the public address proxy. Reconnect the edge machine and check its services.', 'machines', 'Check public proxy'),
@@ -415,9 +416,9 @@ function recoveryDetails(details: Record<string, unknown>): Record<string, unkno
         ? details.failure : details;
 }
 
-export function createDeploymentServingReleaseVariablesRefusalV1() {
+export function createDeploymentServingReleaseVariablesRefusalV1(forJoin = false) {
     const errorCode = 'required_fact_unavailable';
-    const requiredFact = 'servingReleaseVariables';
+    const requiredFact = forJoin ? 'joiningServingReleaseVariables' : 'servingReleaseVariables';
     return { ok: false as const, errorCode, error: errorCode, effectAttempted: false as const,
         details: { requiredFact, remedy: missingFacts[requiredFact].remedy } };
 }

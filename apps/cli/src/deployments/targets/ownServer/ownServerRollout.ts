@@ -45,6 +45,12 @@ export type OwnServerRolloutResult = OwnServerDeploymentResult & Readonly<{
     cleanupFailure?: NonNullable<DeploymentExecutionFailureDetailsV1['cleanupFailure']>;
 }>;
 
+export function readOwnServerRolloutMembers(link: DeploymentTargetLinkHeaderV1, servingReceipt: OwnServerDeploymentReceipt | null) {
+    const joining = servingReceipt ? link.members.filter(member => member.state === 'joining') : [];
+    const servingMembers = link.members.filter(member => member.state !== 'joining');
+    return { joining, servingMembers, enrollAfterActivate: joining.length > 0 && servingMembers.length === 0 };
+}
+
 /** Ordered reference dispatch only. Each receiving daemon owns its native
  * settlement and signed row; this owner alone settles the Environment receipt. */
 export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHostInput, request: OwnServerDeploymentRequest,
@@ -304,9 +310,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         }
         throw error;
     }
-    const joining = admitted.selected ? admitted.link.members.filter(member => member.state === 'joining') : [];
-    const servingMembers = admitted.link.members.filter(member => member.state !== 'joining');
-    const enrollAfterActivate = joining.length > 0 && servingMembers.length === 0;
+    const { joining, servingMembers, enrollAfterActivate } = readOwnServerRolloutMembers(admitted.link, admitted.selected);
     const joinOnly = admitted.retainedSourceIntent !== null && servingMembers.length > 0;
     if (joinOnly) {
         const requested = receipt.content.ownServer!.approvedInputBasis;
@@ -385,7 +389,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             }
             if (joinOnly) {
                 const observedBatch = await dispatchObserveBatch(
-                    admitted.link.members.filter(member => member.state !== 'joining'),
+                    servingMembers,
                     admitted.selected.deployment.id,
                 );
                 if (!current()) return finishChild(observedBatch.find(item => !item.ok && item.errorCode === 'outcome_unknown') ?? observedBatch[0]!);

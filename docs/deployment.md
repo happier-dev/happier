@@ -3804,6 +3804,9 @@ repository or stored U even when the editor contains an undeployed B. Changed wo
 effects. A mixed current-version vector or failed observation leaves the joining
 receipt failed and membership unchanged; it does not redeploy existing members.
 An explicitly different source remains an ordinary deployment to the full fleet.
+If a pending installation needs a secret from the serving release and that grant
+is unavailable after an edit, Deploy Review refuses before rollout. Remove the
+pending computer from the Environment, deploy the saved changes, then add it again.
 Native health can be healthy or unverified when no health check is defined;
 unknown and unhealthy results cannot enroll. Successful uniform settlement activates membership only after signed
 Domain health is stored. Enrollment retains the serving receipt pointer and
