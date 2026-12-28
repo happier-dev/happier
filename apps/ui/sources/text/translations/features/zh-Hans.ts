@@ -9416,7 +9416,6 @@ const zhHans: typeof en = {
         needsClientId: '需要客户端 ID',
         needsClientSecret: '需要客户端密钥',
         needsApiKey: '需要 API 密钥',
-        pendingSummaryWorkos: '已保存 · 下次重启后团队即可连接',
         pendingSummaryGithub: '已保存 · 下次重启后生效',
         lockedSummary: '由你的部署设置',
         readyPartlyLocked: ({ setting }: { setting: string }) => `就绪 · ${setting}由你的部署设置`,

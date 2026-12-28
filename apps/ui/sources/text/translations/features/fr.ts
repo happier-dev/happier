@@ -9552,7 +9552,6 @@ const fr: typeof en = {
         needsClientId: 'Il manque un ID client',
         needsClientSecret: 'Il manque un secret client',
         needsApiKey: 'Il manque une clé d’API',
-        pendingSummaryWorkos: 'Enregistré · les équipes pourront se connecter après le prochain redémarrage',
         pendingSummaryGithub: 'Enregistré · utilisé après le prochain redémarrage',
         lockedSummary: 'Défini par ton déploiement',
         readyPartlyLocked: ({ setting }: { setting: string }) => `Prêt · ${setting} défini par ton déploiement`,

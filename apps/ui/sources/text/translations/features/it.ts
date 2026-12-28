@@ -9527,7 +9527,6 @@ const it: typeof en = {
         needsClientId: 'Serve un ID client',
         needsClientSecret: 'Serve un segreto client',
         needsApiKey: 'Serve una chiave API',
-        pendingSummaryWorkos: 'Salvato · i team potranno connettersi dopo il prossimo riavvio',
         pendingSummaryGithub: 'Salvato · usato dopo il prossimo riavvio',
         lockedSummary: 'Impostato dal tuo deployment',
         readyPartlyLocked: ({ setting }: { setting: string }) => `Pronto · ${setting} impostato dal tuo deployment`,

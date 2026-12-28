@@ -9476,7 +9476,6 @@ const ja: typeof en = {
         needsClientId: 'クライアント ID が必要です',
         needsClientSecret: 'クライアントシークレットが必要です',
         needsApiKey: 'API キーが必要です',
-        pendingSummaryWorkos: '保存済み · 次回の再起動後にチームが接続できます',
         pendingSummaryGithub: '保存済み · 次回の再起動後に使われます',
         lockedSummary: 'デプロイメントで設定済み',
         readyPartlyLocked: ({ setting }: { setting: string }) => `準備完了 · ${setting}はデプロイメントで設定済み`,

@@ -9547,7 +9547,6 @@ const pl: typeof en = {
         needsClientId: 'Brakuje identyfikatora klienta',
         needsClientSecret: 'Brakuje sekretu klienta',
         needsApiKey: 'Brakuje klucza API',
-        pendingSummaryWorkos: 'Zapisano · zespoły połączą się po następnym ponownym uruchomieniu',
         pendingSummaryGithub: 'Zapisano · zostanie użyte po następnym ponownym uruchomieniu',
         lockedSummary: 'Ustawione przez Twoje wdrożenie',
         readyPartlyLocked: ({ setting }: { setting: string }) => `Gotowe · ${setting}: ustawione przez Twoje wdrożenie`,

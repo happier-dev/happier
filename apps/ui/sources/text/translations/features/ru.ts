@@ -9556,7 +9556,6 @@ const ru: typeof en = {
         needsClientId: 'Нужен идентификатор клиента',
         needsClientSecret: 'Нужен секрет клиента',
         needsApiKey: 'Нужен ключ API',
-        pendingSummaryWorkos: 'Сохранено · команды смогут подключиться после следующего перезапуска',
         pendingSummaryGithub: 'Сохранено · будет использовано после следующего перезапуска',
         lockedSummary: 'Задано вашим развёртыванием',
         readyPartlyLocked: ({ setting }: { setting: string }) => `Готово · ${setting}: задано вашим развёртыванием`,

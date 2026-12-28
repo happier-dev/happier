@@ -6,7 +6,9 @@ import {
   homeSettingsProjectionFixture,
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 
-import { homeSignInPlatformHref, selectHomeSignInPlatforms, type HomeSignInCredentialPlatform } from './homeSignInPlatforms';
+import { t } from '@/text';
+
+import { homeSignInPlatformHref, homeSignInPlatformSummary, selectHomeSignInPlatforms, type HomeSignInCredentialPlatform } from './homeSignInPlatforms';
 
 const plain = (
   key: string,
@@ -150,6 +152,23 @@ describe('selectHomeSignInPlatforms', () => {
         { secretSet: true, source: 'deployment', fixed: true },
       ).state,
     ).toEqual({ kind: 'locked' });
+  });
+
+  it.each([
+    { change: 'replacement', secretSet: true, settled: 'homeGovernance.signInProviders.readyWorkos' },
+    { change: 'clear', secretSet: false, settled: 'homeGovernance.signInProviders.needsApiKey' },
+  ] as const)('reports restart timing after a $change until the Home reports the applied settings', ({ secretSet, settled }) => {
+    const clientId = { value: 'client_1', source: 'home' } as const;
+    const pending = workos(clientId, {
+      secretSet, source: secretSet ? 'home' : 'default', applied: { value: null, pending: true },
+    });
+    const applied = workos(clientId, {
+      secretSet, source: secretSet ? 'home' : 'default', applied: { value: null, pending: false },
+    });
+
+    expect(pending.state.kind).toBe('pending');
+    expect(homeSignInPlatformSummary(pending, { githubSignInOn: false })).toBe(t('homeSettings.row.appliesAfterRestart'));
+    expect(homeSignInPlatformSummary(applied, { githubSignInOn: false })).toBe(t(settled));
   });
 
   it('puts a value the last start ignored before a pending change, and a pending change before a missing one', () => {

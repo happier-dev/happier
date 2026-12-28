@@ -639,7 +639,6 @@ export const en = {
         needsClientId: 'Needs a client ID',
         needsClientSecret: 'Needs a client secret',
         needsApiKey: 'Needs an API key',
-        pendingSummaryWorkos: 'Saved · Teams can connect after the next restart',
         pendingSummaryGithub: 'Saved · used after the next restart',
         lockedSummary: 'Set by your deployment',
         readyPartlyLocked: ({ setting }: { setting: string }) => `Ready · ${setting} set by your deployment`,

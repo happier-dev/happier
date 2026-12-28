@@ -9519,7 +9519,6 @@ const ca: typeof en = {
         needsClientId: 'Cal un ID de client',
         needsClientSecret: 'Cal un secret de client',
         needsApiKey: 'Cal una clau d’API',
-        pendingSummaryWorkos: 'Desat · els equips es podran connectar després del pròxim reinici',
         pendingSummaryGithub: 'Desat · s’utilitzarà després del pròxim reinici',
         lockedSummary: 'Definit pel teu desplegament',
         readyPartlyLocked: ({ setting }: { setting: string }) => `A punt · ${setting} definit pel teu desplegament`,

@@ -9528,7 +9528,6 @@ const de: typeof en = {
         needsClientId: 'Benötigt eine Client-ID',
         needsClientSecret: 'Benötigt ein Client-Secret',
         needsApiKey: 'Benötigt einen API-Schlüssel',
-        pendingSummaryWorkos: 'Gespeichert · Teams können sich nach dem nächsten Neustart verbinden',
         pendingSummaryGithub: 'Gespeichert · wird nach dem nächsten Neustart verwendet',
         lockedSummary: 'Von deiner Bereitstellung gesetzt',
         readyPartlyLocked: ({ setting }: { setting: string }) => `Bereit · ${setting} von deiner Bereitstellung gesetzt`,

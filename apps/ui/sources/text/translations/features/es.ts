@@ -9414,7 +9414,6 @@ const es: typeof en = {
         needsClientId: 'Necesita un ID de cliente',
         needsClientSecret: 'Necesita un secreto de cliente',
         needsApiKey: 'Necesita una clave de API',
-        pendingSummaryWorkos: 'Guardado · los equipos podrán conectarse tras el próximo reinicio',
         pendingSummaryGithub: 'Guardado · se usará tras el próximo reinicio',
         lockedSummary: 'Definido por tu despliegue',
         readyPartlyLocked: ({ setting }: { setting: string }) => `Listo · ${setting} definido por tu despliegue`,

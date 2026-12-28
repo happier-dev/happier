@@ -9513,7 +9513,6 @@ const pt: typeof en = {
         needsClientId: 'Falta um ID de cliente',
         needsClientSecret: 'Falta um segredo de cliente',
         needsApiKey: 'Falta uma chave de API',
-        pendingSummaryWorkos: 'Guardado · as equipas poderão ligar-se após o próximo reinício',
         pendingSummaryGithub: 'Guardado · usado após o próximo reinício',
         lockedSummary: 'Definido pela sua implantação',
         readyPartlyLocked: ({ setting }: { setting: string }) => `Pronto · ${setting} definido pela sua implantação`,

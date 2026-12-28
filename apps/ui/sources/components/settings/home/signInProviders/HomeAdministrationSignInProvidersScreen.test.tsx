@@ -412,7 +412,8 @@ describe('Sign-in providers page', () => {
                 values: { WORKOS_CLIENT_ID: 'client_01' },
                 secrets: { WORKOS_API_KEY: { replace: 'sk_test_1' } },
             }]);
-            expect(screen.getTextContent()).toContain('homeGovernance.signInProviders.pendingSummaryWorkos');
+            expect(screen.getTextContent()).toContain('homeSettings.row.appliesAfterRestart');
+            expect(screen.getTextContent()).not.toContain('homeGovernance.signInProviders.pendingSummaryWorkos');
             expect(screen.findByTestId('home-runtime-pending-restart')).not.toBeNull();
         });
         await waitForHomeGovernance(() => expect(harness.requestsFor(REMOTE_HOST_ROWS_ROUTE_V1)).toHaveLength(1));

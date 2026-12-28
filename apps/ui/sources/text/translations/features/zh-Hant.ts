@@ -9437,7 +9437,6 @@ const zhHant: typeof en = {
         needsClientId: '需要用戶端 ID',
         needsClientSecret: '需要用戶端密鑰',
         needsApiKey: '需要 API 金鑰',
-        pendingSummaryWorkos: '已儲存 · 下次重新啟動後團隊即可連線',
         pendingSummaryGithub: '已儲存 · 下次重新啟動後生效',
         lockedSummary: '由你的部署設定',
         readyPartlyLocked: ({ setting }: { setting: string }) => `就緒 · ${setting}由你的部署設定`,
