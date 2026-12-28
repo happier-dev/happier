@@ -326,8 +326,12 @@ await connection.closed;
         return snap.latestTurnStatus === 'cancelled' && snap.lastRuntimeIssue === null;
       }, { timeoutMs: 60_000, intervalMs: 500, context: 'cancelled Gemini turn surfaced' });
 
-      const afterCancelledMessages = await decryptSessionMessages({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret });
-      expect(messageTreeContainsTurnCancelled(afterCancelledMessages)).toBe(true);
+      // The turn status and the transcript entry travel separately.
+      let afterCancelledMessages: Awaited<ReturnType<typeof decryptSessionMessages>> = [];
+      await waitFor(async () => {
+        afterCancelledMessages = await decryptSessionMessages({ baseUrl: server!.baseUrl, token: auth.token, sessionId, secret });
+        return messageTreeContainsTurnCancelled(afterCancelledMessages);
+      }, { timeoutMs: 30_000, intervalMs: 250, context: 'cancelled Gemini turn in the transcript' });
       expect(messageTreeContainsTaskComplete(afterCancelledMessages)).toBe(false);
 
       const followupLocalId = `pending-${randomUUID()}`;
