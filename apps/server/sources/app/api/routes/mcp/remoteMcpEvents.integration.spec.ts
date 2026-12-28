@@ -38,6 +38,7 @@ type Delivery = Readonly<{ headers: Record<string, string>; body: string; json: 
 
 /** The computer that can open the content, and the assistant's public address: the two network boundaries. */
 let computerOnline: boolean;
+let pendingRequests: Array<{ requestId: string; turnId: string; kind: "user_action"; tool: string; arguments: { question: string } }>;
 let beforeMachineRead: ((sessionId: string) => Promise<void>) | undefined;
 let deliveries: Delivery[];
 let answers: number[];
@@ -51,7 +52,7 @@ const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, pr
     if (actionId === "session.status.get" && envelope.target?.kind === "session") {
         await beforeMachineRead?.(envelope.target.sessionId);
     }
-    const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests: [{ id: "ask", arguments: { question: "Ship it?" } }] }
+    const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests }
         : actionId === "session.transcript.get" ? { items: [{ id: "m1", text: "All tests pass.", truncated: false }] }
             : { run: { state: "cancelled" }, result: runResult };
     return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
@@ -86,6 +87,7 @@ beforeEach(async () => {
     computerOnline = true;
     runResult = "Stopped early";
     beforeMachineRead = undefined;
+    pendingRequests = [{ requestId: "ask", turnId: "t1", kind: "user_action", tool: "question", arguments: { question: "Ship it?" } }];
     deliveries = [];
     answers = [];
     echo = true;
@@ -225,6 +227,39 @@ describe("events a connected assistant subscribes to", () => {
             }
         } finally {
             await stream.close();
+        }
+    });
+
+    it("keeps a later question out of an earlier notice while an assistant waits for Session content", async () => {
+        const session = await createSession(owner.accountId);
+        await owner.subscribe("session.needs_you", { sessionId: session.id });
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        beforeMachineRead = async () => {
+            started.resolve();
+            await release.promise;
+        };
+        try {
+            await session.turn("begin", "t1");
+            await session.ask("t1", { requestId: "older" });
+            await started.promise;
+            await session.turn("complete", "t1");
+            await session.turn("begin", "t2");
+            pendingRequests = [
+                { requestId: "newer", turnId: "t2", kind: "user_action", tool: "question", arguments: { question: "Publish it?" } },
+                { requestId: "other", turnId: "t2", kind: "user_action", tool: "question", arguments: { question: "Restart it?" } },
+            ];
+            await session.ask("t2", { requestId: "newer" });
+            release.resolve();
+            await vi.waitFor(() => expect(deliveries).toHaveLength(2));
+            const triggeredRequests = (requestId: string) => deliveries
+                .find(({ json }) => json.data.requestId === requestId)?.json.data.status.pendingRequests;
+            expect.soft(triggeredRequests("older")).toEqual([]);
+            expect.soft(triggeredRequests("newer")).toEqual([
+                expect.objectContaining({ requestId: "newer", arguments: { question: "Publish it?" } }),
+            ]);
+        } finally {
+            release.resolve();
         }
     });
 

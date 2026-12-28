@@ -269,7 +269,14 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         ]);
         const answer = Array.isArray(transcript?.items) ? transcript.items.at(-1) as unknown : undefined;
         // Clients shorten long events: what the person needs comes first.
-        const waiting = status ? { status: { pendingRequests: status.pendingRequests, ...status } } : {};
+        const { pendingRequests, ...sessionState } = status ?? {};
+        const triggeringRequests = occurrence.name === "session.needs_you" && Array.isArray(pendingRequests)
+            ? pendingRequests.filter((request: unknown) =>
+                request !== null && typeof request === "object"
+                && "requestId" in request && request.requestId === occurrence.requestId
+                && (!("turnId" in request) || request.turnId === occurrence.turnId))
+            : pendingRequests;
+        const waiting = status ? { status: { pendingRequests: triggeringRequests, ...sessionState } } : {};
         const said = answer === undefined ? {} : { answer };
         return occurrence.name === "session.needs_you" ? { ...waiting, ...said } : { ...said, ...waiting };
     }
