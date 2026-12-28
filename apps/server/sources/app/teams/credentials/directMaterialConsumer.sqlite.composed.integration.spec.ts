@@ -676,7 +676,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const { join } = await import('node:path');
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
         const { sessionModelSelectionV2TeamBindingIntent } = await import('@happier-dev/protocol/providers/selection/v2');
-        const { writeSessionTeamCredentialBindingsInTx } = await import('./sessionBinding');
+        const { grantRequiredTeamVisibilityAndValidateBindingInTx, writeSessionTeamCredentialBindingsInTx } = await import('./sessionBinding');
         const { TEST_AUTHENTICATION } = await import('./sessionBinding.testkit');
         const { createServerRpcForwarder } = await import('@/app/api/socket/serverRpcForwarder');
         const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
@@ -718,7 +718,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const { PLUGIN_MANIFEST: openCodeManifest } = await importTestModule<
             typeof import('../../../../../../packages/plugins/opencode/src/manifest')
         >('../../../../../../packages/plugins/opencode/src/manifest');
-        const { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } = await importTestModule<
+        const { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } = await importTestModule<
             typeof import('../../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter')
         >('../../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter');
         type RuntimeFactory = typeof import('../../../../../cli/src/providers/modelManagement/runtimeServices').createRuntimeProviderModelManagementServices;
@@ -756,23 +756,28 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const excluded = 'gpt-5.2';
         const connectionId = 'pc_direct_catalog' as ProviderConnectionId;
         const key = 'fixture-provider-catalog-secret';
+        const privateTemplateName = 'Private template fixture';
+        const privateConnectionName = 'Private connection fixture';
         const providerUrl = 'http://127.0.0.1:8080/v1';
         const ownerMachineId = 'source-machine';
-        const providersByContributionKey = new Map([[`${identity.pluginId}/${identity.localId}`,
+        const providersByContributionKey = new Map(custom ? [] : [[`${identity.pluginId}/${identity.localId}`,
             { pluginId: identity.pluginId, identity, definition, provenance: 'first_party' as const, source: { kind: 'bundled' as const } }]]);
+        const customProbe = custom && policy === 'personal_allowed';
         const customSource = () => {
             const secretId = 'provider-key';
             const unconfirmed = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
-                connections: [{ v: 1, id: connectionId, role: 'named', displayName: 'Custom gateway', displayNameMode: 'custom',
-                    revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: { v: 1, name: 'Custom gateway',
+                connections: [{ v: 1, id: connectionId, role: 'named', displayName: privateConnectionName, displayNameMode: 'custom',
+                    revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: { v: 1, name: privateTemplateName,
                         endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: providerUrl,
                             capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
                         credential: { kind: 'apiKey', slotId: 'apiKey', required: true,
-                            transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['runtime'],
+                            transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: customProbe ? ['runtime', 'probe'] : ['runtime'],
                                 destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
-                        catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+                        catalog: customProbe ? { source: 'probe', manualModelPolicy: 'catalog-only',
+                            probes: [{ endpointTemplateId: 'chat', path: '/v1/models', parser: 'openai-models' }] }
+                            : { source: 'manual', manualModelPolicy: 'allowed' },
                     } } }],
-                manualModelsByConnectionId: { [connectionId]: [{ id: allowed, addedAt: 1 }] },
+                manualModelsByConnectionId: customProbe ? {} : { [connectionId]: [{ id: allowed, addedAt: 1 }, { id: excluded, addedAt: 1 }] },
                 secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1(secretId) } } },
             });
             const registry = { providersByContributionKey };
@@ -801,14 +806,14 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 isPersistedSourceCurrent: () => true, isProviderSourceCurrent: () => true,
             });
             if (!published) throw new Error('Expected publishable Direct material');
-            return { source, material: published.material };
+            return { source, ...published };
         };
         const published = custom ? customSource() : null;
         const source = published?.source ?? { v: 1, kind: 'provider_connection', connectionId,
             connectionSecurityFingerprint: 'connection-security:v1:' + 'a'.repeat(43), credentialSlotId: 'apiKey' };
         const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: source.connectionId, credentialSlotId: source.credentialSlotId };
         const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
-        const sourceVersion = 'direct-provider-catalog-v1';
+        const sourceVersion = published?.currentness.sourceVersion ?? 'direct-provider-catalog-v1';
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id, custodianAccountId: owner!.id, displayName: storedPlainPrivateLabel('Shared Provider'),
             disclosureCeiling: 'direct_allowed', sessionUsePolicy: policy,
@@ -900,14 +905,20 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             in: (room: string) => ({ timeout: () => ({ fetchSockets: async () =>
                 room.startsWith(`rpc:${recipient!.id}:${machine.id}:`) ? [socket] : [] }) }) } as unknown as ForwarderIo;
         app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => [] }) });
-        app.decorate('forwardRpcForUser', createServerRpcForwarder({ io }));
+        const forward = createServerRpcForwarder({ io });
+        const homeCatalogResponses: string[] = [];
+        app.decorate('forwardRpcForUser', async params => {
+            const outcome = await forward(params);
+            if (custom && outcome.ok) homeCatalogResponses.push(JSON.stringify(outcome.result));
+            return outcome;
+        });
         registerTeamCredentialResourceRoutes(app);
         const applications = custom ? readSessionTeamCredentialApplications({
             lease, agentId: agent.id, agentTargetKey: `agent:${agent.manifest.id}/${agent.id}`,
         }) : [];
         if (custom) expect(applications).toContainEqual(expect.objectContaining({ protocol: 'openai-chat' }));
-        const pick = (executionMachineId?: string, primaryTeamId: string | null = team.id) => post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
-            teamIds: [team.id], resourceIds: [resource.id], ...(custom ? { applications } : { application }),
+        const pick = (executionMachineId?: string, primaryTeamId: string | null = team.id, useCustomAgent = custom) => post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
+            teamIds: [team.id], resourceIds: [resource.id], ...(useCustomAgent ? { applications } : { application }),
             ...(executionMachineId ? { executionMachineId, plannedSession: {
                 primaryTeamId, teamVisibilityTeamIds: primaryTeamId === team.id ? [team.id] : [],
             } } : {}) });
@@ -917,60 +928,89 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             expect(noMachine.json().resources[0]).toMatchObject({ readiness: { kind: 'available' }, providerModels: [] });
             const picker = await pick(machine.id);
             expect(picker.statusCode, picker.body).toBe(200);
-            const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(picker.json());
             if (custom) {
-                const expected = { directMaterialState: 'current', readiness: { kind: 'broker_unavailable', reason: 'incompatible' },
-                    deliveryUnavailableReason: 'provider_incompatible_with_agent', providerModels: [] };
-                const assertQualifiedOffer = (response: typeof page, offer: object) => {
-                    expect(response.applicationPages).toHaveLength(applications.length);
-                    const applicationResources = response.applicationPages!.map(page => page.resources);
-                    expect(applicationResources.map(resources => resources[0])).toEqual(applications.map(() => expect.objectContaining(offer)));
-                    const merged = mergeTeamCredentialCatalogResourcesV1([response.resources, ...applicationResources], null, { requireProviderModels: true, providerApplications: applications });
-                    expect(merged.get(`${team.id}:${resource.id}`)).toMatchObject(offer);
-                };
-                assertQualifiedOffer(page, expected);
-                const personal = await pick(machine.id, null);
-                expect(personal.statusCode, personal.body).toBe(200);
-                assertQualifiedOffer(TeamCredentialResourceDiscoveryPageV1Schema.parse(personal.json()),
-                    policy === 'team_visibility_required' ? { readiness: { kind: 'policy_denied', reason: policy }, providerModels: [] } : expected,
-                );
-                expect(picker.body).not.toContain(key);
-                expect(vendor).not.toHaveBeenCalled();
-                return;
+                expect(homeCatalogResponses.length).toBeGreaterThan(0);
+                for (const privateValue of [key, providerUrl, privateTemplateName, privateConnectionName]) {
+                    expect(homeCatalogResponses.join('\n')).not.toContain(privateValue);
+                }
             }
-            const rows = page.resources[0]?.providerModels;
+            const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(picker.json());
+            const merge = (response: typeof page) => mergeTeamCredentialCatalogResourcesV1(
+                [response.resources, ...(response.applicationPages ?? []).map(page => page.resources)], null,
+                { requireProviderModels: true, providerApplications: applications },
+            ).get(`${team.id}:${resource.id}`);
+            const expectedApplication = custom ? { kind: 'custom_direct',
+                agentTargetKey: `agent:${agent.manifest.id}/${agent.id}`, endpointTemplateId: 'chat', protocol: 'openai-chat' } : application;
+            const offer = merge(page);
+            expect(offer?.readiness).toEqual({ kind: 'available' });
+            const rows = offer?.providerModels;
             expect(rows).toEqual([expect.objectContaining({ selection: expect.objectContaining({ modelId: allowed, deliveryMode: 'direct' }),
-                application, availability: 'available', direct: { sourceMemberKey, sourceVersion } })]);
+                application: expectedApplication, availability: 'available', direct: { sourceMemberKey, sourceVersion } })]);
             expect(picker.body).not.toContain(key);
-            expect(vendor).toHaveBeenCalled();
-            const refused = await pick(machine.id, otherTeam.id);
-            expect(refused.statusCode, refused.body).toBe(200);
-            expect(TeamCredentialResourceDiscoveryPageV1Schema.parse(refused.json()).resources[0]).toMatchObject({
-                readiness: { kind: 'policy_denied', reason: 'team_context_required' }, providerModels: [],
-            });
+            expect(picker.body).not.toContain(providerUrl);
+            if (custom) {
+                const incompatible = await pick(machine.id, team.id, false);
+                expect(incompatible.statusCode, incompatible.body).toBe(200);
+                expect(merge(TeamCredentialResourceDiscoveryPageV1Schema.parse(incompatible.json()))).toMatchObject({
+                    readiness: { kind: 'broker_unavailable', reason: 'incompatible' },
+                    deliveryUnavailableReason: 'provider_incompatible_with_agent', providerModels: [],
+                });
+            } else {
+                expect(vendor).toHaveBeenCalled();
+            }
+            const personal = await pick(machine.id, custom ? null : otherTeam.id);
+            expect(personal.statusCode, personal.body).toBe(200);
+            expect(merge(TeamCredentialResourceDiscoveryPageV1Schema.parse(personal.json()))).toMatchObject(
+                policy === 'personal_allowed' ? { readiness: { kind: 'available' }, providerModels: rows }
+                    : { readiness: { kind: 'policy_denied', reason: policy }, providerModels: [] },
+            );
             const { kind: _catalogDiscriminator, ...selection } = rows![0]!.selection;
             const session = await db.session.create({ data: { accountId: recipient!.id, primaryTeamId: team.id,
                 tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
             const binding = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: 1, ref: { source: 'team_resource', ...selection } },
                 { application: rows![0]!.application, executionMachineId: machine.id });
+            const sessionScope = { sessionId: session.id, accountId: recipient!.id, authentication: TEST_AUTHENTICATION };
+            if (policy === 'team_visibility_required') {
+                await expect(inTx(tx => grantRequiredTeamVisibilityAndValidateBindingInTx(tx, {
+                    ...sessionScope, intent: binding, consentTeamId: team.id,
+                }))).resolves.toEqual({ ok: true });
+            }
             await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
-                sessionId: session.id, accountId: recipient!.id, authentication: TEST_AUTHENTICATION, intents: [binding],
+                ...sessionScope, intents: [binding],
             }))).resolves.toEqual({ ok: true });
             const signal = new AbortController().signal;
             const start = (modelId: string) => openSessionTeamCredentialProviderBinding({
-                sessionId: session.id, machineId: machine.id, agentId: 'codex', agentTargetKey: selection.agentTargetKey,
+                sessionId: session.id, machineId: machine.id, agentId: agent.id, agentTargetKey: selection.agentTargetKey,
                 modelId, binding,
                 lease, materializationBaseDir: workingDir, signal,
                 readCatalog: () => readSessionTeamCredentialProviderModels({
                     homeDomainAction: async request => (await post(catalogPath, request.input as object)).json(),
-                    lease, agentId: 'codex', agentTargetKey: selection.agentTargetKey, resourceId: selection.resourceId,
-                    teamId: selection.teamId, deliveryMode: 'direct', executionMachineId: machine.id, sessionId: session.id, signal, application,
+                    lease, agentId: agent.id, agentTargetKey: selection.agentTargetKey, resourceId: selection.resourceId,
+                    teamId: selection.teamId, deliveryMode: 'direct', executionMachineId: machine.id, sessionId: session.id, signal,
+                    application: rows![0]!.application,
                 }),
                 openTeamDirect: createDaemonTeamCredentialDirectMaterialOpen({ clientOpen: materialClient.open,
                     workerMachineId: machine.id, signal }),
             });
             const opened = await start(selection.modelId);
-            expect(opened?.providerBinding).toMatchObject({ model: { id: allowed }, upstream: { protocol: application.protocol } });
+            expect(opened?.providerBinding).toMatchObject({ model: { id: allowed },
+                upstream: { protocol: expectedApplication.protocol, normalizedUrl: providerUrl } });
+            if (custom) {
+                const env = opened!.environmentOverlay;
+                expect(env.map(entry => entry.value)).toContain(key);
+                const config = env.find(entry => entry.name === OPENCODE_CONFIG_CONTENT_ENV_KEY)?.value;
+                expect(typeof config).toBe('string');
+                const parsed = JSON.parse(typeof config === 'string' ? config : '') as {
+                    model: string; provider: Record<string, unknown>;
+                };
+                const [providerId] = Object.keys(parsed.provider);
+                expect(parsed.provider[providerId!]).toMatchObject({
+                    options: { baseURL: providerUrl }, models: { [allowed]: {} },
+                });
+                expect(parsed.model).toBe(`${providerId}/${allowed}`);
+                if (customProbe) expect(vendor).toHaveBeenCalled();
+                else expect(vendor).not.toHaveBeenCalled();
+            }
             await opened?.cleanup();
             await expect(start(excluded)).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
             const catalogOpen = (machineId: string, accountId = recipient!.id) => post(openPath, {
@@ -979,7 +1019,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             }, accountId);
             expect((await catalogOpen(outsiderMachine.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
             expect((await catalogOpen(outsiderMachine.id, outsider!.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
-            expect((await catalogOpen(machine.id)).json()).toEqual({ error: 'team_context_required' });
+            if (policy !== 'personal_allowed') expect((await catalogOpen(machine.id)).json()).toEqual({
+                error: policy === 'team_visibility_required' ? 'team_visibility_required' : 'team_context_required',
+            });
             await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } });
             expect((await catalogOpen(machine.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
             await expect(start(allowed)).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });

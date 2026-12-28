@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { createProviderErrorV1, sharedConnectionErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -9,6 +11,7 @@ import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from 
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import type {
   TeamCredentialBrokerPlacementV1,
+  TeamCredentialDirectMaterialPayloadV1,
   TeamCredentialSourceBindingV1,
   TeamCredentialSourceMemberV1,
 } from '@happier-dev/protocol/teams';
@@ -48,9 +51,12 @@ type ProviderDefinitionBinding = Readonly<{
   definitionRevision: number;
 }>;
 
+type ProviderDirectCustomFacts = NonNullable<Extract<
+  TeamCredentialDirectMaterialPayloadV1['material'], { kind: 'provider_api_key' }
+>['runtimeBinding']['custom']>;
+
 type ProviderConnectionSourceSnapshot = Readonly<{
   source: ProviderConnectionSource;
-  provider: ProviderDefinitionBinding | null;
   machineId: string;
   connectionRevision: number;
   endpointSetFingerprint: string;
@@ -66,14 +72,20 @@ type ProviderConnectionSourceSnapshot = Readonly<{
     resolvedAddresses: readonly string[];
   }>;
   credentialRef: ProviderProbeHostCredentialReference;
-}>;
+}> & (
+  | Readonly<{ provider: ProviderDefinitionBinding }>
+  | Readonly<{ provider: null; customTemplate: ProviderDirectCustomFacts['template'] }>
+);
 
 export type ProviderConnectionBrokerSourceSnapshot = ProviderConnectionSourceSnapshot;
 export type ProviderConnectionDirectSourceSnapshot = ProviderConnectionSourceSnapshot & Readonly<{
   /** Every address the shared key may be used for; at least one. */
   directEndpoints: readonly (ProviderConnectionSourceSnapshot['endpoint']
     & Readonly<{ credentialTransport: ProviderCredentialTransportV1 }>)[];
-}>;
+}> & (
+  | Readonly<{ provider: ProviderDefinitionBinding; custom?: never }>
+  | Readonly<{ provider: null; custom: ProviderDirectCustomFacts }>
+);
 
 export type ResolveProviderConnectionBrokerSourceInput = Readonly<{
   source: ProviderConnectionSource;
@@ -250,13 +262,12 @@ function projectProviderConnectionSource(
     ok: true,
     snapshot: {
       source: input.source,
-      provider: contribution && {
-        identity: {
-          pluginId: contribution.pluginId,
-          localId: contribution.definition.id,
+      ...(record.source.kind === 'custom' ? { provider: null, customTemplate: record.source.template } : {
+        provider: {
+          identity: { pluginId: record.source.pluginId, localId: record.source.definition.id },
+          definitionRevision: record.source.definition.v,
         },
-        definitionRevision: contribution.definition.v,
-      },
+      }),
       machineId: input.machineId,
       connectionRevision: record.connection.revision,
       endpointSetFingerprint: record.endpointSetFingerprint,
@@ -305,6 +316,17 @@ export function selectProviderConnectionDirectEndpoints(record: ResolvedProvider
   ));
 }
 
+function readProviderDirectCustomFacts(
+  template: ProviderDirectCustomFacts['template'],
+  providerSettings: ProviderSettingsV1,
+  connectionId: string,
+): ProviderDirectCustomFacts {
+  return {
+    template,
+    manualModels: readOwnRecordValue(providerSettings.manualModelsByConnectionId, connectionId) ?? [],
+  };
+}
+
 /** Enters the existing exact Provider snapshot owner and adds every published endpoint. */
 export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
   source: ProviderConnectionSource;
@@ -342,11 +364,21 @@ export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
     endpointTemplateId: endpoint.endpointTemplateId,
     protocol: endpoint.protocol,
   }, resolution.record);
-  return resolved.ok ? { ok: true, snapshot: { ...resolved.snapshot,
+  if (!resolved.ok) return resolved;
+  const snapshot = {
+    ...resolved.snapshot,
     directEndpoints: candidates.map(({ endpoint, credential }) => ({
       endpointTemplateId: endpoint.endpointTemplateId, normalizedUrl: endpoint.normalizedUrl, protocol: endpoint.protocol,
       publicHeaders: endpoint.publicHeaders, resolvedAddresses: endpoint.resolvedAddresses, credentialTransport: credential.transport,
-    })) } } : resolved;
+    })),
+  };
+  return {
+    ok: true,
+    snapshot: snapshot.provider === null ? {
+      ...snapshot,
+      custom: readProviderDirectCustomFacts(snapshot.customTemplate, input.providerSettings, input.source.connectionId),
+    } : snapshot,
+  };
 }
 
 /**
@@ -514,7 +546,7 @@ async function projectBrokerSourceWithSavedSecretAdmission(input: Readonly<{
  * latest value for every request, a rotated direct credential must invalidate
  * the captured snapshot before it can be published. */
 export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
-  expected: ProviderConnectionSourceSnapshot;
+  expected: ProviderConnectionSourceSnapshot & Readonly<{ custom?: ProviderDirectCustomFacts }>;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   localCandidateUrlsByConnectionId?: ResolveProviderConnectionBrokerSourceInput['localCandidateUrlsByConnectionId'];
@@ -523,6 +555,7 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
   try {
     const accountSnapshot = input.getAccountSettingsSnapshot();
     if (!accountSnapshot) return false;
+    const providerSettings = readProviderSettingsForCli(accountSnapshot).settings;
     const current = resolveProviderConnectionBrokerSource({
       source: input.expected.source,
       machineId: input.expected.machineId,
@@ -530,7 +563,7 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
       protocol: input.expected.endpoint.protocol,
       expectedCredentialTransport: input.expected.credentialRef.transport,
       accountSettings: accountSnapshot.settings,
-      providerSettings: readProviderSettingsForCli(accountSnapshot).settings,
+      providerSettings,
       savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(accountSnapshot),
       registry: input.registry,
       dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
@@ -539,6 +572,10 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
         : {}),
     });
     if (!current.ok) return false;
+    if (input.expected.custom && (current.snapshot.provider !== null || !isDeepStrictEqual(
+      input.expected.custom,
+      readProviderDirectCustomFacts(current.snapshot.customTemplate, providerSettings, input.expected.source.connectionId),
+    ))) return false;
     const expectedReference = input.expected.credentialRef.reference;
     const currentReference = current.snapshot.credentialRef.reference;
     return expectedReference.kind === 'apiKey'

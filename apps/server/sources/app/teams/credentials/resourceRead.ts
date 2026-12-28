@@ -7,7 +7,7 @@ import { readSelectedTeamCredentialResourceIdentitiesInTx, readTeamCredentialRes
 import { readTeamCredentialAllowedRoutes, readTeamCredentialDeliveryConfiguration } from './resourceDeliveryRead';
 import { readManagedNativeCredentialTargetInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { TeamCredentialSourceResourceAdministrationV1Schema, teamCredentialSourceLocatorKeyV1, teamCredentialSourceLocatorV1, type TeamCredentialSourceLocatorV1 } from '@happier-dev/protocol/teams';
-import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { MachinePoolPrivateLabelProjectionV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import type { Tx } from "@/storage/inTx";
@@ -922,7 +922,7 @@ type CredentialReadInput = Readonly<{
     resourceId?: string;
     actorAccountId: string;
     authentication: TeamOperationAuthenticationContext;
-    application?: ProviderBrokerApplicationBindingV1;
+    application?: TeamCredentialProviderApplicationQueryV1;
     executionMachineId?: string;
     plannedSession?: PlannedSessionTeamCredentialContextV1;
     sessionId?: string;
@@ -967,7 +967,7 @@ export async function readTeamCredentialCatalogInTx(tx: Tx, input: CredentialRea
 export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<CredentialReadInput, 'teamId'> & Readonly<{
     teamIds: readonly string[];
     resourceIds?: readonly string[];
-    applications?: readonly ProviderBrokerApplicationBindingV1[];
+    applications?: readonly TeamCredentialProviderApplicationQueryV1[];
 }>) {
     const requestedTeams = new Set(input.teamIds);
     const selectedResources = input.resourceIds === undefined ? undefined
@@ -1018,7 +1018,6 @@ export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<Creden
     }
     const result = await readAdmittedTeamCredentialCatalogInTx(tx, {
         ...input, teamIds: admittedTeamIds, queryKey, selectedWindow,
-        includeApplicationProjection: input.applications !== undefined,
     });
     return result.ok ? { ...result, page: { ...result.page, failures } } : result;
 }
@@ -1029,7 +1028,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     queryKey: string;
     selectedTeamScope?: true;
     selectedWindow?: Awaited<ReturnType<typeof readTeamCredentialResourceCandidatesInTx>>;
-    includeApplicationProjection?: boolean;
+    applications?: readonly TeamCredentialProviderApplicationQueryV1[];
 }>) {
     const limit = input.limit ?? 50;
     const queryKey = input.queryKey;
@@ -1168,16 +1167,16 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     const projectionRequests: TeamCredentialCatalogProjectionRequest[] = [];
     const nativeTargetsByCustodian = new Map<string, ReturnType<typeof readManagedNativeCredentialTargetInTx>>();
     const unavailableNativeResourceIds = new Set<string>();
-    if (input.application || input.includeApplicationProjection) {
+    const applications = input.application ? [input.application] : input.applications ?? [];
+    const includesPluginApplication = applications.some(application => 'implementationIdentity' in application);
+    if (applications.length > 0) {
         for (const { row, resource } of selected) {
             if (sourceRequiresReconnect(resource.readiness)) continue;
             const facts = projectionFactsByResourceId.get(row.id);
             if (!facts || facts.entitlement.allowedRoutes.length === 0) continue;
             const entitlement = facts.entitlement;
-            const placementRead = readTeamCredentialBrokerPlacement(row);
-            const hasBrokerPlacement = placementRead.ok && placementRead.placement !== null;
             const source = facts.source;
-            if (source === null) continue;
+            if (source === null || (!includesPluginApplication && source.kind !== 'provider_connection')) continue;
             let policy: unknown;
             try {
                 policy = row.requestPolicyJson === null ? null : JSON.parse(row.requestPolicyJson);
@@ -1198,7 +1197,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                 source,
                 allowedModelIds: requestPolicy.data?.allowedModelIds ?? null,
             };
-            if (entitlement.mayBroker && hasBrokerPlacement) {
+            const placement = includesPluginApplication && entitlement.mayBroker ? readTeamCredentialBrokerPlacement(row) : null;
+            if (placement?.ok && placement.placement !== null) {
                 projectionRequests.push({ ...base, deliveryMode: "brokered",
                     ...(requestPolicy.data?.allowedProtocolKinds != null ? { allowedProtocolKinds: requestPolicy.data.allowedProtocolKinds } : {}),
                     reasoningEffort: requestPolicy.data?.reasoningEffort, directMaterialReferences: [] });
@@ -1213,7 +1213,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                     } : undefined;
                 projectionRequests.push({ ...base, deliveryMode: "direct", directMaterialReferences, recipientCatalog });
             }
-            if (entitlement.allowedRoutes.includes('vendor-native')) {
+            if (includesPluginApplication && entitlement.allowedRoutes.includes('vendor-native')) {
                 let target = nativeTargetsByCustodian.get(row.custodianAccountId);
                 if (!target && input.executionMachineId && source.kind === 'provider_connection') {
                     target = readManagedNativeCredentialTargetInTx(tx, { accountId: input.actorAccountId,
@@ -1241,7 +1241,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     }, projectionRequests, unavailableNativeResourceIds,
     // Private inputs for the route's live placement projection; never serialized
     // into the recipient DTO or used as a second entitlement decision.
-    brokerReadinessRequests: selected.flatMap(({ row, resource }) => resource.mayBroker
+    brokerReadinessRequests: selected.flatMap(({ row, resource }) => (applications.length === 0 || includesPluginApplication)
+        && resource.mayBroker
         && !sourceRequiresReconnect(resource.readiness)
         && projectionFactsByResourceId.get(row.id)?.sourceIsCurrent
         && projectionFactsByResourceId.get(row.id)?.sessionUsePolicyValid ? [{

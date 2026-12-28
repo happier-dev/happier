@@ -1,4 +1,5 @@
-import type { ActionExecutorDeps, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import type { ActionExecutorDeps, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourcePageV1Schema,
   type TeamCredentialResourceDiscoverInputV1, type TeamCredentialResourceDiscoveryPageV1,
@@ -84,7 +85,7 @@ export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
   resourceId?: string;
   executionMachineId?: string;
   sessionId?: string;
-  application?: ProviderBrokerApplicationBindingV1;
+  application?: TeamCredentialProviderApplicationQueryV1;
   brokerModelId?: string;
   signal?: AbortSignal;
 }>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
@@ -155,7 +156,7 @@ type CatalogInput = Readonly<{
   resourceId?: string;
   resourceIds?: readonly string[];
   onDiscoveryFailures?: (failures: readonly TeamCredentialResourceDiscoveryPageV1['failures'][number][]) => void;
-  applications: readonly ProviderBrokerApplicationBindingV1[];
+  applications: readonly TeamCredentialProviderApplicationQueryV1[];
   executionMachineId?: string;
   signal?: AbortSignal;
 }> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel' | 'sessionId'>;
@@ -227,7 +228,7 @@ async function readSessionTeamCredentialApplicationPages(input: CatalogInput): P
   const exactId = input.resourceId ?? (input.resourceIds?.length === 1 ? input.resourceIds[0] : undefined);
   const brokerModel = input.brokerModel?.resourceId === exactId ? input.brokerModel : undefined;
   const applications = input.applications.length > 0 ? input.applications : [undefined];
-  const readApplication = (application: ProviderBrokerApplicationBindingV1 | undefined) =>
+  const readApplication = (application: TeamCredentialProviderApplicationQueryV1 | undefined) =>
     readSpawnConnectedServicesTeamResources({
       homeDomainAction: input.homeDomainAction, teamIds, ...(application ? { application } : {}),
       ...(exactId ? { resourceId: exactId } : {}),

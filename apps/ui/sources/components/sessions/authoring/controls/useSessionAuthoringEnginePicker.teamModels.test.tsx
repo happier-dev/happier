@@ -12,7 +12,8 @@ import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '@/co
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import { DaemonProviderModelProjectionRequestV1Schema, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { renderHook, renderScreen as renderAppScreen, standardCleanup, teamSummaryFixture, createRootLayoutFeaturesResponse, createMachineFixture } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, createProviderModelProjectionFixture,
@@ -40,9 +41,10 @@ const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatal
 afterEach(async () => { await standardCleanup(); await account.reset(); });
 
 async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 'team_context_required' = 'personal_allowed',
-    deliveryMode: 'brokered' | 'vendor-native' = 'brokered') {
+    deliveryMode: 'brokered' | 'vendor-native' | 'direct' = 'brokered') {
+    const customDirect = deliveryMode === 'direct';
     const agentTargetKey = 'agent:happier.agent.codex/codex';
-    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    const pluginResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
         id: 'qa-ent-1107-sd-muse', teamId: 'team-b', displayName: {
             content: { t: 'plain', v: 'Team Muse' }, recipientEnvelope: null, legacyPlaintext: true,
         }, resourceRevision: 1,
@@ -60,9 +62,23 @@ async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 't
                 endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
             sourceRevision: 'catalog-228', availability: 'available' }],
     });
-    rpc.setResponse(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, createProviderModelProjectionFixture({
-        agentTargetKey, groups: [], teamCredentialResources: [resource],
-    }));
+    const pluginModel = pluginResource.providerModels[0]!;
+    const resource: typeof pluginResource = customDirect ? { ...pluginResource,
+        displayName: { content: { t: 'plain', v: 'Custom gateway' }, recipientEnvelope: null, legacyPlaintext: true },
+        mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current',
+        sourcePresentation: { kind: 'provider', provider: null },
+        providerModels: [{ ...pluginModel, descriptor: { ...pluginModel.descriptor, name: 'Gateway model' },
+            application: { kind: 'custom_direct', agentTargetKey, endpointTemplateId: 'responses', protocol: 'openai-responses' },
+            direct: { sourceMemberKey: 'fixture-member', sourceVersion: 'fixture-source-version' },
+        }],
+    } : pluginResource;
+    const genericResource = customDirect ? { ...resource, providerModels: [] } : resource;
+    rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async ({ payload }) => {
+        const request = DaemonProviderModelProjectionRequestV1Schema.parse(payload);
+        return createProviderModelProjectionFixture({ agentTargetKey, groups: [],
+            teamCredentialResources: customDirect ? request.teamCredentialResources ?? [] : [resource],
+        });
+    });
     rpc.setResponse(RPC_METHODS.CAPABILITIES_INVOKE, { ok: true, result: { availableModels: [{ id: 'gpt-6-luna', name: 'GPT 6 Luna' }],
         supportsFreeform: false, runtimeDescriptorV1Accepted: true, source: 'dynamic' } });
     const { serverId } = await account.restore({ accountId: 'account-b',
@@ -72,12 +88,13 @@ async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 't
         [ACP_CATALOG_ROWS_ROUTE_V1]: { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: { v: 1, definitions: [] } } } },
         '/v1/teams/list': { body: { items: [teamSummaryFixture({ id: 'team-b' })], nextCursor: null } },
-        '/v1/teams/credential-resources/entitled/list': { body: { resources: [resource], nextCursor: null } },
+        '/v1/teams/credential-resources/entitled/list': { body: { resources: [genericResource], nextCursor: null } },
         '/v1/teams/credential-resources/entitled/discover': { select: value => {
-            const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(value);
-            const page = (requested?: typeof resource.providerModels[number]['application']) => ({
-                resources: [{ ...resource, providerModels: resource.providerModels.filter(model =>
-                    JSON.stringify(model.application) === JSON.stringify(requested)) }],
+            const { application, applications, executionMachineId } = TeamCredentialResourceDiscoverInputV1Schema.parse(value);
+            const page = (requested?: typeof application) => ({
+                resources: [{ ...resource, providerModels: requested && (!customDirect || executionMachineId === 'machine-a')
+                    ? resource.providerModels.filter(model => matchesTeamCredentialProviderApplicationV1(requested, model.application))
+                    : [] }],
                 nextCursor: null,
             });
             return { body: { ...page(application), failures: [],
@@ -123,8 +140,8 @@ it.each(['personal_allowed', 'team_context_required'] as const)('offers a standa
     await vi.waitFor(() => expect(onChange.mock.lastCall?.[0]).toMatchObject({ modelSelection: { source: 'team_resource', ...ref } }));
 });
 
-it('offers a Team provider model on the authored Machine and round-trips its exact application without a native model carrier', async () => {
-    const { resource, serverId, entry, values, agentTargetKey } = await restoreTeamModelContext();
+it.each(['brokered', 'direct'] as const)('offers a %s Team provider model and round-trips its exact application', async deliveryMode => {
+    const { resource, serverId, entry, values, agentTargetKey } = await restoreTeamModelContext('personal_allowed', deliveryMode);
     const onChangeFields = vi.fn();
     const hook = await renderHook((authored: WorkflowStepExecutionSelection) => useSessionAuthoringEnginePicker({ values: authored, onChangeFields, facts: {
         agentPickerContext: { machineId: 'machine-a', serverId, directory: '/repo' },
@@ -134,7 +151,7 @@ it('offers a Team provider model on the authored Machine and round-trips its exa
     const detail = hook.getCurrent().options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
     if (!React.isValidElement(detail)) throw new Error('missing_picker_detail');
     const screen = await renderScreen(detail);
-    const testID = 'model-picker-overlay-option:' + JSON.stringify(['team_resource', 'team-b', resource.id, 1, 'brokered', agentTargetKey, 'muse-spark-1.3-contributor']);
+    const testID = `model-picker-overlay-option:${sessionModelSelectionKey(resource.providerModels[0]!.selection)}`;
     await vi.waitFor(() => {
         const row = screen.findByTestId(testID);
         expect(row).not.toBeNull();
@@ -147,7 +164,7 @@ it('offers a Team provider model on the authored Machine and round-trips its exa
     expect(saved.modelSelection).toBeNull();
     expect(saved.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('minimal');
     expect(saved.teamCredentialBindings).toEqual([{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
-        teamId: 'team-b', expectedResourceRevision: 1, deliveryMode: 'brokered', providerModelSelection: {
+        teamId: 'team-b', expectedResourceRevision: 1, deliveryMode, providerModelSelection: {
             agentTargetKey, modelId: 'muse-spark-1.3-contributor', application: resource.providerModels[0]!.application,
             executionMachineId: 'machine-a',
         } }]);

@@ -187,7 +187,8 @@ describe('Voice Agent model catalog at its admitted Account Home', () => {
     it.each([true, false])('discovers and preserves the exact Team model selection with personal Providers enabled=%s', async providersEnabled => {
         const scope = await restoreVoiceModelHome(true, providersEnabled);
         const demand = resolveAccountAgentTeamCredentialDemand(targetKey, { kind: 'account' });
-        const application = demand.applications[0]!;
+        const application = demand.applications.find(candidate => 'implementationIdentity' in candidate);
+        if (!application) throw new Error('Missing built-in Claude broker application');
         const declarations = readAccountProviderDeclarations({ kind: 'account' });
         daemon.setResponse(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, { protocolVersion: 1,
             projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,

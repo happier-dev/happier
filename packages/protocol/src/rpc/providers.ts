@@ -27,7 +27,8 @@ import {
   ProviderProbeObservationIdentityV1Schema,
   ProviderProbeRequestFingerprintV1Schema,
 } from '../providers/fingerprints.js';
-import { ProviderBrokerApplicationBindingV1Schema, ProviderBrokerSourceApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
+import { ProviderBrokerSourceApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
+import { matchesTeamCredentialProviderApplicationV1, TeamCredentialProviderApplicationQueryV1Schema, TeamCredentialProviderApplicationV1Schema } from '../teams/credentials/providerModelCatalogV1.js';
 import { ProviderCredentialTransportV1Schema } from '../providers/credentials/v1.js';
 import { ProviderBindingAuthorizationTicketV1Schema, ProviderMachineGrantV1Schema } from '../providers/grants/v1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../providers/endpointUrlSchema.js';
@@ -806,7 +807,7 @@ export type DaemonProviderConnectionMutationResponseV1 = z.infer<typeof DaemonPr
 export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: ProviderMachineIdSchema,
   agentTargetKey: BackendTargetKeyV2Schema,
-  application: z.optional(ProviderBrokerApplicationBindingV1Schema),
+  application: z.optional(TeamCredentialProviderApplicationQueryV1Schema),
   /** Opt-in keeps older broker-only callers compatible with the strict response schema. */
   includeDirectMaterialization: z.optional(z.literal(true)),
   /** Opt-in keeps strict older projection consumers on their unchanged row shape. */
@@ -1043,7 +1044,7 @@ export const DaemonProviderModelProjectionRowV1Schema = lazyZodSchema(() => z.st
   descriptor: ProviderModelDescriptorV1Schema,
   /** Admitted source slots for grouping, independent of the selected downstream protocol. */
   gatewaySlots: z.optional(z.array(QualifiedConnectedAccountPurposeBindingV1Schema)),
-  application: z.optional(ProviderBrokerApplicationBindingV1Schema),
+  application: z.optional(TeamCredentialProviderApplicationV1Schema),
   sourceFacts: z.optional(ProviderModelBindingSourceV1Schema),
   /** Retired: an older daemon still sends it; nothing reads it. */
   confirmationSource: z.optional(ProviderModelConfirmationSourceV1Schema),
@@ -1138,12 +1139,7 @@ export const DaemonProviderModelProjectionGroupV1Schema = lazyZodSchema(() => z.
       });
     }
     const application = row.application;
-    if (!application
-      || application.agentTargetKey !== support.application.agentTargetKey
-      || application.implementationIdentity.pluginId !== support.application.implementationIdentity.pluginId
-      || application.implementationIdentity.localId !== support.application.implementationIdentity.localId
-      || application.endpointTemplateId !== support.application.endpointTemplateId
-      || application.protocol !== support.application.protocol) {
+    if (!application || !matchesTeamCredentialProviderApplicationV1(support.application, application)) {
       ctx.addIssue({
         code: 'custom',
         path: ['rows', index, 'requestPolicySupport', 'application'],

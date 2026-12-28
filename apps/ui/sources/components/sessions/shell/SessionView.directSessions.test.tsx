@@ -61,6 +61,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { buildCodexAgentRuntimeDescriptorV1 } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
 import { TeamCredentialResourceCatalogEntryV1Schema, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS, type DaemonProviderBindingStatusResponseV1 } from '@happier-dev/protocol/rpc';
 import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -1151,12 +1152,8 @@ describe('SessionView (direct sessions)', () => {
     // The recipient catalog is one batched read: each requested application receives its own projection of the
     // same candidate window, in request order.
     answerTeamCredentialDiscoveryForTests(homes, canonicalDraftScope.serverId, request => {
-      const projectFor = (requested: typeof application | undefined) => {
-        const matches = requested?.agentTargetKey === application.agentTargetKey
-          && requested.implementationIdentity.pluginId === application.implementationIdentity.pluginId
-          && requested.implementationIdentity.localId === application.implementationIdentity.localId
-          && requested.endpointTemplateId === application.endpointTemplateId
-          && requested.protocol === application.protocol;
+      const projectFor = (requested: typeof request.application) => {
+        const matches = requested && matchesTeamCredentialProviderApplicationV1(requested, application);
         return { resources: request.teamIds.includes(selection.teamId) ? [{ ...resource,
           providerModels: matches ? resource.providerModels : [],
         }] : [], nextCursor: null };

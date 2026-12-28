@@ -1,15 +1,23 @@
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { isDeepStrictEqual } from 'node:util';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 
-/** Material delivery consumes these facts; picker/model preferences and row revisions are independent. */
+/** Material delivery consumes the source facts and custom model list; picker preferences and row revisions are independent. */
 export function sameProviderConnectionsDirectMaterial(
   admitted: ActiveAccountSettingsSnapshot['providerConnectionsCatalog'],
   current: ActiveAccountSettingsSnapshot['providerConnectionsCatalog'],
 ): boolean {
   if (admitted === current) return true;
   if (admitted?.status !== 'ready' || current?.status !== 'ready') return false;
-  return (['connections', 'accountGrants', 'machineGrants', 'secretBindingsByConnectionId'] as const)
-    .every(field => isDeepStrictEqual(admitted.catalog[field], current.catalog[field]));
+  if (!(['connections', 'accountGrants', 'machineGrants', 'secretBindingsByConnectionId'] as const)
+    .every(field => isDeepStrictEqual(admitted.catalog[field], current.catalog[field]))) return false;
+  const admittedManualModels = admitted.catalog.manualModelsByConnectionId;
+  const currentManualModels = current.catalog.manualModelsByConnectionId;
+  if (admittedManualModels === currentManualModels) return true;
+  return current.catalog.connections.every(connection => connection.source.kind !== 'custom' || isDeepStrictEqual(
+    readOwnRecordValue(admittedManualModels, connection.id) ?? [],
+    readOwnRecordValue(currentManualModels, connection.id) ?? [],
+  ));
 }
 
 /** Cleanup reports wrap an admitted row without changing its revision or catalog. */

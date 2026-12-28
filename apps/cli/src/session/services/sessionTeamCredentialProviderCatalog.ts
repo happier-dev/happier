@@ -1,11 +1,16 @@
-import type { ActionExecutorDeps, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import type { ActionExecutorDeps, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
 import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
 
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { projectAgentProviderBrokerApplications } from '@/providers/broker/applicationProjection';
-import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
+import {
+  matchesTeamCredentialProviderApplicationV1,
+  projectCustomDirectTeamCredentialApplicationsV1,
+  type TeamCredentialProviderApplicationQueryV1,
+  type TeamCredentialProviderApplicationV1,
+} from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { readSessionTeamCredentialResourceCatalog } from './sessionTeamCredentialCatalog';
 import { SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
 import { projectTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
@@ -21,9 +26,9 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
   sessionId?: string;
   teamId: string;
   deliveryMode: TeamCredentialRouteV1;
-  application?: ProviderBrokerApplicationBindingV1;
+  application?: TeamCredentialProviderApplicationV1;
   /** Leaves out the applications a key that is already here can't serve. */
-  serves?: (application: ProviderBrokerApplicationBindingV1) => boolean;
+  serves?: (application: TeamCredentialProviderApplicationQueryV1) => boolean;
   brokerModelId?: string;
   signal: AbortSignal;
 }>): Promise<TeamCredentialResourceCatalogEntryV1['providerModels']> {
@@ -34,10 +39,13 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
       : 'agent_unavailable';
     throw new SessionTeamCredentialLaunchUnavailableError(code, 'agent_requirements');
   }
-  const supported = readSessionTeamCredentialApplications(input, requirements);
-  const { application, serves } = input;
-  const applications = supported.filter(candidate => (!application || isSameTeamCredentialBrokerApplication(candidate, application))
-    && (!serves || serves(candidate)));
+  const { application, serves, deliveryMode } = input;
+  const supported = readSessionTeamCredentialApplications(input, requirements).filter(candidate =>
+    deliveryMode === 'direct' || 'implementationIdentity' in candidate);
+  const applications = application
+    ? supported.some(candidate => matchesTeamCredentialProviderApplicationV1(candidate, application)) && (!serves || serves(application))
+      ? [application] : []
+    : serves ? supported.filter(serves) : supported;
   if ((application || serves) && applications.length === 0) {
     throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
   }
@@ -65,11 +73,11 @@ export function readSessionTeamCredentialApplications(input: Readonly<{
     agentId: string;
     agentTargetKey: string;
 }>, requirements = readLeasedAgentProviderRequirements(input)) {
-    return projectAgentProviderBrokerApplications({
-        registry: input.lease.registry.contributes,
-        agentTargetKey: input.agentTargetKey,
-        acceptedProtocols: requirements?.acceptsProtocols ?? [],
-    });
+    const target = { agentTargetKey: input.agentTargetKey, acceptedProtocols: requirements?.acceptsProtocols ?? [] };
+    return [
+        ...projectAgentProviderBrokerApplications({ ...target, registry: input.lease.registry.contributes }),
+        ...projectCustomDirectTeamCredentialApplicationsV1(target),
+    ];
 }
 
 export async function readQualifiedSessionTeamCredentialResources(input: Parameters<typeof readSessionTeamCredentialResourceCatalog>[0]

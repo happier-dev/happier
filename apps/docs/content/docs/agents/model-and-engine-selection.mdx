@@ -220,7 +220,7 @@ The unreleased child-session integration lets an attached delegate, plan, review
 
 ### Team model discovery in 0.3 development
 
-In unreleased 0.3 development, a Team Connected account or Pool used through Happier uses the credential owner's selected source on the machine it runs through for model discovery. Direct delivery instead uses the execution machine's accepted source context: after delivery, the running session publishes its Agent's model observation through the in-session model list. Browsing Direct declarations before launch does not deliver credentials or borrow that machine's observation.
+In unreleased 0.3 development, a Team Connected account or Pool used through Happier uses the credential owner's selected source on the machine it runs through for model discovery. Direct delivery instead uses the execution machine's accepted source context: after delivery, the running session publishes its Agent's model observation through the in-session model list. For a directly shared Provider connection, the execution machine can open the shared source to list its models before launch, including while the owner’s machine is offline.
 
 An observed model list replaces static declarations, including when a successful observation returns no models. Without an observation, the static fallback is labeled **Not checked**. Route readiness alone does not verify Account entitlement or a successful model request. Experimental Team Agent/model pairings show an **Experimental** badge and require no confirmation from either the credential owner or the recipient; hard incompatibility and ordinary access checks still apply. See [Shared credentials for a Team](/accounts/team-credentials#model-discovery-in-03-development) for delivery choices and limits.
 

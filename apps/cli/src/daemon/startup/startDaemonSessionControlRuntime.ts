@@ -270,6 +270,7 @@ import type { ExternalActionExecutionAuthorizationV1, ComposerRefV1, ConnectedAc
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { TeamCredentialErrorCodeV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
@@ -1351,6 +1352,7 @@ export async function startDaemonSessionControlRuntime(
         expectedResourceRevision: number;
         deliveryMode: TeamCredentialProviderModelSelectionV1['deliveryMode'];
         nativeDelivery?: TeamCredentialProviderModelSelectionV1['nativeDelivery'];
+        application?: TeamCredentialProviderApplicationV1;
         agentId: string;
         agentTargetKey: string;
         modelId: string;
@@ -15741,6 +15743,7 @@ export async function startDaemonSessionControlRuntime(
                     deliveryMode: TeamCredentialProviderModelSelectionV1['deliveryMode'];
                     expectedResourceRevision: number;
                     nativeDelivery?: TeamCredentialProviderModelSelectionV1['nativeDelivery'];
+                    application?: TeamCredentialProviderApplicationV1;
                   }> | null> => {
                     if (carriesRunSelection) {
                       return operation.consumer?.kind === 'execution_run'
@@ -15770,7 +15773,9 @@ export async function startDaemonSessionControlRuntime(
                     if (typeof teamId !== 'string'
                       || selection?.agentTargetKey !== operation.agentTargetKey
                       || (teamBinding.deliveryMode !== 'brokered' && selection.modelId !== operation.modelId)) return null;
+                    const application = teamBinding.deliveryMode === 'direct' ? teamBinding.providerModelSelection?.application : undefined;
                     return { teamId, deliveryMode: teamBinding.deliveryMode, expectedResourceRevision: teamBinding.expectedResourceRevision,
+                      ...(application ? { application } : {}),
                       ...(teamBinding.nativeDelivery ? { nativeDelivery: teamBinding.nativeDelivery } : {}) };
                   })();
                   if (!binding) throw new SessionTeamCredentialLaunchUnavailableError();
@@ -15784,6 +15789,7 @@ export async function startDaemonSessionControlRuntime(
                   resourceId: operation.resourceId,
                   expectedResourceRevision: binding.expectedResourceRevision,
                   deliveryMode: binding.deliveryMode,
+                  ...(binding.application ? { application: binding.application } : {}),
                   ...(binding.nativeDelivery ? { nativeDelivery: binding.nativeDelivery } : {}),
                   agentId: consumerAgentId,
                   agentTargetKey: operation.agentTargetKey,

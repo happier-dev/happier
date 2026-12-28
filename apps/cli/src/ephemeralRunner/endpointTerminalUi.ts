@@ -861,7 +861,7 @@ export function resolveEphemeralRunnerConsentReviewPresentation(input: Readonly<
   const reviewedModel = manifest.reviewedProviderModel;
   const artifact = manifest.binding.artifact;
   const agentTargetKey = reviewedModel.selection.agentTargetKey;
-  const sourceIdentity = reviewedModel.application.implementationIdentity;
+  const sourceIdentity = selection.application.implementationIdentity;
 
   return Object.freeze({
     documentLanguage: locale,

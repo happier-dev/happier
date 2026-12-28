@@ -1,6 +1,6 @@
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
-import type { ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolvePurposeTeamCredentialBindingIntents, type PurposeTeamResourceSelectionForSession } from './spawnConnectedServicesDefaults';
@@ -12,7 +12,10 @@ import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/pro
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '@/providers/broker/applicationProjection';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
+import {
+  matchesTeamCredentialProviderApplicationV1,
+  type TeamCredentialProviderApplicationQueryV1,
+} from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { SessionTeamCredentialLaunchUnavailableError, projectTeamCredentialLaunchFailure } from './sessionTeamCredentialLaunchError';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { selectSessionTeamCredentialProviderModel } from '@/providers/broker/sessionTeamCredentialProviderBinding';
@@ -39,7 +42,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   agentTargetKey: string;
   executionMachineId?: string;
   contributions: AgentSpawnPurposeContributions & Pick<ResolvedContributionRegistry, 'providersByContributionKey'>;
-  applications: readonly ProviderBrokerApplicationBindingV1[];
+  applications: readonly TeamCredentialProviderApplicationQueryV1[];
   readCatalog(scope: Pick<Parameters<typeof readSessionTeamCredentialResourceCatalog>[0],
     'teamIds' | 'resourceId' | 'resourceIds' | 'applications' | 'brokerModel'>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
   /** Opens the shared connection's private name for its recipient; null when it cannot be read here. */
@@ -102,8 +105,9 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
       source: 'team_resource', resourceId: legacyModelSource.resourceId, deliveryMode: 'brokered',
     } });
   }
+  const brokerApplications = input.applications.filter(application => 'implementationIdentity' in application);
   const managedSources = managedCandidates.flatMap(candidate => {
-    const applications = input.applications.filter(application => resolveManagedProviderBrokerPurpose({
+    const applications = brokerApplications.filter(application => resolveManagedProviderBrokerPurpose({
       registry, application, service: candidate.service,
     }) !== null);
     return applications.length > 0 ? [{ ...candidate, applications }] : [];
@@ -124,11 +128,13 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     && selectedPurposes.every(({ selection }) => selection.resourceId === explicitModelBinding.resourceId)
     ? { teamIds: [explicitModelBinding.teamId], resourceId: explicitModelBinding.resourceId } : {};
   const selectedApplication = explicitTeamModel?.application;
+  const supportedApplications = explicitModelBinding?.resourceId && explicitModelBinding.deliveryMode === 'direct'
+    ? input.applications : brokerApplications;
   const exactApplication = exactResource.resourceId && selectedApplication
     && explicitTeamModel?.executionMachineId === input.executionMachineId
-    ? input.applications.find(application => isSameTeamCredentialBrokerApplication(application, selectedApplication))
-    : undefined;
-  const catalogApplications = exactApplication ? [exactApplication] : input.applications;
+    && supportedApplications.some(application => matchesTeamCredentialProviderApplicationV1(application, selectedApplication))
+    ? selectedApplication : undefined;
+  const catalogApplications = exactApplication ? [exactApplication] : supportedApplications;
   const resourceIds = [...new Set([
     ...selectedPurposes.map(({ selection }) => selection.resourceId),
     ...managedSources.map(({ selection }) => selection.resourceId),
@@ -201,7 +207,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   if (explicitModelBinding?.resourceId === null || model?.providerConnectionId != null) {
     return { options: normalizedOptions, teamModelRow: null };
   }
-  if (input.applications.length === 0 && (explicitModelBinding?.resourceId || modelSourceResources.size > 0)) {
+  if (catalogApplications.length === 0 && (explicitModelBinding?.resourceId || modelSourceResources.size > 0)) {
     throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
   }
   if (!explicitModelBinding && (!fresh || modelSourceResources.size === 0)) {
@@ -247,7 +253,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     && candidate.selection.deliveryMode === deliveryMode
     && candidate.selection.agentTargetKey === model.agentTargetKey
     && candidate.selection.modelId === model.modelId
-    && modelApplications.some(application => isSameTeamCredentialBrokerApplication(application, candidate.application))
+    && modelApplications.some(application => matchesTeamCredentialProviderApplicationV1(application, candidate.application))
   ));
   const row = automatic?.selection.deliveryMode === deliveryMode
     ? automatic : matchingRows.find(candidate => candidate.availability === 'available');

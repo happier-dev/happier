@@ -17,7 +17,7 @@ import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { resolveProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/providers/catalog/currentSelectionRecoveryV1';
 import type { ProviderManagedSourceModelCatalogV1 } from '@happier-dev/protocol/rpc/providers';
-import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { ProviderCatalogDeclarationV1, ProviderBoundModelRef, ProviderConnectionId, ProviderCredentialTransportV1, ProviderBrokerApplicationBindingV1, ProviderModelDescriptorV1, ProviderWireProtocol, PersistedBackendTargetRefV2, ProviderRuntimeStateFileV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 import { projectProviderConnectionBrokerApplication, readProviderConnectionBrokerImplementation } from '@/providers/broker/providerConnectionBrokerApplication';
 import { isRemoteProviderGatewayPlacement } from '@/providers/managed/gatewayPlacement';
@@ -590,6 +590,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
     }
     const sourceProjection = Boolean(request.connectedAccountTarget && request.sourceCatalog);
+    const brokerApplication = request.application && 'implementationIdentity' in request.application ? request.application : undefined;
     if (request.machineId !== input.machineId) {
       return DaemonProviderModelProjectionResponseV1Schema.parse({
         status: 'error',
@@ -718,7 +719,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         if (projected.status !== 'success' || !request.includeTeamCredentialRequestPolicySupport) return projected;
         return DaemonProviderModelProjectionResponseV1Schema.parse({ ...projected,
           groups: projected.groups.map(group => ({ ...group, rows: group.rows.map(row => ({ ...row,
-            requestPolicySupport: row.application ? projectDaemonProviderTeamCredentialRequestPolicySupportV1({
+            requestPolicySupport: row.application && 'implementationIdentity' in row.application ? projectDaemonProviderTeamCredentialRequestPolicySupportV1({
               application: row.application, sourceRevision: group.sourceRevision!, descriptor: row.descriptor,
             }) ?? undefined : undefined,
           })) })) });
@@ -873,7 +874,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             }
           } else if (request.connectedAccountTarget) {
             const purpose = request.connectedAccountSourcePurpose;
-            const provider = purpose ? resolveTeamCredentialPurposeProvider({ registry, purpose, application: request.application }) : undefined;
+            const provider = purpose ? resolveTeamCredentialPurposeProvider({ registry, purpose, application: brokerApplication }) : undefined;
             if (purpose && !provider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
             sources.push({ target: request.connectedAccountTarget, provider: provider ?? undefined, catalogPurpose: purpose?.purpose });
           }
@@ -1127,7 +1128,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             logProviderUnexpectedFailure('model_projection', error);
             return null;
           });
-          return (models ?? []).filter(model => model.availability === 'available'
+          return (models ?? []).filter(model => model.availability === 'available' && 'implementationIdentity' in model.application
             && buildQualifiedPluginContributionKey(model.application.implementationIdentity) === buildQualifiedPluginContributionKey(consumer))
             .map(({ descriptor }) => ({ descriptor, slot: { purpose: { consumer, purpose }, target } }));
         })), operationLifetime);
@@ -1472,8 +1473,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                     connection: resolvedConnection,
                     agentTargetKey: request.agentTargetKey,
                     protocol: selectedProtocol,
-                    ...(!brokeredProviderConnection && request.application
-                      ? { expectedApplication: request.application }
+                    ...(!brokeredProviderConnection && brokerApplication
+                      ? { expectedApplication: brokerApplication }
                       : {}),
                   })
                 : null;
@@ -1489,11 +1490,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                     registry,
                     agentTargetKey: request.agentTargetKey,
                     protocol: sourceApplication.protocol,
-                    ...(request.application ? { expectedApplication: request.application } : {}),
+                    ...(brokerApplication ? { expectedApplication: brokerApplication } : {}),
                   })
                 : sourceApplication;
               const exactApplication = application && request.application
-                && !pluginJsonValuesEqual(application, request.application)
+                && !matchesTeamCredentialProviderApplicationV1(request.application, application)
                 ? null
                 : application;
               const requestPolicySupport = request.includeTeamCredentialRequestPolicySupport
@@ -1543,13 +1544,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               loadState: row.presentation.loadState,
               visibility: row.visibility,
               });
-            }).filter((row) => !request.application || (
-              row.application?.agentTargetKey === request.application.agentTargetKey
-              && row.application.implementationIdentity.pluginId === request.application.implementationIdentity.pluginId
-              && row.application.implementationIdentity.localId === request.application.implementationIdentity.localId
-              && row.application.endpointTemplateId === request.application.endpointTemplateId
-              && row.application.protocol === request.application.protocol
-            )),
+            }).filter((row) => !request.application || (row.application
+              && matchesTeamCredentialProviderApplicationV1(request.application, row.application))),
           };
         });
       const currentSelectionRecovery = resolveProviderCurrentSelectionRecoveryV1({

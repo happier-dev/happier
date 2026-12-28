@@ -9,7 +9,7 @@ import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connecte
 import { TeamCredentialRouteV1Schema, SessionTeamCredentialNativeDeliveryV1Schema } from './deliveryV1.js';
 export { SessionTeamCredentialNativeDeliveryV1Schema, type SessionTeamCredentialNativeDeliveryV1 } from './deliveryV1.js';
 import { ProviderAgentTargetKeySchema, ProviderModelIdSchema, ProviderMachineIdSchema } from '../../providers/ids.js';
-import { ProviderBrokerApplicationBindingV1Schema } from '../../providers/brokerApplicationBindingV1.js';
+import { TeamCredentialProviderApplicationV1Schema } from './providerModelCatalogV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
@@ -21,7 +21,7 @@ export const SessionTeamCredentialNativeSourceV1Schema = lazyZodSchema(() => z.s
 export const SessionTeamCredentialProviderModelSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   agentTargetKey: ProviderAgentTargetKeySchema,
   modelId: ProviderModelIdSchema,
-  application: z.optional(ProviderBrokerApplicationBindingV1Schema),
+  application: z.optional(TeamCredentialProviderApplicationV1Schema),
   executionMachineId: z.optional(ProviderMachineIdSchema),
   nativeSource: z.optional(SessionTeamCredentialNativeSourceV1Schema),
 }).check(z.superRefine((selection, context) => {
@@ -82,6 +82,10 @@ export const SessionTeamCredentialBindingIntentV1Schema = lazyZodSchema(() => z.
   }).check(z.superRefine((intent, context) => {
     if (intent.providerModelSelection && intent.slot.kind !== 'provider_model') {
       context.addIssue({ code: 'custom', path: ['providerModelSelection'], message: 'Provider selection requires the Provider-model slot' });
+    }
+    const application = intent.providerModelSelection?.application;
+    if (application && 'kind' in application && intent.deliveryMode !== 'direct') {
+      context.addIssue({ code: 'custom', path: ['providerModelSelection', 'application'], message: 'Custom applications require Direct delivery' });
     }
     if (intent.nativeDelivery && (intent.slot.kind !== 'provider_model' || intent.deliveryMode !== 'vendor-native')) {
       context.addIssue({ code: 'custom', path: ['nativeDelivery'], message: 'Native references require native Provider delivery' });

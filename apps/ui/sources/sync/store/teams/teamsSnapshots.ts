@@ -25,7 +25,7 @@ import {
 } from '@happier-dev/protocol/teams';
 import { teamSharedResourceSummaryRowKeyV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { teamCredentialProviderApplicationKeyV1, type TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -200,7 +200,7 @@ export type TeamSharedResourcesSummarySnapshot = Readonly<{
  */
 type TeamCredentialResourceCatalogDemand = Readonly<{
     address: TeamAddress;
-    application?: ProviderBrokerApplicationBindingV1;
+    application?: TeamCredentialProviderApplicationQueryV1;
     executionMachineId?: string;
     resourceId?: string;
     plannedSession?: PlannedSessionTeamCredentialContextV1;
@@ -690,7 +690,7 @@ export function getTeamCredentialResourcesSnapshot(
 export function getTeamCredentialResourceCatalogSnapshot(
     scope: ServerAccountScope | null | undefined,
     address: TeamAddress | null | undefined,
-    application?: ProviderBrokerApplicationBindingV1,
+    application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
@@ -741,11 +741,10 @@ export function createTeamCredentialResourceCatalogSelectionReader(
 
 /** One identity shared by the retained snapshot and its in-flight loader. */
 export function teamCredentialResourceCatalogKey(scope: ServerAccountScope, address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1, executionMachineId?: string, resourceId?: string,
+    application?: TeamCredentialProviderApplicationQueryV1, executionMachineId?: string, resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1): string {
-    return JSON.stringify([serverAccountScopedTeamKey(scope, address), application ? [application.agentTargetKey,
-        application.implementationIdentity.pluginId, application.implementationIdentity.localId,
-        application.endpointTemplateId, application.protocol] : null, executionMachineId ?? null, resourceId ?? null,
+    return JSON.stringify([serverAccountScopedTeamKey(scope, address),
+        application ? teamCredentialProviderApplicationKeyV1(application) : null, executionMachineId ?? null, resourceId ?? null,
         ...(plannedSession ? [plannedSession.primaryTeamId, plannedSession.teamVisibilityTeamIds] : [])]);
 }
 
@@ -1328,7 +1327,7 @@ export function applyTeamCredentialResourceCatalogWave(updates: readonly TeamCre
 export function beginTeamCredentialResourceCatalogLoad(
     scope: ServerAccountScope,
     address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1,
+    application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
 ): void {
     applyTeamCredentialResourceCatalogWave([{ kind: 'start', scope, address, application, executionMachineId }]);
@@ -1345,7 +1344,7 @@ export function applyTeamCredentialResourceCatalogFailure(params: TeamCredential
 export function invalidateTeamCredentialResourceCatalog(
     scope: ServerAccountScope,
     address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1,
+    application?: TeamCredentialProviderApplicationQueryV1,
     options?: Readonly<{ retainSelection: boolean }>,
     executionMachineId?: string,
     resourceId?: string,
@@ -1360,7 +1359,7 @@ export function invalidateTeamCredentialResourceCatalog(
 function markTeamCredentialResourceCatalogStale(
     scope: ServerAccountScope,
     address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1,
+    application?: TeamCredentialProviderApplicationQueryV1,
     retainSelection = false,
     executionMachineId?: string,
     resourceId?: string,

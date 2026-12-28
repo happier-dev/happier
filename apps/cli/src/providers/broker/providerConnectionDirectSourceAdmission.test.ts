@@ -16,12 +16,15 @@ import {
   computeTeamCredentialSourceMemberKeyV1,
   materializeTeamCredentialDirectMaterialV1,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { addOrUpdateProviderManualModelV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import {
+  commitActiveProviderConnectionsCatalog,
   getActiveAccountSettingsSnapshot,
+  getActiveAccountSettingsSnapshotLifetimeToken,
   resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot,
   subscribeActiveAccountSettingsSnapshot,
@@ -29,6 +32,7 @@ import {
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { sameProviderConnectionsDirectMaterial } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
@@ -153,6 +157,7 @@ function sourceSettings(custom = false) {
     : { kind: 'contribution', contributionKey };
   const initial = ProviderSettingsV1Schema.parse({
     ...DEFAULT_PROVIDER_SETTINGS_V1,
+    ...(custom ? { manualModelsByConnectionId: { [connectionId]: [{ id: 'listed', addedAt: 1 }] } } : {}),
     connections: [{
       v: 1, id: connectionId, source: connectionSource,
       role: custom ? 'named' : 'default', displayName: 'Gateway', displayNameMode: custom ? 'custom' : 'automatic',
@@ -333,6 +338,7 @@ describe('Provider direct source admits its shared Saved Secret before preparati
         sourceMemberKey: item.sourceMemberKey, sourceVersion: item.sourceVersion })),
     }));
     let publication: string | null = null;
+    const readCurrentness: Array<() => Promise<boolean>> = [];
     const withdrawPublication = vi.fn(async () => { publication = null; return { ok: true }; });
     const onMachine = (machineId: string) => reconcileTeamCredentialDirectMaterial({
       shareAdmission: plainShareAdmission(), teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey,
@@ -345,11 +351,13 @@ describe('Provider direct source admits its shared Saved Secret before preparati
         if (!admitted.ok) throw admitted.error;
         const materialized = await materializeProviderConnectionDirectCredential({ ...facts, expected: admitted.snapshot });
         if (!materialized.ok) throw materialized.error;
-        return createProviderConnectionTeamCredentialSourceSnapshot({
+        const captured = createProviderConnectionTeamCredentialSourceSnapshot({
           sourceAccountId: custodianAccountId, expected: admitted.snapshot, resolvedCredential: materialized.credential,
           isPersistedSourceCurrent: () => true,
           isProviderSourceCurrent: expected => isProviderConnectionDirectSourceCurrent({ ...facts, expected }),
         });
+        if (captured) readCurrentness.push(captured.currentness.isCurrent);
+        return captured;
       },
       upsert, withdrawPublication,
     });
@@ -365,14 +373,39 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
       other, expected })).toMatchObject({
       material: { kind: 'provider_api_key', value: 'shared-provider-value',
-        runtimeBinding: { provider: custom ? null : { identity: contribution.identity, definitionRevision: 1 } } },
+        runtimeBinding: custom ? {
+          provider: null,
+          custom: { template: { name: 'Custom gateway' }, manualModels: [{ id: 'listed', addedAt: 1 }] },
+        } : { provider: { identity: contribution.identity, definitionRevision: 1 } } },
     });
     expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
       other, expected: { ...expected, recipientAccountId: custodianAccountId } })).toBeNull();
-    if (!('next' in scenario)) return;
-
     publication = item!.sourceVersion;
     const current = getActiveAccountSettingsSnapshot()!;
+    if (kind === 'custom') {
+      const updatedSettings = addOrUpdateProviderManualModelV1(readProviderSettingsForCli(current).settings, {
+        connectionId, model: { id: 'listed', name: 'Renamed by the owner' }, addedAt: 2,
+      });
+      const { catalog: updatedCatalog } = splitProviderSettingsV1(updatedSettings);
+      const next = { status: 'ready' as const, revision: 3, catalog: updatedCatalog };
+      expect(sameProviderConnectionsDirectMaterial(current.providerConnectionsCatalog, next)).toBe(false);
+      expect(commitActiveProviderConnectionsCatalog({
+        scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog: next,
+      })).toBe(true);
+      await expect(readCurrentness[0]!()).resolves.toBe(false);
+
+      await expect(onMachine('machine-a')).resolves.toEqual({ ok: true, prepared: 1 });
+      const [updated] = upsert.mock.calls[1]![0].items;
+      expect(updated!.sourceVersion).not.toBe(item!.sourceVersion);
+      expect(materializeTeamCredentialDirectMaterialV1({ stored: updated!.stored, recipientMode: 'e2ee', other,
+        expected: { ...expected, sourceVersion: updated!.sourceVersion } })).toMatchObject({
+        material: { kind: 'provider_api_key', runtimeBinding: {
+          custom: { manualModels: [{ id: 'listed', name: 'Renamed by the owner', addedAt: 1 }] },
+        } },
+      });
+    }
+    if (!('next' in scenario)) return;
+
     const changedCatalog = {
       ...catalog,
       ...(scenario.next === 'stale_machine_grant' && { machineGrants: catalog.machineGrants.map(grant => ({

@@ -120,7 +120,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
       { createAccountServerActionDeps },
       { ConnectedServiceCredentialHttpClient },
       { openTeamCredentialProviderBroker },
-      { openSessionTeamCredentialProviderBinding },
+      { findTeamDirectProviderEndpoint, openSessionTeamCredentialProviderBinding },
       { readSessionTeamCredentialProviderModels, SessionTeamCredentialLaunchUnavailableError },
       { createProviderBrokerMachineCarrierTunnelOpen },
       { createRequesterTeamCredentialDirectMaterialClient },
@@ -167,6 +167,8 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
         binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: input.resourceId,
           expectedResourceRevision: input.expectedResourceRevision,
           deliveryMode: input.deliveryMode, teamId: input.teamId,
+          ...(input.application ? { providerModelSelection: { agentTargetKey: input.agentTargetKey,
+            modelId: input.modelId, application: input.application, executionMachineId: dependencies.machineId } } : {}),
           ...(input.nativeDelivery ? { nativeDelivery: input.nativeDelivery } : {}) },
         lease, materializationBaseDir: join(dependencies.happyHomeDir, 'providers', 'materialized'),
         signal: input.signal,
@@ -179,9 +181,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
           deliveryMode: input.deliveryMode, signal, ...(application ? { application } : {}),
           ...(input.deliveryMode === 'direct' && consumer?.kind !== 'execution_run'
             ? { sessionId: consumer?.sessionId ?? input.sessionId } : {}),
-          ...(lentRuntime?.provider ? { serves: ({ implementationIdentity, endpointTemplateId, protocol }) =>
-            implementationIdentity.pluginId === lentRuntime.provider?.identity.pluginId && implementationIdentity.localId === lentRuntime.provider.identity.localId
-            && lentRuntime.endpoints.some(endpoint => endpoint.endpointTemplateId === endpointTemplateId && endpoint.protocol === protocol) } : {}),
+          ...(lentRuntime ? { serves: application => findTeamDirectProviderEndpoint(lentRuntime, application) !== undefined } : {}),
           ...(input.deliveryMode === 'brokered' && consumer?.kind !== 'execution_run' ? { brokerModelId: input.modelId } : {}),
         })),
         ...(openTunnel ? { openBroker: (request, signal) => observePhase('launch_credentials', () =>

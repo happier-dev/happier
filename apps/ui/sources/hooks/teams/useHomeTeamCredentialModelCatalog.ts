@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { teamsUnavailableHomeReason, teamsUnavailableReason, type TeamsDirectoryUnavailableHome } from '@/components/settings/teams/teamsDirectoryViewState';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
@@ -104,7 +104,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     const rows = React.useMemo(() => directory.rows.map(row => ({ ...row,
         address: { ...row.address, serverId: resolveServerProfileScopeIdForIdentifier(row.address.serverId) },
     })), [directory.rows]);
-    const applications = React.useMemo<readonly (ProviderBrokerApplicationBindingV1 | undefined)[]>(() => {
+    const applications = React.useMemo<readonly (TeamCredentialProviderApplicationQueryV1 | undefined)[]>(() => {
         // Generic Connected Account choices do not require model compatibility.
         // Unknown requirements admit no model application and keep `current` false.
         if (!demand || demand.requirements === null) return [undefined];

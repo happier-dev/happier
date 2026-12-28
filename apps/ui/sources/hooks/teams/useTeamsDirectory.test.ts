@@ -341,7 +341,8 @@ describe('useTeamsDirectory', () => {
                 provenance: row.provenance, sourceKind: 'bundled', definition: row.definition,
             }])) } },
         });
-        const resourceFor = (application?: TeamCredentialResourceDiscoverInputV1['application']) => {
+        const resourceFor = (query?: TeamCredentialResourceDiscoverInputV1['application']) => {
+            const application = query && 'implementationIdentity' in query ? query : undefined;
             const modelId = application?.agentTargetKey === multiProtocolAgent ? 'shared-model'
                 : application ? `${application.protocol}-${revision}` : '';
             return {

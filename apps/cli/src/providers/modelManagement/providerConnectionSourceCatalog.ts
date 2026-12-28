@@ -2,7 +2,8 @@ import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProject
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderModelBindingSourceV1Schema, projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
-import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { matchesTeamCredentialProviderApplicationV1, type TeamCredentialProviderApplicationQueryV1,
+  type TeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
@@ -95,6 +96,8 @@ export async function readProviderConnectionSourceCatalog(input: SourceInput) {
   return { status: 'success' as const, context, sourceFingerprints, presentation };
 }
 
+export const CUSTOM_TEAM_PROVIDER_LABEL = 'Custom provider';
+
 /** Binds source declarations to an application label, never to an Agent
  * compatibility decision. The same result feeds catalog reads and acquisition. */
 export function projectProviderConnectionSourceCatalog(input: Readonly<{
@@ -109,8 +112,9 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
   const facts = resolveProviderSourceFacts(record);
   const modelLoad = projectProviderModelLoadCapability(record, input.localModelManagementEnabled);
   const groupBase = { connectionId: record.connectionId,
-    providerName: record.source.kind === 'contribution' ? record.source.definition.name : record.source.template.name,
-    connectionName: record.displayName, connectionRole: record.connection.role, connectionDisplayNameMode: record.connection.displayNameMode,
+    providerName: record.source.kind === 'custom' ? CUSTOM_TEAM_PROVIDER_LABEL : record.source.definition.name,
+    connectionName: record.source.kind === 'custom' ? CUSTOM_TEAM_PROVIDER_LABEL : record.displayName,
+    connectionRole: record.connection.role, connectionDisplayNameMode: record.connection.displayNameMode,
     connectionRevision: record.connection.revision,
     modelLoadAction: modelLoad.action,
     modelLoadPreflightPolicy: modelLoad.preflightPolicy,
@@ -131,7 +135,7 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
   }
   return DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: input.request.agentTargetKey,
     groups: catalogs.map(catalog => {
-      const bind = (row: ProviderSourceModelCatalog['rows'][number]) => ({
+      const bind = (row: (typeof catalog.rows)[number]) => ({
         ref: { agentTargetKey: input.request.agentTargetKey, providerConnectionId: record.connectionId, modelId: row.descriptor.id },
         descriptor: row.descriptor, sources: row.sources, confidence: row.confidence,
         ...(row.gatewaySlots ? { gatewaySlots: row.gatewaySlots } : {}),
@@ -158,14 +162,14 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
 }
 
 /** The one source model set, shared by worker projection and external routing. */
-export function projectProviderConnectionSourceModels(input: Readonly<{
+function projectProviderConnectionSourceModels(input: Readonly<{
   observation: Extract<Awaited<ReturnType<typeof readProviderConnectionSourceCatalog>>, { status: 'success' }>;
   registry: ProviderContributionRegistryView;
   delivery: 'direct' | 'brokered' | 'vendor-native';
   agentTargetKey?: string;
-  application?: ProviderBrokerSourceApplicationBindingV1;
+  application?: ProviderBrokerSourceApplicationBindingV1 | TeamCredentialProviderApplicationQueryV1;
   includeDirectMaterialization?: true;
-}>): readonly ProviderSourceModelCatalog[] {
+}>): readonly ProviderSourceModelCatalog<ProviderBrokerSourceApplicationBindingV1 | TeamCredentialProviderApplicationV1>[] {
   const { context, presentation } = input.observation;
   const record = context.connection;
   if (!record.authorization.authorized) return [];
@@ -179,12 +183,16 @@ export function projectProviderConnectionSourceModels(input: Readonly<{
     const endpoint = facts.endpointTemplates.find(endpoint => endpoint.protocol === protocol
       && (!direct || endpoint.id === direct.endpoint.endpointTemplateId));
     if (!endpoint) return [];
-    const application = input.delivery === 'brokered'
-      ? projectProviderConnectionBrokerApplication({ registry: input.registry, agentTargetKey: input.agentTargetKey,
-        protocol, expectedApplication: input.application })
-      : projectProviderBrokerApplication({ connection: record, agentTargetKey: input.agentTargetKey,
-        protocol, expectedApplication: input.application, endpointTemplateId: direct?.endpoint.endpointTemplateId });
-    if (!application || input.application && !pluginJsonValuesEqual(application, input.application)) return [];
+    const query = input.application;
+    const brokerApplication = query && 'implementationIdentity' in query ? query : undefined;
+    const application = direct && record.source.kind === 'custom' && input.agentTargetKey
+      ? projectCustomDirectProviderApplication(input.agentTargetKey, endpoint)
+      : input.delivery === 'brokered'
+        ? projectProviderConnectionBrokerApplication({ registry: input.registry, agentTargetKey: input.agentTargetKey,
+          protocol, expectedApplication: brokerApplication })
+        : projectProviderBrokerApplication({ connection: record, agentTargetKey: input.agentTargetKey,
+          protocol, expectedApplication: brokerApplication, endpointTemplateId: direct?.endpoint.endpointTemplateId });
+    if (!application || (query && !matchesTeamCredentialProviderApplicationV1(query, application))) return [];
     const sourceFacts = ProviderModelBindingSourceV1Schema.parse({ endpoint: { id: endpoint.id, protocol, capabilities: endpoint.capabilities,
       ...(endpoint.modelIdPattern !== undefined ? { modelIdPattern: endpoint.modelIdPattern } : {}) },
       ...(facts.credential ? { credential: facts.credential } : {}),
@@ -197,7 +205,7 @@ export function projectProviderConnectionSourceModels(input: Readonly<{
     return [projectProviderSourceCatalogApplication({
       application, presentation, sourceFacts,
       gatewaySlots: row => projectProviderCatalogGatewaySlots(record, row),
-      directMaterialization: input.includeDirectMaterialization && directEndpoint && transport ? {
+      directMaterialization: 'implementationIdentity' in application && input.includeDirectMaterialization && directEndpoint && transport ? {
         endpoint: { endpointTemplateId: directEndpoint.endpointTemplateId, normalizedUrl: directEndpoint.normalizedUrl,
           protocol: directEndpoint.protocol, publicHeaders: directEndpoint.publicHeaders },
         credentialTransport: transport,
@@ -211,16 +219,23 @@ export function projectProviderConnectionSourceModels(input: Readonly<{
   });
 }
 
+export function projectCustomDirectProviderApplication(
+  agentTargetKey: string,
+  endpoint: Readonly<{ id: string; protocol: TeamCredentialProviderApplicationV1['protocol'] }>,
+): Extract<TeamCredentialProviderApplicationV1, { kind: 'custom_direct' }> {
+  return { kind: 'custom_direct', agentTargetKey, endpointTemplateId: endpoint.id, protocol: endpoint.protocol };
+}
+
 /** Bind an observed Provider catalog to one application and its effective endpoint. */
-export function projectProviderSourceCatalogApplication(input: Readonly<{
-  application: ProviderBrokerSourceApplicationBindingV1;
+export function projectProviderSourceCatalogApplication<Application extends ProviderBrokerSourceApplicationBindingV1 | TeamCredentialProviderApplicationV1>(input: Readonly<{
+  application: Application;
   presentation: Readonly<{ rows: readonly ProjectedProviderCatalogPresentationRow[]; staleRows: readonly ProjectedProviderCatalogPresentationRow[] }>;
   sourceFacts: ReturnType<typeof ProviderModelBindingSourceV1Schema.parse>;
   directMaterialization?: ProviderSourceModelCatalog['rows'][number]['directMaterialization'];
   gatewaySlots?: (row: ProjectedProviderCatalogPresentationRow['row']) => ProviderSourceModelCatalog['rows'][number]['gatewaySlots'];
-}> & Omit<Parameters<typeof createProviderSourceCatalogRevision>[0], 'rows'>): ProviderSourceModelCatalog {
+}> & Omit<Parameters<typeof createProviderSourceCatalogRevision>[0], 'rows'>): ProviderSourceModelCatalog<Application> {
   const { application, presentation, sourceFacts, directMaterialization } = input;
-  const rows: ProviderSourceModelCatalog['rows'] = [...presentation.rows, ...presentation.staleRows].map(row => ({
+  const rows: ProviderSourceModelCatalog<Application>['rows'] = [...presentation.rows, ...presentation.staleRows].map(row => ({
     descriptor: row.row.descriptor, sources: row.row.sources, confidence: row.row.confidence, application,
     ...(input.gatewaySlots ? { gatewaySlots: input.gatewaySlots(row.row) } : {}),
     sourceFacts: { ...sourceFacts, endpoint: { ...sourceFacts.endpoint, id: application.endpointTemplateId } },
@@ -239,9 +254,11 @@ export function projectProviderSourceCatalogApplication(input: Readonly<{
 
 /** The catalog used for both broker source readiness and exact model membership. */
 export function projectCurrentProviderConnectionBrokerCatalogs(input: Pick<
-  Parameters<typeof projectProviderConnectionSourceModels>[0], 'observation' | 'registry' | 'application'
->) {
-  return projectCurrentProviderSourceModelCatalogs(projectProviderConnectionSourceModels({
+  Parameters<typeof projectProviderConnectionSourceModels>[0], 'observation' | 'registry'
+> & Readonly<{ application?: ProviderBrokerSourceApplicationBindingV1 }>) {
+  const catalogs = projectProviderConnectionSourceModels({
     ...input, delivery: 'brokered', agentTargetKey: input.application?.agentTargetKey, includeDirectMaterialization: true,
-  }));
+  });
+  return projectCurrentProviderSourceModelCatalogs(catalogs.filter((catalog): catalog is ProviderSourceModelCatalog =>
+    'implementationIdentity' in catalog.application));
 }

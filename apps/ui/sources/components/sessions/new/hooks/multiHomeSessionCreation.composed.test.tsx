@@ -3536,8 +3536,9 @@ describe('multi-Home Session creation composition', () => {
             expect(socketBoundary.exactTeamProjection.manifest.sections.settingsById).toBeDefined();
             const row = entitled.resources[0]!.providerModels[0]!;
             const demand = resolveMachineAgentTeamCredentialDemandV1(projection, row.selection.agentTargetKey);
-            expect(demand.applications).toHaveLength(1);
-            row.application = demand.applications[0]!;
+            const applications = demand.applications.filter(candidate => 'implementationIdentity' in candidate);
+            expect(applications).toHaveLength(1);
+            row.application = applications[0]!;
             row.selection = { ...row.selection, modelId: 'muse-spark-1.3-contributor' };
             row.descriptor = { ...row.descriptor, id: row.selection.modelId, name: 'Muse Spark 1.3 Contributor' };
         }

@@ -1,5 +1,5 @@
-import { z } from 'zod/mini';
-import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceEntitledPageV1Schema, type TeamCredentialResourceDiscoverInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialResourceEntitledPageV1Schema, type TeamCredentialResourceDiscoverInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { teamCredentialProviderApplicationKeyV1, type TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { admitTeamCredentialSourceModelRowsV1, type TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
 import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
 import { isTeamCredentialShareProjectionRefusalV1 } from '@happier-dev/protocol/rpc/providers';
@@ -16,7 +16,6 @@ import {
 } from './providerModelProjection';
 import { readManagedNativeCredentialQualification } from '@/app/machines/managed/credentialDeliveryAdmission';
 
-type CatalogApplication = NonNullable<z.infer<typeof TeamCredentialResourceReadInputV1Schema>['application']>;
 type CatalogProjection = TeamCredentialCatalogReadinessProjection & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel'>;
 type NativeQualificationByMachine = Map<string, ReturnType<typeof readManagedNativeCredentialQualification>>;
 
@@ -35,7 +34,7 @@ function readConnectionKeyFailure(failure: TeamCredentialSourceModelProjectionFa
     return code === 'provider_secret_unavailable' || code === 'provider_secret_missing' ? code : null;
 }
 
-function createSharedCatalogReads(applications: readonly CatalogApplication[]): SharedCatalogReads {
+function createSharedCatalogReads(applications: readonly TeamCredentialProviderApplicationQueryV1[]): SharedCatalogReads {
     const agents = applications.map(application => application.agentTargetKey);
     return { nativeQualificationByMachine: new Map(), projectionByKey: new Map(),
         multiApplicationAgents: new Set(agents.filter((agent, index) => agents.indexOf(agent) !== index)) };
@@ -44,7 +43,7 @@ function createSharedCatalogReads(applications: readonly CatalogApplication[]): 
 export async function projectTeamCredentialCatalogApplications(
     app: Pick<Fastify, 'forwardRpcForUser'>,
     result: CatalogProjection,
-    applications: readonly CatalogApplication[],
+    applications: readonly TeamCredentialProviderApplicationQueryV1[],
 ) {
     const reads = createSharedCatalogReads(applications);
     return await Promise.all(applications.map(application => {
@@ -52,7 +51,7 @@ export async function projectTeamCredentialCatalogApplications(
         const page = { nextCursor: result.page.nextCursor, resources: result.page.resources.map(resource => ({
             ...resource,
             providerModels: [...resource.providerModels],
-            ...(result.unavailableNativeResourceIds.has(resource.id) ? {
+            ...('implementationIdentity' in application && result.unavailableNativeResourceIds.has(resource.id) ? {
                 deliveryUnavailableReason: 'provider_credential_transport_unavailable' as const,
                 recoveryAction: 'choose_another_resource' as const,
             } : {}),
@@ -66,15 +65,17 @@ export async function projectTeamCredentialCatalogApplications(
 export async function projectTeamCredentialCatalogModels(
     app: Pick<Fastify, 'forwardRpcForUser'>,
     result: CatalogProjection,
-    application: CatalogApplication,
+    application: TeamCredentialProviderApplicationQueryV1,
     reads: SharedCatalogReads = createSharedCatalogReads([application]),
 ) {
     const resourcesById = new Map(result.page.resources.map(resource => [resource.id, resource] as const));
     const { presenceByAccount, poolSnapshots } = result.brokerReadiness;
+    const customDirect = !('implementationIdentity' in application);
     type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty' | 'provider_model_not_found' | ConnectionKeyFailure;
     type ProjectionFailure = ProjectionFailureReason | NonNullable<TeamCredentialSourceModelProjectionFailureV1['readiness']>;
     const projectionFailuresByResourceId = new Map<string, ProjectionFailure[]>();
     await Promise.all(result.projectionRequests.map(async projectionRequest => {
+        if (customDirect && (projectionRequest.deliveryMode !== 'direct' || projectionRequest.source.kind !== 'provider_connection')) return;
         const resource = resourcesById.get(projectionRequest.resourceId);
         if (!resource) return;
         const modelId = projectionRequest.deliveryMode === 'brokered' && result.brokerModel?.resourceId === resource.id
@@ -129,7 +130,7 @@ export async function projectTeamCredentialCatalogModels(
                 : poolSnapshot?.ok
                     ? readTeamCredentialBrokerPoolCandidateMachineIds(poolSnapshot.value)
                     : [];
-        // A saved connection names each application on its own rows, which the projector below matches exactly.
+        // A saved connection names each exact application on its own rows, which the projector matches to each query.
         // Connected accounts and native sources resolve through the application and are still asked with it.
         const askOnceForAgent = projectionRequest.source.kind === 'provider_connection'
             && projectionRequest.deliveryMode !== 'vendor-native'
@@ -205,11 +206,8 @@ export async function projectTeamCredentialCatalogModels(
             : projections.flatMap(projection => projection.models);
         const models = new Map<string, (typeof resource.providerModels)[number]>();
         for (const model of [...resource.providerModels, ...projectedModels]) {
-            const key = [model.selection.modelId, model.sourceRevision,
-                model.selection.deliveryMode,
-                model.application.agentTargetKey, model.application.implementationIdentity.pluginId,
-                model.application.implementationIdentity.localId, model.application.endpointTemplateId,
-                model.application.protocol].join('\u0000');
+            const key = JSON.stringify([model.selection.modelId, model.sourceRevision,
+                model.selection.deliveryMode, teamCredentialProviderApplicationKeyV1(model.application)]);
             models.set(key, model);
         }
         resource.providerModels = [...models.values()];

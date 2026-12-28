@@ -1,5 +1,6 @@
 import type { ConnectedAccountMaterialCurrentness } from '@happier-dev/cli-common/connectedAccounts';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { projectConnectedAccountLendableMaterialV1, readConnectedAccountAccessOnlyExpiryMsV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
@@ -252,7 +253,7 @@ export function createProviderConnectionTeamCredentialSourceSnapshot(input: Read
         input.expected.provider.identity.pluginId,
         input.expected.provider.identity.localId,
         String(input.expected.provider.definitionRevision),
-      ] : ['custom']),
+      ] : ['custom', createCanonicalJsonSigningInput(input.expected.custom)]),
       input.expected.endpointSetFingerprint,
       input.expected.grantFingerprint,
       input.expected.activationOccurrenceId ?? 'no-activation-occurrence',
@@ -278,7 +279,9 @@ export function createProviderConnectionTeamCredentialSourceSnapshot(input: Read
       kind: 'provider_api_key',
       value: input.resolvedCredential.value,
       runtimeBinding: Object.freeze({
-        provider: input.expected.provider,
+        ...(input.expected.provider === null ? { provider: null, custom: input.expected.custom } : {
+          provider: input.expected.provider,
+        }),
         endpoints: input.expected.directEndpoints.map(endpoint => ({
           endpointTemplateId: endpoint.endpointTemplateId,
           normalizedUrl: endpoint.normalizedUrl,

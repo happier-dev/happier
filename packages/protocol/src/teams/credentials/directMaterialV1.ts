@@ -24,6 +24,8 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { ProviderConnectionIdSchema, ProviderLocalIdSchema } from '../../providers/ids.js';
 import { ProviderCredentialTransportV1Schema } from '../../providers/credentials/v1.js';
+import { CustomProviderTemplateV1Schema } from '../../providers/connections/customTemplateV1.js';
+import { ProviderManualModelV1Schema } from '../../providers/settings/v1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../../providers/endpointUrlSchema.js';
 import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES } from '../../account/settings/catalog/accountSettingBounds.js';
@@ -158,6 +160,15 @@ const ConnectedAccountMaterialSchema = lazyZodSchema(() => z.strictObject({
   authenticationModeId: BoundedIdentitySchema,
 }));
 
+// Every address of the shared connection this one key serves; the start takes the chosen row's.
+const ProviderMaterialEndpointsSchema = lazyZodSchema(() => z.array(z.strictObject({
+  endpointTemplateId: BoundedIdentitySchema,
+  normalizedUrl: ProviderEndpointUrlSyntaxSchema,
+  protocol: ProviderWireProtocolSchema,
+  publicHeaders: z.record(z.string(), z.string()),
+  credentialTransport: ProviderCredentialTransportV1Schema,
+})).check(z.minLength(1)));
+
 const ProviderMaterialSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('provider_api_key'),
   value: z.string().check(z.minLength(1), z.superRefine((value, context) => {
@@ -165,22 +176,24 @@ const ProviderMaterialSchema = lazyZodSchema(() => z.strictObject({
       context.addIssue({ code: 'custom', message: 'Provider credential exceeds the Saved Secret size limit' });
     }
   })),
-  runtimeBinding: z.strictObject({
-    // Custom connections have a configured HTTP endpoint and transport but
-    // no plugin definition for an Agent application to match.
-    provider: z.nullable(z.strictObject({
-      identity: asProtocolZod(PluginContributionIdentityV1Schema),
-      definitionRevision: z.number().check(z.int(), z.nonnegative()),
-    })),
-    // Every address of the shared connection this one key serves; the start takes the chosen row's.
-    endpoints: z.array(z.strictObject({
-      endpointTemplateId: BoundedIdentitySchema,
-      normalizedUrl: ProviderEndpointUrlSyntaxSchema,
-      protocol: ProviderWireProtocolSchema,
-      publicHeaders: z.record(z.string(), z.string()),
-      credentialTransport: ProviderCredentialTransportV1Schema,
-    })).check(z.minLength(1)),
-  }),
+  runtimeBinding: z.union([
+    z.strictObject({
+      provider: z.strictObject({
+        identity: asProtocolZod(PluginContributionIdentityV1Schema),
+        definitionRevision: z.number().check(z.int(), z.nonnegative()),
+      }),
+      custom: z.optional(z.never()),
+      endpoints: ProviderMaterialEndpointsSchema,
+    }),
+    z.strictObject({
+      provider: z.null(),
+      custom: z.strictObject({
+        template: CustomProviderTemplateV1Schema,
+        manualModels: z.array(ProviderManualModelV1Schema),
+      }),
+      endpoints: ProviderMaterialEndpointsSchema,
+    }),
+  ]),
 }));
 
 export const TeamCredentialDirectMaterialPayloadV1Schema = lazyZodSchema(() => z.strictObject({

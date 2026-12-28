@@ -62,7 +62,7 @@ import {
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import type { TeamCredentialReshareInput, TeamCredentialShareInput } from '@/sync/domains/teams/teamCredentialShareContract';
@@ -191,7 +191,7 @@ export function listEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     resourceId?: string;
-    application?: ProviderBrokerApplicationBindingV1;
+    application?: TeamCredentialProviderApplicationQueryV1;
     executionMachineId?: string;
     signal?: AbortSignal;
     cursor?: string | null;
@@ -213,8 +213,8 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
     teamIds: readonly string[];
     resourceIds?: readonly string[];
-    application?: ProviderBrokerApplicationBindingV1;
-    applications?: readonly ProviderBrokerApplicationBindingV1[];
+    application?: TeamCredentialProviderApplicationQueryV1;
+    applications?: readonly TeamCredentialProviderApplicationQueryV1[];
     executionMachineId?: string;
     plannedSession?: PlannedSessionTeamCredentialContextV1;
     cursor?: string;

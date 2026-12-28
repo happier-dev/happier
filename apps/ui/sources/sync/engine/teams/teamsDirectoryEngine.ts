@@ -15,7 +15,7 @@ import { isTeamCredentialSourceUnobserved } from '@/sync/domains/teams/teamCrede
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { readConnectedServicesAccountChangeV1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { teamCredentialProviderApplicationKeyV1, type TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 
 import { runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
@@ -859,7 +859,7 @@ const credentialResourceLoader = createScopedSnapshotLoader<TeamCredentialResour
 type TeamCredentialResourceCatalogTarget = ScopedLoadTarget & Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
-    application?: ProviderBrokerApplicationBindingV1;
+    application?: TeamCredentialProviderApplicationQueryV1;
     executionMachineId?: string;
     resourceId?: string;
     plannedSession?: PlannedSessionTeamCredentialContextV1;
@@ -868,7 +868,7 @@ type TeamCredentialResourceCatalogTarget = ScopedLoadTarget & Readonly<{
 function credentialResourceCatalogTargetFor(
     scope: ServerAccountScope,
     address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1,
+    application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
@@ -893,21 +893,21 @@ async function loadCredentialCatalogWave(
     executionMachineId: string | undefined,
     signal: AbortSignal,
 ): Promise<void> {
-    const projections = new Map<string, {
-        application: ProviderBrokerApplicationBindingV1 | undefined;
+    const projections = new Map<string | null, {
+        application: TeamCredentialProviderApplicationQueryV1 | undefined;
         loads: CredentialCatalogLoad[];
         resourcesByTeam: Map<string, TeamCredentialResourceCatalogEntryV1[]>;
     }>();
     for (const load of group) {
         const application = load.target.application;
-        const key = JSON.stringify(application ?? null);
+        const key = application ? teamCredentialProviderApplicationKeyV1(application) : null;
         const projection = projections.get(key);
         if (projection) projection.loads.push(load);
         else projections.set(key, { application, loads: [load], resourcesByTeam: new Map() });
     }
     const applicationProjections = [...projections.values()].flatMap(projection =>
         projection.application ? [{ ...projection, application: projection.application }] : []);
-    const generic = projections.get('null');
+    const generic = projections.get(null);
     const batch = projections.size > 1;
     const teamIds = [...new Set(group.map(load => load.target.address.teamId))];
     const { scope, plannedSession } = group[0]!.target;
@@ -1106,7 +1106,7 @@ export async function refreshTeamCredentialResource(
 export function observeTeamCredentialResourceCatalog(
     scope: ServerAccountScope,
     address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1,
+    application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
@@ -1119,7 +1119,7 @@ export function observeTeamCredentialResourceCatalog(
 export async function refreshTeamCredentialResourceCatalog(
     scope: ServerAccountScope,
     address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1,
+    application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,

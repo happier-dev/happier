@@ -69,7 +69,8 @@ export async function withSessionLaunchCredentialReadiness<T>(input: Parameters<
     };
     const readTeamModels = async (agentId: string, agentTargetKey: string) => {
         if (!lease || !homeDomainAction || !executionMachineId) return [];
-        const applications = readSessionTeamCredentialApplications({ lease, agentId, agentTargetKey });
+        const applications = readSessionTeamCredentialApplications({ lease, agentId, agentTargetKey })
+            .filter(application => 'implementationIdentity' in application);
         if (!applications.length) return [];
         memberTeams ??= readSessionMemberTeamIds({ homeDomainAction, signal });
         const resources = await readQualifiedSessionTeamCredentialResources({ lease, agentId, homeDomainAction, applications,

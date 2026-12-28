@@ -269,7 +269,8 @@ let roleOverrides: RoleOverrideRecordV1['overrides'] = {};
 let teamModelsEnabled = false;
 const teamModel = { kind: 'team_credential_provider_model', teamId: 'team_run', resourceId: 'resource_run',
     expectedResourceRevision: 3, deliveryMode: 'brokered', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.5' } as const;
-function teamResource(application?: unknown) {
+function teamResource(query?: import('@happier-dev/protocol/teams/credentials/providerModelCatalogV1').TeamCredentialProviderApplicationQueryV1) {
+    const application = query && 'implementationIdentity' in query ? query : undefined;
     return TeamCredentialResourceCatalogEntryV1Schema.parse({ id: teamModel.resourceId, teamId: teamModel.teamId,
         displayName: teamCredentialDisplayNameFixture('Shared coding pool'), resourceRevision: 3, readiness: { kind: 'available' }, recoveryAction: null,
         mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
@@ -746,7 +747,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(request.body);
                     // A model belongs to the one Provider application that serves it, as the Home's catalog states it.
                     const page = (binding?: typeof application) => ({ resources: [teamResource(
-                        !applications || binding?.implementationIdentity.localId === 'openai' ? binding : undefined)], nextCursor: null });
+                        !applications || (binding && 'implementationIdentity' in binding && binding.implementationIdentity.localId === 'openai')
+                            ? binding : undefined)], nextCursor: null });
                     return Response.json(TeamCredentialResourceDiscoveryPageV1Schema.parse({ ...page(application), failures: [],
                         ...(applications ? { applicationPages: applications.map(page) } : {}) }));
                 }

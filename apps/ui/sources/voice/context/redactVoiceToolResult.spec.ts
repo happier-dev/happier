@@ -11,7 +11,8 @@ import { projectSessionActivityCompatibilityV1 } from '@happier-dev/protocol/ses
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { resolveMachineAgentTeamCredentialDemandV1, resolveTeamAdmissionProjectionV1,
-  TeamCredentialResourceDiscoveryPageV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
+  TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -39,7 +40,8 @@ function makeVoiceTeamLookupFixture(mode: 'returned' | 'thrown' | 'partial', inc
         sourceKind: 'path', provenance: provider.provenance, definition: provider.definition },
     } } },
   });
-  const application = resolveMachineAgentTeamCredentialDemandV1(projection, agentTargetKey).applications[0];
+  const application = resolveMachineAgentTeamCredentialDemandV1(projection, agentTargetKey).applications
+    .find(candidate => 'implementationIdentity' in candidate);
   if (!application) throw new Error('Missing built-in Codex broker application');
   const personal = { agentTargetKey, providerConnectionId: 'pc_a', modelId: 'personal-model' };
   const providerProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: includeOrdinary
@@ -72,9 +74,16 @@ function makeVoiceTeamLookupFixture(mode: 'returned' | 'thrown' | 'partial', inc
     await beforeHome?.();
     if (mode === 'thrown') throw createActionExecuteFailureError(TEAM_LOOKUP_REFUSAL);
     if (actionId === 'teams.list') return teamPage;
-    if (mode !== 'partial') return resourcePage;
-    return input && typeof input === 'object' && 'cursor' in input
-      ? TEAM_LOOKUP_REFUSAL : { ...resourcePage, nextCursor: 'next-team-page' };
+    const query = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+    if (mode === 'partial' && query.cursor) return TEAM_LOOKUP_REFUSAL;
+    const nextCursor = mode === 'partial' ? 'next-team-page' : null;
+    const pageFor = (requested?: typeof query.application) => ({
+      resources: requested && matchesTeamCredentialProviderApplicationV1(requested, application) ? resourcePage.resources : [],
+      nextCursor,
+    });
+    return { ...pageFor(query.application), failures: [],
+      ...(query.applications ? { applicationPages: query.applications.map(pageFor) } : {}),
+    };
   });
   const providerActionExecute = vi.fn<NonNullable<ActionExecutorDeps['providerActionExecute']>>(async ({ input }) => {
     if (mode !== 'partial') return TEAM_LOOKUP_REFUSAL;

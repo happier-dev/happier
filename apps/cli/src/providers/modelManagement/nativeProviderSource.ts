@@ -76,7 +76,8 @@ export function createTeamCredentialNativeSourceServices(input: Readonly<{
     const row = group?.rows.find(row => row.ref.modelId === selected?.modelId && !row.catalog.stale
       && row.application && application && pluginJsonValuesEqual(row.application, application));
     const snapshot = input.getAccountSettingsSnapshot();
-    if (!selected || !application || !row || !group?.sourceRevision || !snapshot?.scopeKey || !input.context) return fail();
+    if (!selected || !application || !('implementationIdentity' in application) || !row
+      || !group?.sourceRevision || !snapshot?.scopeKey || !input.context) return fail();
     return prepareTeamCredentialNativeProviderSource({ controllerAccountId: input.context.controllerAccountId,
       controllerMachineId: input.machineId, accountScopeKey: snapshot.scopeKey,
       resource: { ...resource, sourceRevision: group.sourceRevision }, application,

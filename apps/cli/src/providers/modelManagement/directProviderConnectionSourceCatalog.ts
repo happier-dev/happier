@@ -1,5 +1,5 @@
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -16,8 +16,9 @@ import type { createProviderProbeHttpClient } from '@/providers/probe/client';
 import type { ResolveContributedProviderCatalogParsers } from '@/providers/probe/runtimeServices';
 import { getProviderContribution, type ProviderContributionRegistryView } from '@/providers/registry';
 import { readProviderModelNameCatalog } from '@/providers/registry/contributions';
+import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 
-import { projectProviderSourceCatalogApplication } from './providerConnectionSourceCatalog';
+import { CUSTOM_TEAM_PROVIDER_LABEL, projectCustomDirectProviderApplication, projectProviderSourceCatalogApplication } from './providerConnectionSourceCatalog';
 
 type CatalogReader = Pick<ReturnType<typeof createProviderProbeHttpClient>, 'getCatalog'>;
 
@@ -54,29 +55,37 @@ export async function projectDirectProviderConnectionSourceCatalog(input: Readon
       || material.kind !== 'provider_api_key') {
       return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
     }
-    const { provider, endpoints } = material.runtimeBinding;
-    if (!provider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
-    const definition = provider.definitionRevision === 1
+    const { provider, custom, endpoints } = material.runtimeBinding;
+    const definition = provider?.definitionRevision === 1
       ? getProviderContribution(input.registry, buildQualifiedPluginContributionKey(provider.identity))?.definition : undefined;
-    if (!definition) return { status: 'error', error: createProviderErrorV1('provider_contribution_unavailable') };
+    const name = custom ? CUSTOM_TEAM_PROVIDER_LABEL : definition?.name;
+    const facts = custom
+      ? resolveProviderSourceFacts({ source: { kind: 'custom', template: custom.template }, deployment: { kind: 'external' }, endpoints })
+      : definition;
+    if (!name || !facts) return { status: 'error', error: createProviderErrorV1('provider_contribution_unavailable') };
     const applications = endpoints.flatMap(({ credentialTransport, ...endpoint }) => {
-      const application = projectApplicationEndpoint({ implementationIdentity: provider.identity, agentTargetKey,
-        protocol: endpoint.protocol, endpointTemplates: definition.endpointTemplates, endpointTemplateId: endpoint.endpointTemplateId });
-      if (!application || request.application && !pluginJsonValuesEqual(application, request.application)) return [];
-      const template = definition.endpointTemplates.find(template => template.id === application.endpointTemplateId);
-      return template ? [{ application, template, directMaterialization: { endpoint, credentialTransport } }] : [];
+      const template = facts.endpointTemplates.find(template => template.id === endpoint.endpointTemplateId);
+      if (!template) return [];
+      const application = provider
+        ? projectApplicationEndpoint({ implementationIdentity: provider.identity, agentTargetKey,
+          protocol: endpoint.protocol, endpointTemplates: facts.endpointTemplates, endpointTemplateId: endpoint.endpointTemplateId })
+        : projectCustomDirectProviderApplication(agentTargetKey, template);
+      if (!application || request.application && !matchesTeamCredentialProviderApplicationV1(request.application, application)) return [];
+      return [{ application, template, directMaterialization: provider ? { endpoint, credentialTransport } : undefined }];
     });
     if (!applications.length) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
 
-    const catalog = definition.catalog;
+    const catalog = facts.catalog;
     const presentation = presentProviderCatalogObservation({
-      catalog, connectionId: source.connectionId, machineId,
+      catalog, manualModels: custom?.manualModels, connectionId: source.connectionId, machineId,
       modelNameCatalog: readProviderModelNameCatalog(input.registry),
-      probeState: await readSealedProviderCatalog({
-        material, probes: 'probes' in catalog ? catalog.probes : [], client: input.client,
-        context: { connectionId: source.connectionId, machineId }, lifetime: input.lifetime,
-        resolveParsers: () => input.resolveParsers(provider.identity),
-      }),
+      probeState: 'probes' in catalog
+        ? await readSealedProviderCatalog({
+          material, probes: catalog.probes, client: input.client,
+          context: { connectionId: source.connectionId, machineId }, lifetime: input.lifetime,
+          resolveParsers: () => provider ? input.resolveParsers(provider.identity) : Promise.resolve(null),
+        })
+        : { snapshot: null, staleProbeModels: [] },
     });
     const endpointSetFingerprint = createProviderEndpointSetFingerprintV2({
       endpoints: endpoints.map(endpoint => ({ endpointTemplateId: endpoint.endpointTemplateId, endpoint })),
@@ -85,18 +94,19 @@ export async function projectDirectProviderConnectionSourceCatalog(input: Readon
       const sourceFacts = ProviderModelBindingSourceV1Schema.parse({
         endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities,
           modelIdPattern: template.modelIdPattern },
-        credential: definition.credential, compatibilityOverrides: definition.compatibilityOverrides,
+        credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides,
       });
       const { rows, sourceRevision } = projectProviderSourceCatalogApplication({
         application, presentation, sourceFacts, directMaterialization, endpointSetFingerprint,
         connectionSecurityFingerprint: source.expectedConnectionSecurityFingerprint,
-        activationOccurrenceId: input.registry.providerActivationOccurrenceIdsByPluginId?.get(provider.identity.pluginId)
-          ?? 'no-provider-activation-occurrence',
+        activationOccurrenceId: provider
+          ? input.registry.providerActivationOccurrenceIdsByPluginId?.get(provider.identity.pluginId) ?? 'no-provider-activation-occurrence'
+          : 'custom-provider',
       });
       return {
-        connectionId: source.connectionId, providerName: definition.name, connectionName: definition.name,
+        connectionId: source.connectionId, providerName: name, connectionName: name,
         connectionRole: 'named', connectionDisplayNameMode: 'automatic', connectionRevision: selector.expectedResourceRevision,
-        sourceAuthority: { connectionSecurityFingerprint: source.expectedConnectionSecurityFingerprint, provider },
+        sourceAuthority: { connectionSecurityFingerprint: source.expectedConnectionSecurityFingerprint, ...(provider ? { provider } : {}) },
         sourceRevision,
         authorization: { authorized: true }, modelLoadAction: 'descriptor_absent', modelLoadPreflightPolicy: null,
         manualModelPolicy: catalog.manualModelPolicy, supportsFreeformModelIds: false, suppressedConnectedServiceIds: [],

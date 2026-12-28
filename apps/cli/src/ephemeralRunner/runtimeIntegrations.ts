@@ -883,6 +883,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
             || reviewed.selection.agentTargetKey !== agentTargetKey
             || reviewed.selection.modelId !== modelId
             || reviewed.sourceRevision !== manifest.credentialSelectionBinding.sourceRevision
+            || !('implementationIdentity' in reviewed.application)
             || !isSameTeamCredentialBrokerApplication(
               reviewed.application,
               manifest.credentialSelectionBinding.application,

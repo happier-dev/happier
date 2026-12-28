@@ -781,7 +781,7 @@ function finalizePreparedBrokerOpen(
             ...(prepared.request.consumer.kind === 'execution_run'
                 ? { executionRunOccurrenceId: prepared.executionRunOccurrenceId! }
                 : {}),
-            application: selection.application,
+            application: prepared.request.application,
             // Provenance of the exact credential that opened this operation.
             // It is qualified here, at admission; the retained check and model
             // requests do not re-qualify it (sign-in policy changes apply to

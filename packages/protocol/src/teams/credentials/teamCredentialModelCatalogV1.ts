@@ -2,7 +2,8 @@ import { parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import type { PluginProjectionV2 } from '../../daemon/contributionRegistryProjection.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import type { PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
-import type { ProviderBrokerApplicationBindingV1 } from '../../providers/brokerRouteGrantV1.js';
+import { matchesTeamCredentialProviderApplicationV1, projectCustomDirectTeamCredentialApplicationsV1, teamCredentialProviderApplicationKeyV1,
+  type TeamCredentialProviderApplicationQueryV1 } from './providerModelCatalogV1.js';
 import type { AgentProviderRequirementsV1 } from '../../providers/compatibility/v1.js';
 import type { AccountProviderDeclarationV1 } from '../../providers/catalog/accountModelProjectionV1.js';
 import { projectAgentProviderBrokerApplications } from '../../providers/catalog/brokerApplicationProjectionV1.js';
@@ -46,8 +47,8 @@ export function readAgentConnectedAccountServiceKeysV1(
 export type AgentTeamCredentialDemandV1 = Readonly<{
   /** The Agent's declared Provider requirements; `null` is unknown and admits no model application. */
   requirements: AgentProviderRequirementsV1 | null;
-  /** Broker applications this Agent accepts from the admitted Provider declarations. */
-  applications: readonly ProviderBrokerApplicationBindingV1[];
+  /** Provider application queries narrowed to this Agent's accepted protocols. */
+  applications: readonly TeamCredentialProviderApplicationQueryV1[];
   /** Connected Account services the Agent declares (`null`: no declaration resolved, no filter). */
   connectedServiceKeys: readonly string[] | null;
 }>;
@@ -109,8 +110,12 @@ export function resolveAgentTeamCredentialDemandV1(input: Readonly<{
   });
   return {
     requirements: brokeredUse.requirements,
-    applications: projectAgentProviderBrokerApplications({ providers, agentTargetKey: input.agentTargetKey,
-      acceptedProtocols: brokeredUse.requirements.acceptsProtocols }),
+    applications: [
+      ...projectAgentProviderBrokerApplications({ providers, agentTargetKey: input.agentTargetKey,
+        acceptedProtocols: brokeredUse.requirements.acceptsProtocols }),
+      ...projectCustomDirectTeamCredentialApplicationsV1({ agentTargetKey: input.agentTargetKey,
+        acceptedProtocols: brokeredUse.requirements.acceptsProtocols }),
+    ],
     connectedServiceKeys,
   };
 }
@@ -130,9 +135,7 @@ function providerModelKey(model: TeamCredentialResourceCatalogEntryV1['providerM
   const selection = model.selection;
   return JSON.stringify([selection.teamId, selection.resourceId, selection.expectedResourceRevision,
     selection.agentTargetKey, selection.modelId, selection.deliveryMode,
-    model.application.agentTargetKey, model.application.implementationIdentity.pluginId,
-    model.application.implementationIdentity.localId, model.application.endpointTemplateId,
-    model.application.protocol, model.sourceRevision, model.nativeSource?.providerTicket]);
+    teamCredentialProviderApplicationKeyV1(model.application), model.sourceRevision, model.nativeSource?.providerTicket]);
 }
 
 /**
@@ -144,7 +147,7 @@ function providerModelKey(model: TeamCredentialResourceCatalogEntryV1['providerM
 export function mergeTeamCredentialCatalogResourcesV1(
   pages: Iterable<readonly TeamCredentialResourceCatalogEntryV1[]>,
   connectedServiceKeys: readonly string[] | null,
-  options?: Readonly<{ requireProviderModels: boolean; providerApplications?: readonly ProviderBrokerApplicationBindingV1[] }>,
+  options?: Readonly<{ requireProviderModels: boolean; providerApplications?: readonly TeamCredentialProviderApplicationQueryV1[] }>,
 ): Map<string, TeamCredentialResourceCatalogEntryV1> {
   const merged = new Map<string, TeamCredentialResourceCatalogEntryV1>();
   for (const page of pages) {
@@ -152,14 +155,8 @@ export function mergeTeamCredentialCatalogResourcesV1(
       let resource = candidate;
       if (connectedServiceKeys !== null && resource.sourcePresentation?.kind === 'connected_service'
         && !connectedServiceKeys.includes(buildQualifiedPluginContributionKey(resource.sourcePresentation.service))) {
-        const providerModels = resource.providerModels.filter(model => options?.providerApplications?.some(application => (
-          model.selection.agentTargetKey === application.agentTargetKey
-          && model.application.agentTargetKey === application.agentTargetKey
-          && model.application.implementationIdentity.pluginId === application.implementationIdentity.pluginId
-          && model.application.implementationIdentity.localId === application.implementationIdentity.localId
-          && model.application.endpointTemplateId === application.endpointTemplateId
-          && model.application.protocol === application.protocol
-        )));
+        const providerModels = resource.providerModels.filter(model => options?.providerApplications?.some(application =>
+          matchesTeamCredentialProviderApplicationV1(application, model.application)));
         if (providerModels.length === 0) continue;
         resource = { ...resource, connectedServiceSelections: [], providerModels };
       }

@@ -8,6 +8,7 @@ import type { ProviderBrokerApplicationBindingV1, ProviderBrokerRuntimeConsumerV
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   SessionTeamCredentialBindingIntentV1,
+  TeamCredentialDirectMaterialPayloadV1,
   TeamCredentialProviderModelCatalogEntryV1,
   TeamCredentialResourceCatalogEntryV1,
   TeamCredentialRouteV1,
@@ -22,7 +23,11 @@ import {
   prepareLeasedAgentProviderBinding,
   readLeasedAgentProviderNativeHome,
 } from '@/plugins/runtime/providerBindings/adapter';
-import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
+import {
+  matchesTeamCredentialProviderApplicationV1,
+  type TeamCredentialProviderApplicationQueryV1,
+  type TeamCredentialProviderApplicationV1,
+} from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { readProviderLaunchCredentialRedactionValues } from '@/providers/spawn/runtimeCredential';
 import { resolveProviderCredentialPlaintextAsync } from '@/providers/spawn/credentials';
@@ -115,7 +120,7 @@ export function selectSessionTeamCredentialProviderModel(input: Readonly<{
   resource: TeamCredentialResourceCatalogEntryV1;
   agentTargetKey: string;
   modelId: string;
-  applications?: readonly ProviderBrokerApplicationBindingV1[];
+  applications?: readonly TeamCredentialProviderApplicationQueryV1[];
 }>): TeamCredentialProviderModelCatalogEntryV1 | null {
   const { resource } = input;
   // Older producers retain the incumbent implicit broker route, never a new
@@ -132,7 +137,7 @@ export function selectSessionTeamCredentialProviderModel(input: Readonly<{
       && candidate.selection.agentTargetKey === input.agentTargetKey
       && candidate.selection.modelId === input.modelId
       && candidate.availability === 'available'
-      && (!input.applications || input.applications.some(application => isSameTeamCredentialBrokerApplication(application, candidate.application)))
+      && (!input.applications || input.applications.some(application => matchesTeamCredentialProviderApplicationV1(application, candidate.application)))
       && (candidate.compatibility?.result.status !== 'incompatible')
       && (mode !== 'vendor-native' || Boolean(resource.deliveryPolicy && resource.allowedRoutes && candidate.nativeSource && candidate.compatibility))
     ));
@@ -514,6 +519,23 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
   }
 }
 
+type TeamDirectProviderRuntimeBinding = Extract<TeamCredentialDirectMaterialPayloadV1['material'],
+  { kind: 'provider_api_key' }>['runtimeBinding'];
+
+/** Use the sealed connection for matching and for the address that receives the key. */
+export function findTeamDirectProviderEndpoint(
+  runtimeBinding: TeamDirectProviderRuntimeBinding,
+  application: TeamCredentialProviderApplicationQueryV1,
+): TeamDirectProviderRuntimeBinding['endpoints'][number] | undefined {
+  const { provider } = runtimeBinding;
+  return runtimeBinding.endpoints.find(endpoint => matchesTeamCredentialProviderApplicationV1(application, {
+    agentTargetKey: application.agentTargetKey,
+    endpointTemplateId: endpoint.endpointTemplateId,
+    protocol: endpoint.protocol,
+    ...(provider ? { implementationIdentity: provider.identity } : { kind: 'custom_direct' as const }),
+  }));
+}
+
 /**
  * Opens the one Session-lived worker side of a Team credential broker binding.
  * Home remains the selection/currentness owner, the machine carrier owns the
@@ -530,7 +552,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
   lease: PluginRuntimeRegistryLease;
   materializationBaseDir: string;
   signal: AbortSignal;
-  readCatalog(signal: AbortSignal, application?: ProviderBrokerApplicationBindingV1): Promise<readonly TeamCredentialProviderModelCatalogEntryV1[]>;
+  readCatalog(signal: AbortSignal, application?: TeamCredentialProviderApplicationV1): Promise<readonly TeamCredentialProviderModelCatalogEntryV1[]>;
   openBroker?: SessionTeamCredentialProviderBindingOpenDependencies['openBroker'];
   openTunnel?: SessionTeamCredentialProviderBindingOpenDependencies['openTunnel'];
   beginBrokerRequest?: SessionTeamCredentialProviderBindingOpenDependencies['beginBrokerRequest'];
@@ -566,7 +588,8 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     }
     return await materializeSessionTeamCredentialNativeBinding({ ...input, consumer, row, binding: input.binding, opened });
   }
-  const rows = await input.readCatalog(input.signal);
+  const application = input.binding.deliveryMode === 'direct' ? input.binding.providerModelSelection?.application : undefined;
+  const rows = await input.readCatalog(input.signal, application);
   const row = rows.find((candidate) => (
     candidate.selection.resourceId === input.binding.resourceId
     && candidate.selection.deliveryMode === input.binding.deliveryMode
@@ -610,15 +633,8 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     if (!privatePayload.success || privatePayload.data.material.kind !== 'provider_api_key') {
       throw new Error('team_credential_direct_material_invalid');
     }
-    const runtimeBinding = privatePayload.data.material.runtimeBinding;
-    const sharedEndpoint = runtimeBinding.endpoints.find(endpoint => endpoint.endpointTemplateId === row.application.endpointTemplateId
-      && endpoint.protocol === row.application.protocol);
-    if (
-      !sharedEndpoint
-      || !runtimeBinding.provider
-      || runtimeBinding.provider.identity.pluginId !== row.application.implementationIdentity.pluginId
-      || runtimeBinding.provider.identity.localId !== row.application.implementationIdentity.localId
-    ) {
+    const sharedEndpoint = findTeamDirectProviderEndpoint(privatePayload.data.material.runtimeBinding, row.application);
+    if (!sharedEndpoint) {
       throw new Error('team_credential_provider_selection_changed');
     }
     const { credentialTransport, ...endpoint } = sharedEndpoint;
@@ -687,6 +703,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     });
   }
 
+  if (!('implementationIdentity' in row.application)) throw new SessionTeamCredentialLaunchUnavailableError();
   // Without the native runtime this computer has no carrier to the sharing computer; name that, not only the refusal.
   if (!input.openBroker || !input.openTunnel) throw new SessionTeamCredentialLaunchUnavailableError('broker_unavailable', 'binding', {
     failureCause: { phase: 'providers.team_credential.tunnel_start', errorClass: 'Error', errorCode: 'native_runtime_absent', httpStatus: null },

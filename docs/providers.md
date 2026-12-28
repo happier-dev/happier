@@ -3003,9 +3003,12 @@ On the 0.3 development branch, a custom external Provider connection can publish
 Direct material from a single static API-key slot under its current Account or
 Machine grant. The custodian uses the same Provider resolution and Saved Secret
 admission as contribution-backed sources and seals for the recipient's current
-Account mode. A custom connection has no plugin definition to match to a Team
-Agent application. The custodian's Direct reconciliation reports typed source
-and Home refusals in its pass log.
+Account mode. The sealed material also carries the connection template and its
+manual model list. A recipient can choose those models in New Session with a
+compatible Agent, including while the source computer is offline. The recipient
+computer uses the sealed endpoint and key. Home and the picker receive model facts
+and an opaque material reference. The existing Team model and Session policies
+apply to the selection.
 These checks add no idle timer or release retry loop.
 
 In 0.3 development, Home's new-Turn credential-binding refusal retains its code

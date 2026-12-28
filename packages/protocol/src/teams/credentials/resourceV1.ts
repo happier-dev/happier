@@ -22,11 +22,11 @@ import {
   type TeamResourceConnectedServiceSelectionV2,
 } from '../../connect/connectedServiceBindings.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
-import { ProviderBrokerApplicationBindingV1Schema, ProviderBrokerSourceApplicationBindingV1Schema } from '../../providers/brokerApplicationBindingV1.js';
+import { ProviderBrokerSourceApplicationBindingV1Schema } from '../../providers/brokerApplicationBindingV1.js';
 import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { ProviderModelIdSchema } from '../../providers/ids.js';
 import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
-import { TeamCredentialProviderModelCatalogEntryV1Schema } from './providerModelCatalogV1.js';
+import { TeamCredentialProviderApplicationQueryV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema } from './providerModelCatalogV1.js';
 export { TeamCredentialProviderModelCatalogEntryV1Schema } from './providerModelCatalogV1.js';
 export { TeamCredentialProviderModelSelectionV1Schema } from './providerModelSelectionV1.js';
 export type { TeamCredentialProviderModelCatalogEntryV1 } from './providerModelCatalogV1.js';
@@ -364,8 +364,8 @@ export const TeamCredentialResourceReadInputV1Schema = lazyZodSchema(() => z.str
   teamId: z.string().check(z.minLength(1)),
   resourceId: z.optional(z.string().check(z.minLength(1))),
   executionMachineId: z.optional(z.string().check(z.minLength(1))),
-  /** Exact Agent/Provider application whose current models are requested. */
-  application: z.optional(ProviderBrokerApplicationBindingV1Schema),
+  /** Agent/Provider application whose current models are requested. */
+  application: z.optional(TeamCredentialProviderApplicationQueryV1Schema),
   /** Current policy offer for a selected brokered model. No other model is disclosed by the check. */
   brokerModelId: z.optional(ProviderModelIdSchema),
   /** The Session whose recorded Team model this reads. A computer that runs it with the person's signed start may read only that one. */
@@ -394,9 +394,9 @@ export const TeamCredentialResourceDiscoverInputV1Schema = lazyZodSchema(() => z
   executionMachineId: z.optional(z.string().check(z.minLength(1))),
   plannedSession: z.optional(PlannedSessionTeamCredentialContextV1Schema),
   sessionId: z.optional(z.string().check(z.minLength(1))),
-  application: z.optional(ProviderBrokerApplicationBindingV1Schema),
+  application: z.optional(TeamCredentialProviderApplicationQueryV1Schema),
   /** Each application receives its own projection of the same admitted candidate window. */
-  applications: z.optional(z.array(ProviderBrokerApplicationBindingV1Schema).check(z.minLength(1))),
+  applications: z.optional(z.array(TeamCredentialProviderApplicationQueryV1Schema).check(z.minLength(1))),
   /** Current offer for the selected brokered model on one of the named resources. */
   brokerModel: z.optional(z.strictObject({ resourceId: z.string().check(z.minLength(1)), modelId: ProviderModelIdSchema })),
   cursor: z.optional(TeamCredentialResourcesCursorSchema),

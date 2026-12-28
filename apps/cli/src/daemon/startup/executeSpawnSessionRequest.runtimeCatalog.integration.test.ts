@@ -58,7 +58,7 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 import { TeamsPageV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY =
@@ -4438,14 +4438,19 @@ describe('executeSpawnSessionRequest', () => {
             defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null },
           viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1, admission: resolveTeamAdmissionProjectionV1(), counts: null,
         }], nextCursor: null }));
-        // One Team's probe and a known selection read the same recipient-safe row.
-        if (path === resourcesRead.path || path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) return homeResponse({ resources: [{
+        // Both discovery forms admit the connection and provide no selectable model.
+        const page = { resources: [{
           id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Team account' }, recipientEnvelope: null }, resourceRevision: 3,
           readiness: { kind: 'available' }, recoveryAction: null, mayBroker: false, mayReceiveDirect: true,
           directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
           connectedServiceSelections: Object.values(directTeamOptions.connectedServices.bindingsByServiceId),
           sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
-        }], nextCursor: null, ...(path === resourcesRead.path ? {} : { failures: [] }) });
+        }], nextCursor: null };
+        if (path === resourcesRead.path) return homeResponse(page);
+        if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+          const { applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(request.data);
+          return homeResponse({ ...page, failures: [], ...(applications ? { applicationPages: applications.map(() => page) } : {}) });
+        }
         throw new Error(`Unexpected Team Home request in spawn fixture: ${path}`);
       });
       hoisted.requireCatalogEntry.mockReturnValue({});

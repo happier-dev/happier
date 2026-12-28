@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connect/connectedServiceUxDiagnostics.js';
 import { ProviderErrorV1Schema, sharedConnectionErrorV1 } from '../providers/errors.js';
 import { isSharedConnectionRefusalCodeV1, SHARED_CONNECTION_REFUSAL_CODES_V1 } from '../providers/sharedConnectionRefusalV1.js';
-import { ProviderBrokerApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
+import type { TeamCredentialProviderApplicationV1 } from '../teams/credentials/providerModelCatalogV1.js';
 import type { TeamCredentialModelReadinessV1Schema } from '../teams/credentials/resourceReadinessV1.js';
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionGroupV1, type DaemonProviderModelProjectionRowV1 } from './providers.js';
 
@@ -32,7 +32,7 @@ export function admitTeamCredentialSourceModelRowsV1(response: unknown):
   | TeamCredentialSourceModelProjectionFailureV1
   | Readonly<{ status: 'success'; rows: readonly Readonly<{
       group: DaemonProviderModelProjectionGroupV1;
-      row: DaemonProviderModelProjectionRowV1 & { application: z.infer<typeof ProviderBrokerApplicationBindingV1Schema> };
+      row: DaemonProviderModelProjectionRowV1 & { application: TeamCredentialProviderApplicationV1 };
       sourceRevision: string;
     }>[] }> {
   const parsed = DaemonProviderModelProjectionResponseV1Schema.safeParse(response);

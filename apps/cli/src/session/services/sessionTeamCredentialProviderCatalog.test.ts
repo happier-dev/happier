@@ -9,7 +9,7 @@ import { openDaemonSessionTeamCredentialProviderBinding } from '@/daemon/provide
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
-import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceCatalogEntryV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { TeamCredentialResourceReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { readSessionTeamCredentialProviderModels } from './sessionTeamCredentialLaunch';
@@ -333,7 +333,13 @@ describe('Session Team runtime catalog', () => {
         const pending = readSessionTeamCredentialProviderModels({
           lease: worker.lease, agentId: worker.agentId, agentTargetKey: worker.agentTargetKey,
           resourceId: resource.id, teamId: resource.teamId, deliveryMode, signal: new AbortController().signal,
-          homeDomainAction: async () => { reads++; return { resources: [resource], nextCursor: null }; },
+          homeDomainAction: async request => {
+            reads++;
+            const page = { resources: [resource], nextCursor: null };
+            if (deliveryMode !== 'direct') return page;
+            const { applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(request.input);
+            return { ...page, failures: [], applicationPages: applications?.map(() => page) };
+          },
         });
         if (code) await expect(pending).rejects.toMatchObject({ code, phase: 'readiness' });
         else await expect(pending).resolves.toEqual(resource.providerModels);

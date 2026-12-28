@@ -1,6 +1,6 @@
 import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, teamDirectoryQueryKeyV1, mergeTeamCredentialCatalogResourcesV1, type TeamAddressV1, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { resolveAccountAgentTeamCredentialDemand, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
@@ -15,7 +15,7 @@ const EMPTY_RESOURCES: readonly TeamCredentialResourceCatalogEntryV1[] = Object.
 
 export function homeTeamCredentialCatalogSelection(
     address: TeamAddressV1,
-    application?: ProviderBrokerApplicationBindingV1,
+    application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
 ) {
@@ -85,7 +85,7 @@ export async function loadHomeTeamCredentialModelCatalog(input: Readonly<{
     input.assertCurrent();
     const directory = getTeamsDirectorySnapshot(input.scope, queryKey);
     const demand = resolveAccountAgentTeamCredentialDemand(input.agentTargetKey, input.declarationContext);
-    const applications: readonly (ProviderBrokerApplicationBindingV1 | undefined)[] = [undefined, ...demand.applications];
+    const applications: readonly (TeamCredentialProviderApplicationQueryV1 | undefined)[] = [undefined, ...demand.applications];
     const targets = (directory?.data ?? []).flatMap(team => applications.map(application =>
         homeTeamCredentialCatalogSelection({ serverId: input.scope.serverId, teamId: team.id }, application, input.machineId)));
     await Promise.all(targets.map(async ({ address, application, executionMachineId }) => {

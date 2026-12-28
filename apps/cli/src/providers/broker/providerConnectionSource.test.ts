@@ -932,11 +932,13 @@ describe('Provider Connection Team broker source', () => {
         credentialRef: { transport: { destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
       },
     });
+    const provider = source.snapshot.provider;
+    if (provider === null) throw new Error('Expected the contribution source');
     const duplicateIdentityReads = { provider: 0, endpointUrl: 0 };
     // Observe reads without changing the real admitted snapshot's values.
     // Current source fingerprint admission already owns these identity facts.
     const expected = { ...source.snapshot,
-      get provider() { duplicateIdentityReads.provider++; return source.snapshot.provider; },
+      get provider() { duplicateIdentityReads.provider++; return provider; },
       endpoint: { ...source.snapshot.endpoint,
         get normalizedUrl() { duplicateIdentityReads.endpointUrl++; return source.snapshot.endpoint.normalizedUrl; },
       },
