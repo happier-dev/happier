@@ -6,6 +6,7 @@ import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HOME_MON
 import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
   createProviderSettingsAccountHarness,
@@ -93,7 +94,7 @@ const HOME_RATE = { intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBe
 const NOTIFY_WORKFLOW = '11111111-1111-4111-8111-111111111111';
 const homeId = (n: number) => `srv_looked_after_checks_${n}`;
 let homes = 0;
-async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean }; offlineAlert?: boolean; twoProjects?: boolean }> = {}) {
+async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean }; offlineAlert?: boolean; twoProjects?: boolean; otherHomeActive?: boolean }> = {}) {
   const serverIdentityId = homeId(++homes);
   const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId, id: 'shop', projectSourceId: 'shop-source' });
   const twin = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId, id: 'blog', projectSourceId: 'blog-source' });
@@ -138,17 +139,47 @@ async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean
   await act(async () => { storage.setState({ automations: { '1': checkSummary('1'), '2': checkSummary('2'),
     ...Object.fromEntries(['3', '4', '5'].map(id => [id, checkSummary(id, HOME_MONITOR_EVENT_REFS_V1.monitor)])) }, isDataReady: true,
     automationDefinitionNextCursor: null }); });
+  const activeHome = options.otherHomeActive ? await account.addHome({
+    name: 'Other Home', serverUrl: 'https://other-machine-checks.example', accountId: 'other-owner',
+  }) : serverId;
   const screen = await renderScreen(<InboxArtifactSourceBoundary><AppPaneProvider>
     <MachineServicesHubTab serverId={serverId} machineId={MACHINE_ID} machineName="hetzner-vps" online
       params={{ id: 'services' }} setParams={() => {}} />
   </AppPaneProvider></InboxArtifactSourceBoundary>);
   const settle = (check: () => unknown) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
   const label = (testID: string) => screen.findHostByTestId(testID)?.props.accessibilityLabel as string | undefined;
-  await settle(() => expect(screen.findHostByTestId('machine-detail.response.tellYou'), screen.getTextContent()).not.toBeNull());
-  return { screen, settle, label, scope };
+  if (!options.otherHomeActive) {
+    await settle(() => expect(screen.findHostByTestId('machine-detail.response.tellYou'), screen.getTextContent()).not.toBeNull());
+  }
+  return { screen, settle, label, scope, activeHome };
 }
 
 const section = 'alwaysOnLookAfter' as const;
+
+it('opens the Machine health starter on its addressed Home with the check left for setup', async () => {
+  const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+  const { screen, settle, scope, activeHome } = await openServices({ otherHomeActive: true });
+  const restorePopoverGlobals = withPopoverWebGlobals();
+  try {
+    expect(getActiveServerId()).toBe(activeHome);
+    const starter = 'subject-triggers-starter:healthFailed';
+    await settle(() => expect(screen.findByTestId(starter), screen.getTextContent()).not.toBeNull());
+    await act(async () => screen.findByTestId(starter)!.props.onPress());
+    await act(async () => screen.findByTestId('workflow-builder-open-editor')!.props.onPress());
+    const route = routerMock.spies.push.mock.calls.at(-1)?.[0];
+    if (typeof route !== 'object' || route === null || !('params' in route)) throw new Error('Expected Workflow editor route');
+    const seed = readWorkflowDefinitionDraftSeed(String(route.params?.definitionDraftSeedId), scope);
+    expect(seed?.incompleteTriggers?.pending[0]?.eventSeed).toEqual({
+      eventRef: HEALTH_CHECK_EVENT_REFS_V1.failed,
+      monitoringMachineId: MACHINE_ID,
+      setupInput: { v: 1, serverId: scope.serverId },
+    });
+    expect(getActiveServerId()).toBe(activeHome);
+  } finally {
+    restorePopoverGlobals();
+    await screen.unmount();
+  }
+});
 
 it('lists the checks of what runs on this Machine and no other, and opens one', async () => {
   const { screen, settle } = await openServices();
