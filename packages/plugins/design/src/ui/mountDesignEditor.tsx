@@ -1451,10 +1451,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const result = { accepted: false };
     if (committedParent.success && root && !input.signal.aborted) {
       try {
-        await openAgent(text || 'Please look at this Design comment.', {
+        const opened = await openAgent(text || 'Please look at this Design comment.', {
           target: nodeRef(target), parentMessageRef: committedParent.data,
         });
-        result.accepted = Boolean(root && !input.signal.aborted);
+        result.accepted = Boolean(opened !== false && root && !input.signal.aborted);
       } catch (error) {
         await presentActionFailure(error, say('plugins.design.ui.couldNotOpenSideChat', 'Could not open Side Chat.'));
       }
