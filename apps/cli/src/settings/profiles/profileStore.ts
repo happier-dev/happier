@@ -21,7 +21,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema,
@@ -259,7 +259,7 @@ function createCapturedCliProfileStore(input: Readonly<{
   const readSourceSnapshot = async (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => {
     const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
+      resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(context),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await verifyCurrent();
@@ -315,7 +315,7 @@ function createCapturedCliProfileStore(input: Readonly<{
       const context = await readStorageContext();
       const response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, ...value,
         envelopeKind: context.mode === 'plain' ? 'plain' : 'encrypted', signal: input.signal, deps: {
-          resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
+          resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(context),
           updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
         } });
       return response.success ? { status: 'applied' as const, settingsVersion: response.version }

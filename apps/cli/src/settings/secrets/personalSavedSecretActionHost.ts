@@ -14,7 +14,8 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, ConnectedPresentationRowReadResponseV1Schema,
+import { createAccountScopedStoredContentHistoryReader } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, ConnectedPresentationRowReadResponseV1Schema,
     openConnectedPresentationContentV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1,
     resolveQualifiedConnectedAccountLabel } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
@@ -225,10 +226,16 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
             const row = ConnectedPresentationRowReadResponseV1Schema.parse(response.data);
             let labelsByKey: Readonly<Record<string, string>> = {};
             if (row.status === 'present') {
-                const opened = openConnectedPresentationContentV1({ mode: captured.source.mode,
-                    material: captured.source.material, content: row.content });
-                if (opened.status === 'unavailable') refusal('secret_unavailable');
-                labelsByKey = projectConnectedPresentationLabelsV1(opened.record);
+                const { mode, material, readPredecessorHistory } = captured.source;
+                const history = createAccountScopedStoredContentHistoryReader(readPredecessorHistory);
+                try {
+                    const opened = await history.open({ kind: CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1, mode, content: row.content },
+                        predecessorHistory => openConnectedPresentationContentV1({ mode, material, content: row.content, predecessorHistory }));
+                    if (opened.status === 'unavailable') refusal('secret_unavailable');
+                    labelsByKey = projectConnectedPresentationLabelsV1(opened.record);
+                } finally {
+                    history.dispose();
+                }
             } else if (row.status !== 'absent' && row.status !== 'deleted') refusal('secret_unavailable');
             await assertCurrent();
             const references = listAccountSettingsSavedSecretReferences(captured.rawSettings, formatSharedSavedSecretRefV1(secretId), {

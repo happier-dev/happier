@@ -18,7 +18,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   commitActiveAccountSettingsSnapshot, readConnectedAccountCatalogFromSnapshot,
   readPublishedConnectedAccountCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
@@ -104,7 +104,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   const readSourceSnapshot = async () => {
     const storage = await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
+      resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(storage),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await publishSource(source.raw, source.version);
@@ -161,10 +161,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
           if (current.mode !== storage.mode) return { status: 'rejected' };
           const result = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, ...value,
             signal: input.signal, envelopeKind: current.mode === 'plain' ? 'plain' : 'encrypted', deps: {
-              resolveAccountSettingsWriteAuthority: async () => ({
-                mode: current.mode,
-                writePolicy: current.admittedWritePolicy,
-              }),
+              resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(current),
               updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
             } });
           if (result.success) { await publishSource(value.raw, result.version); return { status: 'applied', settingsVersion: result.version }; }

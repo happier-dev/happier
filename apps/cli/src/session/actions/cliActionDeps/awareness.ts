@@ -107,7 +107,7 @@ export function createCliAwarenessActionDeps(
       });
       signal?.throwIfAborted();
       if (view === 'recap') return { view: 'recap', sessionId, ...await readSessionRecap({
-        credentials: params.credentials, row: session, currentness, resolveAuthorizationHeaders, signal,
+        credentials: params.credentials, row: session, currentness, currentnessAuthorizationHeaders, resolveAuthorizationHeaders, signal,
       }) };
       const awarenessInput = buildCliSessionAwarenessInputV1({
         credentials: params.credentials,

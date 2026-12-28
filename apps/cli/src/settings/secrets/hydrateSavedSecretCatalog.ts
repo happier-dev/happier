@@ -29,7 +29,7 @@ import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfile
 import type { SavedSecret } from '@happier-dev/protocol';
 import { sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { createAccountScopedStoredContentHistoryReader, type AdmittedAccountWritePolicy, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedStoredContentHistoryReader, type AdmittedAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AccountScopedPredecessorHistorySource } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
@@ -146,8 +146,7 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
     } else if (acpRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
     if (providerRow.status === 'deleted') { census.providerConnections = providerRow.revision; catalogs.providerConnections = null; }
     else if (providerRow.status === 'present') {
-      const opened = await history.open({ kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, mode: storage.mode, content: providerRow.content },
-        predecessorHistory => openProviderConnectionsContentV1({ ...storage, content: providerRow.content, predecessorHistory }));
+      const opened = await openProviderConnectionsWithHistory(storage, history, providerRow.content);
       if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
       census.providerConnections = providerRow.revision; catalogs.providerConnections = opened.catalog;
     } else if (providerRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
@@ -157,8 +156,7 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
         census[domain] = row.revision;
         if (key === 'configurations') catalogs.connectedConfigurations = null; else catalogs.connectedPurposes = null;
       } else if (row.status === 'present') {
-        const opened = await history.open({ kind: connectedAccountCatalogCipherKindV1(key), mode: storage.mode, content: row.content },
-          predecessorHistory => openConnectedAccountCatalogContentV1({ ...storage, key, content: row.content, predecessorHistory }));
+        const opened = await openConnectedAccountCatalogWithHistory(storage, history, key, row.content);
         if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
         census[domain] = row.revision;
         if (opened.record.key === 'configurations') catalogs.connectedConfigurations = opened.record.value;
@@ -230,7 +228,25 @@ type CatalogStorageCaptureV1 = Readonly<{
   mode: 'plain' | 'e2ee';
   material: AccountScopedContentCryptoMaterial | null;
   admittedWritePolicy: AdmittedAccountWritePolicy;
+  readPredecessorHistory?: AccountScopedPredecessorHistorySource;
 }>;
+type CatalogHistory = ReturnType<typeof createAccountScopedStoredContentHistoryReader>;
+
+function openProviderConnectionsWithHistory(
+  storage: CatalogStorageCaptureV1, history: CatalogHistory, content: Parameters<typeof openProviderConnectionsContentV1>[0]['content'],
+) {
+  return history.open({ kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, mode: storage.mode, content },
+    predecessorHistory => openProviderConnectionsContentV1({ ...storage, content, predecessorHistory }));
+}
+
+function openConnectedAccountCatalogWithHistory(
+  storage: CatalogStorageCaptureV1, history: CatalogHistory, key: ConnectedAccountCatalogRecordV1['key'],
+  content: Parameters<typeof openConnectedAccountCatalogContentV1>[0]['content'],
+) {
+  return history.open({ kind: connectedAccountCatalogCipherKindV1(key), mode: storage.mode, content },
+    predecessorHistory => openConnectedAccountCatalogContentV1({ ...storage, key, content, predecessorHistory }));
+}
+
 type SavedSecretReferenceProofCaptureV1 = Awaited<ReturnType<typeof captureSavedSecretReferencesForOperation>>;
 
 /** Select new material in an existing Provider authority in the same transaction. */
@@ -249,12 +265,12 @@ export async function promoteSavedSecretWithProviderConnectionsCatalog(input: Re
     expectedRevision: input.providerConnections.expectedRevision,
     catalogs: { profileRecords: [], providerConnections: input.providerConnections.catalog },
     readStorageContext: store.readStorageContext, assertCurrent: store.assertCurrent,
-    readRevision: async storage => {
+    readRevision: async (storage, history) => {
       const row = await store.readRow();
       if (row.status === 'absent') return 'absent';
       if (row.status === 'deleted') return row.revision;
       if (row.status !== 'present') throw new Error('saved_secret_reference_catalog_unavailable');
-      const opened = openProviderConnectionsContentV1({ ...storage, content: row.content });
+      const opened = await openProviderConnectionsWithHistory(storage, history, row.content);
       if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
       assertSharedSavedSecretCatalogReferences({ profileRecords: [], providerConnections: opened.catalog });
       return row.revision;
@@ -290,12 +306,12 @@ export async function promoteSavedSecretsWithConnectedAccountCatalog(input: Read
   const result = await promotePreparedSavedSecretsWithCatalog({ ...input, catalogs,
     expectedRevision: input.connectedAccountCatalog.expectedRevision,
     readStorageContext: store.readStorageContext, assertCurrent: store.assertCurrent,
-    readRevision: async storage => {
+    readRevision: async (storage, history) => {
       const row = await store.readRow(record.key);
       if (row.status === 'absent') return 'absent';
       if (row.status === 'deleted') return row.revision;
       if (row.status !== 'present') throw new Error('saved_secret_reference_catalog_unavailable');
-      const opened = openConnectedAccountCatalogContentV1({ ...storage, key: record.key, content: row.content });
+      const opened = await openConnectedAccountCatalogWithHistory(storage, history, record.key, row.content);
       if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
       assertSharedSavedSecretCatalogReferences(opened.record.key === 'configurations'
         ? { profileRecords: [], connectedConfigurations: opened.record.value } : { profileRecords: [], connectedPurposes: opened.record.value });
@@ -338,7 +354,7 @@ async function promotePreparedSavedSecretsWithCatalog(input: Readonly<{
   authorizeRequest?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
   assertCurrent(): void;
   readStorageContext(): Promise<CatalogStorageCaptureV1>;
-  readRevision(storage: CatalogStorageCaptureV1): Promise<number | 'absent'>;
+  readRevision(storage: CatalogStorageCaptureV1, history: CatalogHistory): Promise<number | 'absent'>;
   sealCatalog(catalogs: SavedSecretReferenceCatalogsV1, storage: CatalogStorageCaptureV1,
     capture: SavedSecretReferenceProofCaptureV1, expectedRevision: number): SavedSecretCatalogMutationsV1;
   census(expectedRevision: number): Partial<SavedSecretDomainReferenceCensusV1>;
@@ -350,7 +366,12 @@ async function promotePreparedSavedSecretsWithCatalog(input: Readonly<{
   try {
     if (!accountId || context && (context.credentials.token !== input.credentials.token || !await context.isCurrent())) return { status: 'unavailable' };
     const storage = await input.readStorageContext();
-    if (await input.readRevision(storage) !== input.expectedRevision) return { status: 'conflict' };
+    const history = createAccountScopedStoredContentHistoryReader(storage.readPredecessorHistory);
+    try {
+      if (await input.readRevision(storage, history) !== input.expectedRevision) return { status: 'conflict' };
+    } finally {
+      history.dispose();
+    }
     const snapshot = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
     if (!snapshot || snapshot.scopeKey !== scopeKey) return { status: 'unavailable' };
     const records = input.preparedSavedSecrets.map(secret => {

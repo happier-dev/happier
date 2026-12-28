@@ -120,6 +120,7 @@ export async function getSessionStatus(params: Readonly<{
 }>): Promise<GetSessionStatusResult> {
   const sessionTarget = await resolveSessionTransportContext({
     reason: 'session-query',
+    usage: 'owner-read',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
     ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
@@ -181,13 +182,16 @@ export async function getSessionStatus(params: Readonly<{
   }
 
   const openedAgentState = AgentStateSchema.safeParse(agentStateEvidence?.value);
-  const { presentation, ownerMetadata } = readSessionMetadataViews({
-    credentials: params.credentials,
-    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
-    recipientEnvelopeReadiness: sessionTarget.accountEncryptionCurrentness.recipientEnvelopeReadiness,
-    rawSession: sessionTarget.rawSession,
-    ...(params.exactSessionMaterial && sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
-  });
+  const { presentation, ownerMetadata } = sessionTarget.presentation
+    ? { presentation: sessionTarget.presentation, ownerMetadata: sessionTarget.historyView?.ownerMetadata ?? null }
+    // A scoped caller brings the exact Session key instead of opening it with Account custody.
+    : readSessionMetadataViews({
+        credentials: params.credentials,
+        accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
+        recipientEnvelopeReadiness: sessionTarget.accountEncryptionCurrentness.recipientEnvelopeReadiness,
+        rawSession: sessionTarget.rawSession,
+        ...(params.exactSessionMaterial && sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
+      });
   const effectiveAccess = SessionEffectiveAccessV1Schema.safeParse(sessionTarget.rawSession.effectiveAccess);
   const accessRole = effectiveAccess.success
     ? sessionAccessProjectionRoleFromLevelV1(effectiveAccess.data.level)

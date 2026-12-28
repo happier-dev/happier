@@ -8,6 +8,7 @@ import type { SessionSnapshotRefreshReason } from '@/api/session/sessionSnapshot
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import {
@@ -162,7 +163,7 @@ type SessionTransportContextRequest = Readonly<{
      * push-updated Account observation (fresh only when none is held). Callers that seal or
      * write with the result omit it and keep a fresh witness. Signed Action requests always
      * keep their own fresh authenticated read.
-     * `owner-read` opens presentation and content together using the installed owner read custody.
+     * `owner-read` also returns presentation and the owner view allowed by the served row.
      */
     usage?: 'read' | 'transcript-read' | 'owner-read';
     /**
@@ -392,19 +393,7 @@ async function resolveSessionTransport(
             : { ...material, sessionId: resolved.sessionId };
     }
     const accountMode = typeof accountEncryption === 'string' ? accountEncryption : accountEncryption.mode;
-    if (params.usage === 'owner-read') {
-        const { crypto, presentation, ownerMetadata } = await openSessionForRead({
-            credentials: params.credentials, rawSession, accountEncryptionMode: accountMode,
-            recipientEnvelopeReadiness: accountEncryptionCurrentness?.recipientEnvelopeReadiness,
-        });
-        phase('encryption_material');
-        return crypto
-            ? { ok: true, ...crypto, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness, presentation,
-                historyView: { accountMode, ownerMetadata } }
-            : { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
-    }
     const readHistoryView = params.usage === 'transcript-read';
-    const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun));
     // A read may open a Session written before a recovery-key replacement with the Account's signed
     // history, fetched at most once and only when current custody cannot open the key. The history owner
     // decides eligibility against the currentness this resolution already admitted.
@@ -418,6 +407,24 @@ async function resolveSessionTransport(
         ...(params.signal ? { signal: params.signal } : {}),
     }).catch(error => refuseHomeRead(error, 'session_transport.recovery_history', 'Account recovery history'))) : undefined;
     if (history) lendHistory?.(history);
+    if (params.usage === 'owner-read') {
+        const ownerHistory = (currentnessAuthorizationHeaders || accountMode === 'plain')
+            && readSessionAccessProjectionRoleV1(rawSession) === 'owner' ? history : undefined;
+        try {
+            const { crypto, presentation, ownerMetadata } = await openSessionForRead({
+                credentials: params.credentials, rawSession, accountEncryptionMode: accountMode,
+                recipientEnvelopeReadiness: accountEncryptionCurrentness?.recipientEnvelopeReadiness,
+                history: ownerHistory,
+            });
+            phase('encryption_material');
+            return crypto
+                ? { ok: true, ...crypto, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness, presentation, historyView: { accountMode, ownerMetadata } }
+                : { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
+        } finally {
+            if (!lendHistory) history?.dispose();
+        }
+    }
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun));
     if (mode === 'plain') {
         let ownerMetadata: Record<string, unknown> | null = null;
         try {

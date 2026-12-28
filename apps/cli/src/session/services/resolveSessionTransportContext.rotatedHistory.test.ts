@@ -121,6 +121,62 @@ function storeRetainedOwnerRow(
 }
 
 describe('a re-paired terminal reading Sessions written before two recovery-key replacements', () => {
+  it.each(['encrypted', 'plain'] as const)('projects retained Session status for a %s Account without writing its key', async accountMode => {
+    await withTempDir('retained-status-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { getSessionStatus } = await import('./getSessionStatus');
+      const id = 'retained-status';
+      const row = storeRetainedOwnerRow(f, f.sharedRow(id, f.appStarted, {
+        v: 1, summary: { text: 'Retained title', updatedAt: 1 },
+      }), { v: 1, workspace: { path: '/retained', host: 'computer' } });
+      let credentials = f.credentials;
+      if (accountMode === 'plain') {
+        const { writeAccountE2eeCustodyForServerId, readStoredCredentialsForServerId } = await import('@/persistence');
+        const { configuration } = await import('@/configuration');
+        expect(await writeAccountE2eeCustodyForServerId(configuration.activeServerId, token, 'historical')).toBe(true);
+        f.home.state.mode = 'plain';
+        credentials = (await readStoredCredentialsForServerId(configuration.activeServerId))!;
+        f.home.state.sessions.set(id, { ...row, ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1,
+          workspace: { path: '/retained', host: 'computer' } }) });
+      }
+      const ownerMetadata = f.home.state.sessions.get(id)?.ownerMetadata;
+      await expect(getSessionStatus({ credentials, idOrPrefix: id, live: false }))
+        .resolves.toMatchObject({ ok: true, session: { title: 'Retained title', path: '/retained' } });
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+      expect(f.home.state.sessions.get(id)?.ownerMetadata).toEqual(ownerMetadata);
+    });
+  });
+
+  it.each(['list', 'read'] as const)('opens a retained plugin record for %s without refreshing the stored Session key', async operation => {
+    await withTempDir('retained-plugin-record-', async dir => {
+      const f = await pairedTerminal(dir, undefined, app => {
+        app.addHook('onSend', async (request, _reply, payload) => {
+          if (request.url !== '/v1/features' || typeof payload !== 'string') return payload;
+          const response = JSON.parse(payload);
+          const session = { ...response.capabilities.session, systemRecords: { protocolVersions: [1] } };
+          return JSON.stringify({ ...response, capabilities: { ...response.capabilities, session } });
+        });
+        app.get('/v2/sessions/:sessionId/system-records', async () => ({ records: [record], nextCursor: null, hasNext: false }));
+      });
+      const { createPluginSessionSystemRecordsService } = await import('@/session/systemRecords/pluginSessionSystemRecordsService');
+      const id = 'retained-plugin';
+      storeRetainedOwnerRow(f, f.sharedRow(id, f.appStarted), { v: 1 });
+      const address = { owner: 'plugin' as const, namespace: 'acme.notes', kind: 'memo', localId: 'earlier' };
+      const content = { text: 'Retained note' };
+      const record = { id: 'record', address, revision: 'ssr1.AAAAAWkAAAAB',
+        content: { t: 'encrypted', c: encodeBase64(encrypt(f.appStarted.dataKey!, 'dataKey', content)) },
+        createdAt: '2026-10-28T00:00:00.000Z', updatedAt: '2026-10-28T00:00:00.000Z' };
+      f.home.state.sessionRecords.set(id, new Map([[address.localId, record]]));
+      const service = createPluginSessionSystemRecordsService({ credentials: f.credentials, pluginId: 'acme.notes',
+        sessionId: id, signal: new AbortController().signal, isCurrent: () => true });
+      const result = operation === 'list'
+        ? (await service.listSystemRecords({ owner: 'plugin', namespace: 'acme.notes' })).records[0]
+        : await service.readSystemRecord({ address });
+      expect(result).toMatchObject({ content });
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
   it('recognizes the indexed link written before recovery-key replacement', async () => {
     await withTempDir('retained-indexed-link-', async dir => {
       const f = await pairedTerminal(dir);
@@ -146,6 +202,48 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         historyReads: 1,
       });
       expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
+  it.each(['synopsis', 'worker_update'] as const)('reads the retained Session recap from its %s', async source => {
+    await withTempDir('retained-recap-', async dir => {
+      let synopsisRecord: unknown;
+      const f = await pairedTerminal(dir, undefined, app => {
+        app.get('/v2/sessions/:sessionId/system-records', async () => ({ records: [synopsisRecord], nextCursor: null, hasNext: false }));
+      });
+      const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
+      const sessionId = 'c933e5c4-e80b-4faf-80be-692ebf5310bd';
+      const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
+      const original = { token, encryption: { type: 'legacy' as const, secret: f.account.original } };
+      const fields = buildSessionMetadataEnvelopeFields({ credentials: original, accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        storedContentMode: 'e2ee', encryptionKey: f.appStarted.dataKey!, encryptionVariant: 'dataKey',
+        metadata: { work: { memoryEnabled: source === 'synopsis' } }, agentState: {} });
+      f.home.state.sessions.set(sessionId, createCurrentSessionProjectionRecordFixture({
+        ...createSessionNotificationContextFixture(sessionId), ...f.sharedRow(sessionId, f.appStarted),
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
+        agentState: fields.agentState, encryptionMode: 'e2ee', share: null,
+      }));
+      const { sealMemorySystemRecordPayload, buildMemorySynopsisSystemRecordLocalId, MEMORY_SYSTEM_RECORD_KINDS } =
+        await import('@/session/systemRecords/memory/memorySystemRecords');
+      const synopsis = { v: 1 as const, seqTo: 10, updatedAtMs: 20, synopsis: 'Retained synopsis' };
+      synopsisRecord = { id: 'synopsis', revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
+        address: { owner: 'host', namespace: 'memory', kind: MEMORY_SYSTEM_RECORD_KINDS.synopsis,
+          localId: buildMemorySynopsisSystemRecordLocalId(synopsis) },
+        content: sealMemorySystemRecordPayload({ mode: 'e2ee', ctx: { encryptionKey: f.appStarted.dataKey!, encryptionVariant: 'dataKey' },
+          kind: MEMORY_SYSTEM_RECORD_KINDS.synopsis, payload: synopsis }),
+        createdAt: '2026-10-28T00:00:00.000Z', updatedAt: '2026-10-28T00:00:00.000Z' };
+      const update = { v: 1, workerKind: 'session', workerId: sessionId, ownerState: 'settled', wake: 'finished',
+        headline: 'Worker finished', result: 'Retained result', canInspect: true };
+      const raw = { role: 'agent', content: { type: 'event', id: 'worker-update', data: { type: 'worker-update', update } } };
+      f.home.state.messages.set(sessionId, [{ seq: 1, createdAt: 30, messageRole: 'event',
+        content: { t: 'encrypted', c: encodeBase64(encrypt(f.appStarted.dataKey!, 'dataKey', raw)) } }]);
+      const executor = createCliActionExecutor({ token, credentials: f.credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
+      expect(await f.counted(() => executor.execute('session.activity.get', { sessionId, view: 'recap' },
+        { surface: 'cli', bypassApprovals: true }))).toMatchObject({
+        result: { ok: true, result: { status: 'ready', recap: source === 'synopsis' ? { source, text: 'Retained synopsis' } : { source, body: 'Retained result' } } },
+        historyReads: 1,
+      });
     });
   });
 
@@ -235,6 +333,46 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       });
       expect(f.home.state.sessionKeyRefreshes).toHaveLength(1);
       expect(readEncryptedDataKeyEnvelopeV1Base64Tag(written.dataEncryptionKey!)).toBe(expectedEnvelopeTag);
+    });
+  });
+
+  it.each(['settings source', 'provider revision'] as const)('opens the retained Account %s with admitted history', async target => {
+    await withTempDir('retained-account-catalog-', async dir => {
+      const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+      const { sealProviderConnectionsContentV1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } =
+        await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+      let providerRow: unknown;
+      const f = await pairedTerminal(dir, undefined, app => {
+        app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async () => providerRow);
+      });
+      const { createCliProfileStoreForOperation } = await import('@/settings/profiles/profileStore');
+      const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+      const { promoteSavedSecretWithProviderConnectionsCatalog } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+      const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+      const { AccountSettingsSchema } = await import('@happier-dev/protocol');
+      const old = { material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(f.account.original) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: getRandomBytes };
+      const raw = { retainedFixture: 'before replacement' };
+      const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+      const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: f.credentials,
+        serverHttpBaseUrl: f.home.origin, isCurrent: async () => true, snapshot: { source: 'network',
+          settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0, loadedAtMs: 1, scopeKey,
+          settingsSecretsReadKeys: [] } });
+      if (target === 'settings source') {
+        f.home.state.settings = { version: 1, content: { t: 'encrypted',
+          c: sealAccountScopedBlobCiphertext({ ...old, kind: 'account_settings', payload: raw }) } };
+        const store = createCliProfileStoreForOperation({ operationContext });
+        await expect(store.readSourceSnapshot()).resolves.toMatchObject({ raw, version: 1 });
+      } else {
+        const catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+        providerRow = {
+          status: 'present', revision: 2, content: sealProviderConnectionsContentV1({ ...old, mode: 'e2ee', catalog }),
+        };
+        await expect(promoteSavedSecretWithProviderConnectionsCatalog({ credentials: f.credentials, operationContext,
+          preparedSavedSecret: { id: 'fixture', record: { id: 'fixture', name: 'Fixture', encryptedValue: { _isSecretValue: true, value: 'synthetic' }, kind: 'apiKey', createdAt: 1, updatedAt: 1 } },
+          providerConnections: { expectedRevision: 1, catalog },
+        })).resolves.toEqual({ status: 'conflict' });
+      }
     });
   });
 

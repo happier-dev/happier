@@ -398,6 +398,15 @@ type AccountSettingsWriteAuthority = Readonly<{
   readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
 }>;
 
+/** Forward admitted storage custody through raw Settings reads and cutovers. */
+export function accountSettingsWriteAuthorityFromStorage(
+  storage: Pick<Awaited<ReturnType<typeof resolveCliAccountContentStorageForIdentity>>,
+    'mode' | 'admittedWritePolicy' | 'material' | 'readPredecessorHistory'>,
+): AccountSettingsWriteAuthority {
+  return { mode: storage.mode, writePolicy: storage.admittedWritePolicy,
+    material: storage.material, readPredecessorHistory: storage.readPredecessorHistory };
+}
+
 type ResolvedAccountSettingsV2UpdateDeps = Readonly<{
   fetchSettings(): Promise<AccountSettingsV2WriteBaseline>;
   rereadSettings(): Promise<AccountSettingsV2WriteBaseline>;
@@ -604,8 +613,7 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
         currentness, credentials: params.credentials, signal: params.signal,
         predecessor: 'read', predecessorHistoryHome: { serverBaseUrl: accountSettingsBaseUrl },
       });
-      return { mode: storage.mode, writePolicy: storage.admittedWritePolicy,
-        material: storage.material, readPredecessorHistory: storage.readPredecessorHistory };
+      return accountSettingsWriteAuthorityFromStorage(storage);
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'account_storage_currentness_unavailable') {
         throw new AccountSettingsEncryptionMaterialUnavailableError();
@@ -679,7 +687,7 @@ export async function readAccountSettingsV2Raw(params: Readonly<{
   credentials: StoredCredentials;
   deps?: AccountSettingsUpdateV2Deps;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ raw: AccountSettingsPersistedObject; version: number; envelopeKind: 'plain' | 'encrypted' }> & AccountSettingsWriteAuthority> {
+}>): Promise<Readonly<{ raw: AccountSettingsPersistedObject; version: number; envelopeKind: 'plain' | 'encrypted' }> & Pick<AccountSettingsWriteAuthority, 'mode' | 'writePolicy'>> {
   return await withAccountSettingsV2UpdateDeps(params, async deps => {
     const fetched = await deps.fetchSettings();
     const parsed = await openAccountSettingsV2RawBaseline({ ...params, deps, content: fetched.content });

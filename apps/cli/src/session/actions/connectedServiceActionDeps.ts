@@ -197,9 +197,9 @@ export function createCliConnectedServiceAction(params: Readonly<{
         })().then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
         const storage = await storageRead;
         await assertReadCurrent();
-        const { readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
+        const { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
         const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
-          resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
+          resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(storage),
           fetchSettings: async () => {
             const settings = await settingsRead;
             if (!settings.ok) throw settings.error;
