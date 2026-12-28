@@ -259,14 +259,15 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
           : await input.services.models({ machineId: request.machineId, connectionId: request.connectionId }, context?.signal, { forceRefresh: true });
         return DaemonProviderModelsResponseV1Schema.parse(result);
       }
-      const result = !input.featureGate.isEnabled('providers')
-        ? featureDisabled(request)
-        : request.machineId !== input.machineId
-          ? { status: 'error' as const, error: createProviderErrorV1('provider_not_enabled_on_machine', {
-              machineId: request.machineId,
-            }) }
-          : await input.services.projectModels(request, context?.signal, context);
-      return DaemonProviderModelProjectionResponseV1Schema.parse(result);
+      if (!input.featureGate.isEnabled('providers')) {
+        return DaemonProviderModelProjectionResponseV1Schema.parse(featureDisabled(request));
+      }
+      if (request.machineId !== input.machineId) {
+        return DaemonProviderModelProjectionResponseV1Schema.parse({
+          status: 'error', error: createProviderErrorV1('provider_not_enabled_on_machine', { machineId: request.machineId }),
+        });
+      }
+      return input.services.projectModels(request, context?.signal, context);
     },
   );
   input.rpcHandlerManager.registerHandler(

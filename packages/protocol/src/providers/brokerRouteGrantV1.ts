@@ -478,12 +478,7 @@ export const ProviderBrokerRouteGrantPayloadV2Schema = lazyZodSchema(() => z.str
 export const SignedProviderBrokerRouteGrantV2Schema = lazyZodSchema(() => z.strictObject({
   payload: ProviderBrokerRouteGrantPayloadV2Schema,
   signature: DirectRouteGrantSignatureV2Schema,
-}).check(z.superRefine((authority, context) => {
-  const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(authority));
-  if (Math.ceil(bytes.byteLength * 8 / 6) > PROVIDER_BROKER_AUTHORITY_MAX_ENCODED_BYTES) {
-    context.addIssue({ code: 'custom', message: 'Encoded broker authority exceeds the native HTTP header budget' });
-  }
-})));
+}).check(checkProviderBrokerRouteGrantHeaderBudgetV1));
 export const IrohProviderBrokerHandshakeV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), kind: z.literal('provider_broker'), authority: SignedProviderBrokerRouteGrantV2Schema,
   // An unsigned intent may only narrow the signed authority to retirement.
@@ -567,12 +562,7 @@ export const ProviderBrokerActionRouteGrantPayloadV3Schema = lazyZodSchema(() =>
 })));
 export const SignedProviderBrokerActionRouteGrantV3Schema = lazyZodSchema(() => z.strictObject({
   payload: ProviderBrokerActionRouteGrantPayloadV3Schema, signature: DirectRouteGrantSignatureV2Schema,
-}).check(z.superRefine((authority, context) => {
-  const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(authority));
-  if (Math.ceil(bytes.byteLength * 8 / 6) > PROVIDER_BROKER_AUTHORITY_MAX_ENCODED_BYTES) {
-    context.addIssue({ code: 'custom', message: 'Encoded broker authority exceeds the native HTTP header budget' });
-  }
-})));
+}).check(checkProviderBrokerRouteGrantHeaderBudgetV1));
 export const IrohProviderBrokerActionHandshakeV3Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(3), kind: z.literal('provider_broker'), authority: SignedProviderBrokerActionRouteGrantV3Schema,
 }));
@@ -655,12 +645,7 @@ export const ProviderBrokerQuotaRouteGrantPayloadV4Schema = lazyZodSchema(() => 
 export const SignedProviderBrokerQuotaRouteGrantV4Schema = lazyZodSchema(() => z.strictObject({
   payload: ProviderBrokerQuotaRouteGrantPayloadV4Schema,
   signature: DirectRouteGrantSignatureV2Schema,
-}).check(z.superRefine((authority, context) => {
-  const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(authority));
-  if (Math.ceil(bytes.byteLength * 8 / 6) > PROVIDER_BROKER_AUTHORITY_MAX_ENCODED_BYTES) {
-    context.addIssue({ code: 'custom', message: 'Encoded broker authority exceeds the native HTTP header budget' });
-  }
-})));
+}).check(checkProviderBrokerRouteGrantHeaderBudgetV1));
 export const IrohProviderBrokerQuotaHandshakeV4Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(4), kind: z.literal('provider_broker'), authority: SignedProviderBrokerQuotaRouteGrantV4Schema,
 }));

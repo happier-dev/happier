@@ -30,10 +30,9 @@ export function normalizeProviderContributionKeyV1(contributionKeyInput: unknown
   return parseProviderContributionIdentityV1(contributionKeyInput)?.canonicalKey ?? null;
 }
 
-/** Preserves valid opaque keys while canonicalizing recognized identities. */
+/** Validates the canonical key, including valid opaque keys. */
 export function canonicalizeProviderContributionKeyV1(contributionKeyInput: string): string {
-  const contributionKey = ProviderContributionKeySchema.parse(contributionKeyInput);
-  return normalizeProviderContributionKeyV1(contributionKey) ?? contributionKey;
+  return ProviderContributionKeySchema.parse(contributionKeyInput);
 }
 
 export function areProviderContributionKeysEqualV1(left: string, right: string): boolean {
