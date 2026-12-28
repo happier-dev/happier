@@ -4327,39 +4327,40 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         });
     });
 
-    it("requires exact Session edit attestation for remote grant inventory and revocation", async () => {
-        sessionShareFindUniqueMock.mockResolvedValue({ id: "share-1", accessLevel: "view", canApprovePermissions: false });
-        const socket = createFakeSocket({
-            id: "caller-socket",
-            join: vi.fn().mockResolvedValue(undefined),
-            leave: vi.fn().mockResolvedValue(undefined),
-        } as any);
-        registerSocketRpcHandlers({
-            userId: "user-1",
-            socket: socket as any,
-            io: createRoomAwareIo().io,
-        });
+    it.each([
+        "session.permission.remote.grants.list",
+        "session.permission.remote.grants.revoke",
+    ])("serves %s to the Session owner only", async (action) => {
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
+            id: "share-1", accountId: "user-1", accessLevel: "edit", canApprovePermissions: false,
+        }));
+        await retainSessionMachineFixture();
+        const method = `sess_1:${action}`;
+        const emitWithAck = vi.fn().mockResolvedValue({ applied: true });
+        const target = { id: "target-socket", timeout: () => ({ emitWithAck }) };
+        const { io } = createIo({ targetsByRoom: { [`rpc:session-owner:${method}`]: [target] } });
 
-        for (const method of [
-            "session.permission.remote.grants.list",
-            "session.permission.remote.grants.revoke",
-        ]) {
+        const call = async (accountId: string) => {
+            const socket = createFakeSocket({ id: accountId, data: {
+                clientType: "user-scoped", userId: accountId, authTokenLegacy: false,
+            } });
+            registerSocketRpcHandlers({ userId: accountId, socket: socket as unknown as Socket, io });
             const callback = vi.fn();
-            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
-                method: `sess_1:${method}`,
-                params: "encrypted-payload",
-                authorization: {
-                    kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
-                    sessionId: "sess_1",
-                },
-            }, callback);
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: "encrypted-payload" }, callback);
+            return callback;
+        };
 
-            expect(callback).toHaveBeenCalledWith({
-                ok: false,
-                error: "Forbidden",
-                errorCode: RPC_ERROR_CODES.FORBIDDEN,
-            });
-        }
+        const guest = await call("user-1");
+        expect(guest).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(emitWithAck).not.toHaveBeenCalled();
+
+        const owner = await call("session-owner");
+        expect(owner).toHaveBeenCalledWith({ ok: true, result: { applied: true } });
+        expect(emitWithAck).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+            method,
+            params: "encrypted-payload",
+            authorization: { kind: "session.write", sessionId: "sess_1", authority: "sessionOwner" },
+        }));
     });
 
     it("rejects a Session Agent transition that carries no edit proof before resolving a target", async () => {

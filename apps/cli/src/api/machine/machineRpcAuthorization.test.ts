@@ -11,6 +11,7 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 
 import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
   resolveSocketRpcSessionWriteAuthorizationMethod } from '@happier-dev/protocol/socketRpc';
@@ -1386,25 +1387,28 @@ describe('authorizeMachineRpcRequest', () => {
     })).resolves.toEqual({ ok: true });
   });
 
-  it('requires matching Session authorization for remote grant inventory and revocation', async () => {
-    for (const method of [
-      'session.permission.remote.grants.list',
-      'session.permission.remote.grants.revoke',
-    ]) {
-      await expect(authorizeMachineRpcRequest({
-        method: `sess_1:${method}`,
-        params: { sessionId: 'sess_1' },
-        authorization: undefined,
-      })).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
-      await expect(authorizeMachineRpcRequest({
-        method: `sess_1:${method}`,
-        params: { sessionId: 'sess_1' },
-        authorization: {
-          kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
-          sessionId: 'sess_1',
-        },
-      })).resolves.toEqual({ ok: true });
-    }
+  it.each([
+    'session.permission.remote.grants.list',
+    'session.permission.remote.grants.revoke',
+  ])('binds %s to the Session of the trusted owner channel', async (action) => {
+    const method = `sess_1:${action}`;
+    const authorization = resolveSocketRpcSameAccountSessionAuthorizationV1(method, 'sess_1');
+    expect(authorization).toEqual({ kind: 'session.write', sessionId: 'sess_1', authority: 'sessionOwner' });
+    await expect(authorizeMachineRpcRequest({
+      method,
+      params: { sessionId: 'sess_1' },
+      authorization: undefined,
+    })).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    await expect(authorizeMachineRpcRequest({
+      method,
+      params: { sessionId: 'sess_1' },
+      authorization: authorization ?? undefined,
+    })).resolves.toEqual({ ok: true });
+    await expect(authorizeMachineRpcRequest({
+      method,
+      params: { sessionId: 'sess_2' },
+      authorization: authorization ?? undefined,
+    })).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
   });
 
   it('rejects a Session Agent transition with no server-provided edit proof', async () => {
