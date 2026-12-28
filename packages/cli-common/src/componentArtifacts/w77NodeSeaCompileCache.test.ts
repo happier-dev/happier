@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -108,5 +108,29 @@ describe("W77 Node SEA compile cache contract", () => {
       }),
     ) as { dir: string | null };
     expect(versionOut.dir).toBeNull();
+  });
+
+  it.each([
+    ["0.3.0-alpha.7", ".happier-alpha", ".happier"],
+    ["0.3.0", ".happier", ".happier-alpha"],
+  ])("keeps the compile cache of program version %s in %s", (version, ownFolder, otherFolder) => {
+    const home = tempDir();
+    const packageRoot = tempDir();
+    const main = join(packageRoot, "main.cjs");
+    mkdirSync(join(packageRoot, "package-dist"));
+    writeFileSync(main, embeddedMain);
+    writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ version }));
+    writeFileSync(
+      join(packageRoot, "package-dist", "index.mjs"),
+      "import { getCompileCacheDir } from \"node:module\"; process.stdout.write(getCompileCacheDir() ?? \"\");",
+    );
+
+    const directory = execFileSync(process.execPath, [main, "auth"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, HAPPIER_CLI_PACKAGE_ROOT: packageRoot },
+    });
+
+    expect(directory.startsWith(join(home, ownFolder, "cache", "node-compile-cache"))).toBe(true);
+    expect(existsSync(join(home, otherFolder))).toBe(false);
   });
 });

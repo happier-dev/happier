@@ -541,11 +541,17 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
   // Version dispatch can succeed before the command catalog and its packaged
   // metadata load. Exercise that native startup path before accepting a CLI.
   const executable = join(root, artifact.os === 'windows' ? 'happier.exe' : 'happier');
+  const emptyHome = join(scratch, 'empty-home');
+  await mkdir(emptyHome);
+  const emptyHomeEnv = { ...env, HOME: emptyHome, USERPROFILE: emptyHome };
+  for (const name of Object.keys(emptyHomeEnv)) {
+    if (/^(?:HAPPIER_|NODE_COMPILE_CACHE$|NODE_DISABLE_COMPILE_CACHE$)/iu.test(name)) delete emptyHomeEnv[name];
+  }
   const nativeHelp = await runSmokeCommand({
     command: executable,
     args: ['--help'],
     cwd: root,
-    env,
+    env: emptyHomeEnv,
     timeoutMs,
   });
   if (nativeHelp.timedOut === true) {
@@ -553,6 +559,12 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
   }
   if ((nativeHelp.status ?? 1) !== 0) {
     throw new Error(`[release] native CLI help smoke failed for ${archivePath}: ${formatSmokeOutput(nativeHelp)}`);
+  }
+  // Releases can be installed side by side, so each one starts without touching another one's folder.
+  const ownFolder = /-alpha\./u.test(artifact.version) ? '.happier-alpha' : '.happier';
+  const foreignEntries = (await readdir(emptyHome)).filter((name) => name !== ownFolder);
+  if (foreignEntries.length > 0) {
+    throw new Error(`[release] native CLI wrote outside ${ownFolder} for ${archivePath}: ${foreignEntries.join(', ')}`);
   }
   const packageDistEntrypoint = join(root, 'package-dist', 'index.mjs');
   try {
