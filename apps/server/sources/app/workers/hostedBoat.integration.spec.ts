@@ -216,12 +216,16 @@ it('closes the hold of a computer that the person removed first, once and like t
     expect(onError).not.toHaveBeenCalled();
 }, 120_000);
 
-it('never asks the next provider for a computer that the person removed after the first refused it', async () => {
-    const { web, press, row, lease, remove, errors } = await openHome('small', ['first', 'second']);
+it.each(['retire', 'delete'] as const)('never asks the next provider after the person requests %s following the first refusal', async (action) => {
+    const { web, press, row, lease, control, remove, errors } = await openHome('small', ['first', 'second']);
     await worker!.stop();
     const id = await press();
     await db.managedMachine.update({ where: { id }, data: { allocation: 'confirmed-absent' } });
-    await remove(id);
+    if (action === 'delete') {
+        await control(id, 'delete', { intent: 'delete', reviewedDependencies: true });
+    } else {
+        await remove(id);
+    }
     expect(await inTx(async tx => await moveToNextHomeProviderInTx(tx, await loadHomeCompute(), { managedMachineId: id, refusal: 'native_billing_required', now: new Date() }))).toBeNull();
     worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, onError: vi.fn() });
     await vi.waitFor(async () => { expect(await lease(id), errors()).toMatchObject({ status: 'settled', provider: 'first', settledCredits: 0 }); }, { timeout: 30_000 });

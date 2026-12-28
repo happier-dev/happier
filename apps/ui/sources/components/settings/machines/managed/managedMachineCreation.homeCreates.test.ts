@@ -110,14 +110,31 @@ describe('a computer the person\'s Home makes', () => {
         await expect(result).resolves.toMatchObject({ kind: 'enrolled', childSessionId: 'started' });
     });
 
-    it('still cancels the computer the Home is making when the person says so', async () => {
+    it.each(['unsubmitted', 'confirmed-absent'] as const)('cancels pending Home creation with allocation %s', async allocation => {
         const home = await openHome();
         const cancel = new AbortController();
         const { result, progress } = press(home, cancel.signal);
         await vi.waitFor(() => expect(progress.at(-1)?.kind).toBe('enrollment_pending'));
+        const settled = home.reads;
+        await home.change({ allocation });
+        await vi.waitFor(() => expect(home.reads).toBe(settled + 1));
         cancel.abort();
         await expect(result).resolves.toEqual({ kind: 'delete_requested', managedId: row.id });
         expect(home.deletes).toMatchObject([{ action: 'machines.managed.delete', input: { managedId: row.id } }]);
+    });
+
+    it('sends no Delete for a Home computer that is already gone', async () => {
+        const home = await openHome();
+        const cancel = new AbortController();
+        const { result, progress } = press(home, cancel.signal);
+        await vi.waitFor(() => expect(progress.at(-1)?.kind).toBe('enrollment_pending'));
+
+        const change = home.change({ allocation: 'confirmed-absent', creationState: 'canceled', homeCreation: {} });
+        cancel.abort();
+        await change;
+
+        await expect(result).resolves.toEqual({ kind: 'delete_requested', managedId: row.id });
+        expect(home.deletes).toEqual([]);
     });
 
     it.each(['removed', 'refused'] as const)('waits until the Home has %s the computer it was told to delete', async ends => {

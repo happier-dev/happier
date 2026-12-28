@@ -684,7 +684,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     if (!machine) return unread(readFailureCode, readFailure);
     const operationError = observedOperation?.state === 'failed' ? observedOperation.error : undefined;
     if (deletes && isManagedMachineGone(machine)) return alreadyDeleted(machine.id);
-    if ((!deletes && machine.creationState !== 'active') || machine.allocation === 'confirmed-absent') {
+    if (!deletes && isManagedMachineCreationEnded(machine)) {
         return fail(machine.startRefusal ?? operationError?.errorCode ?? homeCreationFailure(machine, input.scope.serverId) ?? 'enrollment_retired');
     }
     // The App follows the row while the Home finishes creation.
