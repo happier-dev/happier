@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, access, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -61,6 +61,38 @@ describe('archived Session Git worktree cleanup', () => {
     const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request }));
     expect(result.status).toBe('retained');
     await expect(access(f.path)).resolves.toBeUndefined();
+  });
+
+  it.each(['assume-unchanged', 'skip-worktree'])('retains an edit hidden by %s', async flag => {
+    const f = await fixture();
+    git(f.path, 'update-index', `--${flag}`, 'tracked');
+    await writeFile(join(f.path, 'tracked'), 'hidden edit');
+    expect(git(f.path, 'status', '--porcelain')).toBe('');
+
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request: f.request }));
+    expect(result).toEqual({ status: 'retained', reason: 'changed_files' });
+    expect(await readFile(join(f.path, 'tracked'), 'utf8')).toBe('hidden edit');
+  });
+
+  it('removes a clean checkout with an unchanged skip-worktree file', async () => {
+    const f = await fixture();
+    git(f.path, 'update-index', '--skip-worktree', 'tracked');
+    expect(git(f.path, 'ls-files', '-v', 'tracked')).toBe('S tracked');
+
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request: f.request }));
+    expect(result).toEqual({ status: 'removed' });
+    await expect(access(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('removes a clean sparse checkout with absent tracked files', async () => {
+    const f = await fixture();
+    git(f.path, 'sparse-checkout', 'set', '--no-cone', '/.gitignore');
+    expect(git(f.path, 'ls-files', '-v', 'tracked')).toBe('S tracked');
+    await expect(access(join(f.path, 'tracked'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request: f.request }));
+    expect(result).toEqual({ status: 'removed' });
+    await expect(access(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it.each(['same', 'swapped'] as const)('compares each archived commit to the same literal path: %s', async mode => {

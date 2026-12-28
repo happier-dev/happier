@@ -7,6 +7,7 @@ import { inspectGitCheckoutIdentity, resolveGitAdminPath, type GitCheckoutIdenti
 import { runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { GIT_WORKTREE_CHANGES_STATUS_ARGS } from '@happier-dev/plugin-sdk/scm/git';
+import { GIT_WORKTREE_REMOVAL_STATUS_OPTIONS } from '../worktreeRemovalIndex.js';
 import { parseGitStatusPorcelainV2Z } from '../statusParser.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { readGitWorktreeDefaultRefResolver } from '../worktreeDefaultRef.js';
@@ -267,7 +268,7 @@ export async function readGitRetentionFacts(
         }
         const known = preResolved?.completeStatuses?.get(worktree.path);
         if (known !== undefined) return { kind: 'ready' as const, stdout: known };
-        const status = await command(worktree.path, [...GIT_WORKTREE_CHANGES_STATUS_ARGS]);
+        const status = await command(worktree.path, [...GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, ...GIT_WORKTREE_CHANGES_STATUS_ARGS]);
         if (!status.success) return { kind: 'failed' as const };
         return { kind: 'ready' as const, stdout: status.stdout };
     });

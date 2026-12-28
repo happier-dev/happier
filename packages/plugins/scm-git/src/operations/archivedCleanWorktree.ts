@@ -10,6 +10,7 @@ import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { resolveGitDefaultRef } from '../statusSnapshot.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { mayAnyGitBaseContainEquivalentPatch } from './branchIntegration.js';
+import { countGitAssumeUnchangedFiles, GIT_WORKTREE_REMOVAL_STATUS_OPTIONS } from '../worktreeRemovalIndex.js';
 import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
 
 const unavailable: ScmArchivedCleanWorktreeResult = { status: 'unavailable' };
@@ -66,11 +67,14 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
       let verifiedHeadOid: string | null = null;
       const clean = async (): Promise<ScmArchivedCleanWorktreeResult | null> => {
         const [status, headRev] = await Promise.all([
-          command(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']),
+          command(path, [...GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']),
           command(path, ['rev-parse', '--verify', 'HEAD']),
         ]);
         if (!status.success || status.outputLimitExceeded || !headRev.success || headRev.outputLimitExceeded) return unavailable;
         if (status.stdout.length !== 0) return retained('changed_files');
+        const hidden = await countGitAssumeUnchangedFiles({ cwd: path, signal });
+        if (hidden === null) return unavailable;
+        if (hidden > 0) return retained('changed_files');
         const headOid = headRev.stdout.trim();
         if (!headOid) return unavailable;
         if (verifiedHeadOid !== null && headOid === verifiedHeadOid) return null;

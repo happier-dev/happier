@@ -24,6 +24,7 @@ import { inspectGitCheckoutIdentity, resolveGitMainWorktreePath } from '../check
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { readGitPathOutput } from '../readGitPathOutput.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
+import { countGitAssumeUnchangedFiles, GIT_WORKTREE_REMOVAL_STATUS_OPTIONS } from '../worktreeRemovalIndex.js';
 import { readGitRetentionKind } from './worktreeRetentionFacts.js';
 import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 
@@ -237,10 +238,14 @@ export async function gitWorktreeRemove(input: {
         const refuseUnacceptedChanges = async (): Promise<ScmWorktreeRemoveResponse | null> => {
             if (!checksChanges) return null;
             const status = await runScmCommand({ bin: 'git', cwd: path, env: buildScmNonInteractiveEnv(),
-                args: ['--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none'] });
+                args: [...GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none'] });
             if (!status.success) return { success: false, stderr: status.stderr, errorCode: mapGitErrorCode(status.stderr),
                 error: status.stderr || 'Failed to read the uncommitted changes of the worktree' };
-            const uncommittedChangeCount = status.stdout.split('\0').length - 1;
+            const reportedPaths = new Set(status.stdout.split('\0').filter(Boolean).map(record => record.slice(3)));
+            const hidden = await countGitAssumeUnchangedFiles({ cwd: path, reportedPaths });
+            if (hidden === null) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+                error: 'Failed to read the uncommitted changes of the worktree' };
+            const uncommittedChangeCount = reportedPaths.size + hidden;
             if (uncommittedChangeCount <= (accepted ?? 0)) return null;
             return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE, uncommittedChangeCount,
                 error: `Nothing was removed: uncommitted changes in this worktree: ${uncommittedChangeCount}. Commit or move them, or accept their loss with discardUncommittedChanges.` };

@@ -86,7 +86,7 @@ const host = createHostScmCommandRunner({
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [] }) },
     isCurrent: () => true,
 });
-const isFingerprint = ({ args }: ScmCommandInput) => args[0] === 'status' && args.includes('--porcelain=v2') && args.includes('--untracked-files=all');
+const isFingerprint = ({ args }: ScmCommandInput) => args.includes('status') && args.includes('--porcelain=v2') && args.includes('--untracked-files=all');
 
 describe('Storage worktree read launches', () => {
     it('reads repository facts and each branch patch once, however many worktrees the repository has', async () => {
@@ -122,10 +122,12 @@ describe('Storage worktree read launches', () => {
         expect(count(args => args[0] === 'status' && args.includes('--show-stash'))).toBe(1);
         expect(count(args => args[0] === 'remote')).toBe(1);
         expect(count(args => args[0] === 'config' && args.includes('--show-scope'))).toBe(1);
-        // Only a worktree's own index and files need a process of their own: one status, one index read.
-        const perWorktree = launches.filter(({ cwd }) => !canonicalAbsolutePathsEqual(cwd, f.root)).map(({ args }) => args[0]);
-        expect(new Set(perWorktree)).toEqual(new Set(['status', 'ls-files']));
-        expect(perWorktree).toHaveLength(2 * WORKTREES);
+        // Each checkout has one status, one submodule index read and one read of paths status skips.
+        const perWorktree = launches.filter(({ cwd }) => !canonicalAbsolutePathsEqual(cwd, f.root));
+        expect(perWorktree.filter(({ args }) => args.includes('status'))).toHaveLength(WORKTREES);
+        expect(perWorktree.filter(({ args }) => args[0] === 'ls-files' && args.includes('--stage'))).toHaveLength(WORKTREES);
+        expect(perWorktree.filter(({ args }) => args[0] === 'ls-files' && args.includes('-v'))).toHaveLength(WORKTREES);
+        expect(perWorktree).toHaveLength(3 * WORKTREES);
         // SCM counts the same changes Git lists by default, from the status the fingerprint read.
         const listedByDefault = git(f.paths[3]!, 'status', '--porcelain', '-z').split('\0').filter(Boolean);
         expect(listedByDefault).toHaveLength(3);

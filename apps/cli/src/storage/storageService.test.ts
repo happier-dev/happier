@@ -2040,6 +2040,34 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             await git(published, 'branch', '--set-upstream-to', 'main');
             const unpublished = await service.itemsCheck([publishedRow], { actor });
             expect(unpublished.items).toMatchObject([{ verdict: 'keep', reason: { code: 'unpushed_commits' } }]);
+
+            const hiddenEdits = ['assume-unchanged', 'skip-worktree'] as const;
+            for (const flag of hiddenEdits) {
+                const path = checkoutPath(flag);
+                await git(repo, 'worktree', 'add', '-b', flag, path);
+                await git(path, 'update-index', `--${flag}`, 'tracked.txt');
+                checkoutPaths.push(path);
+            }
+            await service.refresh();
+            const checkouts = new Set<string>(hiddenEdits.map(checkoutPath));
+            const list = await service.worktreesList({ machineId: 'machine' }, { actor });
+            const reviewed = await service.itemsCheck(list.items.filter(item => checkouts.has(item.path)), { actor });
+            expect(reviewed.staying).toEqual([]);
+            expect(reviewed.items).toHaveLength(2);
+            for (const flag of hiddenEdits) {
+                const path = checkoutPath(flag);
+                await writeFile(join(path, 'tracked.txt'), 'Edited after review\n');
+                expect((await git(path, 'status', '--porcelain')).stdout).toBe('');
+            }
+            const staleDelete = await service.deleteNow({ machineId: 'machine', items: reviewed.items.map(item => ({
+                ref: item.ref, expect: item.expect, claimedVerdict: item.verdict,
+            })) }, { actor });
+            expect(staleDelete.outcomes).toEqual(reviewed.items.map(item => ({
+                itemId: item.ref.itemId, status: 'skipped', reason: { code: 'changed_since_review' },
+            })));
+            for (const flag of hiddenEdits) {
+                expect(await readFile(join(checkoutPath(flag), 'tracked.txt'), 'utf8')).toBe('Edited after review\n');
+            }
         } finally { service.dispose(); }
     });
 
