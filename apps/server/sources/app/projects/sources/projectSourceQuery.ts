@@ -86,6 +86,19 @@ export async function readProjectSourceSetupIdsInTx(tx: Tx, artifactIds: readonl
     return rows.map(({ id }) => id);
 }
 
+/** Every Source that carries one of these setups or telemetry collector pins itself. */
+export async function readProjectSourceDirectContentIdsInTx(tx: Tx, artifactIds: readonly string[]): Promise<string[]> {
+    if (artifactIds.length === 0) return [];
+    const provider = dialect();
+    const sql = prismaRuntime.sql;
+    const pins = provider === 'postgres' ? sql`${column('attachments')}->'telemetryCollectorGrant'->>'contentArtifactId'`
+        : provider === 'mysql' ? sql`JSON_UNQUOTE(JSON_EXTRACT(${column('attachments')}, '$.telemetryCollectorGrant.contentArtifactId')) COLLATE utf8mb4_unicode_ci`
+        : sql`json_extract(${column('attachments')}, '$.telemetryCollectorGrant.contentArtifactId')`;
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT s.id FROM ${sourceTable()} s
+        WHERE ${pins} IN (${sqlTextSetSubquery(provider, artifactIds, 'utf8mb4_unicode_ci')})`;
+    return [...new Set([...await readProjectSourceSetupIdsInTx(tx, artifactIds), ...rows.map(({ id }) => id)])];
+}
+
 async function resolveSourceVisibilityInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     authentication?: Partial<TeamOperationAuthenticationContext>;

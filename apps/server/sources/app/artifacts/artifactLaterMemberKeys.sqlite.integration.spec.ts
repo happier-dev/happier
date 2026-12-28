@@ -17,10 +17,12 @@ import {
 import { ArtifactOwedRecipientCensusPageV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
-import { prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { admitArtifactRecipientsV1, prepareOwedArtifactRecipientKeysV1, type ReadArtifactRecipientAdmissionV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { hasArtifactEnvelopeRepairCandidatesInTx } from '@/app/artifacts/artifactAccessService';
+import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import { openArtifactSealedHeaderV1, sealArtifactHeaderForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -35,6 +37,7 @@ import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
   DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
   DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+  SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_STORED_KIND_V1,
 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 
 // The owner's Team-change wake repair drives the real owed census, key-envelope and read routes;
@@ -76,7 +79,8 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
   }
   type App = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
   /** The wake as the app runs it, counting each HTTP request it makes. Without a record, the owner chose everybody here. */
-  function createWake(app: App, requester: Readonly<{ id: string; secretKey?: Uint8Array }>, recorded?: ItemSharesV1) {
+  function createWake(app: App, requester: Readonly<{ id: string; secretKey?: Uint8Array }>, recorded?: ItemSharesV1,
+    readAdmission?: ReadArtifactRecipientAdmissionV1) {
     const requests: string[] = [];
     const request = async (method: 'GET' | 'POST', url: string, payload?: object) => {
       requests.push(`${method} ${url.split('?')[0]}`);
@@ -88,7 +92,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       homeId: serverId,
       randomBytes: tweetnacl.randomBytes,
       actor: { accountId: requester.id },
-      readAdmission: census => ({ admits: recorded ? admitItemRecipientsV1(recorded, census.artifactId) : () => true, contentPurpose: 'artifact', privateDetails: true }),
+      readAdmission: readAdmission ?? (census => ({ admits: recorded ? admitItemRecipientsV1(recorded, census.artifactId) : () => true, contentPurpose: 'artifact', privateDetails: true })),
       readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
       openKeys: async census => {
         assert(requester.secretKey, 'A member wake must not receive the owner’s key census');
@@ -190,6 +194,81 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       await createWake(app, owner, { v: 1, kind: 'item_shares', itemKind: 'artifact', items: [
         { id: artifact.id, audience: { accountIds: [chosen.id], teamIds: [], groupIds: [] } }] }).run();
       expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id } })).map(row => row.recipientAccountId)).toEqual([chosen.id]);
+    });
+  });
+
+  it('gives a later Team member the keys of a Project’s current setup and telemetry collector pins, never of replaced pins', async () => {
+    const publisher = await e2eeAccount();
+    const later = await currentRecipientAccount();
+    const guest = await currentRecipientAccount();
+    const team = await db.team.create({ data: { name: 'Telemetry Team' } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: publisher.id, role: 'owner' } });
+    const created = await inTx(tx => createProjectSourceInTx(tx, publisher.id, { serverId, requestKey: crypto.randomUUID(), name: 'metrics',
+      repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'acme/metrics', cloneUrl: 'https://github.com/acme/metrics.git', visibility: 'private' }, protocol: 'https' },
+      owner: { kind: 'team', teamId: team.id }, audience: [] }));
+    assert(created.ok, JSON.stringify(created));
+    const source = created.source;
+
+    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+      const items = new Map<string, Readonly<{ dataKey: Uint8Array; header: Uint8Array }>>();
+      const create = async (kind: string, storedKind: string) => {
+        const id = crypto.randomUUID();
+        const dataKey = tweetnacl.randomBytes(32);
+        const header = await sealSessionDataKeyBundleV0(sealArtifactHeaderForV1(
+          nameArtifactProjectSourceV1({ kind }, source.id, source.owner, publisher.id), { artifactId: id, ownerAccountId: publisher.id }), dataKey);
+        const response = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: { 'x-test-user-id': publisher.id, ...protocolHeaders },
+          payload: { id, kind: storedKind, header: privacyKit.encodeBase64(header),
+            body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ id }, dataKey)),
+            dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+              recipientPublicKey: publisher.publicKey, randomBytes: tweetnacl.randomBytes })) } });
+        expect(response.statusCode, response.body).toBe(200);
+        items.set(id, { dataKey, header });
+        return { id, headerVersion: response.json().headerVersion, bodyVersion: response.json().bodyVersion };
+      };
+      const createPins = () => create(SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_STORED_KIND_V1);
+      let { revision } = source;
+      const update = async (patch: Parameters<typeof updateProjectSourceInTx>[2]['patch']) => {
+        const saved = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: source.id, expectedRevision: revision, patch }));
+        assert(saved.ok, JSON.stringify(saved));
+        ({ revision } = saved.source);
+      };
+      const share = (pins: Awaited<ReturnType<typeof create>>) => update({ audience: [], telemetryCollectorGrant: {
+        contentArtifactId: pins.id, contentHeaderVersion: pins.headerVersion, contentBodyVersion: pins.bodyVersion } });
+      const setup = await create(PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1);
+      await update({ attachment: { kind: 'attach', attachment: { purpose: 'setup', ref: { kind: 'doc', artifactId: setup.id },
+        contentRevision: { headerVersion: setup.headerVersion, bodyVersion: setup.bodyVersion } } } });
+      const replaced = await createPins();
+      await share(replaced);
+      const pins = await createPins();
+      await share(pins);
+      await db.teamMembership.createMany({ data: [
+        { teamId: team.id, accountId: later.id, role: 'member' }, { teamId: team.id, accountId: guest.id, role: 'guest' }] });
+
+      // The publisher's App decides for whom it seals by what the item says about itself.
+      const wake = createWake(app, publisher, undefined, census => admitArtifactRecipientsV1(census, { accountId: publisher.id,
+        readRecorded: async () => () => () => false,
+        readOpenedItem: async () => {
+          const item = items.get(census.artifactId)!;
+          const header = await openSessionDataKeyBundleV0(item.header, item.dataKey);
+          const opened = header?.status === 'authenticated' ? openArtifactSealedHeaderV1(header.value, census.artifactId) : null;
+          return opened && { ...opened, privateDetails: null };
+        } }));
+      await wake.run();
+      const envelopes = await db.artifactKeyEnvelope.findMany({ where: { artifactId: { in: [...items.keys()] } } });
+      expect(new Set(envelopes.map(row => `${row.artifactId}:${row.recipientAccountId}`)))
+        .toEqual(new Set([setup, pins].map(({ id }) => `${id}:${later.id}`)));
+
+      const read = (accountId: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${pins.id}?projectSourceId=${source.id}`,
+        headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+      const opened = await read(later.id);
+      expect(opened.statusCode, opened.body).toBe(200);
+      const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(opened.json().dataEncryptionKey),
+        recipient: later.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11() });
+      assert(dataKey);
+      expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(opened.json().body), dataKey))
+        .toEqual({ status: 'authenticated', value: { id: pins.id } });
+      expect((await read(guest.id)).statusCode).toBe(404);
     });
   });
 

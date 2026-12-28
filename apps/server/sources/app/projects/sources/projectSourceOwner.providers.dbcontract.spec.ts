@@ -4,6 +4,7 @@ import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres } from '@/storage
 import { inTx } from '@/storage/inTx';
 import { listTeamsForActorInTx } from '@/app/teams/queries';
 import { createProjectSourceInTx, readProjectSourceInTx, updateProjectSourceInTx, listProjectSourcesInTx } from './projectSourceService';
+import { readProjectSourceDirectContentIdsInTx } from './projectSourceQuery';
 import { runPostgresMigrationDeploy } from '../../../../scripts/migrate.full.deploy';
 import { runMysqlMigrationDeployMain } from '../../../../scripts/migrate.mysql.deploy';
 
@@ -127,6 +128,25 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Source owner p
         expect(await inTx(tx => readProjectSourceInTx(tx, creator.id, { serverId: 'home', sourceId: created.source.id }))).toEqual(cleared);
         await assertSqlNull();
         await db.projectSource.delete({ where: { id: created.source.id } });
+    });
+
+    it('finds the Sources that carry a setup or telemetry collector pins', async () => {
+        const author = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const setup = { purpose: 'setup', ref: { kind: 'doc', artifactId: 'setup-content' }, contentRevision: { headerVersion: 1, bodyVersion: 1 } };
+        const pins = (contentArtifactId: string) => ({ v: 1, items: [],
+            telemetryCollectorGrant: { contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+        const create = (name: string, attachments: Prisma.InputJsonValue) => db.projectSource.create({ data: { name, createdByAccountId: author.id,
+            owner: { kind: 'account', accountId: author.id }, audience: [], attachments, repository } });
+        const [setupSource, pinSource, bothSource, ...others] = await Promise.all([create('Setup', [setup]), create('Pins', pins('pin-content')),
+            create('Both', { ...pins('pin-content'), items: [setup] }), create('Other pins', pins('other-content')), create('Empty', [])]);
+        try {
+            const find = async (ids: string[]) => new Set(await inTx(tx => readProjectSourceDirectContentIdsInTx(tx, ids)));
+            await expect(find(['setup-content'])).resolves.toEqual(new Set([setupSource.id, bothSource.id]));
+            await expect(find(['pin-content'])).resolves.toEqual(new Set([pinSource.id, bothSource.id]));
+            await expect(find(['missing-content'])).resolves.toEqual(new Set());
+        } finally {
+            await db.projectSource.deleteMany({ where: { id: { in: [setupSource, pinSource, bothSource, ...others].map(({ id }) => id) } } });
+        }
     });
 
     it('admits explicit Team ownership without audience inference and rejects stale or unadmitted owner changes', async () => {

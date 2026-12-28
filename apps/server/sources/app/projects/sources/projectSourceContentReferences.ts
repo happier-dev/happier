@@ -46,8 +46,12 @@ export function projectSourceDirectContentReference(source: ProjectSourceV1, sto
     return null;
 }
 
+export const projectSourceDirectContentStoredKinds: readonly string[] = [
+    PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_STORED_KIND_V1,
+];
+
 export function isProjectSourceDirectContentKind(storedKind: string | null): boolean {
-    return storedKind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 || storedKind === SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_STORED_KIND_V1;
+    return storedKind !== null && projectSourceDirectContentStoredKinds.includes(storedKind);
 }
 
 /** Defaults need durable write custody; deployment definitions and receipts require admin custody. */

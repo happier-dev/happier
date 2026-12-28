@@ -2,12 +2,11 @@ import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resource
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
-import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import type { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isProjectSourceContentStoredKind, projectSourceContentTeamCustodyLevels,
-    readProjectSourceContentReferencesInTx, projectSourceDirectContentReference, isProjectSourceDirectContentKind,
+    readProjectSourceContentReferencesInTx, projectSourceDirectContentReference, isProjectSourceDirectContentKind, projectSourceDirectContentStoredKinds,
     mayPublishProjectSourceDirectArtifact } from '@/app/projects/sources/projectSourceContentReferences';
 import { resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
 import { artifactVisibleWhere } from './artifactClassification';
@@ -520,24 +519,27 @@ async function readSourceReaderAccountsInTx(tx: Tx, accountIds: readonly string[
 }
 
 /**
- * Who may read the actor's own setups through the Sources that carry them now, as when they were published.
+ * Who may read the actor's own setups and telemetry pins through the Sources that carry them now, as when they were published.
  * The key repair names no Source, so it finds them here; an ordinary read is addressed by its Source.
  */
-export async function readAttachedSetupReadersInTx(tx: Tx, input: Readonly<{
+export async function readDirectSourceContentReadersInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifacts: readonly ArtifactIdentity[]; authentication?: SessionAccessAuthentication;
 }>): Promise<ReadonlyMap<string, readonly ArtifactSourceReader[]>> {
-    const setups = new Map(input.artifacts.flatMap(artifact => artifact.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1
+    const contents = new Map(input.artifacts.flatMap(artifact => isProjectSourceDirectContentKind(artifact.kind)
         && mayPublishProjectSourceDirectArtifact(input.actorAccountId, artifact.accountId) ? [[artifact.id, artifact] as const] : []));
     const readersByArtifact = new Map<string, readonly ArtifactSourceReader[]>();
-    if (setups.size === 0) return readersByArtifact;
-    const { readProjectSourceSetupIdsInTx } = await import('@/app/projects/sources/projectSourceQuery');
+    if (contents.size === 0) return readersByArtifact;
+    const { readProjectSourceDirectContentIdsInTx } = await import('@/app/projects/sources/projectSourceQuery');
     const { resolveProjectSourcesAccessInTx, resolveProjectSourceAudiencesInTx } = await import('@/app/projects/sources/projectSourceService');
-    const sources = await resolveProjectSourcesAccessInTx(tx, input.actorAccountId, await readProjectSourceSetupIdsInTx(tx, [...setups.keys()]),
+    const sources = await resolveProjectSourcesAccessInTx(tx, input.actorAccountId, await readProjectSourceDirectContentIdsInTx(tx, [...contents.keys()]),
         teamOperationAuthenticationFromSessionAccess(input.authentication));
     const attached = [...sources.values()].flatMap(admitted => {
-        const reference = admitted.ok ? projectSourceDirectContentReference(admitted.source, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1) : null;
-        const artifact = reference && setups.get(reference.contentArtifactId);
-        return admitted.ok && reference && artifact ? [{ admitted, reference, artifact }] : [];
+        if (!admitted.ok) return [];
+        return projectSourceDirectContentStoredKinds.flatMap(kind => {
+            const reference = projectSourceDirectContentReference(admitted.source, kind);
+            const artifact = reference && contents.get(reference.contentArtifactId);
+            return artifact ? [{ admitted, reference, artifact }] : [];
+        });
     });
     const audiences = await resolveProjectSourceAudiencesInTx(tx, attached.map(({ admitted }) => admitted.source));
     const accounts = await readSourceReaderAccountsInTx(tx, audiences.flat());
