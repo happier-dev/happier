@@ -32,9 +32,12 @@ import {
     makeRequest,
 } from './repositoryCloneOperations.test-support.js';
 import { createGithubRepositoryRestAdapter } from '../../../scm-github/src/repositoryProvisioning/githubRepositoryRestAdapter.js';
-import { createGithubRepositoryProvisioningAdapter } from '../../../scm-github/src/repositoryProvisioning/createRepositoryWithAuthFallback.js';
+import { createGithubRepositoryProvisioningAdapter, githubRepositoryProvisioningAdapter } from '../../../scm-github/src/repositoryProvisioning/createRepositoryWithAuthFallback.js';
 import { createGithubScmHostingProviderAdapter, githubHostingProviderAdapter, GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../scm-github/src/adapter.js';
-import { PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '../../../scm-github/src/manifest.js';
+import { GITHUB_PLUGIN, PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '../../../scm-github/src/manifest.js';
+import { createStubGithubTransport } from '../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
+import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
+import { projectContributedActionFailure } from '../../../../../apps/cli/src/plugins/runtime/invocation/actions/contributedActionFailure';
 import { createScmHostingProviderRegistry } from '../../../../../apps/cli/src/scm/hostingProviders/registry';
 import { createPluginTestkit, type PluginTestkitOptions, type PluginTestkitRegistrationByFamily } from '@happier-dev/plugin-sdk/testing';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -494,6 +497,67 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
             request: publishRequest({ providerId: GITHUB_SCM_HOSTING_PROVIDER_ID, providerBaseUrl: 'https://ghe.example.com' }) }))
             .toMatchObject({ success: false, errorCode: 'REMOTE_AUTH_REQUIRED' });
         expect(requests.every((url) => url.startsWith('https://api.github.com/'))).toBe(true);
+    });
+    it('carries GitHub reconnect guidance from a routed lookup into the publish result', async () => {
+        const transport = createStubGithubTransport({
+            nativeMaterialization: { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } },
+            respond: () => undefined,
+        });
+        const plugin = await createPluginTestkit({
+            manifest: GITHUB_PLUGIN_MANIFEST, module: GITHUB_PLUGIN,
+            services: { connectedAccounts: transport.context.services.connectedAccounts },
+        });
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-publish-auth-'));
+        const requests: string[] = [];
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            requests.push(`${init?.method ?? 'GET'} ${path}`);
+            if (path === '/user') return Response.json({ login: 'happier-dev' });
+            if (path === '/user/orgs') return Response.json([]);
+            return Response.json({ message: 'Bad credentials' }, { status: 401 });
+        });
+        try {
+            const declaration = GITHUB_PLUGIN_MANIFEST.contributes.scmHostingProviders?.[0];
+            if (!declaration) throw new Error('GitHub declaration missing');
+            const { title, ...definition } = declaration;
+            const registry = createScmHostingProviderRegistry({
+                providers: [{ ...definition, pluginId: GITHUB_PLUGIN_MANIFEST.id, displayName: typeof title === 'string' ? title : title.fallback }],
+                runtimeRegistrations: [{ pluginId: GITHUB_PLUGIN_MANIFEST.id, occurrenceId: 'fixture',
+                    registration: { id: declaration.id, adapter: { routing: githubHostingProviderAdapter, repositoryPublishing: githubRepositoryProvisioningAdapter } } }],
+                prepareHostingProviderOperation: async ({ action, input }) => {
+                    if (!action) throw new Error('Hosting Action missing');
+                    return async () => {
+                        try {
+                            return { ok: true, result: await plugin.invokeAction(action.localId, input) };
+                        } catch (error) {
+                            const failure = readPluginActionError(error);
+                            if (!failure) throw error;
+                            return projectContributedActionFailure({
+                                error: failure.message, errorCode: failure.code, retryable: failure.retryable, data: failure.data,
+                            });
+                        }
+                    };
+                },
+            });
+            git(workspace, ['init', '-b', 'main']);
+            const actualContext = { ...context, cwd: workspace, detection: { ...context.detection, rootPath: workspace } };
+            const operation = createGitHostingRepositoryPublishOperation({ registry, runtimeServices: {} });
+            await expect(runWithRealGitScmRuntime(() => operation.describePublishTargets({
+                context: actualContext, request: { providerId: GITHUB_SCM_HOSTING_PROVIDER_ID },
+            }))).resolves.toMatchObject({ success: true, targets: [{ owner: 'happier-dev' }] });
+            const result = await publishWithRealGitRuntime(operation, {
+                context: actualContext, request: publishRequest({ pushCurrentBranch: false }),
+            });
+            expect(requests).toContain('GET /repos/happier-dev/project');
+            expect(result).toMatchObject({
+                success: false, errorCode: 'REMOTE_AUTH_REQUIRED', failureCause: { httpStatus: 401 },
+                remediation: { kind: 'auth_required', action: 'connect_github' },
+            });
+        } finally {
+            fetchMock.mockRestore();
+            await plugin.dispose();
+            rmSync(workspace, { recursive: true, force: true });
+        }
     });
     it('retains forge throttle details through publishing and target discovery before Git effects', async () => {
         const workspace = mkdtempSync(join(tmpdir(), 'happier-publish-throttle-'));

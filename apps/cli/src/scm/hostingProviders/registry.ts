@@ -279,6 +279,7 @@ function bindRuntimeCapability<TCapability extends object>(
                             errorCode: projectPluginActionFailureCode(result.errorCode),
                             ...(evidence.effectNotApplied === true ? { effectNotApplied: true } : {}),
                             ...(typeof evidence.retryNotBeforeMs === 'number' ? { retryNotBeforeMs: evidence.retryNotBeforeMs } : {}),
+                            ...(evidence.remediation !== undefined ? { remediation: evidence.remediation } : {}),
                         });
                     })();
                 },
