@@ -2565,7 +2565,12 @@ describe('UniversalSearchController exact Home scope', () => {
             rootPath: scope.rootPath, path: 'src/SettingsModal.tsx' }, { intent: 'preview', anchor: { kind: 'fileLine', startLine: 23 } }));
     });
 
-    it.each(['C:\\main.ts', '\\\\host\\share\\x.ts:2'])('treats an absolute path outside the selected root as no file match: %s', async query => {
+    it.each([
+        'C:\\main.ts',
+        '\\\\host\\share\\x.ts:2',
+        '/projects/ws-coastal/code?initialFile=src%2Findex.ts&activeRootPath=%2Felsewhere',
+        '/projects/ws-coastal/code?initialFile=src%2Findex.ts&activeRootPath=%2Fcoastal&rootPath=%2Felsewhere',
+    ])('treats a path outside the selected root as no file match: %s', async query => {
         fixture.singleHome = true;
         fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
         const scope = { accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/coastal' };

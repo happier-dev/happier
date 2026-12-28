@@ -240,6 +240,29 @@ describe('BrowserLoginImportSheet', () => {
     expect(chip().presence).toBe('online');
   });
 
+  it('lets the person switch back when the selected source leaves the inventory', async () => {
+    machine.answer = async () => sources;
+    const destination = createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now() });
+    const other = createMachineFixture({ id: 'machine-b', active: true, activeAt: Date.now() });
+    const { screen, scope } = await mountSheet({ machines: [destination, other] });
+    const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
+    const chip = () => screen.findByType(SelectionListFilterChip).props.filter as SelectionListFilter;
+    await act(async () => { chip().onChange?.(other.id); });
+    await vi.waitFor(() => expect(machine.calls.filter(call => call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES).at(-1)?.machineId).toBe(other.id));
+    const selectedLabel = chip().valueLabel;
+    await screen.pressByTestIdAsync('browser-login-import:kind:passkeys');
+    expect(screen.findByTestId('browser-login-import:source-machine')).toBeNull();
+    await act(async () => { await publishMachineInventoryForTest(scope, [destination]); });
+    await screen.pressByTestIdAsync('browser-login-import:kind:cookies');
+    expect(screen.findByTestId('browser-login-import:source-machine')).toBeTruthy();
+    expect(chip().valueLabel).toBe(selectedLabel);
+    expect(chip().selectedId).toBe(other.id);
+    expect(chip().options?.map(option => option.id)).toEqual([destination.id]);
+    await act(async () => { chip().onChange?.(destination.id); });
+    await vi.waitFor(() => expect(machine.calls.filter(call => call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES).at(-1)?.machineId).toBe(destination.id));
+    expect(screen.findByTestId('browser-login-import:source-machine')).toBeNull();
+  });
+
   it('chooses the source Machine from one chip that tells same-named Machines apart', async () => {
     machine.answer = async (call) => {
       if (call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES)

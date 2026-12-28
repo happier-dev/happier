@@ -107,7 +107,8 @@ export function createPluginSurfaceDownloadOwner(input: Readonly<{
             return failure(error instanceof Error ? error.message : 'Download failed', 'download_failed',
                 operation.signal.aborted || account?.signal.aborted ? 'cancelled' : 'failed');
         } finally {
-            if (!retainDestination) await allocated?.sink.cleanup();
+            // The sink already reports cleanup failures. Preserve the platform handoff result.
+            if (!retainDestination) await allocated?.sink.cleanup().catch(() => undefined);
             account?.dispose(); operation.dispose();
         }
     };

@@ -169,9 +169,12 @@ export function BrowserLoginImportSheet(
   const { theme } = useUnistyles();
   const styles = stylesheet;
   const [kind, setKind] = React.useState<Kind>('cookies');
-  const [sourceMachineId, setSourceMachineId] = React.useState(
-    destination.machineId,
-  );
+  const [sourceMachine, setSourceMachine] = React.useState<{
+    id: string;
+    label?: string;
+    qualifier?: string;
+  }>({ id: destination.machineId });
+  const sourceMachineId = sourceMachine.id;
   const [sourceKey, setSourceKey] = React.useState<string | null>(null);
   const [sites, setSites] = React.useState<string[]>(['']);
   const [passkeyRefs, setPasskeyRefs] = React.useState<readonly string[]>([]);
@@ -194,7 +197,7 @@ export function BrowserLoginImportSheet(
     ],
     [destination.machineId, machines],
   );
-  const machineNames = useMachineDisplayNamesById(machineIds);
+  const machineNames = useMachineDisplayNamesById(machineIds, { serverId: destination.serverId });
   // Machines shown together are named together: a same-named sibling gets the suffix that tells it apart.
   const machineParts = React.useMemo(() => {
     const machineIdSet = new Set(machineIds);
@@ -202,6 +205,7 @@ export function BrowserLoginImportSheet(
       machines.filter((m) => machineIdSet.has(m.id)),
     );
   }, [machineIds, machines]);
+  const selectedMachineParts = machineParts.get(sourceMachineId);
   const machineName = (id: string) => {
     const parts = machineParts.get(id);
     return parts
@@ -470,18 +474,19 @@ export function BrowserLoginImportSheet(
             // The source Machine is a choice among many, so one chooser in the section header
             // (the Machine chip used across the app) rather than a row per Machine.
             action={
-              machineIds.length > 1 ? (
+              machineIds.length > 1 || !machineIds.includes(sourceMachineId) ? (
                 <SelectionListFilterChip
                   filter={{
                     id: 'source-machine',
                     label: t('browserShell.loginImport.fromTitle'),
                     testID: 'browser-login-import:source-machine',
                     valueLabel:
-                      machineParts.get(sourceMachineId)?.name ??
+                      selectedMachineParts?.name ??
+                      sourceMachine.label ??
                       machineName(sourceMachineId),
-                    ...(machineParts.get(sourceMachineId)?.hint
-                      ? { valueQualifier: machineParts.get(sourceMachineId)!.hint! }
-                      : {}),
+                    valueQualifier: selectedMachineParts
+                      ? selectedMachineParts.hint ?? undefined
+                      : sourceMachine.qualifier,
                     icon: (
                       <Icon
                         name="laptop"
@@ -499,7 +504,12 @@ export function BrowserLoginImportSheet(
                     })),
                     selectedId: sourceMachineId,
                     onChange: (id) => {
-                      setSourceMachineId(id);
+                      const parts = machineParts.get(id);
+                      setSourceMachine({
+                        id,
+                        label: parts?.name ?? machineName(id),
+                        qualifier: parts?.hint ?? undefined,
+                      });
                       setSourceKey(null);
                     },
                   }}

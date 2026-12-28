@@ -170,6 +170,15 @@ describe('SessionMediaInlineImages', () => {
             screen.pressByTestId(`message-session-media-inline-image:${image}`);
             const items = vi.mocked(Modal.show).mock.lastCall?.[0]?.props?.items;
             expect(items).toHaveLength(2);
+            const { SessionStoredImageThumbnail } = await import('./SessionStoredImageThumbnail');
+            const toolPicture = await fixture.render(<SessionStoredImageThumbnail sessionId={fixture.session.id}
+                serverId={fixture.scope.serverId} machineId={null} storage="session"
+                media={sessionMedia!.inlineImages} mediaPreviewEnabled testID="tool-picture" />);
+            await vi.waitFor(() => expect(toolPicture.findByTestId(`tool-picture-inline-image-preview:${image}`)?.type).toBe('ExpoImage'));
+            toolPicture.pressByTestId(`tool-picture-inline-image:${image}`);
+            expect(vi.mocked(Modal.show).mock.lastCall?.[0]?.props?.items?.[0]?.targetSession)
+                .toEqual({ sessionId: fixture.session.id, serverId: fixture.scope.serverId });
+            await toolPicture.unmount();
             for (const [index, path] of [image, video].entries()) {
                 expect(items[index].targetSession).toEqual({ sessionId: fixture.session.id, serverId: fixture.scope.serverId });
                 expect(items[index].source.source).toMatchObject({ kind: 'session', serverId: fixture.scope.serverId, filePath: path });

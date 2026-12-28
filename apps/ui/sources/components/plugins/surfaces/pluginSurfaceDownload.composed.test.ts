@@ -35,7 +35,8 @@ describe('contributed download through the mounted Action dispatcher and platfor
     afterEach(async () => { await harness?.reset(); vi.restoreAllMocks();
         Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform }); });
 
-    it.each(['completed', 'mismatch', 'retired', 'originReplaced', 'accountRetired', 'cancelled', 'unknown', 'accountPlacement', 'clientPlacement'] as const)(
+    it.each(['completed', 'mismatch', 'retired', 'originReplaced', 'accountRetired', 'cancelled', 'unknown', 'accountPlacement', 'clientPlacement',
+        'savedWithCleanupFailure', 'cancelledWithCleanupFailure'] as const)(
         'preserves exact destination, original caller and lifetime: %s', async outcome => {
             harness = await createWorkspaceFileDownloadHarness({ name: 'artifact.zip', bytes: new Uint8Array([0, 255, 42]),
                 downloadActionInputSchema: inputSchema, preparedHttpResponse: (request, response) => {
@@ -83,9 +84,18 @@ describe('contributed download through the mounted Action dispatcher and platfor
                 mountedHostApiHandlers: { downloadFile: owner.downloadFile }, isCurrent: () => current,
                 callerBinding: { pluginId: action.pluginId, contributionLocalId: surface.contributionId, occurrenceId: 'caller-current',
                     materializationRef: { pluginId: action.pluginId, machineId: harness.scope.machineId, materializationId: 'caller-materialization' } } });
+            const cleanupFails = outcome === 'savedWithCleanupFailure' || outcome === 'cancelledWithCleanupFailure';
+            const remove = (await fs).deleteFile;
+            if (cleanupFails) {
+                remove.mockImplementationOnce(() => { throw new Error('Cache file is busy'); });
+                platform.saveFile.mockResolvedValueOnce({ canceled: outcome === 'cancelledWithCleanupFailure' });
+            }
+            const request = new AbortController();
+            const addRequestListener = cleanupFails ? vi.spyOn(request.signal, 'addEventListener') : undefined;
+            const removeRequestListener = cleanupFails ? vi.spyOn(request.signal, 'removeEventListener') : undefined;
             try {
                 const result = await api.handleRequest({ version: 1, method: 'downloadFile', requestId: 'download', surface,
-                    payload: { action: { pluginId: action.pluginId, localId: action.id }, input: { artifactId: 'exact-artifact' } } });
+                    payload: { action: { pluginId: action.pluginId, localId: action.id }, input: { artifactId: 'exact-artifact' } } }, { signal: request.signal });
                 if (outcome === 'accountPlacement' || outcome === 'clientPlacement') {
                     expect(result).toMatchObject({ code: 'unavailable', diagnostics: ['download_action_placement_unavailable'] });
                     expect(actionCalls).toBe(0); expect((await fs).writes).not.toHaveBeenCalled();
@@ -96,7 +106,18 @@ describe('contributed download through the mounted Action dispatcher and platfor
                 // (docs/plugin-platform.md, "confirmationWhen").
                 expect(Modal.show).toHaveBeenCalledTimes(1); expect(Modal.confirm).not.toHaveBeenCalled();
                 expect(harness.rpcRequests.some(request => request.method === 'daemon.filesystem.download')).toBe(false);
-                if (outcome === 'completed') { expect(result).toMatchObject({ success: true, status: 'completed', destinationId: seenDestinations[0], sizeBytes: 3 });
+                if (cleanupFails) {
+                    expect(remove).toHaveBeenCalled();
+                    const listeners = addRequestListener!.mock.calls.filter(([event]) => event === 'abort');
+                    expect(listeners.length).toBeGreaterThan(0);
+                    for (const [event, listener] of listeners) {
+                        expect(removeRequestListener).toHaveBeenCalledWith(event, listener);
+                    }
+                }
+                if (outcome === 'cancelledWithCleanupFailure') {
+                    expect(platform.saveFile).toHaveBeenCalledOnce();
+                    expect(result).toMatchObject({ success: false, status: 'cancelled', errorCode: 'cancelled' });
+                } else if (outcome === 'completed' || outcome === 'savedWithCleanupFailure') { expect(result).toMatchObject({ success: true, status: 'completed', destinationId: seenDestinations[0], sizeBytes: 3 });
                     expect((await fs).writes).toHaveBeenCalledWith(expect.any(String), new Uint8Array([0, 255, 42]));
                     expect(platform.saveFile).toHaveBeenCalledOnce(); }
                 else if (outcome === 'unknown') { expect(result).toMatchObject({ success: false, status: 'unknown' });

@@ -1,3 +1,4 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { ReviewCommentCreateRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewCommentAnchor, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { isLineContentHash } from '@/utils/text/lineContentHash';
@@ -159,7 +160,8 @@ export function parseSearchFileTarget(query: string): SearchFileTarget | null {
         if (((session && (url.pathname.endsWith('/file') || url.searchParams.get('details') === 'file')) || project) && path) {
             const parsed = parseSessionFileDeepLinkAnchor({ ...Object.fromEntries(url.searchParams), path });
             const serverId = url.searchParams.get('serverId');
-            const { rootPath } = readWorkspaceFileLinkView(Object.fromEntries(url.searchParams));
+            const { rootPath: explicitRootPath } = readWorkspaceFileLinkView(Object.fromEntries(url.searchParams));
+            const rootPath = explicitRootPath ?? (project ? readWorkspacePathSpellingV1(url.searchParams.get('activeRootPath')) : null);
             return { path, ...(parsed ? { anchor: parsed.anchor } : {}),
                 ...(rootPath ? { rootPath } : {}),
                 ...(parsed?.source === 'diff' ? { anchorSource: parsed.source } : {}),

@@ -236,6 +236,7 @@ export function ImageWell(props: ImageWellProps) {
       <ImageWellPicture
         key={attempt}
         {...props}
+        source={{ ...props.source, retryCount: (props.source.retryCount ?? 0) + attempt }}
         well={fitBox}
         onRetry={() => setAttempt((value) => value + 1)}
       />

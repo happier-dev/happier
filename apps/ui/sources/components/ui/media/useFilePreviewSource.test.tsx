@@ -88,6 +88,8 @@ vi.mock('expo-file-system', () => ({
     },
 }));
 
+vi.mock('expo-image', () => ({ Image: (props: object) => React.createElement('DecodedImage', props) }));
+
 describe('useFilePreviewSource', () => {
     let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
     let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
@@ -285,6 +287,31 @@ describe('useFilePreviewSource', () => {
         await closed.unmount();
         await inline.unmount();
         await stage.unmount();
+    });
+
+    it('downloads corrected bytes once when the inline picture is retried after decode failure', async () => {
+        const { ImageWell } = await import('./ImageWell');
+        const readBytes = vi.fn().mockResolvedValueOnce(new Uint8Array([0, 0, 0]))
+            .mockResolvedValue(new Uint8Array([7, 8, 9]));
+        const source = { kind: 'resource' as const, id: 'decode-retry', name: 'retry.png', readBytes,
+            lifetime: { isCurrent: () => true, onRetire: () => ({ dispose() {} }) } };
+        const picture = (title: string) => <ImageWell testID="retry-well" kind="image" title={title} alphaCapable={false} layout="inline"
+            source={{ source, enabled: true, retryCount: 2, cacheKey: 'same-picture', mimeType: 'image/png', sizeBytes: 3 }} />;
+        const screen = await renderScreen(picture('Picture'));
+        const decoded = () => screen.findByTestId('retry-well-picture');
+        try {
+            await vi.waitFor(() => expect(decoded()?.type).toBe('DecodedImage'));
+            expect(files.get(decoded()!.props.source.uri)?.chunks).toEqual([new Uint8Array([0, 0, 0])]);
+            await act(async () => { decoded()!.props.onError({ error: 'Invalid image bytes' }); });
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const retry = screen.findAllByType(SurfaceStateCard)[0]?.props.action;
+            expect(retry).toBeDefined();
+            await act(async () => { await retry.onPress(); });
+            await vi.waitFor(() => expect(files.get(decoded()?.props.source.uri)?.chunks).toEqual([new Uint8Array([7, 8, 9])]));
+            await screen.update(picture('Updated title'));
+            expect(files.get(decoded()?.props.source.uri)?.chunks).toEqual([new Uint8Array([7, 8, 9])]);
+            expect(readBytes).toHaveBeenCalledTimes(2);
+        } finally { await screen.unmount(); }
     });
 
     it('retires cache-owned resource bytes after the last preview consumer unmounts', async () => {

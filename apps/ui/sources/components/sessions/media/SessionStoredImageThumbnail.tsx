@@ -63,6 +63,7 @@ export function SessionStoredImageThumbnail(props: Readonly<{
     return (
         <SessionMediaInlineImages
             sessionId={props.sessionId}
+            serverId={serverId}
             workspaceScope={workspaceScope}
             media={props.media}
             onOpenPath={() => undefined}
