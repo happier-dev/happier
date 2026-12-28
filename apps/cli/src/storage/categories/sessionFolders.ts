@@ -65,7 +65,9 @@ export async function readSessionFolderFingerprint(folder: string, listedItems: 
         if (!stat) return [];
         if (!stat.isDirectory()) return [JSON.stringify([path, stat.ino, stat.size, stat.mtimeMs])];
         if (path !== folder && listedItems.some(listed => storagePathsEqual(listed, path))) return [];
-        return (await mapBounded(await entries(path, onDenied), STORAGE_FS_WALK_CONCURRENCY, files)).flat();
+        // Listed as bytes: a name that isn't UTF-8 would otherwise look already gone.
+        const listing = process.platform === 'win32' || path.startsWith('bytes:') ? path : `bytes:${Buffer.from(path).toString('base64')}`;
+        return (await mapBounded(await entries(listing, onDenied), STORAGE_FS_WALK_CONCURRENCY, files)).flat();
     };
     return createHash('sha256').update(JSON.stringify([await files(folder), unreadable.sort()])).digest('hex');
 }

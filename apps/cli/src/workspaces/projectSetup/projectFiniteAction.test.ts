@@ -3298,11 +3298,14 @@ describe('authenticated finite Project Action owner', () => {
 
     it.each([
         { edit: 'review', emptyTrash: false, refusal: true },
+        { edit: 'review', emptyTrash: false, refusal: true, name: Buffer.from([0x72, 0xff]) },
         { edit: 'teardown', emptyTrash: false, refusal: true },
         { edit: 'teardown', emptyTrash: true, refusal: true },
         { edit: null, emptyTrash: false, refusal: false },
         { edit: null, emptyTrash: true, refusal: false },
-    ] as const)('keeps a file saved into a reviewed Session folder during $edit (emptying Trash: $emptyTrash)', async ({ edit, emptyTrash, refusal }) => {
+    ])('keeps a file saved into a reviewed Session folder during $edit (emptying Trash: $emptyTrash, name: $name)', async ({ edit, emptyTrash, refusal, name = 'report.txt' }: {
+        edit: 'review' | 'teardown' | null; emptyTrash: boolean; refusal: boolean; name?: string | Buffer;
+    }) => {
         const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
         const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
@@ -3315,6 +3318,7 @@ describe('authenticated finite Project Action owner', () => {
         const directories = createManagedSessionDirectories({ activeServerDir: home, resolveProjectRuntime: async () => runtime });
         const { directory, allocationId } = await directories.materializeForFreshSpawn({ sessionCreationTag: 'storage-review' });
         await directories.bind({ allocationId, sessionId: 'stopped-session' });
+        const lateFile = Buffer.concat([Buffer.from(`${directory}/`), Buffer.from(name)]);
         await cp(join(h.root, '.happier'), join(directory, '.happier'), { recursive: true });
         const attachments = join(directory, '.happier', 'uploads', 'files', 'stopped-session');
         await mkdir(attachments, { recursive: true });
@@ -3349,7 +3353,7 @@ describe('authenticated finite Project Action owner', () => {
             await service.refresh();
             const row = (await service.categoryList('sessionFolders')).items.find(item => item.path === directory)!;
             const [review] = (await service.itemsCheck([row], { actor })).items;
-            if (edit === 'review') await writeFile(join(directory, 'report.txt'), 'saved late\n');
+            if (edit === 'review') await writeFile(lateFile, 'saved late\n');
             const request = { machineId: 'machine', items: [{ ref: review!.ref, expect: review!.expect, claimedVerdict: review!.verdict }] };
             const deletion = h.operationRuntime.observeExecution({
                 actionId: emptyTrash ? 'machines.storage.trash.move' : 'machines.storage.deleteNow', input: request, rpcContext: h.context, actionRequestId: 'storage-delete',
@@ -3364,13 +3368,13 @@ describe('authenticated finite Project Action owner', () => {
             });
             const first = await Promise.race([h.firstSpawn.then(() => 'teardown started'), deletion]);
             if (first === 'teardown started') {
-                if (edit === 'teardown') await writeFile(join(directory, 'report.txt'), 'saved late\n');
+                if (edit === 'teardown') await writeFile(lateFile, 'saved late\n');
                 h.spawned[0]!.pty.exit(0);
             } else expect.soft(edit).toBe('review');
             if (refusal) {
                 expect.soft(await deletion).toMatchObject({ ok: true, result: { outcomes: expect.arrayContaining([
                     { itemId: row.itemId, status: 'skipped', reason: { code: 'changed_since_review' } }]) } });
-                await expect(readFile(join(directory, 'report.txt'), 'utf8')).resolves.toBe('saved late\n');
+                await expect(readFile(lateFile, 'utf8')).resolves.toBe('saved late\n');
                 expect(await directories.listRecords()).toMatchObject([{ allocationId }]);
             } else {
                 expect(await deletion).toMatchObject({ ok: true, result: { outcomes: expect.arrayContaining([
