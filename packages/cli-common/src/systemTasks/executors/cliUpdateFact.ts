@@ -104,7 +104,7 @@ export async function readLocalCliUpdateFact(params: Readonly<{
   const processEnv = params.processEnv ?? process.env;
   const ring = params.releaseRing ?? 'stable';
   const nowMs = params.nowMs ?? Date.now();
-  const happierHomeDir = resolveHappyHomeDirFromEnvironment(processEnv);
+  const happierHomeDir = resolveHappyHomeDirFromEnvironment(processEnv, ring);
   const resolved = resolveExplicitOrInstalledLocalFirstPartyCommand({
     componentId: 'happier-cli',
     processEnv,
