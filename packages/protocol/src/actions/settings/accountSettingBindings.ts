@@ -35,6 +35,10 @@ import { THINKING_DISPLAY_CHOICES, isThinkingDisplayChoice, resolveThinkingDispl
     resolveUsagePoolPaceTargets, setUsagePoolPaceTarget,
 } from './accountSettingChoiceReducers.js';
 
+type AgentPreferenceKey = 'sessionDefaultPermissionModeByTargetKey' | 'newSessionDefaultPersistenceModeByTargetKeyV1'
+    | 'backendEnabledByTargetKey' | 'backendCliSourcePreferenceByTargetKey'
+    | 'sessionIdleCompactionEnabledByTargetKey' | 'sessionIdleCompactionMinContextTokensByTargetKey' | 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey';
+
 type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLimitRecoverySettingsV1' | 'usagePacingTargetsV1'
     | 'scmRemoteConfirmPolicy' | 'attentionDeliveryPolicyV1' | 'sessionThinkingDisplayMode' | 'sessionThinkingInlinePresentation'
     | 'newSessionWizardSectionPresentationV1' | 'sessionProviderUsageGaugeWindowModes' | 'sessionProviderUsageGaugeWindowMode'
@@ -44,8 +48,7 @@ type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLi
     | 'keyboardShortcutDisabledCommandIdsV1' | 'keyboardShortcutOverridesV1'
     | 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'
     | 'sessionTmuxSessionName' | 'sessionTmuxIsolated' | 'sessionTmuxTmpDir' | 'actionsSettingsV1'
-    | 'sessionDefaultPermissionModeByTargetKey' | 'backendEnabledByTargetKey' | 'backendCliSourcePreferenceByTargetKey'
-    | 'sessionIdleCompactionEnabledByTargetKey' | 'sessionIdleCompactionMinContextTokensByTargetKey' | 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey'
+    | AgentPreferenceKey
     | 'connectedAccountStatusEnabledByTargetKey' | 'connectedServicesAccountUsageReadsByServiceIdV1'
     | 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'
     | 'scmGitRepoPreferredBackend' | 'scmGitRepoPreferredBackendQualifiedId' | 'scmDefaultDiffModeByBackend'
@@ -219,8 +222,6 @@ export function toolDetailOverrideStorage(kind: 'collapsed' | 'expanded'): Porta
         },
     };
 }
-type AgentPreferenceKey = 'sessionDefaultPermissionModeByTargetKey' | 'backendEnabledByTargetKey' | 'backendCliSourcePreferenceByTargetKey'
-    | 'sessionIdleCompactionEnabledByTargetKey' | 'sessionIdleCompactionMinContextTokensByTargetKey' | 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey';
 const AgentPreferenceIntentSchema = z.strictObject({ agentTargetKey: BackendTargetKeyV2InputSchema, value: StrictJsonValueSchema });
 /** One target-sized intent, revalidated and rebased by the existing Settings CAS owner. */
 function agentPreferenceStorage(key: AgentPreferenceKey): PortableAccountSettingBindingV1 {
@@ -246,6 +247,7 @@ function agentPreferenceStorage(key: AgentPreferenceKey): PortableAccountSetting
         },
     };
 }
+const agentDefaultTranscriptStorage = agentPreferenceStorage('newSessionDefaultPersistenceModeByTargetKeyV1');
 export const agentDefaultPermissionStorage = agentPreferenceStorage('sessionDefaultPermissionModeByTargetKey');
 export const agentEnabledStorage = agentPreferenceStorage('backendEnabledByTargetKey');
 export const agentExecutableSourceStorage = agentPreferenceStorage('backendCliSourcePreferenceByTargetKey');
@@ -640,6 +642,7 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
             return group && (args[1] === 'blur' || args[1] === 'opacity' || args[1] === 'mode') ? glassSurfaceStorageBinding(group, args[1]) : null;
         }
         case 'sourceControl.commitMessageAgent': return commitMessageAgentStorage;
+        case 'permissions.agentStorage': return agentDefaultTranscriptStorage;
         case 'agents.defaultPermission': return agentDefaultPermissionStorage;
         case 'agents.idleCompaction': return agentIdleCompactionStorage;
         case 'agents.idleCompaction.minContextTokens': return agentIdleCompactionMinContextTokensStorage;

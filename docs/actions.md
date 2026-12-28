@@ -3579,10 +3579,12 @@ writes, and every Agent, CLI, plugin or Automation caller write directly and rep
 what the Home answered.
 
 In 0.3 development, Agent permission defaults, enabled state and executable-source
-preferences use the declared `settings.set` anchors `agents.defaultPermission`,
-`agents.enabled` and `agents.executableSource`. Their value is
-`{ agentTargetKey, value }`; the existing Account Settings CAS owner rebases that
-single-target intent while preserving other Agents. Per-Agent configuration/state
+preferences use `settings.set` at `agents.defaultPermission`, `agents.enabled`
+and `agents.executableSource`. The Permissions page uses `permissions.agentStorage`
+for each Agent’s transcript storage. These anchors take `{ agentTargetKey, value }`.
+For transcript storage, `value` is `direct`, `persisted` or `null` to use the global
+default. The Account Settings CAS owner applies each intent to the latest map and
+preserves the choices for other Agents. Per-Agent configuration/state
 sharing uses `connectedServicesAgentSignIn.sharingPerAgent` with
 `{ agentId, configMode?, stateMode? }` and the same catalog-backed privacy-intent
 owner as default sharing. Caller-authored risk acknowledgements are rejected;

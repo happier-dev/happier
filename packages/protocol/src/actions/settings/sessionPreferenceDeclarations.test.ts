@@ -38,7 +38,6 @@ describe('portable Session and connected-account preferences', () => {
     ['session.favoriteMachines', 'favoriteMachines', ['machine-work', 'machine-home']],
     ['session.favoriteAgents', 'favoriteBackendTargetKeysV1', [externalAgentTarget]],
     ['attachments.uploadsDirectory', 'attachmentsUploadsWorkspaceRelativeDir', '.happier/files'],
-    ['permissions.agentStorage', 'newSessionDefaultPersistenceModeByTargetKeyV1', { [externalAgentTarget]: 'direct' }],
     ['connectedServices.pinnedUsageWindows', 'connectedServicesQuotaPinnedMeterIdsByKey', { [externalProviderAccount]: ['daily', 'monthly'] }],
   ] as const;
 
