@@ -1305,7 +1305,7 @@ function storedSummary(id: string) {
 }
 
 function storedMessage(discussionId: string, seq: number) {
-    const { messageRef: _messageRef, content, ...row } = message(seq, null, discussionId);
+    const { messageRef: _messageRef, content, reactions: _openedReactions, ...row } = message(seq, null, discussionId);
     return { ...row, content: { t: 'plain' as const, v: content } };
 }
 
@@ -1548,7 +1548,7 @@ describe('Discussion repository', () => {
         const release = createDeferred<void>();
         const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
             if (!path.includes('/messages')) return response({ discussion: row });
-            const disposition = decided ? { state: 'declined', decidedBy: { accountId: scope.accountId, atMs: 10 } } : { state: 'open' };
+            const disposition = decided ? { state: 'declined' as const, decidedBy: { accountId: scope.accountId, atMs: 10 } } : { state: 'open' as const };
             const messages = [{ ...storedProposalMessage(id, 1), docEditProposalDispositionV1: disposition }];
             if (pauseRead) { pauseRead = false; entered.resolve(); await release.promise; }
             return messagePageResponse(init, row, { messages, hasMoreOlder: false, messageSeq: 1 });
