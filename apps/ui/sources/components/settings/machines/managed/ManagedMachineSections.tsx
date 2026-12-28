@@ -5,7 +5,7 @@ import { useRevealSelectedRow } from '@/components/ui/lists/collection/useReveal
 import { useUnistyles } from 'react-native-unistyles';
 import { isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isHomeMadeMachineOfAccount } from '@happier-dev/protocol/machines/managed/homeCreationV1';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1, type ManagedGuestDiagnosticsV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -392,8 +392,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         && machine.creationState === 'active' && (canManage || creatorScoped);
     const canRecoverCreation = canPresentCreationRecovery && pending === null && !approval.approvalPending;
     const bound = machine.allocation === 'bound' && Boolean(machine.resource);
-    const operation = useManagedMachineActionOperation({ serverId: props.serverId, accountId: props.binding?.accountId ?? null,
-        homeId: machine.homeId, machineId: machine.controller?.machineId ?? '', managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine });
+    const operationQuery = { serverId: props.serverId, accountId: props.binding?.accountId ?? null,
+        homeId: machine.homeId, machineId: machine.controller?.machineId ?? '', managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine };
+    const operation = useManagedMachineActionOperation(operationQuery);
+    const creationOperation = useManagedMachineActionOperation({ ...operationQuery, actionId: MANAGED_ACQUIRE_ACTION_ID_V1 });
     const operationDeleteWarning = operation?.snapshot.actionId === MANAGED_DELETE_ACTION_ID_V1 && operation.snapshot.state === 'succeeded'
         ? presentManagedDeleteWarning(operation.snapshot.result) : null;
     const deleteWarning = props.binding?.isCurrent()
@@ -970,11 +972,14 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     })(), { tag: 'ManagedMachineSections.giveFullAccess' });
     // Only the member it was made for sees this, and only while it works without their key.
     const worksWithoutKey = enrolledMachine?.accessClass === 'restricted' && machine.creationState === 'active' && !resourceEnded;
+    // The creation still sets this computer up or starts its first Session, for the access it has now.
+    const stillCreating = creationOperation?.snapshot.state === 'running' && !creationOperation.isUnavailableProjection && !fullAccessQuestion;
     const fullAccess = !worksWithoutKey ? null : includedHours ? cloudComputerOffer.offer?.encrypted === true ? <ManagedMachineFullAccessSection /> : null
         : creatorScoped ? <ManagedMachineFullAccessSection give={{ onPress: giveFullAccess,
             loading: pending === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 || signsInAgain && !fullAccessQuestion,
-            disabled: !canRecoverCreation || signsInAgain && !fullAccessQuestion || wakeAvailability?.kind === 'unavailable',
-            ...(wakeAvailability?.kind === 'unavailable' ? { waitsFor: controllerRequired(controllerName) } : {}) }} /> : null;
+            disabled: !canRecoverCreation || signsInAgain && !fullAccessQuestion || stillCreating || wakeAvailability?.kind === 'unavailable',
+            ...(wakeAvailability?.kind === 'unavailable' ? { waitsFor: controllerRequired(controllerName) }
+                : stillCreating ? { waitsFor: t('machineSignIn.fullAccessAfterCreation') } : {}) }} /> : null;
     const offersDeleteNow = canDelete && (currentControllerAvailable || creatorScoped);
     const canCancelCreation = !attached && !machine.enrolledMachineId && machine.creationState === 'active' && machine.allocation !== 'confirmed-absent';
     const cancelCreation = () => fireAndForget(runConfirmed('machines.managed.cancel', { ...target, expectedIntentRevision: machine.intentRevision }),

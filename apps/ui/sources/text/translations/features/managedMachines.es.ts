@@ -1106,6 +1106,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         giveFullAccess: "Dar acceso completo",
         fullAccessConsequence: "Esta máquina recibe entonces tu clave de cifrado. Se envía a través de este Home, así que elígelo solo si confías en quienes lo gestionan.",
         fullAccessInterrupts: "Las sesiones que se ejecutan allí pueden interrumpirse.",
+        fullAccessAfterCreation: "Podrás darlo cuando esta máquina esté lista.",
         fullAccessNotHere: "El acceso completo aún no está disponible en una máquina que proporciona este Home.",
         fullAccessOnPage: "Dale acceso completo en su propia página.",
         needsRecoveryKeyDevice: "Confírmalo en un dispositivo en el que hayas iniciado sesión con tu clave de recuperación.",

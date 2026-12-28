@@ -1123,6 +1123,7 @@ export const managedMachinesEn = {
         giveFullAccess: "Give full access",
         fullAccessConsequence: "This computer then gets your encryption key. It is sent through this Home, so choose this only if you trust the people who run it.",
         fullAccessInterrupts: "Sessions running there may be interrupted.",
+        fullAccessAfterCreation: "You can give it once this computer is set up.",
         fullAccessNotHere: "Full access isn’t available yet on a computer this Home provides.",
         fullAccessOnPage: "Give it full access on its own page.",
         needsRecoveryKeyDevice: "Confirm it on a device where you signed in with your recovery key.",

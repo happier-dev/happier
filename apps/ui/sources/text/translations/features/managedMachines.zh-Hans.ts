@@ -1106,6 +1106,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         giveFullAccess: "授予完整权限",
         fullAccessConsequence: "这台机器随后会获得你的加密密钥。密钥会经由这个 Home 发送，因此只有在你信任其运营者时才选择此项。",
         fullAccessInterrupts: "正在其中运行的会话可能会中断。",
+        fullAccessAfterCreation: "这台机器设置完成后即可授予。",
         fullAccessNotHere: "这个 Home 提供的机器目前还不支持完整权限。",
         fullAccessOnPage: "请在它的页面上授予完整权限。",
         needsRecoveryKeyDevice: "请在你用恢复密钥登录过的设备上确认。",

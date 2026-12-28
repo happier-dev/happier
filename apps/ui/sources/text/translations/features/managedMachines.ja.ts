@@ -1106,6 +1106,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         giveFullAccess: "フルアクセスを許可",
         fullAccessConsequence: "このマシンはあなたの暗号化キーを受け取ります。キーはこの Home を経由して送られるため、運営している人を信頼できる場合にだけ選んでください。",
         fullAccessInterrupts: "そこで実行中のセッションが中断されることがあります。",
+        fullAccessAfterCreation: "このマシンのセットアップが終わると許可できます。",
         fullAccessNotHere: "この Home が提供するマシンでは、フルアクセスはまだ利用できません。",
         fullAccessOnPage: "このマシンのページでフルアクセスを許可してください。",
         needsRecoveryKeyDevice: "リカバリーキーでサインインしたデバイスで確認してください。",

@@ -4713,7 +4713,8 @@ describe('managed Machine detail', () => {
     describe('a computer that works for its member without their key', () => {
         const controller = { machineId: 'company-controller', installationId: 'company-installation' };
         const openPage = async (options: Readonly<{ setUpComputer?: 'away'; viewer?: 'custodian'; accessClass?: 'full';
-            withoutControllerAccess?: true; waitingQuestion?: true; retryRefused?: true; notStarted?: true }> = {}) => {
+            withoutControllerAccess?: true; waitingQuestion?: true; retryRefused?: true; notStarted?: true;
+            creating?: 'setup' | 'firstSession' }> = {}) => {
             const target = await upsertAndActivateServer({ serverUrl: 'https://full-access.test', scope: 'tab' });
             const homeId = 'srv_full_access';
             await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -4740,10 +4741,28 @@ describe('managed Machine detail', () => {
                         prompt: { kind: 'auth.approveRemoteProvisioning', message: 'Sign in' } } } };
             let running = options.waitingQuestion === true;
             const calls: { actionId: string; input: unknown }[] = [];
+            const creation: ActionOperationSnapshotV1 = { version: 1, operationId: 'team-creation', revision: 1,
+                actionId: 'machines.managed.acquire', state: 'running', scope: { accountId: 'member', machineId: controller.machineId },
+                title: 'Create Team sandbox', createdAt: Date.now() - 2_000, startedAt: Date.now() - 2_000, cancellation: 'supported',
+                domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller } };
+            // The managing computer answers this read when the creation has ended.
+            let endCreation = (_state: 'succeeded' | 'failed') => {};
+            const creationEnded = new Promise<ActionOperationSnapshotV1>(resolve => {
+                endCreation = state => resolve({ ...creation, revision: 2, state, settledAt: Date.now(),
+                    ...(state === 'failed' ? { error: { errorCode: 'action_failed', error: 'action_failed' } } : {}) });
+            });
+            if (options.creating === 'firstSession') {
+                // The creation's own setup step ran on the new computer and has ended; the creation goes on.
+                actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1, operationId: 'team-setup', revision: 2,
+                    actionId: 'machines.setup.apply', state: 'succeeded', scope: { accountId: 'member', machineId: 'team-guest' },
+                    title: 'Setup', createdAt: Date.now() - 1_000, startedAt: Date.now() - 1_000, settledAt: Date.now(), cancellation: 'unsupported',
+                    domainRef: { kind: 'machineSetup', serverId: homeId, machineId: 'team-guest', managedId: machine.id } }] });
+            }
             // The Home and the managing computer behind the App's Action transport.
             const execute = async (actionId: string, input: unknown) => {
-                if (actionId === 'action.operations.list') return { ok: true as const, result: { items: running ? [operation] : [], nextCursor: null } };
-                if (actionId === 'action.operations.get') return { ok: true as const, result: { kind: 'found', operation } };
+                if (actionId === 'action.operations.list') return { ok: true as const, result: { items: running ? [operation] : options.creating ? [creation] : [], nextCursor: null } };
+                if (actionId === 'action.operations.get') return { ok: true as const, result: { kind: 'found',
+                    operation: options.creating && !running ? await creationEnded : operation } };
                 if (actionId.startsWith('machines.managed.bootstrap.')) calls.push({ actionId, input });
                 if (actionId === 'machines.managed.bootstrap.retry') {
                     if (options.retryRefused) return { ok: false as const, errorCode: 'provider_unavailable', error: 'provider_unavailable' };
@@ -4761,7 +4780,7 @@ describe('managed Machine detail', () => {
             const screen = await renderScreen(<Page />);
             await flushHookEffects();
             const button = () => screen.tree.findAllByType(RoundButton).find(node => node.props.testID === 'managed-machine.full-access.give');
-            return { screen, calls, machine, operation, button };
+            return { screen, calls, machine, operation, button, endCreation };
         };
 
         it('asks for the new sign-in and answers it with the press that says what it costs', async () => {
@@ -4791,6 +4810,24 @@ describe('managed Machine detail', () => {
                 await screen.pressByTestIdAsync('managed-machine.full-access.give');
                 await waitForHomeGovernance(() => expect(calls).toHaveLength(1));
                 expect(calls[0]).toMatchObject({ actionId: 'machines.managed.bootstrap.respond', input: { approved: true, fullAccess: true } });
+            } finally { await screen.unmount(); }
+        });
+        it.each([
+            { creating: 'setup', ends: 'succeeded' },
+            { creating: 'firstSession', ends: 'succeeded' },
+            { creating: 'firstSession', ends: 'failed' },
+        ] as const)('waits until the creation has ended, says so, and is then available by itself (%o)', async ({ creating, ends }) => {
+            const { screen, calls, button, endCreation } = await openPage({ creating });
+            try {
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machineSignIn.fullAccessAfterCreation')));
+                expect(button()?.props).toMatchObject({ disabled: true, loading: false });
+                expect(calls).toEqual([]);
+                await act(async () => endCreation(ends));
+                await waitForHomeGovernance(() => expect(button()?.props).toMatchObject({ disabled: false, loading: false }));
+                expect(screen.getTextContent()).not.toContain(t('machineSignIn.fullAccessAfterCreation'));
+                await screen.pressByTestIdAsync('managed-machine.full-access.give');
+                await waitForHomeGovernance(() => expect(calls).toHaveLength(2));
+                expect(calls[1]).toMatchObject({ input: { approved: true, fullAccess: true } });
             } finally { await screen.unmount(); }
         });
         it('retries the setup, with no second sign-in, when Happier did not start after full access was given', async () => {

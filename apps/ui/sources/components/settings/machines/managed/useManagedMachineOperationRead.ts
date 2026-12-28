@@ -1,6 +1,7 @@
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { approveManagedMachineEnrollment } from '@happier-dev/protocol/machines/managed/installationResponse';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import * as React from 'react';
 
@@ -87,10 +88,14 @@ export function useManagedMachineOperationRead(input: Readonly<{
                     } });
                 if (!shouldContinue()) return;
                 settle({ kind: 'answered' });
-                const observed = actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(), {
-                    ...scope, homeId: machine.homeId, managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine });
-                const installation = currentManagedCreationOperation(machine, observed);
-                if (!installation || installation.snapshot.state !== 'running') return;
+                const query = { ...scope, homeId: machine.homeId, managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine };
+                const observed = actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(), query);
+                // The creation goes on after the setup step it started on the new computer; that step is not this controller's work.
+                const creation = actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(),
+                    { ...query, actionId: MANAGED_ACQUIRE_ACTION_ID_V1 });
+                const installation = [currentManagedCreationOperation(machine, observed), creation]
+                    .find(operation => operation?.snapshot.state === 'running' && operation.snapshot.scope.machineId === controllerPair.machineId);
+                if (!installation) return;
                 if (!readManagedInstallationPrompt(installation)) {
                     // The canonical runner waits on its store subscription, not a client timer or a second operation owner.
                     await refreshActionOperationSnapshot({ operation: installation, shouldContinue,

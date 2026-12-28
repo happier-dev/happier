@@ -724,6 +724,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
                 const operation = state.operationsByKey.get(key);
                 if (!operation) continue;
                 const { snapshot } = operation;
+                if (query.actionId && snapshot.actionId !== query.actionId) continue;
                 if (incompleteMachine) {
                     if (snapshot.domainRef?.kind === 'managedMachine' && !managedMachineOperationMatchesResource(incompleteMachine, snapshot)) continue;
                     // Retention waiting for idle stays in Activity while the creation receipt owns bootstrap recovery.

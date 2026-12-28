@@ -72,6 +72,8 @@ export type ActionOperationManagedMachineQuery = ActionOperationMachineAddress &
     homeId?: string | null;
     /** Actual joined target, distinct from the allocating controller. */
     enrolledMachineId?: string | null;
+    /** Only this Action's work: a creation still runs while the newer setup step it started has already ended. */
+    actionId?: string;
 }>;
 
 export type ActionOperationSessionAddress = Readonly<{
