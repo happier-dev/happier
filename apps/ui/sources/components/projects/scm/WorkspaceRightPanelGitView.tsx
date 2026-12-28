@@ -116,7 +116,7 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
         readLogEnabled: snapshot?.repo.isRepo === true && (snapshot.capabilities?.readLog ?? true),
     });
     // HEAD can move on the same branch (commit or undo). Reload its page while retaining the pane's scroll identity.
-    const commitHistoryInitKey = JSON.stringify([commitHistoryIdentity, snapshot?.branch.headOid ?? null]);
+    const commitHistoryInitKey = JSON.stringify([commitHistoryIdentity, snapshot?.branch.headOid ?? null, snapshot?.branch.upstreamOid ?? null]);
     const didInitCommitHistoryKeyRef = React.useRef<string | null>(null);
 
     React.useEffect(() => {
@@ -564,6 +564,7 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
             ahead={snapshot?.branch.ahead ?? 0}
             behind={snapshot?.branch.behind ?? 0}
             upstream={snapshot?.branch.upstream ?? null}
+            upstreamOid={snapshot?.branch.upstreamOid}
             entries={historyEntries}
             incoming={null}
             loading={historyLoading}

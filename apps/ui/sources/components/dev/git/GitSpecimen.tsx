@@ -198,6 +198,10 @@ function GitFrame(props: Readonly<{ state: FrameState; phone: boolean }>) {
     };
     const running = state.operation && (state.operation.phase === 'running' || state.operation.phase === 'queued')
         && (state.operation.action === 'push' || state.operation.action === 'pull') ? state.operation.action : null;
+    const upstreamTip = state.behind > 0
+        ? state.incoming?.[0]
+        : state.ahead === 0 ? state.history[0] : HISTORY[2];
+    const branchOnly = new Set([LANDED.sha, HISTORY[0]!.sha, HISTORY[1]!.sha]);
     const timeline = (
         <GitTimelineSection
             changedCount={state.files.length}
@@ -205,7 +209,11 @@ function GitFrame(props: Readonly<{ state: FrameState; phone: boolean }>) {
             ahead={state.ahead}
             behind={state.behind}
             upstream={state.upstream}
-            entries={state.history}
+            upstreamOid={upstreamTip?.sha}
+            entries={state.history.map((entry) => upstreamTip ? {
+                ...entry,
+                upstreamMembership: { tipOid: upstreamTip.sha, contains: state.ahead === 0 || !branchOnly.has(entry.sha) },
+            } : entry)}
             incoming={state.incoming}
             loading={false}
             error={false}

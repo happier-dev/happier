@@ -129,6 +129,44 @@ describe('gitLogList bounded commit query', () => {
         await Promise.all(cleanups.splice(0).map((cleanup) => cleanup().catch(() => undefined)));
     });
 
+    it('reports upstream membership across a merge and subsequent history pages', async () => {
+        const base = headSha;
+        await runGit(repoRoot, ['branch', 'tracked', base]);
+        const local = await commitFile({
+            fileName: 'local.txt', message: 'Local work', authorName: 'Ada', authorEmail: 'ada@example.com',
+            dateIso: '2026-01-04T00:00:00Z',
+        });
+        await runGit(repoRoot, ['switch', 'tracked']);
+        const upstream = await commitFile({
+            fileName: 'upstream.txt', message: 'Shared work', authorName: 'Grace', authorEmail: 'grace@example.com',
+            dateIso: '2026-01-05T00:00:00Z',
+        });
+        await runGit(repoRoot, ['switch', 'main']);
+        await runGit(repoRoot, ['branch', '--set-upstream-to=tracked']);
+        await runGit(repoRoot, ['-c', 'user.name=Ada', '-c', 'user.email=ada@example.com', 'merge', '--no-edit', 'tracked'], {
+            GIT_COMMITTER_DATE: '2026-01-06T00:00:00Z',
+        });
+        const merge = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+        const first = await logQuery({ context: buildContext(), request: { cwd: repoRoot, limit: 2 } });
+        const next = await logQuery({ context: buildContext(), request: { cwd: repoRoot, limit: 2, skip: 2 } });
+        expect(first.entries).toMatchObject([
+            { sha: merge, upstreamMembership: { tipOid: upstream, contains: false } },
+            { sha: upstream, upstreamMembership: { tipOid: upstream, contains: true } },
+        ]);
+        expect(next.entries).toMatchObject([
+            { sha: local, upstreamMembership: { tipOid: upstream, contains: false } },
+            { sha: base, upstreamMembership: { tipOid: upstream, contains: true } },
+        ]);
+
+        await runGit(repoRoot, ['branch', '--set-upstream-to=main', 'tracked']);
+        await runGit(repoRoot, ['switch', 'tracked']);
+        const linear = await logQuery({ context: buildContext(), request: { cwd: repoRoot, limit: 2 } });
+        expect(linear.entries).toMatchObject([
+            { sha: upstream, upstreamMembership: { tipOid: merge, contains: true } },
+            { sha: base, upstreamMembership: { tipOid: merge, contains: true } },
+        ]);
+    });
+
     it('pages the exact pinned range with positive endpoint and exhaustion evidence, excluding later HEAD', async () => {
         const before = await runGit(repoRoot, ['rev-parse', 'HEAD~2']);
         const middle = await runGit(repoRoot, ['rev-parse', 'HEAD~1']);

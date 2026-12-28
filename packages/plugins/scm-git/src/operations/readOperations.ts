@@ -661,6 +661,33 @@ function mergeGitLogMatchArms(arms: readonly GitLogMatchArm[]): ScmLogEntry[] {
     return [...bySha.values()].sort((a, b) => b.timestamp - a.timestamp);
 }
 
+async function annotateUpstreamMembership(
+    cwd: string,
+    entries: ScmLogEntry[],
+    signal?: AbortSignal,
+): Promise<ScmLogEntry[]> {
+    if (entries.length === 0 || entries.some(({ sha }) => !FULL_HEX_OID_PATTERN.test(sha))) return entries;
+
+    const env = { GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' };
+    const probe = await runScmCommand({
+        bin: 'git', cwd, args: ['rev-parse', '--is-shallow-repository', '@{upstream}^{commit}'], env, signal,
+    });
+    if (!probe.success || probe.outputLimitExceeded || probe.stoppedEarly) return entries;
+    const [shallow, tipOid, extra] = probe.stdout.trim().split(/\r?\n/u);
+    if (shallow !== 'false' || !tipOid || !FULL_HEX_OID_PATTERN.test(tipOid) || extra !== undefined) return entries;
+
+    // One ancestry walk for the page. A displayed commit is local if it survives excluding the pinned upstream.
+    const local = await runScmCommand({
+        bin: 'git', cwd, args: ['rev-list', '--stdin'], env, signal,
+        stdin: [`^${tipOid}`, ...entries.map(({ sha }) => sha), ''].join('\n'),
+    });
+    if (!local.success || local.outputLimitExceeded || local.stoppedEarly) return entries;
+    const localOids = local.stdout.trim() ? local.stdout.trim().split(/\r?\n/u) : [];
+    if (localOids.some((oid) => !FULL_HEX_OID_PATTERN.test(oid))) return entries;
+    const localSet = new Set(localOids);
+    return entries.map((entry) => ({ ...entry, upstreamMembership: { tipOid, contains: !localSet.has(entry.sha) } }));
+}
+
 export async function gitLogList(input: {
     context: ScmBackendContext;
     request: ScmLogListRequest;
@@ -800,7 +827,8 @@ export async function gitLogList(input: {
                 error: log.stderr || 'Failed to list commits',
             };
         }
-        return { success: true, entries: parseGitLogEntries(log.stdout) };
+        const entries = await annotateUpstreamMembership(context.cwd, parseGitLogEntries(log.stdout), input.signal);
+        return { success: true, entries };
     }
 
     // Bounded search over the explicit workspace scope (`context.cwd`, the checkout the

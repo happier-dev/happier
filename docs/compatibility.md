@@ -6061,6 +6061,17 @@ computation. A daemon without the field never produces a revision, so it is
 never sent one; there is no persisted format and no 0.2 reader of this field. Producer: `apps/cli/src/rpc/handlers/scmStatusSnapshotProjection.ts`;
 consumer: `apps/ui/sources/scm/scmRepositoryService.ts`.
 
+## Upstream membership in Git history (unreleased 0.3)
+
+A current-branch Git history entry can carry the closed optional
+`upstreamMembership: { tipOid, contains }` result. The Git backend proves
+ancestry against the pinned upstream commit. The timeline shows a membership
+mark only when that tip matches the repository snapshot. Older Machines and
+shallow histories can still supply readable entries without this evidence.
+The request and persisted formats retain their existing shapes. The 0.2 App
+reads the history response without a strict entry parser. Earlier strict 0.3
+development consumers need the matching source under the 0.3 direct cut.
+
 ## Files a Git Action is about to change (unreleased 0.3)
 
 Before a discard is asked about, the optional `mayWrite` on `scm.status.snapshot`

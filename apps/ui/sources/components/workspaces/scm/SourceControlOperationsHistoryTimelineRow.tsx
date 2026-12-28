@@ -23,7 +23,7 @@ type SourceControlOperationsHistoryTimelineRowProps = Readonly<{
     entry: ScmLogEntry;
     isHead: boolean;
     /** Where the commit is (Git pane timeline): on this machine only, on origin, or on origin but not here yet. */
-    relation?: 'local' | 'shared' | 'incoming';
+    relation?: 'local' | 'shared' | 'incoming' | 'unknown';
     /** A short live tag beside the author: the commit that just landed, or one waiting to be pulled. */
     tag?: 'just-now' | 'to-pull' | null;
     showTrailingLine: boolean;
@@ -94,7 +94,8 @@ export const SourceControlOperationsHistoryTimelineRow = React.memo((props: Sour
                 pointTopPx={11}
                 tone={props.tag === 'just-now'
                     ? 'landed'
-                    : props.relation ?? (props.isHead ? 'head' : 'local')}
+                    : props.relation === 'unknown' ? 'local' : props.relation ?? (props.isHead ? 'head' : 'local')}
+                hidePoint={props.relation === 'unknown' && props.tag !== 'just-now'}
                 showLeadingLine={!props.isHead}
                 showTrailingLine={props.showTrailingLine}
                 dashedTrailingLine={props.dashedTrailingLine}

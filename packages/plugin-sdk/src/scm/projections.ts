@@ -11,13 +11,14 @@ import { ScmRepositoryProvisioningFailureResponseSchema as canonicalProvisioning
 import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN as canonicalScmWorktreeRemoveAuthorizationToken, type ScmWorktreeIncludeSummary, type ScmWorktreeMergeStatus } from '@happier-dev/protocol/scm/worktrees';
 import { ProviderRefreshPolicySchema as canonicalScmRefreshPolicySchema } from '@happier-dev/protocol/scm/freshness';
 import { ScmCapabilitiesSchema as canonicalScmCapabilitiesSchema, ScmWorkingSnapshotSchema as canonicalScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm/workingSnapshot';
-import type { ScmHostingRepositoryAuthSummary, ScmHostingRepositoryPublishResponse, ScmHostingRepositorySummary, ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
+import type { ScmHostingRepositoryAuthSummary, ScmHostingRepositoryPublishResponse, ScmHostingRepositorySummary, ScmLogEntry, ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
 export type {
     ScmHostingRepositoryAuthSummary,
     ScmHostingRepositoryDescribePublishTargetsResponse,
     ScmHostingRepositoryPublishResponse,
     ScmHostingRepositoryPublishTarget,
     ScmHostingRepositorySummary,
+    ScmLogEntry,
     ScmWorkingSnapshot,
 } from '@happier-dev/protocol/scm';
 import { ScmSelectedMutationPathSchema as canonicalScmSelectedMutationPathSchema } from '@happier-dev/protocol/scm/selectedMutationPath';
@@ -670,16 +671,6 @@ export type ScmCommitResolveOutcomeResponse = {
     candidateTreeOid?: string;
     error?: string;
     errorCode?: ScmOperationErrorCode;
-};
-
-export type ScmLogEntry = {
-    sha: string;
-    shortSha: string;
-    authorName: string;
-    authorEmail: string;
-    timestamp: number;
-    subject: string;
-    body: string;
 };
 
 export type ScmLogListRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & {

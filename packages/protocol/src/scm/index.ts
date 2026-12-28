@@ -731,6 +731,8 @@ export const ScmLogEntrySchema = lazyZodSchema(() => z.strictObject({
   timestamp: z.number().check(z.int()),
   subject: z.string(),
   body: z.string(),
+  // Omitted when the history owner cannot establish ancestry for the upstream tip.
+  upstreamMembership: z.optional(z.strictObject({ tipOid: ScmCommitOidSchema, contains: z.boolean() })),
 }));
 export type ScmLogEntry = z.infer<typeof ScmLogEntrySchema>;
 

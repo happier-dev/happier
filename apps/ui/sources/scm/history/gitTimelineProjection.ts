@@ -6,7 +6,7 @@ export function selectScmIncomingLogEntries(response: ScmLogListResponse): reado
 }
 
 export type GitTimelineCommit = Pick<ScmLogEntry, 'sha' | 'shortSha' | 'authorName' | 'timestamp' | 'subject'> & {
-    relation: 'local' | 'shared' | 'incoming';
+    relation: 'local' | 'shared' | 'incoming' | 'unknown';
 };
 export type GitTimelineGroup = Readonly<{
     label: 'earlier-today' | 'yesterday' | 'older';
@@ -14,7 +14,7 @@ export type GitTimelineGroup = Readonly<{
 }>;
 export type GitTimeline = Readonly<{
     now: { changedCount: number };
-    origin: { kind: 'at-head' | 'after' | 'incoming' | 'beyond-loaded'; name: string; sha?: string } | null;
+    origin: { kind: 'before'; name: string; sha: string } | { kind: 'beyond-loaded'; name: string } | null;
     groups: readonly GitTimelineGroup[];
     incomingAvailable: boolean;
 }>;
@@ -22,28 +22,19 @@ export type GitTimeline = Readonly<{
 export function projectGitTimeline(input: Readonly<{
     now: number;
     changedCount: number;
-    ahead: number;
     behind: number;
     upstream: string | null;
+    upstreamOid?: string | null;
     current: readonly ScmLogEntry[];
     incoming: readonly ScmLogEntry[] | null;
 }>): GitTimeline {
-    const origin: GitTimeline['origin'] = !input.upstream
-        ? null
-        : input.behind > 0
-            ? input.incoming?.[0]
-                ? { kind: 'incoming', sha: input.incoming[0].sha, name: input.upstream }
-                : { kind: 'beyond-loaded', name: input.upstream }
-        : input.ahead === 0
-            ? { kind: 'at-head', name: input.upstream }
-            : input.current[input.ahead - 1]
-                ? { kind: 'after', sha: input.current[input.ahead - 1].sha, name: input.upstream }
-                : { kind: 'beyond-loaded', name: input.upstream };
-
-    const current: GitTimelineCommit[] = input.current.map((entry, index) => ({
+    const { upstream, upstreamOid } = input;
+    const current: GitTimelineCommit[] = input.current.map((entry) => ({
         sha: entry.sha, shortSha: entry.shortSha, subject: entry.subject,
         authorName: entry.authorName, timestamp: entry.timestamp,
-        relation: index < input.ahead ? 'local' : 'shared',
+        relation: entry.upstreamMembership && entry.upstreamMembership.tipOid === upstreamOid
+            ? (entry.upstreamMembership.contains ? 'shared' : 'local')
+            : 'unknown',
     }));
     const currentShas = new Set(current.map((entry) => entry.sha));
     const incoming: GitTimelineCommit[] = (input.incoming ?? [])
@@ -53,6 +44,15 @@ export function projectGitTimeline(input: Readonly<{
             authorName: entry.authorName, timestamp: entry.timestamp,
             relation: 'incoming',
         }));
+
+    let origin: GitTimeline['origin'] = null;
+    if (upstream && upstreamOid) {
+        if (currentShas.has(upstreamOid) || incoming.some(({ sha }) => sha === upstreamOid)) {
+            origin = { kind: 'before', sha: upstreamOid, name: upstream };
+        } else if (input.behind === 0) {
+            origin = { kind: 'beyond-loaded', name: upstream };
+        }
+    }
 
     const now = new Date(input.now);
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
