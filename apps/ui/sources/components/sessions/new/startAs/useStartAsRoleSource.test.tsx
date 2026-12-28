@@ -52,7 +52,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
 describe('useStartAsRoleSource', () => {
-  it('retries Roles for the chosen Home while another Home stays focused', async () => {
+  it('offers only Session Roles after retrying the chosen Home while another Home stays focused', async () => {
     await loadSyncSingletonForTests();
     const bridge = await loadVitestModuleForNodeRequire(
       new URL('../../../../sync/ops/actions/defaultActionExecutor.ts', import.meta.url),
@@ -69,8 +69,13 @@ describe('useStartAsRoleSource', () => {
     const homeB = await homes.addHome({ name: 'Target Home', serverUrl: 'https://role-picker-b.test', accountId: 'bob', active: false });
     const roleA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const roleB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    for (const [home, id, name] of [[homeA, roleA, 'Focused Reviewer'], [homeB, roleB, 'Target Reviewer']]) {
-      const role = { ...BUILT_IN_ROLES_V1.builder, name };
+    const backgroundRole = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    for (const [home, id, name, template] of [
+      [homeA, roleA, 'Focused Reviewer', BUILT_IN_ROLES_V1.builder],
+      [homeB, roleB, 'Target Reviewer', BUILT_IN_ROLES_V1.builder],
+      [homeB, backgroundRole, 'Background Reviewer', BUILT_IN_ROLES_V1.reviewer],
+    ] as const) {
+      const role = { ...template, name };
       expect((await homes.artifacts(home).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
         id, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         header: encodePlainArtifactStoredContent({ kind: 'role.v1', title: name }),
@@ -110,6 +115,17 @@ describe('useStartAsRoleSource', () => {
     await vi.waitFor(() => expect(roleSource()).toMatchObject({ status: 'ready',
       rows: expect.arrayContaining([expect.objectContaining({ id: roleB, title: 'Target Reviewer' })]) }));
     expect(roleSource()?.rows?.some(row => row.id === roleA)).toBe(false);
+    expect(roleSource()?.rows?.map(row => row.id)).not.toContain('reviewer');
+    expect(roleSource()?.rows?.map(row => row.id)).not.toContain(backgroundRole);
+    await screen.pressByTestIdAsync(`start-as-row:role:${roleB}`);
+    expect(onChange).toHaveBeenCalledWith(roleB);
+    const { useStartAsRoleSource } = await import('./useStartAsRoleSource');
+    const background = await renderHook(() => useStartAsRoleSource(homeB, { runsAs: 'background_run', accountLifetime }));
+    onTestFinished(background.unmount);
+    expect(background.getCurrent()).toMatchObject({ status: 'ready', rows: expect.arrayContaining([
+      expect.objectContaining({ id: 'reviewer' }),
+      expect.objectContaining({ id: backgroundRole }),
+    ]) });
     const selection = await renderHook(() => ({
       label: useRoleDisplayName(roleB, undefined, homeB, accountLifetime),
       launchRole: useRoleCatalogEntryValue(roleB, homeB, true, accountLifetime)?.role,

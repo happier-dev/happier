@@ -66,7 +66,7 @@ export function NewSessionStartAsContent(props: Props) {
     describeTeam,
     onEditPreset: onEditProfile,
   });
-  const roles = useStartAsRoleSource(props.serverId, { accountLifetime: roleSelection?.accountLifetime });
+  const roles = useStartAsRoleSource(props.serverId, { runsAs: 'session', accountLifetime: roleSelection?.accountLifetime });
   const { serverId } = props;
   const onNewCrew = React.useCallback(
     () => router.push(crewSettingsHref(newCrewRoute(), serverId ?? undefined)),
