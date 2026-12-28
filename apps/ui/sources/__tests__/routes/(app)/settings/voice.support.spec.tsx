@@ -96,6 +96,12 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 installDisconnectedServerSocketBoundary();
 const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
+// The first saved choice loads the Settings Action and every page's settings; that isn't the choice's own time.
+await Promise.all([
+    import('@/sync/ops/actions/defaultActionExecutor'),
+    import('@/sync/ops/actions/settingsDeclarationAction'),
+    import('@/components/settings/catalog/settingsPageDeclarations'),
+]);
 const { useRouter } = await import('expo-router');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -465,7 +471,7 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
                 ...local.tts, provider: 'local_neural',
                 localNeural: {
                     ...local.tts.localNeural, model: 'kokoro',
-                    assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', execution: 'device',
+                    assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', execution: 'daemon',
                 },
             },
         });
