@@ -906,6 +906,7 @@ export const english = {
         },
         machine: {
             calmLead: "Calm.",
+            waitsForPassword: "Waiting for the administrator password.",
             idle: "No sessions working.",
             working: ({ count }: { count: number }) => count === 1 ? '1 session working.' : `${count} sessions working.`,
             calmWithMemory: ({ work, memory }: { work: string; memory: string }) => `${work} ${memory}.`,
@@ -913,6 +914,7 @@ export const english = {
         },
         actions: {
             reviewProcesses: "Review processes",
+            enterPassword: "Enter password",
             freeUpSpace: "Free up space",
             undo: "Undo",
             review: "Review",

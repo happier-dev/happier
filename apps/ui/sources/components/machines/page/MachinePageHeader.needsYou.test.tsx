@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -24,7 +25,7 @@ afterEach(() => standardCleanup());
 const calm = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } };
 const pressure = { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: 1, metric: 'memory', kind: 'memory_pressure', pressure: 'critical', swapping: false }] };
 
-async function renderPressedHeader(tab?: 'overview' | 'security') {
+async function renderPressedHeader(tab?: 'overview' | 'security', attention: object = pressure) {
     const serverUrl = 'https://needs-you.test';
     const serverIdentityId = 'srv_needs_you';
     const shell = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'owner',
@@ -33,7 +34,7 @@ async function renderPressedHeader(tab?: 'overview' | 'security') {
     const machine = createHydratedPlainMachineFixture({ id: 'pressed', accountId: 'owner', machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1, isShared: false,
         installationPublicKey: shell.machine.installationPublicKey,
         metadata: { ...createMachineFixture({ id: 'pressed' }).metadata!, homeDir: '/home/qa' },
-        daemonState: { resources: { ...calm, attention: pressure } } } });
+        daemonState: { resources: { ...calm, attention } } } });
     const row = createPlainMachineRowFixture({ id: machine.id, accountId: 'owner', machine });
     const homes = await serveAccountHomes({
         homes: [{ key: 'a', serverUrl, serverIdentityId, accountId: 'owner', currentAccount: true }],
@@ -66,7 +67,7 @@ async function renderPressedHeader(tab?: 'overview' | 'security') {
         await homes.dispose();
         store.setState(previous);
     };
-    return { screen, dispose };
+    return { screen, dispose, serverId };
 }
 
 it('offers the needs-you action and moves the available Shell into the Machine menu', async () => {
@@ -79,6 +80,30 @@ it('offers the needs-you action and moves the available Shell into the Machine m
         expect(screen.findByTestId('machine-detail-needs-you-action')).not.toBeNull();
         expect(screen.findByTestId('machine-detail-open-terminal')).toBeNull();
     } finally {
+        await dispose();
+    }
+});
+
+it('says that a change waits for the administrator password, and leads to it', async () => {
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { t } = await import('@/text');
+    const { screen, dispose, serverId } = await renderPressedHeader(undefined, calm.attention);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineAttention.machine.calmLead')));
+        expect(screen.findByTestId('machine-detail-needs-you-action')).toBeNull();
+        const running = { version: 1, operationId: 'install-tree', revision: 1, actionId: 'machines.setup.apply', state: 'running',
+            scope: { accountId: 'owner', machineId: 'pressed' }, title: 'Install tree', createdAt: 100, startedAt: 100, cancellation: 'supported' } as const;
+        await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...running,
+            domainRef: { kind: 'machineSetup', serverId, machineId: 'pressed', setupTask: { id: 'task',
+                taskKind: 'machine.setup.apply.v1', prompt: { kind: 'sudo.password', adminUsername: 'operator' } } } }] }));
+        expect(screen.getTextContent()).toContain(t('machineAttention.machine.waitsForPassword'));
+        expect(screen.getTextContent()).not.toContain(t('machineAttention.machine.calmLead'));
+        expect(screen.findByTestId('machine-detail-needs-you-action')).not.toBeNull();
+        await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...running, revision: 2 }] }));
+        expect(screen.getTextContent()).toContain(t('machineAttention.machine.calmLead'));
+        expect(screen.findByTestId('machine-detail-needs-you-action')).toBeNull();
+    } finally {
+        actionOperationStore.reset();
         await dispose();
     }
 });

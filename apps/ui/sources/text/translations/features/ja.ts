@@ -12603,6 +12603,7 @@ const machineDetailPageTranslations = { ja: translated({
             },
             machine: {
                 calmLead: "安定。",
+                waitsForPassword: "管理者パスワードを待っています。",
                 idle: "作業中のセッションはありません。",
                 working: ({ count }) => `${count} 件のセッションが作業中。`,
                 calmWithMemory: ({ work, memory }) => `${work}${memory}。`,
@@ -12610,6 +12611,7 @@ const machineDetailPageTranslations = { ja: translated({
             },
             actions: {
                 reviewProcesses: "プロセスを確認",
+                enterPassword: "パスワードを入力",
                 freeUpSpace: "空き容量を増やす",
                 undo: "元に戻す",
                 review: "確認",

@@ -323,15 +323,16 @@ export function SeparateUsersChangeStep(
     const { question } = change;
     return (
       <View testID={`${testID}-review`}>
+        {/* It waits for the person, not the other way round: the question leads and the pressed button is gone. */}
+        {change.asking && question ? (
+          <ActionOperationSudoQuestion key={question.id} operation={change.asking} />
+        ) : null}
         <AgentIsolationEffectsGroup
           enabled={change.enabled}
           plan={preview.plan}
           metadataVersion={preview.metadataVersion}
           {...(props.titled === false ? {} : { title: t(REVIEW_TITLE_KEYS[change.target], { machine }) })}
         />
-        {change.asking && question ? (
-          <ActionOperationSudoQuestion key={question.id} operation={change.asking} />
-        ) : null}
         <ItemGroup surface="none">
           <RoundButtonSizeScope size="small">
             <View style={styles.sectionActions}>
@@ -342,7 +343,7 @@ export function SeparateUsersChangeStep(
                 disabled={applying && (!change.withdraw || change.withdrawing)}
                 onPress={change.withdraw ?? change.reset}
               />
-              <RoundButton
+              {change.asking && question ? null : <RoundButton
                 testID={`${testID}-confirm`}
                 title={t(CONFIRM_KEYS[change.target])}
                 loading={applying}
@@ -350,7 +351,7 @@ export function SeparateUsersChangeStep(
                 onPress={() => {
                   void change.apply(preview);
                 }}
-              />
+              />}
             </View>
           </RoundButtonSizeScope>
         </ItemGroup>

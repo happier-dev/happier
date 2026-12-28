@@ -12681,6 +12681,7 @@ const machineDetailPageTranslations = { fr: translated({
             },
             machine: {
                 calmLead: "Calme.",
+                waitsForPassword: "En attente du mot de passe administrateur.",
                 idle: "Aucune session en cours.",
                 working: ({ count }) => count === 1 ? '1 session en cours.' : `${count} sessions en cours.`,
                 calmWithMemory: ({ work, memory }) => `${work} ${memory}.`,
@@ -12688,6 +12689,7 @@ const machineDetailPageTranslations = { fr: translated({
             },
             actions: {
                 reviewProcesses: "Voir les processus",
+                enterPassword: "Saisir le mot de passe",
                 freeUpSpace: "Libérer de l’espace",
                 undo: "Annuler",
                 review: "Examiner",

@@ -12692,6 +12692,7 @@ const machineDetailPageTranslations = { ru: translated({
             },
             machine: {
                 calmLead: "Спокойно.",
+                waitsForPassword: "Ожидается пароль администратора.",
                 idle: "Сессий в работе нет.",
                 working: ({ count }) => count === 1 ? '1 сессия в работе.' : `Сессий в работе: ${count}.`,
                 calmWithMemory: ({ work, memory }) => `${work} ${memory}.`,
@@ -12699,6 +12700,7 @@ const machineDetailPageTranslations = { ru: translated({
             },
             actions: {
                 reviewProcesses: "Проверить процессы",
+                enterPassword: "Ввести пароль",
                 freeUpSpace: "Освободить место",
                 undo: "Отменить",
                 review: "Проверить",

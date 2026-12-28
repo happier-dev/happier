@@ -12543,6 +12543,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             },
             machine: {
                 calmLead: "平稳。",
+                waitsForPassword: "正在等待管理员密码。",
                 idle: "没有进行中的会话。",
                 working: ({ count }) => `${count} 个会话进行中。`,
                 calmWithMemory: ({ work, memory }) => `${work}${memory}。`,
@@ -12550,6 +12551,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             },
             actions: {
                 reviewProcesses: "查看进程",
+                enterPassword: "输入密码",
                 freeUpSpace: "释放空间",
                 undo: "撤销",
                 review: "查看",

@@ -5,7 +5,7 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import { useShallow } from 'zustand/react/shallow';
 
 import { managedMachineReceiptKeys } from './managedMachineReceipts';
-import { actionOperationSelectors, createActionOperationSelectors, selectTerminalActionOperationState, type ActionOperationProjection, type DeploymentTargetLinkOperationQuery, type TerminalActionOperationQuery } from './actionOperationSelectors';
+import { actionOperationSelectors, createActionOperationSelectors, readActionOperationSudoPrompt, selectTerminalActionOperationState, type ActionOperationProjection, type DeploymentTargetLinkOperationQuery, type TerminalActionOperationQuery } from './actionOperationSelectors';
 import { actionOperationStore, isActionOperationTerminal, type ActionOperationReadOwner } from './actionOperationStore';
 import type { ActionOperationAddress, ActionOperationSessionAddress, ActionOperationProjectScriptQuery, ActionOperationProjectWorkspaceQuery, ActionOperationManagedMachineQuery, ActionOperationProjectServicesQuery } from './qualifiedActionOperation';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '../scope/serverAccountScope';
@@ -309,6 +309,13 @@ export function useMachineSetupActionOperation(query: ActionOperationMachineSetu
 export function useMachineSetupRunActionOperation(query: ActionOperationMachineSetupRunQuery | null) {
     return useActionOperationSelector(() => query
         ? actionOperationSelectors.selectForMachineSetupRun(actionOperationStore.getSnapshot(), query) : null);
+}
+
+/** The change on this Machine that waits for its administrator password, or null. */
+export function useMachinePasswordOperationId(serverId: string, machineId: string | null): string | null {
+    return useActionOperationSelector(() => machineId === null ? null
+        : actionOperationSelectors.selectActive(actionOperationStore.getSnapshot()).find(({ serverId: owner, snapshot }) => owner === serverId
+            && snapshot.scope.machineId === machineId && readActionOperationSudoPrompt(snapshot) !== null)?.snapshot.operationId ?? null);
 }
 
 /** Which of these Runs hold a setup question for this person to answer, as one text that changes when the answer does. */

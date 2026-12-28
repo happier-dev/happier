@@ -12564,6 +12564,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             },
             machine: {
                 calmLead: "平穩。",
+                waitsForPassword: "正在等待管理員密碼。",
                 idle: "沒有進行中的工作階段。",
                 working: ({ count }) => `${count} 個工作階段進行中。`,
                 calmWithMemory: ({ work, memory }) => `${work}${memory}。`,
@@ -12571,6 +12572,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             },
             actions: {
                 reviewProcesses: "檢視程序",
+                enterPassword: "輸入密碼",
                 freeUpSpace: "釋放空間",
                 undo: "復原",
                 review: "檢視",

@@ -12648,6 +12648,7 @@ const machineDetailPageTranslations = { ca: translated({
             },
             machine: {
                 calmLead: "Tranquil.",
+                waitsForPassword: "Espera la contrasenya d’administrador.",
                 idle: "Cap sessió treballant.",
                 working: ({ count }) => count === 1 ? '1 sessió treballant.' : `${count} sessions treballant.`,
                 calmWithMemory: ({ work, memory }) => `${work} ${memory}.`,
@@ -12655,6 +12656,7 @@ const machineDetailPageTranslations = { ca: translated({
             },
             actions: {
                 reviewProcesses: "Revisa els processos",
+                enterPassword: "Introdueix la contrasenya",
                 freeUpSpace: "Allibera espai",
                 undo: "Desfés",
                 review: "Revisa",

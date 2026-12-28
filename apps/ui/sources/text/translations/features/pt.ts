@@ -12642,6 +12642,7 @@ const machineDetailPageTranslations = { pt: translated({
             },
             machine: {
                 calmLead: "Calmo.",
+                waitsForPassword: "Aguardando a senha de administrador.",
                 idle: "Nenhuma sessão a trabalhar.",
                 working: ({ count }) => count === 1 ? '1 sessão a trabalhar.' : `${count} sessões a trabalhar.`,
                 calmWithMemory: ({ work, memory }) => `${work} ${memory}.`,
@@ -12649,6 +12650,7 @@ const machineDetailPageTranslations = { pt: translated({
             },
             actions: {
                 reviewProcesses: "Rever processos",
+                enterPassword: "Inserir senha",
                 freeUpSpace: "Libertar espaço",
                 undo: "Anular",
                 review: "Rever",

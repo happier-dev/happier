@@ -300,6 +300,8 @@ export function describeMachineSentence(input: Readonly<{
     /** "71 GB free of 128", when the held summary knows it. */
     memoryFact?: string | null;
     online?: boolean;
+    /** A change on it waits for the administrator password; said while nothing about the machine itself needs a look. */
+    waitsForPassword?: boolean;
     /** The existing presence owner supplies the offline/last-seen line. */
     offlineLine?: string;
     /** A known last sighting means the presence row already carries the offline fact. */
@@ -316,6 +318,7 @@ export function describeMachineSentence(input: Readonly<{
     const reason = selectHeadlineReason(input.attention);
     if (!reason || input.attention.level === 'calm') {
         const rest = input.memoryFact ? t('machineAttention.machine.calmWithMemory', { work, memory: input.memoryFact }) : work;
+        if (input.waitsForPassword) return { lead: t('machineAttention.machine.waitsForPassword'), rest: work, tone: 'needs_you', nextRefreshAtMs: null };
         return { lead: t('machineAttention.machine.calmLead'), rest, tone: 'calm', nextRefreshAtMs: null };
     }
     const detail = projectMachineReasonDetail(reason, input.nowMs);
