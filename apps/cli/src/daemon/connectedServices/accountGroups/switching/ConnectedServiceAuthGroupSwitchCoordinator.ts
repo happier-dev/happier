@@ -1179,7 +1179,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         reason?: string;
     }>): ConnectedServiceAuthGroupGenerationApplyInput<TServiceIdentity> {
         const sessionId = normalizeProfileId(input.sessionId);
-        const { decisionTrace: _decisionTrace, ...completion } = input.completion;
+        const { decisionTrace: _decisionTrace, switchedFrom: _switchedFrom, ...completion } = input.completion;
         return {
             ...completion,
             ...(sessionId ? { sessionId } : {}),
