@@ -554,6 +554,8 @@ describe('ApiMachineClient machine admission transport', () => {
     const settingsContent = settings.prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: actorCredentials, raw: {}, envelopeKind: encryptedGuest ? 'encrypted' : 'plain' });
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true,
       ordinaryTarget: true, gitWorktreeSeed: targetKind === 'git worktree',
+      remoteSeed: targetKind === 'folder' || targetKind === 'shared source with a one-time copy to an owned computer',
+      withScmRuntime: targetKind === 'folder',
       withTargetChildRuntime: true, projectRowsFromHttp: true, targetCredentials: chosenCredentials,
       ...(copyToOwnComputer ? { targetMachineRpcContent: { mode: 'e2ee' as const, cipher: {
         encryptRaw: async value => targetMachineCodec.encodeRpc(value),
