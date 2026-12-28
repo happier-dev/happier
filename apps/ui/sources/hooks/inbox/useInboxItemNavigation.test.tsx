@@ -105,6 +105,24 @@ describe('Inbox selection through the shared keyboard runtime', () => {
         expect(triaged).toEqual([{ key: child.key, action: 'read.toggle' }]);
     });
 
+    it('moves on from the button that takes focus in an opened item, and leaves the keys to a slider', async () => {
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        const focused = (role: string) => ({ target: { nodeType: 1, tagName: role === 'button' ? 'BUTTON' : 'DIV',
+            closest: (selector: string) => selector.includes(`[role="${role}"]`) ? {} : null, getAttribute: () => null,
+            checkVisibility: () => true } });
+        await act(async () => key('ArrowDown'));
+        await act(async () => key('ArrowDown', focused('button')));
+        expect(state?.focus?.id).toBe('next');
+        await act(async () => key('ArrowUp', focused('slider')));
+        expect(state?.focus?.id).toBe('next');
+        await act(async () => key('ArrowUp', focused('button')));
+        expect(state?.focus?.id).toBe('first');
+        await act(async () => key('Enter', focused('button')));
+        expect(opened).toEqual([]);
+        await act(async () => key('e', focused('button')));
+        expect(triaged).toEqual([{ key: 'first', action: 'settle' }]);
+    });
+
     it('keeps local navigation available and respects the letter-key preference', async () => {
         storage.setState({ settings: { ...initialSettings, keyboardSingleKeyShortcutsEnabled: false } });
         await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);

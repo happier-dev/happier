@@ -489,6 +489,7 @@ export function readKeyboardContextFromEventTarget(target: EventTarget | null): 
         isComposerTarget: isEditableTarget && element?.closest?.('[data-testid="session-composer-input"], [data-testid="new-session-composer-input"]') != null,
         isInteractiveTarget: tagName === 'button' || tagName === 'a'
             || element?.closest?.('[role="button"],[role="slider"],[role="menuitem"]') != null,
+        ownsMoveKeys: element?.closest?.('[role="slider"],[role="menuitem"]') != null,
         isComposing: false,
     };
 }

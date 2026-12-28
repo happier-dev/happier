@@ -31,7 +31,7 @@ export const triageKeyboardCommands: readonly KeyboardCommand[] = [
     ] as const).map(([verb, settingsTitleKey, binding]): KeyboardCommand => ({
         id: `inbox.item.${verb}`, settingsTitleKey,
         defaultBindings: (binding === '#' ? [binding, 'Shift+#'] : [binding]).map(binding => ({ binding, conflictScope: 'inbox' })),
-        when: context => !context.isEditableTarget && !context.isInteractiveTarget,
+        when: context => !context.isEditableTarget && !context.ownsMoveKeys,
     })),
     ...([
         ['settle', 'inbox.work.rows.settle', 'e'],
@@ -272,9 +272,9 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     { id: 'files.track.toggle', settingsTitleKey: 'settingsKeyboard.commands.filesTrackToggle' },
     { id: 'file.blame.toggle', settingsTitleKey: 'settingsKeyboard.commands.fileBlameToggle' },
     { id: 'inbox.item.next', settingsTitleKey: 'common.next', defaultBindings: [{ binding: 'ArrowDown', conflictScope: 'inbox' }, { binding: 'j', conflictScope: 'inbox' }],
-        when: context => !context.isEditableTarget && !context.isInteractiveTarget },
+        when: context => !context.isEditableTarget && !context.ownsMoveKeys },
     { id: 'inbox.item.previous', settingsTitleKey: 'common.previous', defaultBindings: [{ binding: 'ArrowUp', conflictScope: 'inbox' }, { binding: 'k', conflictScope: 'inbox' }],
-        when: context => !context.isEditableTarget && !context.isInteractiveTarget },
+        when: context => !context.isEditableTarget && !context.ownsMoveKeys },
     { id: 'inbox.item.open', settingsTitleKey: 'common.open', defaultBinding: { binding: 'Enter', conflictScope: 'inbox' },
         when: context => !context.isEditableTarget && !context.isInteractiveTarget },
     { id: 'inbox.item.close', settingsTitleKey: 'common.close', defaultBinding: { binding: 'Escape', conflictScope: 'inbox' },

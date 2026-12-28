@@ -309,6 +309,8 @@ export type KeyboardContext = Readonly<{
     isEditableTarget: boolean;
     isComposerTarget?: boolean;
     isInteractiveTarget?: boolean;
+    /** The control in focus moves by the arrow keys or finds by letters itself (a slider, a menu item). */
+    ownsMoveKeys?: boolean;
     isComposing: boolean;
     findInputFocused?: boolean;
 }>;
