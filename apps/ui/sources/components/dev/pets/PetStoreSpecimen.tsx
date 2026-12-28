@@ -333,7 +333,6 @@ function StoreScene() {
 }
 
 const BOBA = FIXTURES.find((item) => item.id === 'boba')!;
-const BOBA_WEAR = { kind: 'accountPet', accountPetId: 'specimen-boba', displayName: 'Boba' } as const;
 
 function BobaListing(props: Readonly<{ state: StorePetListingState }>) {
   const item = summary(BOBA);
@@ -355,7 +354,6 @@ function BobaListing(props: Readonly<{ state: StorePetListingState }>) {
         { key: 'published', value: '2 May 2026' },
       ]}
       onAdd={noop}
-      wearPet={BOBA_WEAR}
       onUndo={noop}
       onMakeCompanion={noop}
       onOpenSettingsPets={noop}
