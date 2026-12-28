@@ -505,6 +505,46 @@ it.each(['moves', 'stays'] as const)('applies the local crop once when the named
     expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(local.layerTree);
 });
 
+it.each(['removes the first', 'moves the second before the first'] as const)(
+    'keeps separate crops for a shared picture field when the Library %s', change => {
+        const layerTree = elementWithSlot('<section><img data-design-param="photo" alt="A" style="object-position:50% 50%"><img data-design-param="photo" alt="B" style="object-position:50% 50%"></section>', 'photo');
+        const block = { id: 'hero', title: 'Hero', revision: 1, layerTree,
+            parameters: [{ kind: 'image' as const, key: 'photo', label: 'Shared photo' }] };
+        const sourceRootId = layerTree.roots[0]!;
+        const sourceRoot = layerTree.nodes[sourceRootId]!;
+        if (sourceRoot.kind !== 'element') throw new Error('Expected the pictures’ container');
+        const [first, second] = sourceRoot.children;
+        if (first === undefined || second === undefined) throw new Error('Expected two pictures');
+        const removed = change === 'removes the first';
+        const sourceIds = Object.keys(layerTree.nodes);
+        // A field may be visited in a different order with numeric or named placement IDs.
+        const placedId = (id: string) => removed ? String(sourceIds.indexOf(id) + 1) : `placed-${id}`;
+        const placed = placeDesignBlock(block, 'system', placedId).layerTree;
+        const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+        const local = editLayers(frame, [
+            { op: 'set_styles', nodeId: placedId(first), styles: { 'object-position': '0% 50%' } },
+            { op: 'set_styles', nodeId: placedId(second), styles: { 'object-position': '100% 50%' } },
+        ], 2).frame;
+        const latest = editLayers({ ...frame, layerTree }, [removed
+            ? { op: 'delete', nodeId: first }
+            : { op: 'move', nodeId: second, parentId: sourceRootId, index: 0 },
+        ], 2).frame.layerTree;
+        const refreshed = refreshDesignBlockInstance(local.layerTree, placed.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+        const applied = editLayers(local, refreshed.operations, 3);
+        const tree = applied.frame.layerTree;
+        const root = tree.nodes[tree.roots[0]!]!;
+        if (root.kind !== 'element') throw new Error('Expected the updated pictures’ container');
+        const pictures = root.children.map(id => {
+            const picture = tree.nodes[id]!;
+            if (picture.kind !== 'element' || picture.tag !== 'img') throw new Error('Expected a picture');
+            return [picture.attributes.alt, picture.styles['object-position']];
+        });
+        expect.soft(pictures).toEqual(removed ? [['B', '100% 50%']] : [['B', '100% 50%'], ['A', '0% 50%']]);
+        expect(refreshed.droppedSlots).toEqual(removed ? ['Shared photo'] : []);
+        expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(local.layerTree);
+    },
+);
+
 it.each(['removes', 'renames'] as const)('keeps the edited picture when the Library %s its field key', change => {
     const layerTree = elementWithSlot('<section><img data-design-param="photo" alt="Original" style="object-position:50% 50%"></section>', 'original-picture');
     const parameter = { kind: 'image' as const, key: 'photo', label: 'Photo' };

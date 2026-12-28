@@ -295,7 +295,7 @@ function nodePaths(tree: DesignLayerTreeV1) {
 }
 
 function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: DesignLayerV1, editedVisibility: EditedVisibility,
-    nextPictureKeys: ReadonlySet<string>) {
+    sharedPictureKeys: ReadonlySet<string>) {
     if (base.kind === 'text' && local.kind === 'text' && next.kind === 'text') {
         if (base.text === local.text) return 0;
         next.text = local.text;
@@ -304,9 +304,9 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
     if (base.kind !== 'element' || local.kind !== 'element' || next.kind !== 'element') return 0;
     let changes = 0;
     const binding = designBlockParameterKey(base);
-    // Picture values follow a moved binding when the new revision has a picture with that key.
+    // Only a unique picture binding can carry an edit to a different layer.
     const pictureBindingMoved = base.tag === 'img' && binding !== undefined
-        && binding !== designBlockParameterKey(next) && nextPictureKeys.has(binding);
+        && binding !== designBlockParameterKey(next) && sharedPictureKeys.has(binding);
     for (const field of ['attributes', 'styles'] as const) {
         for (const key of new Set([...Object.keys(base[field]), ...Object.keys(local[field])])) {
             if (field === 'attributes' && (designBlockProvenanceAttributes.has(key) || key === parameterAttribute)) continue;
@@ -411,6 +411,20 @@ function readTextBindingEdits(base: DesignLayerTreeV1, baselineIds: ReadonlySet<
     return { edits, unmatched };
 }
 
+function pictureBindingCounts(tree: DesignLayerTreeV1, visibility: ReadonlySet<string>) {
+    const counts = new Map<string, number>();
+    for (const layer of Object.values(tree.nodes)) {
+        if (layer.kind !== 'element' || layer.tag !== 'img') continue;
+        const key = designBlockParameterKey(layer);
+        if (key !== undefined && !visibility.has(key)) counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+}
+
+function readPictureSlot(layer: Element): Extract<SlotValue, { kind: 'image' }> {
+    return { kind: 'image', assetId: layer.assetId, alt: layer.attributes.alt, objectPosition: layer.styles['object-position'] };
+}
+
 function readSlots(tree: DesignLayerTreeV1, includeLegacyText: boolean, visibility: ReadonlySet<string> = new Set()): Map<string, SlotValue> {
     const slots = new Map<string, SlotValue>();
     for (const layer of Object.values(tree.nodes)) {
@@ -420,7 +434,7 @@ function readSlots(tree: DesignLayerTreeV1, includeLegacyText: boolean, visibili
         if (!includeLegacyText && !visibility.has(name) && layer.tag !== 'img') continue;
         const value: SlotValue = visibility.has(name) ? { kind: 'boolean', visible: layer.styles.display !== 'none' }
             : layer.tag === 'img'
-                ? { kind: 'image', assetId: layer.assetId, alt: layer.attributes.alt, objectPosition: layer.styles['object-position'] }
+                ? readPictureSlot(layer)
                 : { kind: 'text', texts: slotTextNodes(tree, layer).map(id => {
                     const child = tree.nodes[id]!;
                     return child.kind === 'text' ? child.text : '';
@@ -496,19 +510,20 @@ export function refreshDesignBlockInstance(
     const newRoot = replacement.nodes[oldRootId]!;
     const base = readDesignBlockBaseline(oldRoot);
     const visibility = new Set(parameters.filter(parameter => parameter.kind === 'boolean').map(parameter => parameter.key));
+    const oldPictureCounts = pictureBindingCounts(oldTree, visibility);
+    const basePictureCounts = base ? pictureBindingCounts(base.tree, visibility) : oldPictureCounts;
+    const nextPictureCounts = pictureBindingCounts(replacement, visibility);
+    const sharedPictureKeys = new Set<string>();
+    for (const [key, count] of oldPictureCounts) {
+        if (count === 1 && basePictureCounts.get(key) === 1 && nextPictureCounts.get(key) === 1) sharedPictureKeys.add(key);
+    }
     let localChangesKept = 0;
-    const keptTextSlots = new Set<string>();
-    const droppedTextSlots = new Set<string>();
+    const keptLocalSlots = new Set<string>();
+    const droppedLocalSlots = new Set<string>();
     if (base && preserveParameters) {
         const { byKey: textBindings, boundTextIds } = readTextBindings(base.tree, visibility);
         const { byKey: localTextBindings, boundTextIds: localBoundTextIds } = readTextBindings(oldTree, visibility);
         const { byKey: nextTextBindings, boundTextIds: nextBoundTextIds } = readTextBindings(replacement, visibility);
-        const nextPictureKeys = new Set<string>();
-        for (const layer of Object.values(replacement.nodes)) {
-            if (layer.kind !== 'element' || layer.tag !== 'img') continue;
-            const key = designBlockParameterKey(layer);
-            if (key !== undefined && !visibility.has(key)) nextPictureKeys.add(key);
-        }
         const basePaths = nodePaths(base.tree);
         const localPaths = nodePaths(oldTree);
         const nextBySource = new Map(Object.entries(sourceIds).map(([id, sourceId]) => [sourceId, id]));
@@ -526,8 +541,7 @@ export function refreshDesignBlockInstance(
             // A positional replacement must be unclaimed and descend from the matched parent.
             const nextId = nextBySource.get(base.sourceIds[baseId] ?? '')
                 ?? (claimedNextIds.has(positionalNextId) ? undefined : positionalNextId);
-            if (nextId === undefined) continue;
-            matchedNextIds.set(baseId, nextId);
+            if (nextId !== undefined) matchedNextIds.set(baseId, nextId);
             const directLocal = oldTree.nodes[baseId];
             let local = directLocal;
             if (!local) {
@@ -541,11 +555,19 @@ export function refreshDesignBlockInstance(
                 }
             }
             const own = base.tree.nodes[baseId]!;
-            const next = replacement.nodes[nextId];
-            if (boundTextIds.has(baseId) || localBoundTextIds.has(baseId) || nextBoundTextIds.has(nextId) || !local || !next
+            const next = nextId === undefined ? undefined : replacement.nodes[nextId];
+            const key = designBlockParameterKey(own);
+            if (own.kind === 'element' && own.tag === 'img' && local?.kind === 'element' && local.tag === 'img'
+                && key !== undefined && !visibility.has(key) && !sharedPictureKeys.has(key)
+                && !sameSlotValue(readPictureSlot(own), readPictureSlot(local))) {
+                if (next?.kind === 'element' && next.tag === 'img') keptLocalSlots.add(key);
+                else droppedLocalSlots.add(key);
+            }
+            if (nextId === undefined || !local || !next
+                || boundTextIds.has(baseId) || localBoundTextIds.has(baseId) || nextBoundTextIds.has(nextId)
                 || (path !== '0' && own.kind === 'element' && next.kind === 'element'
                 && own.tag !== next.tag && own.attributes[parameterAttribute] !== next.attributes[parameterAttribute])) continue;
-            localChangesKept += keepLocalProperties(own, local, next, editedVisibility, nextPictureKeys);
+            localChangesKept += keepLocalProperties(own, local, next, editedVisibility, sharedPictureKeys);
         }
         const textChanges = new Map<string, string>();
         function keepText(key: string, elementId: string, id: string | undefined, text: string) {
@@ -557,7 +579,7 @@ export function refreshDesignBlockInstance(
             }
             textChanges.set(id, text);
             localChangesKept++;
-            keptTextSlots.add(key);
+            keptLocalSlots.add(key);
         }
         for (const [key, occurrences] of textBindings) {
             const nextOccurrences = nextTextBindings.get(key);
@@ -566,7 +588,7 @@ export function refreshDesignBlockInstance(
             const missingLocal = newLocal.length > 0 ? [...occurrences.keys()].filter(id => !localOccurrences?.has(id)) : [];
             // An Agent can replace the bound element while retaining its parameter key.
             const recreated = missingLocal.length === 1 && newLocal.length === 1 ? newLocal[0] : undefined;
-            if (newLocal.length > 0 && recreated === undefined) droppedTextSlots.add(key);
+            if (newLocal.length > 0 && recreated === undefined) droppedLocalSlots.add(key);
             const changes = [...occurrences].map(([baseElementId, baselineIds]) => {
                 const nextElementId = nextBySource.get(base.sourceIds[baseElementId] ?? '');
                 const stable = nextElementId !== undefined && nextOccurrences?.has(nextElementId) ? nextElementId : undefined;
@@ -582,7 +604,7 @@ export function refreshDesignBlockInstance(
                     && !nextBySource.has(base.sourceIds[edits[0]!.sourceId ?? ''] ?? ''))) {
                 for (const [elementId, textIds] of nextOccurrences) {
                     const id = textIds.values().next().value;
-                    if (textIds.size > 1 || (id !== undefined && claimedNextIds.has(id))) droppedTextSlots.add(key);
+                    if (textIds.size > 1 || (id !== undefined && claimedNextIds.has(id))) droppedLocalSlots.add(key);
                     else keepText(key, elementId, id, shared);
                 }
                 continue;
@@ -591,12 +613,12 @@ export function refreshDesignBlockInstance(
             // A unique explicit binding can identify a moved or replaced element.
             const moved = occurrences.size === 1 && nextOccurrences?.size === 1 ? nextOccurrences.entries().next().value : undefined;
             for (const { baseElementId, stable, baselineIds, edits, unmatched } of changes) {
-                if (unmatched) droppedTextSlots.add(key);
+                if (unmatched) droppedLocalSlots.add(key);
                 const elementId = stable ?? moved?.[0];
                 const target = stable === undefined ? moved?.[1] : nextOccurrences?.get(stable);
                 for (const { sourceId, before, text } of edits) {
                     if (elementId === undefined || target === undefined) {
-                        droppedTextSlots.add(key);
+                        droppedLocalSlots.add(key);
                         continue;
                     }
                     const nextTextId = nextBySource.get(base.sourceIds[sourceId ?? ''] ?? '');
@@ -617,7 +639,7 @@ export function refreshDesignBlockInstance(
                     }
                     const next = targetId === undefined ? undefined : replacement.nodes[targetId];
                     if (targetId === undefined || next?.kind !== 'text') {
-                        droppedTextSlots.add(key);
+                        droppedLocalSlots.add(key);
                         continue;
                     }
                     const suffix = before && next.text.length > before.length && next.text.startsWith(before)
@@ -642,6 +664,11 @@ export function refreshDesignBlockInstance(
     const alreadyMerged = base ? readSlots(replacement, false, visibility) : undefined;
     const merged = new Set<string>();
     for (const [key, value] of slots) {
+        if (value.kind === 'image' && !sharedPictureKeys.has(key)) {
+            slots.delete(key);
+            if (!base) droppedLocalSlots.add(key);
+            continue;
+        }
         const initial = baseValues?.get(key);
         const next = alreadyMerged?.get(key);
         // A moved image binding carries only the edited fields. Unchanged fields come from the replacement.
@@ -659,9 +686,9 @@ export function refreshDesignBlockInstance(
     for (const key of merged) preserved.add(key);
     const carriedSlotCount = preserved.size - merged.size;
     const labels = new Map(parameters.map(parameter => [parameter.key, parameter.label]));
-    const droppedSlots = new Set([...droppedTextSlots].map(key => labels.get(key) ?? key));
+    const droppedSlots = new Set([...droppedLocalSlots].map(key => labels.get(key) ?? key));
     for (const key of slots.keys()) if (!preserved.has(key)) droppedSlots.add(editedVisibility.get(key)?.label ?? key);
-    for (const key of keptTextSlots) preserved.add(key);
+    for (const key of keptLocalSlots) preserved.add(key);
     let replacementTree = replacement;
     let nextParameters = parameters;
     let parameterCopies: Record<string, string> | undefined;
