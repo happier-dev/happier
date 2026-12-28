@@ -232,9 +232,8 @@ export async function discoverMcpEventDefinitions(params: Readonly<{ transport: 
       params.signal,
     );
     discovered.push(...result.events);
-    if (!result.nextCursor || seenCursors.has(result.nextCursor)) {
-      break;
-    }
+    if (!result.nextCursor) break;
+    if (seenCursors.has(result.nextCursor)) throw new SyntaxError('MCP event catalog repeated a cursor.');
     seenCursors.add(result.nextCursor);
     cursor = result.nextCursor;
   }

@@ -309,6 +309,18 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it('reports an incomplete event catalog as a discovery failure when a peer repeats a cursor', async () => {
+    const { discoverMcpEventsForTest } = await import('./mcpTestEventDiscovery');
+    const transport: Pick<Sep3415ClientTransport, 'listEvents'> = {
+      async listEvents(params) {
+        return params?.cursor === undefined
+          ? { events: [{ name: 'stock.high' }], nextCursor: 'second' }
+          : { events: [{ name: 'stock.low' }], nextCursor: 'second' };
+      },
+    };
+    expect(await discoverMcpEventsForTest({ transport })).toEqual({ eventListFailure: 'wrong_answer' });
+  });
+
   it('discovers events on every page of a large MCP catalog', async () => {
     const transport: Pick<Sep3415ClientTransport, 'listEvents'> = {
       async listEvents(params) {
