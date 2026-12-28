@@ -561,29 +561,53 @@ it('gives the phone finding page its own bottom: the decision bar folds the tab 
 });
 
 it('opens a finding on its own phone page at the Home its Review belongs to', async () => {
+  const { ReviewDetailView } = await import('./ReviewDetailView');
   const { router } = await import('expo-router');
   const reviewId = 'phone-home-review';
   const root = buildReviewCommentFixture({ id: 'phone-home-root', threadId: 'phone-home-root', reviewId,
     accountId: 'alice', state: 'open', roundOrdinal: 1, findingIdentity: 'f'.repeat(64),
     finding: { id: 'phone-home-finding', title: 'Totals drop repeated values', summary: 'Sums a set', severity: 'high', category: 'correctness' } });
+  const later = { ...root, id: 'later-root', threadId: 'later-root', roundOrdinal: 2, findingIdentity: 'a'.repeat(64) };
   fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
-    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null });
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/reviews/comments') return Response.json({ items: [root, later].map(storePlainReviewCommentFixture), cursor: null });
+    if (path === '/v1/reviews/get') return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null,
+      subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 2, startedAt: 1, finishedAt: 4,
+      createdAt: 1, updatedAt: 4, counts: { total: 2, needsDecision: 2 } },
+      human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you',
+        needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: true } } });
+    if (path === `/v1/reviews/comments/${root.id}`) return Response.json({ comment: storePlainReviewCommentFixture(root) });
     return Response.json({}, { status: 404 });
   } });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Phone Home', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Phone Home' },
-    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] },
+      { ordinal: 2, state: 'completed', startedAt: 3, finishedAt: 4, reviewerIds: [], runs: [] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const { ReviewFindingRow } = await import('@/components/sessions/reviews/findings/ReviewFindingRow');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
+    expect(screen.findByType(ReviewDetailView).props.selectedRound).toBe(2);
+    await act(async () => screen.findByType(ReviewDetailView).props.onSelectRound(1));
     await vi.waitFor(() => expect(screen.findHostByTestId(`review-finding:${root.id}`)).not.toBeNull());
     vi.mocked(router.push).mockClear();
-    await act(async () => { screen.findByType(ReviewFindingRow).props.onToggleExpanded(root.id); });
+    await act(async () => { screen.findAllByType(ReviewFindingRow).find(row => row.props.rowId === root.id)!.props.onToggleExpanded(root.id); });
     expect(router.push).toHaveBeenCalledExactlyOnceWith(
-      `/reviews/${reviewId}?thread=${root.id}&serverId=${encodeURIComponent(fixture.scope.serverId)}`);
+      `/reviews/${reviewId}?thread=${root.id}&serverId=${encodeURIComponent(fixture.scope.serverId)}&roundOrdinal=1`);
   } finally { await screen.unmount(); }
+  const link = String(vi.mocked(router.push).mock.calls[0]?.[0]);
+  const { ReviewDetailRoute } = await import('@/app/(app)/reviews/[id]');
+  const params = new URL(link, 'https://link.test').searchParams;
+  router.setParams({ id: reviewId, ...Object.fromEntries(params) });
+  const opened = await fixture.render(<ReviewDetailRoute />);
+  try {
+    await vi.waitFor(() => expect(opened.findHostByTestId('review-detail:finding-page'), opened.getTextContent()).not.toBeNull());
+    expect(opened.getTextContent()).toContain(root.finding!.title);
+  } finally {
+    await opened.unmount();
+    router.setParams({ id: undefined, thread: undefined, serverId: undefined, roundOrdinal: undefined });
+  }
 });
 
 it('loads three cursor pages for 450 findings while applying a pushed revision', async () => {

@@ -6,9 +6,11 @@ import { readPluginReviewPageSelection } from '@/components/plugins/pages/plugin
 
 /** A typed Review link opens the Review and its comments through the named Home. */
 export function ReviewDetailRoute(): React.ReactElement {
-    const params = useLocalSearchParams<{ id: string; thread?: string; serverId?: string;
+    const params = useLocalSearchParams<{ id: string; thread?: string; serverId?: string; roundOrdinal?: string;
         pluginId?: string; localId?: string; pluginPath?: string; view?: string }>();
-    return <ReviewDetailHost key={params.serverId} reviewId={params.id} serverId={params.serverId}
+    const requestedRound = typeof params.roundOrdinal === 'string' ? Number(params.roundOrdinal) : NaN;
+    const roundOrdinal = Number.isSafeInteger(requestedRound) && requestedRound > 0 ? requestedRound : undefined;
+    return <ReviewDetailHost roundOrdinal={roundOrdinal} key={params.serverId} reviewId={params.id} serverId={params.serverId}
         focusThreadId={params.thread} pluginPageSelection={readPluginReviewPageSelection(params)} />;
 }
 export { ReviewDetailRoute as WorkspaceRouteBody };

@@ -901,7 +901,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   React.useLayoutEffect(() => { openedFindingRef.current = openFinding; }, [openFinding]);
   const toggleFinding = React.useCallback((commentId: string) => {
     if (pushedFindingId === commentId) return;
-    if (phone && openedFindingRef.current !== commentId) { router.push(reviewViewRoute(artifact.id, { thread: commentId, serverId: scope?.serverId }) as never); return; }
+    if (phone && openedFindingRef.current !== commentId) { router.push(reviewViewRoute(artifact.id, { thread: commentId, serverId: scope?.serverId, roundOrdinal: selectedRound }) as never); return; }
     const next = openedFindingRef.current === commentId ? null : commentId;
     if (embedded) {
       // The embedded row supplies its own mounted finding ID. This is local expansion.
@@ -909,7 +909,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       return;
     }
     void viewCommands.invoke('review.detail.open_finding', { commentId: next });
-  }, [artifact.id, embedded, phone, pushedFindingId, router, scope?.serverId, viewCommands]);
+  }, [artifact.id, embedded, phone, pushedFindingId, router, scope?.serverId, selectedRound, viewCommands]);
   React.useEffect(() => { setOpenFinding(props.focusThreadId ?? null); }, [artifact.id, props.focusThreadId]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {

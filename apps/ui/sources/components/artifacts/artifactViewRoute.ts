@@ -1,9 +1,12 @@
 type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string }>;
 
-function withAnchor<P extends string>(path: P, anchor: ArtifactViewAnchor | undefined): P {
+type ReviewViewAnchor = ArtifactViewAnchor & Readonly<{ roundOrdinal?: number }>;
+
+function withAnchor<P extends string>(path: P, anchor: ReviewViewAnchor | undefined): P {
     const params = [
         anchor?.thread === undefined ? null : `thread=${encodeURIComponent(anchor.thread)}`,
         anchor?.serverId === undefined ? null : `serverId=${encodeURIComponent(anchor.serverId)}`,
+        anchor?.roundOrdinal === undefined ? null : `roundOrdinal=${anchor.roundOrdinal}`,
     ].filter(Boolean);
     return (params.length ? `${path}?${params.join('&')}` : path) as P;
 }
@@ -16,7 +19,7 @@ export function artifactViewRoute(artifactId: string, anchor?: ArtifactViewAncho
 /**
  * A Review's view, under the Reviews destination. `thread` opens it at that finding.
  */
-export function reviewViewRoute(reviewId: string, anchor?: ArtifactViewAnchor): `/reviews/${string}` {
+export function reviewViewRoute(reviewId: string, anchor?: ReviewViewAnchor): `/reviews/${string}` {
     return withAnchor(`/reviews/${encodeURIComponent(reviewId)}` as const, anchor);
 }
 
