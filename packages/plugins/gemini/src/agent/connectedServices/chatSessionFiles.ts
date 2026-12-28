@@ -1,7 +1,8 @@
-import { copyFile, mkdir, open, readdir, readFile, realpath } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, open, readdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { writeAtomicJsonFile } from '@happier-dev/plugin-sdk/fs';
 
 const GEMINI_CHAT_SESSION_FILE_HEAD_BYTES = 16_384;
@@ -60,6 +61,53 @@ export async function readGeminiProjectsMap(geminiDir: string): Promise<Record<s
   } catch {
     return {};
   }
+}
+
+function isGeminiProjectSlug(slug: string): boolean {
+  return slug !== '.' && slug !== '..' && !/[\\/\0]/.test(slug);
+}
+
+async function readGeminiProjectMarker(tmpDir: string, slug: string, signal?: AbortSignal): Promise<string | null> {
+  const marker = join(tmpDir, slug, '.project_root');
+  try {
+    if (!(await lstat(marker)).isFile() || relative(marker, await realpath(marker)) !== '') return null;
+    const cwd = asNonEmptyString(await readFile(marker, { encoding: 'utf8', signal }));
+    return cwd && isAbsolute(cwd) ? cwd : null;
+  } catch {
+    signal?.throwIfAborted();
+    return null;
+  }
+}
+
+/** The registry owns known mappings. New slugs can outlive a launch's private copy of that registry. */
+export async function readGeminiProjectWorkspaces(geminiDir: string, options: Readonly<{
+  projectSlugs?: readonly string[];
+  knownCwd?: string;
+  signal?: AbortSignal;
+}>): Promise<ReadonlyMap<string, readonly string[]>> {
+  const { projectSlugs, knownCwd, signal } = options;
+  signal?.throwIfAborted();
+  const workspaces = new Map<string, string[]>();
+  const projects = await readGeminiProjectsMap(geminiDir);
+  for (const [cwd, slug] of Object.entries(projects)) {
+    if (!isGeminiProjectSlug(slug)) continue;
+    const paths = workspaces.get(slug);
+    if (paths) paths.push(cwd);
+    else workspaces.set(slug, [cwd]);
+  }
+  if (knownCwd && Object.hasOwn(projects, knownCwd)) return workspaces;
+  const missingSlugs = projectSlugs && [...new Set(projectSlugs)].filter(slug => !workspaces.has(slug));
+  if (missingSlugs?.length === 0) return workspaces;
+  const tmpDir = await realpath(geminiDir).then(dir => join(dir, 'tmp')).catch(() => null);
+  if (!tmpDir) return workspaces;
+  const slugs = missingSlugs ?? await readdir(tmpDir, { withFileTypes: true })
+    .then(entries => entries.filter(entry => entry.isDirectory() && !workspaces.has(entry.name)).map(entry => entry.name))
+    .catch(() => []);
+  await mapWithConcurrency(slugs, SCAN_CONCURRENCY_LIMIT, async slug => {
+    const cwd = await readGeminiProjectMarker(tmpDir, slug, signal);
+    if (cwd) workspaces.set(slug, [cwd]);
+  }, { signal });
+  return workspaces;
 }
 
 function isGeminiChatSessionFileName(fileName: string): boolean {
@@ -182,12 +230,13 @@ export async function findGeminiChatSessionFile(params: Readonly<{
   exactProject?: true;
 }>): Promise<GeminiChatSessionFileMatch | null> {
   const cwd = asNonEmptyString(params.cwd);
-  const projects = cwd ? await readGeminiProjectsMap(params.geminiDir) : {};
-  const cwdSlug = cwd ? projects[cwd] ?? null : null;
-  if (params.exactProject && (!cwdSlug
-    || Object.entries(projects).some(([directory, slug]) => directory !== cwd && slug === cwdSlug))) return null;
+  const matches = cwd
+    ? [...await readGeminiProjectWorkspaces(params.geminiDir, { knownCwd: cwd })].filter(([, paths]) => paths.includes(cwd))
+    : [];
+  const [cwdSlug, paths] = (matches.length === 1 ? matches[0] : undefined) ?? [];
+  if (params.exactProject && (matches.length !== 1 || paths?.length !== 1)) return null;
 
-  if (cwdSlug && cwdSlug !== '.' && cwdSlug !== '..' && !/[\\/\0]/.test(cwdSlug)) {
+  if (cwdSlug) {
     const tmpDir = await realpath(params.geminiDir).then(dir => join(dir, 'tmp')).catch(() => null);
     if (tmpDir) {
       const cwdFiles = await listGeminiChatSessionFilesForProject(tmpDir, cwdSlug, undefined, params.exactProject).catch(() => null);

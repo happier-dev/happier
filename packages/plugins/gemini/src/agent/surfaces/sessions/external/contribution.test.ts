@@ -37,6 +37,21 @@ async function fixture() {
 }
 
 describe('Gemini v0.64 native conversation reader', () => {
+  it('uses a retained project marker in Browse, workspace search and content results', async () => {
+    const { reader, request, chats, kit } = await fixture();
+    try {
+      const cwd = join(request.source.configDir, '..', '..', 'marker-workspace');
+      await rm(join(request.source.configDir, 'projects.json'));
+      await writeFile(join(chats, '..', '.project_root'), cwd + '\n');
+
+      for (const search of [{}, { searchTarget: 'metadata', searchTerm: 'marker-workspace' },
+        { searchTarget: 'content', searchTerm: 'sapphire' }] as const) {
+        expect.soft(await reader.listCandidates({ ...request, ...search }))
+          .toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: sessionId, cwd }] } });
+      }
+    } finally { await kit.dispose(); }
+  });
+
   it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
     const { reader, request, path, kit } = await fixture();
     try {

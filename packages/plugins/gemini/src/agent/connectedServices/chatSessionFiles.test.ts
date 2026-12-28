@@ -34,6 +34,28 @@ describe('shared Gemini native session file discovery', () => {
       sourceEnv: { GEMINI_CLI_HOME: join(root, 'source') }, cwd: '/repo', vendorResumeId: sessionId }))
       .toMatchObject({ imported: false, reason: 'already_present' });
   });
+  it('uses only an unambiguous retained project marker for exact workspace lookup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-gemini-marker-')); roots.push(root);
+    const geminiDir = join(root, '.gemini');
+    const cwd = join(root, 'workspace');
+    const project = join(geminiDir, 'tmp', 'retained');
+    const chats = join(project, 'chats');
+    await mkdir(chats, { recursive: true });
+    const sessionId = '8b6e1959-546e-4a3b-a6c2-4c1d6109f210';
+    const filePath = join(chats, 'session-current-8b6e1959.jsonl');
+    await writeFile(filePath, JSON.stringify({ sessionId }) + '\n');
+    await writeFile(join(project, '.project_root'), cwd);
+    const request = { geminiDir, sessionId, cwd, exactProject: true } as const;
+
+    expect.soft(await findGeminiChatSessionFile(request)).toEqual({ filePath, projectSlug: 'retained' });
+    expect(await findGeminiChatSessionFile({ ...request, cwd: join(root, 'other') })).toBeNull();
+
+    const duplicate = join(geminiDir, 'tmp', 'duplicate');
+    await mkdir(duplicate);
+    await writeFile(join(duplicate, '.project_root'), cwd);
+    expect(await findGeminiChatSessionFile(request)).toBeNull();
+  });
+
   it('refuses a chats-directory symlink that escapes the selected native root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-gemini-confinement-')); roots.push(root);
     const configDir = join(root, '.gemini');
