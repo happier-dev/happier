@@ -4,6 +4,7 @@
  * projection; nothing keys an update by a block's name.
  */
 import { designBlockParameterKey, readDesignBlockProvenance } from '../../artifacts/designBlocks.js';
+import { hasDesignBlockUpdate } from '../../artifacts/designSystemV1.js';
 import { designLayerLocation, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { projectDesignPlacementParameters } from '../../artifacts/designParameters.js';
 
@@ -77,7 +78,7 @@ export function projectDesignLibraryPlacements(
   for (const placed of placedRoots(work)) {
     const block = blockMapFor(placed.systemId)?.get(placed.blockId);
     const systemBodyVersion = libraries.get(placed.systemId)?.bodyVersion;
-    const isBehind = block !== undefined && block.revision > placed.revision;
+    const isBehind = block !== undefined && hasDesignBlockUpdate(placed.revision, block.revision);
     const placement: DesignLibraryPlacement = {
       ...placed,
       latest: block?.revision,

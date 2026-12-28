@@ -61,6 +61,10 @@ export const DesignBlockV1Schema = z.strictObject({
 });
 export type DesignBlockV1 = z.infer<typeof DesignBlockV1Schema>;
 
+export function hasDesignBlockUpdate(placedRevision: number, currentRevision: number): boolean {
+    return placedRevision !== currentRevision;
+}
+
 export function designBlockAssetIds(tree: DesignBlockV1['layerTree'], parameters?: readonly DesignParameterV1[]): string[] {
     const ids = new Set<string>();
     for (const layer of Object.values(tree.nodes)) {

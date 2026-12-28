@@ -12,6 +12,7 @@ import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { designFillParameters } from '../artifacts/designParameters.js';
 import { designLayerLocks, editDesignWorkLayers, isDesignLayerEditLocked, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { projectDesignLibraryPlacements, type DesignLibrarySnapshot } from '../ui/editor/designLibraryPlacements.js';
 import { designLockEdits } from '../ui/editor/designLayerCommands.js';
 import { decodeDesignSystemContent } from '../artifacts/projectDesignPrompt.js';
 import { addDesignGrading, designGradingOf, DESIGN_NEUTRAL_LEVELS, removeDesignGrading, setDesignGrading } from '../ui/editor/designGrading.js';
@@ -183,14 +184,14 @@ it('copies a Work subtree and its media into a System, then inserts remapped lay
     const row = rows.get('system')!;
     expect(decodeDesignSystemContent(row.body, row.bytes).assets).toEqual([image.assetId]);
     expect(decodeDesignPackageV1(row.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
-    expect(await invoke(ids.list, { ref: ref('system') })).toMatchObject({ blocks: [{ id: 'header', revision: 1 }] });
+    expect(await invoke(ids.list, { ref: ref('system') })).toMatchObject({ blocks: [{ id: 'header', revision: 2 }] });
     await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
         systemRef: ref('system'), blockId: 'header' });
     const inserted = readWork('target');
     const rootId = inserted.frames.frame!.layerTree.roots[1]!;
     expect(rootId).not.toBe(sourceRoot);
     expect(inserted.frames.frame!.layerTree.nodes[rootId]).toMatchObject({ attributes: {
-        'data-design-block-system': 'system', 'data-design-block-id': 'header', 'data-design-block-rev': '1',
+        'data-design-block-system': 'system', 'data-design-block-id': 'header', 'data-design-block-rev': '2',
     } });
     expect(inserted.assets).toEqual([image.assetId]);
     expect(decodeDesignPackageV1(rows.get('target')!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
@@ -299,7 +300,7 @@ it('forks a readable System and saves the selected Work layer in the private cop
     expect(saved.artifactId).not.toBe('system');
     const copy = rows.get(saved.artifactId)!;
     expect(decodeDesignSystemContent(copy.body, copy.bytes).blocks?.map(({ id, revision }) => [id, revision]))
-        .toEqual([['existing', 3], ['message', 1]]);
+        .toEqual([['existing', 1], ['message', 1]]);
     expect(decodeDesignPackageV1(copy.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
     expect(rows.get('system')!.bytes).toEqual(originalBytes);
     expect(rows.get('system')!.revision).toEqual(revision);
@@ -690,6 +691,85 @@ it('refreshes a placement, restores it with the inverse, and deletes the library
     expect(await invoke(ids.list, { ref: ref('system') })).toMatchObject({ blocks: [{ id: 'banner' }] });
 });
 
+it('offers the first save in a copy whose block number is above its body version', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    seed('source', makeWork('<article>Original Hero</article>'));
+    const original = readWork('source').frames.frame!.layerTree;
+    seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 2, layerTree: original }] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
+        systemRef: ref('system'), systemBodyVersion: 1, blockId: 'hero' });
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: rows.get('system')!.revision, blockId: 'hero', title: 'Hero',
+        layerTree: importDesignHtml('<section>New Hero</section>') });
+    const saved = await invoke(ids.list, { ref: ref('system'), includeLayerTrees: false }) as
+        { revision: { bodyVersion: number }; blocks: DesignLibrarySnapshot['blocks'] };
+    const library = new Map([['system', { bodyVersion: saved.revision.bodyVersion, blocks: saved.blocks }]]);
+    const target = readWork('target');
+    const nodeId = target.frames.frame!.layerTree.roots[1]!;
+    expect(projectDesignLibraryPlacements(target, library).behind).toMatchObject([{ nodeId, revision: 2, latest: 3 }]);
+    await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        frameId: 'frame', nodeId, systemRef: ref('system'), systemBodyVersion: saved.revision.bodyVersion });
+    expect(projectDesignLibraryPlacements(readWork('target'), library).behind).toEqual([]);
+});
+
+it.each(['forked', 'copied'] as const)('updates once after deleting and republishing Hero from a %s library', async origin => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const source = makeWork('<article>Original Hero</article>');
+    seed('source', source);
+    const original = source.frames.frame!.layerTree;
+    const publish = (systemId: string, blockId: string, layerTree: typeof original) =>
+        invoke(ids.put, { ref: ref(systemId), expectedRevision: rows.get(systemId)!.revision, blockId, title: blockId, layerTree });
+    const systemId = 'created-system';
+    if (origin === 'forked') {
+        await publish('system', 'hero', original);
+        await publish('system', 'hero', original);
+        await invoke(ids.put, { blockId: 'hero', title: 'Hero', createSystem: { title: 'Fork', forkFrom: ref('system') },
+            fromWork: { ref: ref('source'), frameId: 'frame', nodeId: original.roots[0] } });
+    } else {
+        seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 9, layerTree: original }] });
+        await designActions[DESIGN_ACTION_IDS.duplicate].run({ ref: ref('system'), title: 'Copy', destination: 'personal' }, context);
+    }
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
+        systemRef: ref(systemId), systemBodyVersion: 1, blockId: 'hero' });
+    const inserted = readWork('target');
+    const nodeId = inserted.frames.frame!.layerTree.roots[1]!;
+    const list = async () => {
+        const { revision, blocks } = await invoke(ids.list, { ref: ref(systemId), includeLayerTrees: false }) as
+            { revision: { bodyVersion: number }; blocks: DesignLibrarySnapshot['blocks'] };
+        return new Map([[systemId, { bodyVersion: revision.bodyVersion, blocks }]]);
+    };
+    const placement = () => projectDesignLibraryPlacements(readWork('target'), library);
+    const refresh = (bodyVersion: number) => invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        frameId: 'frame', nodeId, systemRef: ref(systemId), systemBodyVersion: bodyVersion });
+    const initialRevision = origin === 'forked' ? 1 : 9;
+    let library = await list();
+    const initialBody = rows.get(systemId)!.body;
+    expect.soft(placement()).toMatchObject({
+        behind: [], placements: [{ revision: initialRevision, latest: initialRevision }],
+    });
+    await invoke(ids.delete, { ref: ref(systemId), blockId: 'hero', expectedRevision: rows.get(systemId)!.revision });
+    library = await list();
+    expect(placement().behind).toEqual([]);
+    await publish(systemId, 'banner', importDesignHtml('<aside>Banner</aside>'));
+    await publish(systemId, 'hero', importDesignHtml('<section>New Hero</section>'));
+    library = await list();
+    expect.soft(projectDesignLibraryPlacements(inserted, library).behind).toMatchObject([{ nodeId, revision: initialRevision, latest: 4 }]);
+    expect.soft(await refresh(4)).toMatchObject({ revision: { bodyVersion: 3 }, inverse: expect.any(Array) });
+    expect.soft(readWork('target').frames.frame!.layerTree.nodes[nodeId]).toMatchObject({ tag: 'section' });
+    expect(placement().behind).toEqual([]);
+    expect(await refresh(4)).toMatchObject({ revision: { bodyVersion: 3 } });
+
+    if (origin === 'forked') {
+        // Home restores the older library snapshot as a new artifact body.
+        const row = rows.get(systemId)!;
+        rows.set(systemId, { ...row, body: initialBody, revision: { ...row.revision, bodyVersion: 5 } });
+        library = await list();
+        expect.soft(placement().behind).toMatchObject([{ nodeId, revision: 4, latest: 1 }]);
+        expect.soft(await refresh(5)).toMatchObject({ revision: { bodyVersion: 4 }, inverse: expect.any(Array) });
+        expect(readWork('target').frames.frame!.layerTree.nodes[nodeId]).toMatchObject({ tag: 'article' });
+        expect(placement().behind).toEqual([]);
+    }
+});
+
 it('omits block layerTree payloads when includeLayerTrees is false while preserving full trees by default', async () => {
     const { invoke } = setup();
     const tree = importDesignHtml('<section><h2>Promo</h2><p>Body copy</p></section>');
@@ -702,7 +782,7 @@ it('omits block layerTree payloads when includeLayerTrees is false while preserv
         blocks: Array<Record<string, unknown>>;
     };
     expect(summary.blocks).toEqual([{
-        id: 'promo', title: 'Promo', revision: 1, category: 'Marketing', description: 'Hero strip',
+        id: 'promo', title: 'Promo', revision: 2, category: 'Marketing', description: 'Hero strip',
     }]);
     expect(summary.blocks[0]).not.toHaveProperty('layerTree');
     const full = await invoke(ids.list, { ref: ref('system') }) as {
