@@ -23,6 +23,7 @@ type V2SessionUpdate = { permissions?: readonly { action: string; resource: stri
 type PermissionAnswer = { request: Row; reply(decision: string, message?: string): void };
 type Server = { emit(type: string, properties: Row): void; created: Set<string>; stop(): void; stopped: Promise<never> };
 type Turn = { server: Server; sessionID: string; user: Message; assistant: Message; model: Row; waiting: ((message: Message) => void)[]; steered: Message[] };
+type OpenCodeExitOrder = 'connection first' | 'process first';
 
 const MODEL = { providerID: 'anthropic', modelID: 'claude-opus-5-5' };
 const CATALOG = { all: [{ id: MODEL.providerID, models: Object.fromEntries(['claude-sonnet-5-5', MODEL.modelID].map(id => [id, { id, name: id,
@@ -73,6 +74,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   dropNextPromptResponse(): void;
   failNextPromptWithServerError(): void;
   freeze(): { stopRequested: Promise<void>; release(): void };
+  exitDuringAnswer(order: OpenCodeExitOrder): Promise<void>;
   /** The model provider refuses the key; OpenCode answers the message before its event stream tells of the end. */
   refuseKey(): void;
   /** The model provider turns every request down as wrong, for example for a model it doesn't have. */
@@ -108,6 +110,7 @@ export const withOpenCodeEngine = (
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   const conversations = new Map<string, Message[]>();
+  const managedExits = new WeakMap<Server, (order: OpenCodeExitOrder) => Promise<void>>();
   const v2Permissions = new Map<string, NonNullable<V2SessionUpdate['permissions']>>();
   const answers = new Map<string, PermissionAnswer>();
   const formReplies = new Map<string, (answer: Record<string, unknown>) => void>();
@@ -315,7 +318,7 @@ export const withOpenCodeEngine = (
     return result();
   };
 
-  const startVendor = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
+  const startVendor = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle & { server: Server }> => {
     const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
     let alive = true;
     let explicitlyStopped = false;
@@ -497,7 +500,7 @@ export const withOpenCodeEngine = (
       return answer([]);
     };
     const handle = managedServiceHandle({ baseUrl, state: () => alive ? 'healthy' : explicitlyStopped ? 'stopped' : 'failed', onDispose: () => server.stop(), request });
-    return { ...handle, async stop() { explicitlyStopped = true; server.stop(); return { status: 'stopped' }; } };
+    return { ...handle, server, async stop() { explicitlyStopped = true; server.stop(); return { status: 'stopped' }; } };
   };
 
   const unreadEvents = createUnreadEventReport('OpenCode');
@@ -570,9 +573,24 @@ export const withOpenCodeEngine = (
         // All health responses are immediate. Keep the negative fixture short.
         startupTimeoutMs: 300,
       });
+      managedExits.set(vendor.server, async order => {
+        const observed = Promise.withResolvers<void>();
+        const observation = handle.observe(snapshot => {
+          if (snapshot.state === 'unhealthy') observed.resolve();
+        });
+        try {
+          if (order === 'connection first') await vendor.dispose();
+          exited.resolve({ ...processExit, termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } } });
+          await observed.promise;
+          if (order === 'process first') await vendor.dispose();
+        } finally {
+          observation.dispose();
+        }
+      });
       return {
         ...vendor,
         snapshot: () => handle.snapshot(),
+        observe: listener => handle.observe(listener),
         waitUntilHealthy: options => handle.waitUntilHealthy(options),
         async dispose() {
           await owner.dispose();
@@ -597,6 +615,11 @@ export const withOpenCodeEngine = (
     ...(v1Mode?.startsWith('attached') ? { configOptions: { opencodeServerBaseUrl: baseUrl } } : {}),
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
+      async exitDuringAnswer(order) {
+        const exit = managedExits.get(readTurn().server);
+        if (!exit) throw new Error('Expected a supervised OpenCode server');
+        await exit(order);
+      },
       freeze() {
         const { server } = readTurn();
         let onStopRequested!: () => void;

@@ -210,6 +210,7 @@ import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKin
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, markExecutionRunStartPreparationFailure } from './errors';
+import { readUnfinishedExecutionRunTurnResult } from './turnResult';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type {
@@ -1190,7 +1191,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       event.diagnostic ?? { code: 'agent_execution_run_ended', severity: 'error' }, event.emittedAtMs, run.backendId,
     ));
     if (controller.currentInputTurn) {
-      controller.lastInputTurn = { ...controller.currentInputTurn, state: 'failed', error };
+      controller.lastInputTurn = { ...controller.currentInputTurn, state: 'failed', error,
+        ...readUnfinishedExecutionRunTurnResult(controller.buffer) };
       controller.currentInputTurn = undefined;
     }
     controller.turnInFlight = false;

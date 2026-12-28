@@ -22,6 +22,7 @@ type EditDecisionReason = 'workingDir' | 'safetyCheck';
 export type ClaudeVendor = SimulatedVendor & {
   readToolApproval(name: string, input: unknown, agentId?: string): Promise<Readonly<{ behavior?: string; message?: string; interrupt?: boolean }>>;
   refuseInitialization(reason: string | null): void;
+  exitDuringAnswer(): Promise<void>;
   /** The model asks the person; resolves with the answers Claude was given, or null for a refusal. */
   askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
   readPermissionMode(): string | null;
@@ -297,6 +298,7 @@ export const withClaudeEngine = (
     refuseStart(reason) { refusal = reason; },
     refuseInitialization(reason) { initializationRefusal = reason; },
     loseNextAnswer() { answerLost = true; },
+    async exitDuringAnswer() { await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' }); },
     reportUnreadEvents: unreadEvents.report,
     async replay(frames, onStop) {
       unreadEvents.start();

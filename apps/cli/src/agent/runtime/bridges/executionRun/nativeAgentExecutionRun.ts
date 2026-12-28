@@ -1318,7 +1318,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     const processOwner = params.options.scope === 'detached'
         ? params.options.nativeProcessOwner ?? createNativeProcessCustodyForHost() : null;
     const runtimeEventListeners = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
-    let turnSettled = false;
+    let turnSettled: boolean | Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'] = false;
     let resolveTerminal!: (notice?: ReturnType<typeof projectExecutionRunError>) => void;
     let rejectTerminal!: (error: Error) => void;
     let terminalPromise!: Promise<ReturnType<typeof projectExecutionRunError> | void>;
@@ -1444,7 +1444,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             const message = diagnosticMessage(diagnostic, sanitizeProviderDiagnosticText);
             if (failedTurn && diagnostic) {
                 const error = createRuntimeTurnFailureAlreadySurfacedError({ message, event: { ...failedTurn, diagnostic } });
-                turnSettled = true;
+                turnSettled = diagnostic;
                 rejectTerminal(Object.assign(error, { runtimeIssueV1: readExecutionRunRuntimeIssue(error, params.lease.agentId) }));
             } else {
                 rejectTurnCompletion(diagnostic ? createExecutionRunDiagnosticError({ ...diagnostic, message },
@@ -1660,10 +1660,17 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             return;
         }
         if (event.kind === 'runtime-ended') {
-            emitRunEvent({ kind: 'run-failed',
-                diagnostic: event.diagnostic ?? { code: 'agent_execution_run_ended', severity: 'error' } }, runtimeEndedDuringTurn);
+            let diagnostic = event.diagnostic;
+            if (typeof turnSettled === 'object') {
+                // Retire the runtime with the failure already owned by its turn.
+                diagnostic = turnSettled;
+                terminal = true;
+            } else {
+                emitRunEvent({ kind: 'run-failed',
+                    diagnostic: diagnostic ?? { code: 'agent_execution_run_ended', severity: 'error' } }, runtimeEndedDuringTurn);
+            }
             if (terminal) for (const listener of runtimeEventListeners) listener({
-                ...event, emittedAtMs: event.emittedAtMs ?? Date.now(),
+                ...event, diagnostic, emittedAtMs: event.emittedAtMs ?? Date.now(),
             });
             return;
         }
