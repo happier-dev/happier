@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -53,7 +53,9 @@ beforeEach(async () => {
 afterEach(() => { standardCleanup(); });
 
 /** The routed page as Edit choices and Edit setup open it. */
-async function openPresetEditor(retention: RetentionV1) {
+type PresetRetention = NonNullable<ManagedMachinePresetV1['retention']>;
+
+async function openPresetEditor(retention: PresetRetention) {
   const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://phone-bar.example.test', serverIdentityId: 'srv_phone_bar',
     accountId: 'owner', currentAccount: true });
   harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });
@@ -85,7 +87,7 @@ describe('a saved preset edited on a phone', () => {
   it.each([
     { kind: 'unused', afterMs: 30 * 60_000, effect: 'delete' },
     { kind: 'until-delete' },
-  ] satisfies RetentionV1[])('names the Keep rule in force ($kind) in the pinned bar when nothing is billed', async retention => {
+  ] satisfies PresetRetention[])('names the Keep rule in force ($kind) in the pinned bar when nothing is billed', async retention => {
     const screen = await openPresetEditor(retention);
     await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.summary')?.props.accessibilityLabel)
       .toBe(`${t('managedMachines.price.noBill')}, ${describeRetention(retention)}`));

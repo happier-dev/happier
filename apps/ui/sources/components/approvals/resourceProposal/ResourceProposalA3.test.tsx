@@ -80,7 +80,10 @@ describe('A3 · what is using memory', () => {
       answer: createProcessesAnswer({
         owners: [],
         leftBehind: [],
-        totals: { happier: { memoryBytes: 0, cpuPercent: 0, processCount: 0 } },
+        totals: {
+          happier: { memoryBytes: 0, cpuPercent: 0, processCount: 0 },
+          leftBehind: { memoryBytes: 0, cpuPercent: 0, processCount: 0 },
+        },
         notHappier: [{ appGroup: 'Editor', members: [
           { name: 'Editor', appGroup: 'Editor', pid: 900, ref: 'editor', memoryBytes: 64 * PROCESSES_FIXTURE_BYTES.MB },
         ] }],
@@ -95,7 +98,7 @@ describe('A3 · what is using memory', () => {
   ])('draws the All projection for $label', async ({ answer, title }) => {
     const screen = await renderScreen(
       <ItemList>
-        <MachineResourcesToolBody call={{ kind: 'processes', answer, machineId: answer.machineId }} />
+        <MachineResourcesToolBody call={{ kind: 'processes', answer, machineId: answer.machineId, serverId: null }} />
       </ItemList>,
     );
     await measureMountedCollections(screen, { width: 1200 });

@@ -552,6 +552,7 @@ describe('shared workspace filesystem Action admission', () => {
                 failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
                 execute: async (input, { target: controller, requestId, invocation }) => {
                     if (nativeApproval) {
+                        if (!requestId) throw new Error('Missing native Start approval request ID');
                         powerRequests++;
                         expect(input).toEqual({ homeId, managedId: stopped.id, intent: 'start', when: 'now', expectedRevision: 3 });
                         pendingApproval = { v: 2, status: 'open', createdAtMs: now, updatedAtMs: now,

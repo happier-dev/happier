@@ -487,7 +487,7 @@ it('gives the next Run the server that is on and has nothing to do, and makes on
 
 function expectHostedStartWithoutInstallation(
     commands: readonly string[],
-    requests: ReadonlyArray<readonly [RequestInfo | URL, RequestInit?]>,
+    requests: ReadonlyArray<Readonly<Parameters<typeof fetch>>>,
 ) {
     expect(requests.map(([url]) => String(url)).filter(url => url.startsWith('https://home.example.test/'))).toEqual([]);
     expect(commands.filter(command => command === 'scp' || command.includes('__install-payload'))).toEqual([]);
@@ -500,7 +500,7 @@ const guestVersionChanges = [
 
 it.each(guestVersionChanges)('starts the retained $installed CLI from a $home Home', async ({ installed, home }) => {
     vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', installed);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const { ssh, request, worker, row } = await openServerAfterItsRun();
     try {
         await worker.stop();
@@ -542,7 +542,7 @@ it.each([
     { home: 'publicdev', root: 'cli-dev' },
 ] as const)('starts the $home CLI published after a hosted Update', async ({ home, root }) => {
     vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', 'stable');
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const { ssh, request, worker, row, machineId } = await openServerAfterItsRun();
     try {
         await worker.stop();
@@ -574,7 +574,7 @@ it.each([
 
 it.each(guestVersionChanges)('refuses to update an installed $installed guest from a $home Home before SSH', async ({ installed, home }) => {
     vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', installed);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const { web, ssh, request, worker, row } = await openServerAfterItsRun();
     try {
         await worker.stop();

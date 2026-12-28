@@ -168,7 +168,10 @@ it('opens the Machine health starter on its addressed Home with the check left f
     await act(async () => screen.findByTestId('workflow-builder-open-editor')!.props.onPress());
     const route = routerMock.spies.push.mock.calls.at(-1)?.[0];
     if (typeof route !== 'object' || route === null || !('params' in route)) throw new Error('Expected Workflow editor route');
-    const seed = readWorkflowDefinitionDraftSeed(String(route.params?.definitionDraftSeedId), scope);
+    const params = route.params;
+    if (typeof params !== 'object' || params === null || !('definitionDraftSeedId' in params) ||
+        typeof params.definitionDraftSeedId !== 'string') throw new Error('Expected Workflow definition draft seed ID');
+    const seed = readWorkflowDefinitionDraftSeed(params.definitionDraftSeedId, scope);
     expect(seed?.incompleteTriggers?.pending[0]?.eventSeed).toEqual({
       eventRef: HEALTH_CHECK_EVENT_REFS_V1.failed,
       monitoringMachineId: MACHINE_ID,

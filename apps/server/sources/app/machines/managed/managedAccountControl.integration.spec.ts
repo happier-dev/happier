@@ -185,7 +185,7 @@ describe('Account-owned managed control without a controller', () => {
     });
 
     it('records a gone computer whose Session belongs to a disabled Account', async () => {
-        const test = await createRetainedGuestFixture();
+        const test = await createRetainedGuestFixture(false);
         const now = Date.now();
         const requestId = randomUUID();
         const sessionId = randomUUID();

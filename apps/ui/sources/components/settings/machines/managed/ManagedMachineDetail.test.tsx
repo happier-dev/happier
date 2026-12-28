@@ -331,7 +331,7 @@ describe('managed Machine detail', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each<{ enrolled: boolean; availability: 'present' | 'unavailable'; checkAvailable: boolean; guestActivityRole: 'use' | 'manage'; homeMade?: boolean; starts?: true }>([
+    it.each<{ enrolled: boolean; availability: 'present' | 'unavailable'; checkAvailable: boolean; guestActivityRole: 'use' | 'manage'; homeMade?: boolean; starts?: true; projectionPending?: true }>([
         { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'use' },
         { enrolled: false, availability: 'present', checkAvailable: true, guestActivityRole: 'use' },
         { enrolled: true, availability: 'unavailable', checkAvailable: true, guestActivityRole: 'use' },
@@ -3787,7 +3787,7 @@ describe('managed Machine detail', () => {
         const common = { id: 'move-managed', homeId, custodianAccountId: 'owner', ...currentController,
             allocation: 'bound', creationState: 'active',
             desired: waiting ? 'delete' : 'start', desiredWhen: 'now',
-            ...(waiting ? { cleanup: { disposition: 'pending', reason: 'delete_requested' } } : {}),
+            ...(waiting ? { cleanup: { disposition: 'pending', reason: 'delete_requested' } } satisfies Pick<ManagedMachineFullV1, 'cleanup'> : {}),
             intentRevision: 9, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as const;
         const resource = { contributionRef: provider, schemaVersion: 1, value: {} };
         const machine: ManagedMachineFullV1 = { ...common, launch, resource,

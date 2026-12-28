@@ -1154,9 +1154,9 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
                         emitHostedPresetWake({ kind: 'run', runId: arrivingRun!.run.id });
                     };
                     await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
-                        action: 'machines.managed.retention.update', requestId: randomUUID(), input: { homeId, managedId: row.id,
+                        action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: row.id,
                             retention: { kind: 'deadline', at: Date.now() - 1, effect: 'stop' }, wakeOnAcceptedMessage: true,
-                            expectedRevision: row.intentRevision } } });
+                            expectedIntentRevision: row.intentRevision } } });
                     // The guest announces itself after the normal provider resume.
                     await vi.waitFor(async () => {
                         expect(pauses).toBe(1);
@@ -1208,7 +1208,7 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
                     });
                     await watching.settled();
                     await db.machine.update({ where: { id: enrolled.id }, data: { managedActivityKind: 'busy' } });
-                    watching.wake({ kind: 'machine', machineId: enrolled.id });
+                    emitHostedPresetWake({ kind: 'machine', machineId: enrolled.id });
                     await watching.settled();
                     expect(sandboxState).toBe('running');
                     expect((await readMachine()).retention).toEqual({ kind: 'until-delete' });

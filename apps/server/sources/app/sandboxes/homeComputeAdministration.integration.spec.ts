@@ -752,7 +752,7 @@ it('keeps custody of a Team provider computer across Account erasure sweeps duri
     const remove = async () => admin.post('/v1/teams/compute/providers/remove', {
         teamId, providerId: entry.id, expectedRevision: (await admin.post('/v1/teams/compute/get', { teamId })).body.revision,
     });
-    home.web.state.failure = 503;
+    home.web.state.failure = 500;
     const sawProviderSince = (index: number) => home.web.calls.slice(index).some(call => call.endsWith(`/sandboxes/${providerResourceId}`));
 
     const beforeErasure = home.web.calls.length;
