@@ -45,21 +45,21 @@ afterEach(() => {
 });
 
 describe('useChangedFilesReviewPrefetch (requestedPaths)', () => {
-    it('returns initialRequestedPaths before viewability updates', async () => {
+    it.each(['a.ts', ' a.ts', 'a.ts ', ' '])('requests the literal initial path %j before viewability updates', async (path) => {
 
         const hook = await renderHook(() => useChangedFilesReviewPrefetch({
             sessionId: 's1',
             snapshotSignature: null,
             diffArea: 'pending' as any,
-            rows: [{ kind: 'file', file: file('a.ts') }, { kind: 'file', file: file('b.ts') }] as any,
-            reviewFiles: [file('a.ts'), file('b.ts')] as any,
+            rows: [{ kind: 'file', file: file('b.ts') }, { kind: 'file', file: file(path) }] as any,
+            reviewFiles: [file('b.ts'), file(path)] as any,
             isCollapsed: () => false,
             normalizeError: () => 'e',
             fallbackError: 'failed',
-            initialRequestedPaths: ['a.ts', 'b.ts'],
+            initialRequestedPaths: [path, 'b.ts'],
         }));
 
-        expect(hook.getCurrent().requestedPaths).toEqual(['a.ts']);
+        expect(hook.getCurrent().requestedPaths).toEqual([path]);
         await hook.unmount();
     });
 

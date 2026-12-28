@@ -20,12 +20,14 @@ function readMessage(result: LlmTaskRunResult): ScmCommitMessageGeneratorResult 
 export async function generateScmCommitMessage(params: Readonly<{
     host: CommitMessageHostV1; instructions?: string; scopePaths?: ReadonlyArray<string>;
 }>): Promise<ScmCommitMessageGeneratorResult> {
+    const requestedPaths = params.scopePaths ?? [];
+    const scopePaths = requestedPaths.filter((path) => typeof path === 'string' && path.length > 0);
     return readMessage(await runLlmTaskInWorkspace({ host: params.host,
         task: 'scm_commit_message', intent: 'task', intentInput: {
             taskId: 'scm_commit_message',
             input: {
                 ...(typeof params.instructions === 'string' && params.instructions.trim() ? { instructions: params.instructions.trim() } : {}),
-                scope: { kind: 'paths', include: (params.scopePaths ?? []).filter(value => typeof value === 'string' && value.length > 0) },
+                scope: { kind: 'paths', include: scopePaths.length > 0 ? scopePaths : requestedPaths },
             },
         } }));
 }

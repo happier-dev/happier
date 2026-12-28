@@ -600,8 +600,6 @@ describe('scm protocol contracts', () => {
             '',
             '.',
             './',
-            ':',
-            ':(top)*',
             '-path',
             'src/../..',
             '/repo',
@@ -645,7 +643,7 @@ describe('scm protocol contracts', () => {
         }
     });
 
-    it.each(['file ', ' ', ' .', ' ..', ' -path', ' :literal'])('preserves valid literal mutation filename %j', (path) => {
+    it.each([' report.txt', 'file ', ' ', ' .', ' ..', ' -path', ' :literal', ':', ':(top)x', ':(top)*', '*.txt'])('preserves valid literal mutation filename %j', (path) => {
         expect(ScmChangeApplyRequestSchema.parse({ paths: [path] }).paths).toEqual([path]);
         expect(ScmChangeDiscardRequestSchema.parse({ entries: [{ path, kind: 'modified' }] }).entries[0]?.path).toBe(path);
         expect(ScmCommitCreateRequestSchema.parse({ message: 'Literal filename', scope: { kind: 'paths', include: [path] } }).scope)

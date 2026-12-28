@@ -126,7 +126,6 @@ export function normalizeRepoRootRelativePath(
   if (!requestedPath) return { ok: false, error: 'Path cannot be empty' };
   if (requestedPath.includes('\0')) return { ok: false, error: 'Path contains null bytes' };
   if (requestedPath.startsWith('-')) return { ok: false, error: 'Path cannot start with "-"' };
-  if (requestedPath.startsWith(':')) return { ok: false, error: 'Path contains unsupported syntax' };
   if (isAbsolute(requestedPath)) return { ok: false, error: 'Absolute paths are not supported' };
 
   const normalized = requestedPath.split(sep).join('/').replace(/^\.\/+/, '').replace(/^\/+/, '');

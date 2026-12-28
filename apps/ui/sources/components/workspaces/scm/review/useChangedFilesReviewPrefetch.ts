@@ -79,7 +79,7 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
         if (viewableRowIndices.length > 0) return out;
 
         const initialRequested = Array.isArray(input.initialRequestedPaths)
-            ? input.initialRequestedPaths.map((p) => (typeof p === 'string' ? p.trim() : '')).filter((p) => p.length > 0)
+            ? input.initialRequestedPaths.filter((p) => typeof p === 'string' && p.length > 0)
             : [];
         if (initialRequested.length > 0) return initialRequested.slice(0, 1);
 

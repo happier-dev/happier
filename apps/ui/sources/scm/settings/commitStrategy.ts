@@ -24,11 +24,10 @@ export function resolveCommitScopeForStrategy(
     options?: { selectedPaths?: string[] | null; requireSelection?: boolean }
 ): ScmCommitCreateRequest['scope'] | undefined {
     if (isAtomicCommitStrategy(strategy)) {
-        const selectedPaths = normalizeCommitSelectionPaths(options?.selectedPaths);
-        if (selectedPaths.length > 0) {
+        if (options?.selectedPaths?.length) {
             return {
                 kind: 'paths',
-                include: selectedPaths,
+                include: normalizeCommitSelectionPaths(options.selectedPaths),
             };
         }
         return options?.requireSelection ? undefined : { kind: 'all-pending' };
@@ -36,17 +35,7 @@ export function resolveCommitScopeForStrategy(
     return undefined;
 }
 
-function normalizeCommitSelectionPaths(paths: string[] | null | undefined): string[] {
-    if (!paths || paths.length === 0) {
-        return [];
-    }
-
-    const unique = new Set<string>();
-    for (const path of paths) {
-        const normalized = typeof path === 'string' ? path.trim() : '';
-        if (!normalized) continue;
-        unique.add(normalized);
-    }
-
+export function normalizeCommitSelectionPaths(paths: readonly string[]): string[] {
+    const unique = new Set(paths.filter((path) => typeof path === 'string' && path.length > 0));
     return Array.from(unique).sort((a, b) => a.localeCompare(b));
 }

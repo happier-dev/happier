@@ -97,6 +97,23 @@ describe('commitMessageGenerator', () => {
         actionExecuteMock.mockReset();
     });
 
+    it('refuses an unusable explicit selection before starting a suggestion', async () => {
+        const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1' }));
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            executionRunCheckProtocolV2: async (_sessionId, _requirements, opts) => ({ ok: true, exactMachineId: opts?.targetMachineId ?? undefined }),
+            executionRunStart,
+        }));
+        actionExecuteMock.mockImplementation(executor.execute);
+        const { generateScmCommitMessage } = await import('./commitMessageGenerator');
+        const result = await generateScmCommitMessage({
+            host: { kind: 'workspace', workspace: { serverId: 'home_a', workspaceId: 'workspace_a', machineId: 'machine_a', rootPath: '/repo' } },
+            scopePaths: [''],
+        });
+
+        expect(executionRunStart).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    });
+
     it('observes and cancels an accepted detached Run on its original Home and Machine without redispatch', async () => {
         const executionRunGet = vi.fn(async () => successfulTerminalResult().result);
         const executionRunStop = vi.fn(async () => ({ ok: true as const }));
