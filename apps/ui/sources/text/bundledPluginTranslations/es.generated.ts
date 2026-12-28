@@ -4133,6 +4133,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.keepOpenUntilEditsSave": "Mantén esta página abierta hasta que se guarden tus cambios.",
   "plugins.design.ui.keepOriginal": "Conservar original",
   "plugins.design.ui.keepUnchanged": "Mantener sin cambios",
+  "plugins.design.ui.keptEditsUnreadable": "No se pudieron leer los cambios guardados en este dispositivo. Vuelve a abrir este diseño para intentarlo de nuevo.",
   "plugins.design.ui.keptUnchanged": "Se mantiene sin cambios",
   "plugins.design.ui.key": "Clave",
   "plugins.design.ui.kind": "Tipo",

@@ -492,6 +492,7 @@ export type TeamsActionInputById = {
         recipientEmail: null | string;
         requestKey: string;
         approveSeat?: true | undefined;
+        purchaseShown?: string | undefined;
     };
     readonly "teams.invitations.revoke": {
         v: 1;

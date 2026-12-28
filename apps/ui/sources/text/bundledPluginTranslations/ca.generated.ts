@@ -4133,6 +4133,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.keepOpenUntilEditsSave": "Mantén aquesta pàgina oberta fins que es desin els canvis.",
   "plugins.design.ui.keepOriginal": "Conserva l’original",
   "plugins.design.ui.keepUnchanged": "Mantén-ho sense canvis",
+  "plugins.design.ui.keptEditsUnreadable": "No s’han pogut llegir els canvis desats en aquest dispositiu. Torna a obrir aquest disseny per tornar-ho a provar.",
   "plugins.design.ui.keptUnchanged": "Sense canvis",
   "plugins.design.ui.key": "Clau",
   "plugins.design.ui.kind": "Tipus",
