@@ -684,6 +684,47 @@ describe('the mounted PRs & Issues source settings page', () => {
     ]);
   });
 
+  it.each([
+    { successor: 'new to PRs & Issues', known: false, result: 'reconfigured' },
+    { successor: 'already in PRs & Issues', known: true, result: 'reused' },
+  ])('names the source a save moved to, $successor, on its own row and never removes it under the old name', async ({ known, result }) => {
+    const NEXT_ID = '22222222-2222-4222-8222-222222222222';
+    const next = (() => {
+      const record = configuredRecord('acme/next', 'active') as { configured: { instance: object } };
+      return { ...record, configured: { ...record.configured, instance: { ...record.configured.instance, sourceInstanceId: NEXT_ID } } } as JsonValue;
+    })();
+    const Editor = (props: TriageSourceSettingsDraftEditorPropsV1) => React.createElement(Button, {
+      title: 'Move to acme/next',
+      onPress: () => { void props.onSubmit(TriageSourceInstanceDraftV1Schema.parse(candidate('acme/next'))); },
+    });
+    const harness = createHarness({
+      discovery: { kind: 'complete', candidates: [candidate('acme/api')], failures: [] },
+      configured: { kind: 'read', status: 'complete', instances: [configuredRecord('acme/api', 'active'), ...(known ? [next] : [])] },
+      configuredAgain: { kind: 'read', status: 'complete', instances: [configuredRecord('acme/api', 'retired'), next] },
+      administration: [{ kind: result, sourceInstanceId: NEXT_ID }, { kind: 'removed', sourceInstanceId: NEXT_ID }],
+    });
+    const page = await mountSettings(harness, {}, createTriageSourceSettingsSurface({
+      pluginId: PLUGIN_ID,
+      sourceLocalId: SOURCE_LOCAL_ID,
+      listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
+      connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
+      connectedAccountPurpose: PURPOSE,
+      sourceDisplayName: SOURCE_DISPLAY_NAME,
+      DraftEditor: Editor,
+    }));
+
+    await pressControl(page, 'Update acme/api from the provider');
+    await pressControl(page, 'Move to acme/next');
+
+    await expect(page.getByRole('button', { name: 'Restore acme/api to PRs & Issues' })).resolves.toBeDefined();
+    await expect(page.queryByRole('button', { name: 'More actions for acme/api' })).resolves.toBeUndefined();
+    await removeRow(page, 'acme/next');
+    expect(harness.administrations()).toEqual([
+      expect.objectContaining({ kind: 'reconfigure', sourceInstanceId: INSTANCE_ID }),
+      { v: 1, kind: 'remove', sourceInstanceId: NEXT_ID },
+    ]);
+  });
+
   it('seeds each stateful source editor with its own persisted opaque configuration', async () => {
     const Editor = ({ draft, onSubmit }: TriageSourceSettingsDraftEditorPropsV1) => {
       const [configuration] = React.useState(draft.configuration);

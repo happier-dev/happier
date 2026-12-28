@@ -92,6 +92,7 @@ import {
   advanceTriageSourceSettingsRowLifecycle,
   describeTriageSourceConfiguredRead,
   describeTriageSourceFailure,
+  instanceKey,
   projectTriageSourceSettingsRows,
   readTriageSourceConfiguration,
   readTriageSourceConfiguredInstances,
@@ -326,16 +327,27 @@ export function createTriageSourceSettingsSurface(
       const settled = await administerExecute(input);
       setSubmitting(null);
       const outcome = readTriageSourceConfiguration(settled);
-      setOutcomes((previous) => ({ ...previous, [key]: outcome }));
+      // A saved draft may name another scope: the target then retired this row and answered with the row of
+      // that scope, so the answer belongs to the committed draft's row and never to the one that was edited.
+      const committedKey = 'draft' in input && isSettledConfigurationSuccess(outcome)
+        ? instanceKey(input.draft.binding, input.draft.localInstanceKey) : key;
+      setOutcomes(({ [key]: _answered, ...others }) => ({ ...others, [committedKey]: outcome }));
       setLearned((previous) => {
-        const current = previous[key] ?? UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1;
+        const current = previous[committedKey] ?? UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1;
         const next = advanceTriageSourceSettingsRowLifecycle(current, outcome, input);
+        if (committedKey !== key && input.kind === 'reconfigure') {
+          return { ...previous, [committedKey]: next, [key]: { kind: 'retired', sourceInstanceId: input.sourceInstanceId } };
+        }
         // A refused, unreadable or unknown arm teaches nothing, and recording
         // it here would shadow what the target's own read says about this row.
-        return next === current ? previous : { ...previous, [key]: next };
+        return next === current ? previous : { ...previous, [committedKey]: next };
+      });
+      // The listing may not show the committed scope yet; the target's own read does.
+      if (committedKey !== key) void runConfiguredRead({
+        v: 1, source: { pluginId: identity.pluginId, localId: identity.sourceLocalId },
       });
       return outcome;
-    }, [administerExecute]);
+    }, [administerExecute, identity.pluginId, identity.sourceLocalId, runConfiguredRead]);
 
     const submitDraft = React.useCallback(async (
       edit: DraftEdit,
