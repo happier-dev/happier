@@ -1851,6 +1851,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         });
     }, [isOlderPaginationNearEdge, resolveWebScrollMetrics]);
     const entryHost = useTranscriptEntryHost({
+        firstListPaintObserved,
         firstListPaintObservedRef,
         activeTargetWindowTargetRef,
         anchorLookupExhaustedRef,

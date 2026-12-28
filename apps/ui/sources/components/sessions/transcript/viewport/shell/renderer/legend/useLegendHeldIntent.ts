@@ -168,7 +168,9 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         intent: LegendHeldScrollIntent;
     }> | null>(null);
     const heldIntentSettleUntilRef = React.useRef(
-        initialPlacementAtEnd ? Date.now() + LEGEND_HELD_INTENT_SETTLE_MS : 0,
+        initialPlacementAtEnd && (!isWebFrame || dataLength > 0)
+            ? Date.now() + LEGEND_HELD_INTENT_SETTLE_MS
+            : 0,
     );
     const lastHeldIntentCorrectionRef = React.useRef<Readonly<{
         currentOffset: number;
@@ -484,6 +486,10 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         // it 0 wrong landings out of 7 against the index form's 8 out of 16. `dataKey` is the
         // logical dataset (session) identity, so one entry gets exactly one placement
         // transaction no matter how many hydration waves it takes.
+        const metrics = readWebScrollMetrics();
+        // Legend can publish tail estimates while the DOM is still viewport-sized.
+        // Leave the one-shot available until the browser has a range to scroll.
+        if (metrics && metrics.scrollHeight <= metrics.clientHeight) return true;
         const materializationKey = dataKey;
         if (pendingWebTailMaterializationKeyRef.current === materializationKey) return true;
         if (completedWebTailMaterializationKeyRef.current === materializationKey) return false;
@@ -507,7 +513,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             });
         });
         return true;
-    }, [dataKey, dataLength, isWebFrame, legendListRef, pendingViewportCauseRef]);
+    }, [dataKey, dataLength, isWebFrame, legendListRef, pendingViewportCauseRef, readWebScrollMetrics]);
 
     const requestWebKeyedIdentityMaterialization = React.useCallback((
         intent: LegendHeldScrollIntent,
@@ -949,6 +955,9 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     ) => {
         const heldIntent = heldScrollIntentRef.current;
         if (!heldIntent) return;
+        // An empty web frame has no live end to acknowledge. Its data commit
+        // re-drives the same held intent when the page arrives.
+        if (isWebFrame && heldIntent.kind === 'end' && dataLength === 0) return;
         const intent: LegendHeldScrollIntent = heldIntent;
         nativePhysicalEntryMeasurementGenerationRef.current = {};
         const entryPlacementActive = readEntryPlacementItemId(intent) != null;
@@ -1242,7 +1251,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         }
 
         resumeHeldIntentSettle(options?.deferFirstVerification === true);
-    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
+    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, dataLength, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
 
     const observeInitialPresentationSettlement = React.useCallback((
         request: TranscriptInitialPresentationSettlementRequest,

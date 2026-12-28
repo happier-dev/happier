@@ -204,16 +204,17 @@ function buildDeps(members: ReturnType<typeof createStableMembers>): EntryHostDe
 }
 
 describe('useTranscriptEntryHost fallback guard', () => {
-    it.each(['not_found', 'retryable_error'] as const)('finishes an empty web entry after a saved target lookup returns %s', async (status) => {
+    it.each(['not_found', 'retryable_error'] as const)('finishes a short measured web entry after a saved target lookup returns %s', async (status) => {
         const originalPlatformOS = Platform.OS;
         Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
         const members = createStableMembers({
+            items: [{ kind: 'message', id: 'newest', messageId: 'newest', createdAt: 30, seq: 30 }],
             sessionEntryViewportRef: { current: {
                 sessionId: 's1', entryKind: 'anchored', shouldFollowBottom: false, offsetY: 120,
                 anchor: { kind: 'message', messageId: 'missing', itemId: 'missing', itemOffsetPx: 0, seq: 20, capturedAtMs: 1000 },
                 sourceLastUpdatedAt: 1000, effects: [],
             } },
-            resolveWebScrollMetrics: () => ({ clientHeight: 600, scrollHeight: 0, scrollTop: 0, element: {} as HTMLElement }),
+            resolveWebScrollMetrics: () => ({ clientHeight: 600, scrollHeight: 600, scrollTop: 0, element: {} as HTMLElement }),
         });
         members.resolveEntryRestoreOwnerAnchor.mockReturnValue({ kind: 'message', messageId: 'missing', itemId: 'missing', itemOffsetPx: 0, seq: 20 });
         members.resolveSeqForViewportAnchor = vi.fn(() => 20);

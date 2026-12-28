@@ -7,6 +7,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 import { createSessionFixture, createTestSessionTranscriptSource, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import {
     chatListHarnessState,
+    createChatListHarnessWebElement,
     createChatListHarnessWebScroller,
     resetChatListHarness,
     triggerLegendChatListInitialFill,
@@ -40,6 +41,7 @@ vi.mock('react-native-safe-area-context', async () =>
     (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock({ top: 0, bottom: 0, left: 0, right: 0 }));
 
 await loadSyncSingletonForTests();
+const { sync } = await import('@/sync/sync');
 const { ChatList } = await import('./ChatList');
 
 const session = createSessionFixture({ id: 'session-1', serverId: 'test-server', metadata: null });
@@ -290,5 +292,113 @@ describe('ChatList (jump-to-bottom)', () => {
             await screen.unmount();
         }
         });
+    });
+});
+
+describe('ChatList cold reload', () => {
+    it.each([
+        { detail: 'previous row key', delayMs: 0, rotatedKey: true, pinned: false },
+        { detail: 'delayed rows with the same key', delayMs: 12_000, rotatedKey: false, pinned: false },
+        { detail: 'delayed rows after a live-tail exit', delayMs: 12_000, rotatedKey: false, pinned: true },
+    ])('places the reader from the saved viewport with $detail', async ({ delayMs, rotatedKey, pinned }) => {
+        vi.useFakeTimers();
+        try {
+            const messages: Message[] = Array.from({ length: 25 }, (_, i) => ({
+                kind: 'agent-text', id: `reload-${i}`, localId: null, seq: i + 1, createdAt: i + 1, text: `Reload row ${i}`,
+            }));
+            const wanted = messages[12]!;
+            const savedItemId = rotatedKey ? 'msg:from-the-previous-reload' : resolveTranscriptMessageItemId(wanted);
+            if (pinned) {
+                storage.setState({ settings: { ...storage.getState().settings, transcriptScrollAutoFollowWhenPinned: false } });
+                sync.markSessionLiveTailIntent(session.id);
+            } else {
+                sync.onSessionViewportChange(session.id, {
+                    isPinned: false, shouldRestoreViewport: true, offsetY: 960,
+                    anchor: {
+                        kind: 'message', messageId: wanted.id, itemId: savedItemId,
+                        itemOffsetPx: 24, seq: 13, capturedAtMs: Date.now(),
+                    },
+                });
+            }
+
+            // The session has hydrated, but its visible rows may reach the renderer much later.
+            const loadTargetWindow = vi.fn(async () => ({ status: 'retryable_error' as const, targetPresent: false }));
+            const source = createTestSessionTranscriptSource({
+                sessionId: session.id, messages: delayMs === 0 ? messages : [],
+                history: { loadTargetWindow },
+            });
+            const scroller = createChatListHarnessWebScroller({
+                clientHeight: 600, scrollHeight: delayMs === 0 ? 3000 : 600,
+            });
+            const row = createChatListHarnessWebElement(
+                `transcript-item-${resolveTranscriptMessageItemId(wanted)}`, { top: 1440, bottom: 1560 },
+            );
+            const rect = row.getBoundingClientRect.bind(row);
+            row.getBoundingClientRect = () => ({
+                ...rect(), top: 1440 - scroller.scrollTop, bottom: 1560 - scroller.scrollTop,
+            });
+            if (delayMs === 0) scroller.setQuerySelectorAll('[data-testid]', [row]);
+            await withChatListHarnessWebScrollerDom(scroller, async () => {
+                const screen = await renderWithSessionTranscriptSource(
+                    <ChatList session={session} sessionSurfaceKey={JSON.stringify(['test-server', session.id])} />, source,
+                );
+                try {
+                    const list = chatListHarnessState.legendListRefHandle as CapturingLegendListMockState['refHandle'];
+                    list.scrollToIndex.mockImplementation(({ index }: { index: number }) => {
+                        scroller.scrollTop = index * 120;
+                        return Promise.resolve();
+                    });
+                    list.scrollToOffset.mockImplementation(({ offset }: { offset: number }) => {
+                        scroller.scrollTop = offset;
+                        return Promise.resolve();
+                    });
+                    list.scrollToEnd.mockImplementation(() => {
+                        scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+                        return Promise.resolve();
+                    });
+                    await triggerLegendChatListInitialFill(screen, {
+                        contentHeight: scroller.scrollHeight, layoutHeight: 600,
+                        state: { startBuffered: 0, endBuffered: delayMs === 0 ? 8 : -1, scroll: 0 },
+                    });
+                    if (delayMs > 0) {
+                        expect(chatListHarnessState.legendListProps?.data).toHaveLength(0);
+                        await triggerLegendChatListInitialFill(screen, {
+                            contentHeight: 600, layoutHeight: 594,
+                            state: { startBuffered: 0, endBuffered: -1, scroll: 0 },
+                        });
+                        await act(async () => { await vi.advanceTimersByTimeAsync(delayMs); });
+                        expect(scroller.scrollTop).toBe(0);
+                        // React publishes the page before Legend measures the new rows.
+                        await act(async () => {
+                            source.update({ messages, metadata: null, agentState: null, reducerState: null });
+                        });
+                        expect(scroller.scrollTop).toBe(0);
+                        scroller.scrollHeight = 3000;
+                        scroller.setQuerySelectorAll('[data-testid]', [row]);
+                        chatListHarnessState.legendListState = {
+                            contentLength: 3000, scrollLength: 600, startBuffered: 0, endBuffered: 8, scroll: 0,
+                            positionAtIndex: (index: number) => index * 120,
+                        };
+                    }
+                    const props = chatListHarnessState.legendListProps as LegendListProps<{ id: string }>;
+                    expect(props.data.some((item) => item.id === resolveTranscriptMessageItemId(wanted))).toBe(true);
+                    await act(async () => {
+                        props.onLoad?.({ elapsedTimeInMs: 0 });
+                        await vi.advanceTimersByTimeAsync(48);
+                    });
+                    if (pinned) {
+                        expect(scroller.scrollTop).toBe(2400);
+                    } else {
+                        expect(row.getBoundingClientRect().top).toBe(24);
+                        expect(loadTargetWindow).not.toHaveBeenCalled();
+                    }
+                } finally {
+                    await screen.unmount();
+                }
+            });
+        } finally {
+            sync.markSessionLiveTailIntent(session.id);
+            vi.useRealTimers();
+        }
     });
 });

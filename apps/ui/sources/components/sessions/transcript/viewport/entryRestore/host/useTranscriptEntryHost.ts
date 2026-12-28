@@ -158,6 +158,7 @@ type TranscriptEntryHostDeps = Readonly<{
      * (Legend `onLoad`). Before it, the DOM viewport is not the reader's settled position.
      */
     firstListPaintObservedRef: Readonly<{ current: boolean }>;
+    firstListPaintObserved?: boolean;
     jumpToSeq: number | null | undefined;
     lastScrollOffsetForIntentRef: MutableRef<number | null>;
     lastUserScrollIntentAtMsRef: TranscriptUserScrollIntentTimestampReader;
@@ -690,6 +691,12 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         const renderedItems = deps.listDataRef.current;
         const items = Platform.OS === 'web' ? deps.decomposedItems : renderedItems;
         const anchor = entryViewport.anchor;
+        // Web fill settles before the newest page arrives. An empty list or a
+        // viewport-sized placeholder cannot give a saved anchor a final verdict.
+        const fillSettled = deps.sessionOpenLatch.initialFillStatus() === 'done'
+            && (Platform.OS !== 'web' || !anchor || (items.length > 0 && (
+                contentHeight > layoutHeight || (deps.firstListPaintObserved ?? deps.firstListPaintObservedRef.current)
+            )));
         const exactAnchorSourceIndex = anchor
             ? resolveTranscriptViewportAnchorIndex({ anchor, items })
             : null;
@@ -740,7 +747,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
             deadlineMs: resolveEntryRestoreDeadlineMs(),
             exactAnchorCommandIndex,
             exactAnchorIndex: exactAnchorSourceIndex,
-            fillSettled: deps.sessionOpenLatch.initialFillStatus() === 'done',
+            fillSettled,
             items,
             jumpToSeqActive: deps.jumpToSeq != null || deps.latestJumpToSeqRef.current != null,
             layoutHeight,
@@ -767,6 +774,8 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         canRequestBoundedEntryViewportMaterialization,
         deps.decomposedItems,
         deps.entryRestoreOwner,
+        deps.firstListPaintObserved,
+        deps.firstListPaintObservedRef,
         deps.isViewportAnchorSeqLoaded,
         deps.jumpToSeq,
         deps.renderWindowProjection,
