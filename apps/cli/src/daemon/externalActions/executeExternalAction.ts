@@ -68,7 +68,8 @@ import { isApiTokenActionEffectWithinTargetV1, isApiTokenGrantRestrictedV1, proj
 import { admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
-import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { SessionRunnerRuntimeRefreshActionInputV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { refuseExternalActionEnvelope, type StrictOpenPhase } from './externalActionEnvelopeRefusal';
 import type { DeploymentChildDerivationRefusal } from '@/api/externalActionExecutionAuthorization';
@@ -1111,6 +1112,17 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ? SessionRunnerRuntimeRefreshActionInputV1Schema.safeParse(decodedInput) : null;
   const signedRestartTarget = selectedProviderRestart?.success && selectedProviderRestart.data.connectedAccountModel
     && selectedProviderRestart.data.machineId === input.currentMachineId ? reconciliation.target : undefined;
+  // This Machine is already the signed receiver. Home verifies the exact Session
+  // effect below, including whether this installation is its Full replacement.
+  const selectedResume = actionId.data === SESSION_OPEN_ACTION_ID_V1 && actionSurface === 'ui'
+    && accountPrincipal?.authentication.kind === 'account' && accountPrincipal.authority === 'present_user'
+    && !sessionActionOrigin && !workflowActionOrigin
+    && root && root.accountId === input.currentAccountId && root.accountId === root.custodianAccountId
+    && root.target.kind === 'machine' && root.target.machineId === input.currentMachineId
+    && reconciliation.target?.kind === 'session'
+    ? SessionResumeRequestV1Schema.safeParse(readRecord(decodedInput).resumeRequest) : null;
+  const signedResumeTarget = selectedResume?.success && reconciliation.target?.kind === 'session'
+    && selectedResume.data.sessionId === reconciliation.target.sessionId ? reconciliation.target : undefined;
   // The final target resolver is deliberately after parsed-input reconciliation
   // so an explicit or input-derived Session is proved current immediately
   // before the canonical Action executor runs.
@@ -1119,7 +1131,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let sharedSession = false;
   trace('target_resolution.begin');
   try {
-    target = signedRestartTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
+    target = signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
       actionId: actionId.data,
       actionInput: decodedInput,
       target: reconciliation.target,
@@ -1180,7 +1192,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
   }
 
-  if (signedRestartTarget) expectedSessionMachineId = input.currentMachineId;
+  if (signedRestartTarget || signedResumeTarget) expectedSessionMachineId = input.currentMachineId;
 
   let admittedAuthorization: ExternalActionExecutionAuthorizationV1 | undefined = executionAuthorization?.success
     ? { ...(requesterContext?.authorization ?? executionAuthorization.data) } : undefined;

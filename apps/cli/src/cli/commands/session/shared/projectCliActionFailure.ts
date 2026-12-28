@@ -1,4 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { isSessionWithoutRequesterSignInCauseV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -162,6 +164,13 @@ export function resolveActionFailureMessage(
   if (isRecord(details) && details.reason === 'client_unavailable' && isRecord(details.recovery)
     && details.recovery.kind === 'connect_client' && typeof details.recovery.instruction === 'string') {
     return details.recovery.instruction;
+  }
+  if (options?.actionId === SESSION_OPEN_ACTION_ID_V1 || options?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    const detailCode = isRecord(details) ? readSpawnSessionRefusalCode(normalizeSpawnSessionErrorDetail(details.errorDetail)) : null;
+    const diagnostics = isRecord(details) && isRecord(details.failureCause) ? details.failureCause : null;
+    if ([errorCode, failureCause?.errorCode, detailCode, diagnostics?.errorCode].includes('AGENT_RESUME_PROVIDER_STATE_MISSING')) {
+      return 'The Agent could not reopen this conversation. Open this Session in the Happier app and choose Continue with history.';
+    }
   }
   if (errorCode === 'usage_limit' || errorCode === 'spawn_failed') {
     const cause = readSessionRuntimeFailureCause(errorCode === 'usage_limit' ? { details }

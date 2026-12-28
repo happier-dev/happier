@@ -57,7 +57,7 @@ describe('original CLI Session Action delivery', () => {
             const machineId = 'rebuilt-machine';
             const installationId = 'rebuilt-installation';
             const missingHistory = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
-            const metadata = { machineId: predecessorMachineId, path: '/workspaces/rebuild', flavor: 'pi' };
+            const metadata = { machineId: predecessorMachineId, host: 'previous-host', path: '/workspaces/rebuild', flavor: 'pi' };
             const session = createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: mode, share: null,
                 machineId: predecessorMachineId,
                 metadata: mode === 'e2ee' ? encryptSessionPayload({ ctx, payload: metadata }) : JSON.stringify(metadata),
@@ -120,6 +120,12 @@ describe('original CLI Session Action delivery', () => {
             const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
                 actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
+            if (action === 'resume') {
+                const status = await executor.execute('session.status.get', { sessionId }, { surface: 'cli' });
+                expect(status, JSON.stringify(status)).toMatchObject({ ok: true,
+                    result: { session: { id: sessionId, active: false, machineId }, awareness: { workspace: { machineId } } } });
+                if (status.ok) expect(status.result).not.toMatchObject({ session: { host: metadata.host } });
+            }
             const result = action === 'resume'
                 ? await executor.execute('session.open', { sessionId, intent: 'resume' }, { surface: 'cli' })
                 : await executor.execute('session.message.send', { sessionId, message: 'Next prompt', reply: 'wait' }, { surface: 'cli' });

@@ -5,7 +5,8 @@ import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthoriza
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, ACTION_INVOKE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1, isCodeIntelligenceQueryKindForAction } from '@happier-dev/protocol/actions/actionIds';
+import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, ACTION_INVOKE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1, isCodeIntelligenceQueryKindForAction } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectWorkspaceSyncOpenActionV1, SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { HandoffTargetReplacementPreflightV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -116,7 +117,7 @@ function isOwnMachineRootNativePhase(binding: ExternalActionExecutionAuthorizati
   if (method === RPC_METHODS.DAEMON_LSP_QUERY) {
     return isCodeIntelligenceQueryKindForAction(actionId, body?.kind);
   }
-  if (actionId === 'session.open') {
+  if (actionId === SESSION_OPEN_ACTION_ID_V1) {
     // A managing Session's headless Resume of its child.
     return method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE
       || (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)
@@ -127,6 +128,14 @@ function isOwnMachineRootNativePhase(binding: ExternalActionExecutionAuthorizati
   }
   return method === RPC_METHODS.CAPABILITIES_INVOKE && typeof body?.method === 'string'
     && resolveCapabilityInvocationExternalActionEffectV1(body.method, binding) === actionId;
+}
+
+/** Only a person signed in to the Account may Resume here from a Machine root; an API key or an agent keeps its own limits. */
+export function isPresentPersonResumeRoot(binding: ExternalActionExecutionAuthorizationV1['binding'],
+  context: Pick<ActionExecutorContext, 'authority'> | undefined): boolean {
+  return binding.actionId === SESSION_OPEN_ACTION_ID_V1 && binding.accountId === binding.custodianAccountId
+    && 'authentication' in binding && binding.authentication.kind === 'account'
+    && readExternalActionBindingAuthority(binding) === 'present_user' && context?.authority === 'present_user';
 }
 
 function isConnectedAccountControlPhase(actionId: string, input: Parameters<CliMachineActionCall>[0]): boolean {
@@ -457,6 +466,18 @@ export function createCliMachineActionTransport(
       && managedBinding.sessionActionOrigin !== undefined && input.context?.actionCaller?.kind === 'session'
       && managedBinding.sessionActionOrigin.caller.sessionId === input.context.actionCaller.sessionId
       && isOwnMachineRootNativePhase(managedBinding, input.method, input.request);
+    // The verified machine root resolved to an exact Session at ingress.
+    // Spend its native Resume here with the receiving admission.
+    const resumeTarget = input.context?.externalActionTarget;
+    const admittedLocalResume = managedBinding !== undefined && isPresentPersonResumeRoot(managedBinding, input.context)
+      && input.effectActionId === SESSION_OPEN_ACTION_ID_V1
+      && originalRequester?.authorization === executionAuthorization
+      && managedBinding.target.kind === 'machine' && managedBinding.target.machineId === input.machineId
+      && resumeTarget?.kind === 'session'
+      && isOwnMachineRootNativePhase(managedBinding, input.method, input.request)
+      && (input.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE
+        || input.request !== null && typeof input.request === 'object'
+          && 'sessionId' in input.request && input.request.sessionId === resumeTarget.sessionId);
     if (signedRollbackWake && !admittedRollbackWake) {
       throw new RpcError('The admitted rollback Session Machine is unavailable.', 'target_unavailable');
     }
@@ -465,7 +486,7 @@ export function createCliMachineActionTransport(
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot
+        : admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume
           || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing

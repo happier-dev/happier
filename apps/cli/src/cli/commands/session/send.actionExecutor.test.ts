@@ -635,6 +635,27 @@ describe('happier session send truthfulness over the canonical admission status'
     } finally { output.restore(); }
   });
 
+  it('offers transcript recovery for the exact start refusal before accepting the input', async () => {
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+    const failureCause = { phase: 'session.message.requester_resume', errorClass: 'Error', errorCode: code, httpStatus: null };
+    const result = { status: 'rejected', code: 'session_input_target_unavailable', failureCause };
+    execute.mockResolvedValueOnce({ ok: true, result });
+    const text = captureConsoleText();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--wait'], credentials);
+    } finally { text.restore(); }
+    expect(text.text()).toContain('Continue with history');
+    execute.mockResolvedValueOnce({ ok: true, result });
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--wait', '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: false, error: {
+        code: result.code, details: { status: 'rejected', failureCause },
+      } });
+    } finally { output.restore(); }
+  });
+
   it('shows the missing folder and Re-queue recovery for a refused wake', async () => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
     const errorDetail = { kind: 'launch_error', code: 'SESSION_DIRECTORY_MISSING', message: 'The Session folder is missing.' };

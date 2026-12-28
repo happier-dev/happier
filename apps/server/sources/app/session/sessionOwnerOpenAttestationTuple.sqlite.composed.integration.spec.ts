@@ -1,14 +1,17 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { db } from '@/storage/db';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
+import { encrypt } from '../../../../cli/src/api/encryption';
 import { buildSessionMetadataEnvelopeFields } from '../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { updateSessionMetadataWithRetry } from '../../../../cli/src/session/metadata/updateSessionMetadataWithRetry';
 import { patchSessionMetadataEnvelopeTuple } from '../../../../cli/src/session/transport/http/sessionsHttp';
@@ -38,18 +41,19 @@ describe('owner open-attestation metadata tuple (SQLite)', () => {
         await harness?.close();
     });
 
-    it('retires a recovered startup issue after confirmed idle open and stop without losing failed-turn history', async () => {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain',
-            metadata: JSON.stringify({ t: 'plain', v: {} }), active: false } });
+    it.each(['plain', 'e2ee'] as const)('retires a recovered startup issue after confirmed idle open and stop without losing failed-turn history (%s)', async encryptionMode => {
+        const owner = await db.account.create({ data: { encryptionMode,
+            ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode,
+            metadata: encryptionMode === 'e2ee' ? encodeBase64(encrypt(randomBytes(32), 'legacy', {})) : '{}', active: false } });
         const authentication = createPresentUserSessionAccessAuthentication();
         const lifecycle = createSessionTurnLifecycle({ session: { sessionId: session.id,
             enqueueSessionTurnMutation: async mutation => {
-                expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation })).toMatchObject({ ok: true });
+                expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation })).toMatchObject({ ok: true, didApply: true });
             } } });
         const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
-            error: { code: 'native_agent_privileged_effect_authority_unavailable' }, occurredAt: Date.now() - 1000 });
-        await lifecycle.failTurn({ issue, allocateWhenIdle: true });
+            error: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' }, occurredAt: Date.now() - 1000 });
+        await lifecycle.failTurn({ issue, occurredAt: issue.occurredAt, allocateWhenIdle: true });
         const failed = await db.session.findUniqueOrThrow({ where: { id: session.id } });
         expect(resolveSessionStartFailureNotice({ issue: parseStoredSessionRuntimeIssue(failed.lastRuntimeIssue), sessionActive: failed.active }))
             .toMatchObject({ code: issue.code });

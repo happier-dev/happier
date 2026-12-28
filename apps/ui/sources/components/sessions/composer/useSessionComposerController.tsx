@@ -5032,7 +5032,7 @@ export function useSessionComposerController({
             } : presentation.recovery === 'choose_account' && !isReadOnly && connectedServicesAuthRecoveryChip ? {
                 recovery: { label: t('session.pendingActivation.actions.chooseAccount'), onPress: openSessionAccountChooser },
             } : canContinue ? {
-                recovery: { label: t('common.continue'), onPress: continueWithHistory },
+                recovery: { label: t('session.startFailure.continueWithHistory'), onPress: continueWithHistory },
             } : signInTeamId && sessionRouteServerId ? {
                 recovery: presentTeamSignInRequired({ code: 'team_authentication_required', teamId: signInTeamId,
                     serverId: sessionRouteServerId, accepted: [], navigate: href => router.push(href) }).action,
@@ -8010,6 +8010,13 @@ export function useSessionComposerController({
                     });
                     const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult, message: SentMessageAddress) => {
                         if (!redirectTargets) {
+                            if (!isEmbedWindowContext() && !isReadOnly && (result.errorDetail || result.details)) {
+                                const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
+                                if (presentation.kind === 'alert' && presentation.recovery === 'continue_from_transcript') {
+                                    presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, result);
+                                    return;
+                                }
+                            }
                             if (showCloudConsent(result.errorCode ?? result.type, result.errorMessage)) return;
                             if (isComposerHomeUnreachable(result) && reportHomeUnanswered(true)) return;
                             alertComposerActionResultFailure(result, {

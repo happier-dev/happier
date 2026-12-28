@@ -2785,7 +2785,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             const labels = buttons.map(button => button.text);
             if (variant === 'transient') {
                 expect(title).toBe('session.resumeFailed');
-                expect(labels).not.toContain('common.continue');
+                expect(labels).not.toContain('session.startFailure.continueWithHistory');
                 // Resume stays the next step for a failure a retry can recover.
                 expect(findAgentInput(screen).props.connectionStatus?.action).toMatchObject({ label: 'session.pendingActivation.actions.resume' });
                 return;
@@ -2795,11 +2795,11 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 expect(labels).toEqual(['approvals.technicalDetails', 'common.ok']);
                 return;
             }
-            expect(labels).toEqual(['common.continue', 'approvals.technicalDetails', 'common.ok']);
+            expect(labels).toEqual(['session.startFailure.continueWithHistory', 'approvals.technicalDetails', 'common.ok']);
             await act(async () => { buttons.find(button => button.text === 'approvals.technicalDetails')?.onPress?.(); });
             expect(readActionFailureDetails((modalMockState.current!.spies.alert.mock.calls.at(-1)?.[1])))
                 .toMatchObject({ code, phase: 'session.open', reasonCode: code });
-            await act(async () => { buttons.find(button => button.text === 'common.continue')?.onPress?.(); });
+            await act(async () => { buttons.find(button => button.text === 'session.startFailure.continueWithHistory')?.onPress?.(); });
             await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
                 pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
             })));
@@ -2950,6 +2950,52 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it('continues from the transcript after Send cannot open the old Agent conversation', async () => {
+        // Other scenarios leave an unsent continuation for this harness's shared Session.
+        const { listNewSessionDraftProjections, purgeSessionDraftPresentation } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        for (const { draftId } of listNewSessionDraftProjections(scope())) {
+            await purgeSessionDraftPresentation({ scope: scope(), address: { kind: 'newSession', draftId } });
+        }
+        await stoppedSession();
+        const machineId = 'rebuilt-machine';
+        storage.getState().applyMachines([createMachineFixture({ id: machineId, active: true, activeAt: Date.now() })],
+            true, { sourceServerId: runtime.serverId });
+        storage.setState({ settings: { ...storage.getState().settings, sessionReplayEnabled: true } });
+        const draft = 'Keep the unsent draft';
+        const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+        homeSendResult = () => ({ ok: false, errorCode: 'SPAWN_FAILED', error: 'Agent could not open its conversation',
+            details: { errorDetail: { kind: 'launch_error', code, message: 'Agent could not open its conversation' } } });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, draft);
+            await send(screen);
+            await expectHomeSend({ message: draft });
+            await waitForSubmittedDraft(screen);
+            expect(readComposerText(findAgentInput(screen))).toBe(draft);
+            const buttons = modalMockState.current?.spies.alert.mock.calls.at(-1)?.[2];
+            const recovery = buttons?.find(button => button.text === 'session.startFailure.continueWithHistory');
+            expect(recovery?.onPress).toBeTypeOf('function');
+            guestResumeHttp = { machine: ownerMachineRow('m-target'), request: async input => {
+                if (new URL(String(input)).pathname !== '/v2/sessions/s1') return null;
+                const { session } = createPlainSessionByIdResponseFixture(currentSession());
+                return Response.json({ session: { ...session, replacementContinuation: { status: 'resume',
+                    predecessorMachineId: 'm-target', machineId, installationId: 'rebuilt-installation' } } });
+            } };
+            await act(async () => { recovery?.onPress?.(); });
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
+                pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
+            })));
+            const { draftId } = routerPushSpy.mock.calls.at(-1)![0].params;
+            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            expect(readNewSessionDraftFromRepository({ scope: scope(), draftId })).toMatchObject({
+                selectedMachineId: machineId,
+                continuedSession: { sourceContext: { sourceSessionId: 's1', continuation: true, forkPoint: { type: 'latest' } } },
+            });
+            expect(homeSends).toHaveLength(1);
+            expect(pendingWrites()).toEqual([]);
+        } finally { await screen.unmount(); }
     });
 
     it('keeps accepted input and exposes the pool cause when its direct wake fails', async () => {

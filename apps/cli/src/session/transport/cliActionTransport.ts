@@ -16,7 +16,7 @@ import { isAuthenticationError, readHomeRefusalCode } from '@/api/client/httpSta
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { getPreferredHostName } from '@/daemon/machine/metadata';
 import { createCliBoundSessionMetadataReader } from '../actions/resolveCliActionCallerSession';
-import type { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
+import type { AdmittedResumeReplacement, requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { type SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { enqueueSessionOpenRequest, readSessionStartSignInHold, waitForRequestedSessionStart } from '@/session/services/enqueueSessionOpenRequest';
@@ -83,6 +83,7 @@ export type CliSessionActionTransport = Readonly<{
     waitForReady?: boolean;
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
+    admittedReplacement?: AdmittedResumeReplacement;
   }>) => Promise<InactiveSessionResumeResult>;
   callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null, authority?: SessionRpcAuthority) => Promise<unknown>;
   readSessionActionRpcOrigin: (method: string, context: ActionExecutorContext) => SessionActionRpcOriginV1;
@@ -222,6 +223,7 @@ export function createCliSessionActionTransport(
     waitForReady?: boolean;
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
+    admittedReplacement?: AdmittedResumeReplacement;
   }>): Promise<InactiveSessionResumeResult> => withProjectHome(async () => {
     if (input.transport.rawSession.active === true && !input.resumeRequest) {
       return { ok: true } as const;
@@ -276,8 +278,10 @@ export function createCliSessionActionTransport(
       ...(input.approvedNewDirectoryCreation === true ? { approvedNewDirectoryCreation: true } : {}),
       ...(input.resumeRequest && params.machineActionDirectTargetTransport
         ? { machineRpcTransportMachineId: params.machineActionDirectTargetTransport.machineId } : {}),
+      ...(input.admittedReplacement ? { admittedReplacement: input.admittedReplacement } : {}),
       machineRpcTransport: (method, request, options) => callMachineAction({
-        machineId: normalizeStringValue(input.transport.rawSession.machineId) ?? normalizeStringValue(metadata.machineId) ?? '',
+        machineId: input.admittedReplacement?.machineId ?? normalizeStringValue(input.transport.rawSession.machineId)
+          ?? normalizeStringValue(metadata.machineId) ?? '',
         method, request, ...options, exactMachine: true, requireCurrentMachine: true,
         ...(input.context ? { context: input.context, authority: input.context.authority } : {}),
         ...(input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1 && input.context?.externalActionExecutionAuthorization

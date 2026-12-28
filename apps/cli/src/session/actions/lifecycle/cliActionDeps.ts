@@ -16,13 +16,13 @@ import { SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/ac
 import type { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import type { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
-import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
+import type { AdmittedResumeReplacement, InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
+import { isPresentPersonResumeRoot, type CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { isFullSessionId } from '@/session/query/resolveSessionId';
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionDelete' | 'sessionOpen' | 'sessionFork' | 'sessionContinueWithReplay' | 'sessionRollback' | 'checkpointCodeRollback' | 'sessionContinuationInspect' | 'sessionAgentTransition' | 'sessionArchiveSet'> & Required<Pick<ActionExecutorDeps, 'sessionOpen' | 'sessionFork' | 'sessionRollback'>>;
@@ -116,13 +116,30 @@ export function createCliSessionLifecycleActionDeps(
       if (!transport.ok) {
         return { ok: false, errorCode: transport.code, error: transport.code };
       }
+      let admittedReplacement: AdmittedResumeReplacement | undefined;
       if (resumeRequest) {
         const request = SessionResumeRequestV1Schema.safeParse(resumeRequest);
+        const direct = params.machineActionDirectTargetTransport;
+        if (!request.success || request.data.sessionId !== transport.sessionId || !direct) {
+          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        }
         const machineId = normalizeStringValue(transport.rawSession.machineId)
           ?? normalizeStringValue(readTransportSessionOwnerMetadata(transport, context)?.machineId);
-        if (!request.success || request.data.sessionId !== transport.sessionId
-          || !params.machineActionDirectTargetTransport || params.machineActionDirectTargetTransport.machineId !== machineId) {
-          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        if (direct.machineId !== machineId) {
+          const replacement = transport.rawSession.replacementContinuation;
+          const verified = context?.verifiedExternalActionRequester?.authorization;
+          const binding = verified?.binding;
+          const target = context?.externalActionTarget;
+          if (replacement?.status !== 'resume' || replacement.machineId !== direct.machineId
+            || replacement.installationId !== params.externalActionMachineInstallationId
+            || verified !== context?.externalActionExecutionAuthorization
+            || !binding || !isPresentPersonResumeRoot(binding, context) || binding.machineId !== direct.machineId
+            || binding.installationId !== replacement.installationId || binding.target.kind !== 'machine'
+            || binding.target.machineId !== direct.machineId || target?.kind !== 'session'
+            || target.sessionId !== transport.sessionId) {
+            return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+          }
+          admittedReplacement = replacement;
         }
       }
       if (transport.rawSession.active === true && !resumeRequest) {
@@ -141,6 +158,7 @@ export function createCliSessionLifecycleActionDeps(
         effectActionId: 'session.open',
         ...(context ? { context } : {}),
         ...(resumeRequest ? { resumeRequest } : {}),
+        ...(admittedReplacement ? { admittedReplacement } : {}),
         ...(approvedNewDirectoryCreation === true || resumeRequest?.approvedNewDirectoryCreation === true
           ? { approvedNewDirectoryCreation: true } : {}),
         ...(signal ? { signal } : {}),

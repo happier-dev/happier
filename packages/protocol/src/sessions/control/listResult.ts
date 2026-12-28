@@ -10,6 +10,7 @@ import { PrimaryTurnStatusV1Schema, SessionRuntimeIssueV1Schema } from './runtim
 import { SessionRuntimeScheduledWakeSchema, SessionRuntimeActivityStateSchema, refineRuntimeActivityProjectionFields } from '../runtime/activity/sessionRuntimeActivity.js';
 import { SessionBotV1Schema, readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { SessionBotFaceV1Schema, readSessionBotFaceV1 } from '../identity/sessionBotFaceV1.js';
+import type { V2SessionRecord } from './contract.js';
 
 export const SessionSummarySchema = lazyZodSchema(() => z.looseObject({
   id: z.string().check(z.minLength(1)),
@@ -71,7 +72,7 @@ type SessionSummarySourceFieldsV1 = 'archivedAt' | 'pendingCount' | 'pendingBloc
     | 'encryptionMode' | 'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt' | 'lastRuntimeIssue'
     | 'runtimeActivityState' | 'runtimeActivityActiveCount' | 'runtimeActivityScheduledWake' | 'runtimeActivityObservedAt' | 'runtimeActivityRevision'
     | 'pendingActivationAuthorization' | 'manager' | 'managedSessions';
-type SessionSummarySourceV1 = Pick<SessionSummary, 'id' | 'createdAt' | 'updatedAt' | 'active' | 'activeAt'> & {
+type SessionSummarySourceV1 = Pick<SessionSummary, 'id' | 'createdAt' | 'updatedAt' | 'active' | 'activeAt'> & Pick<V2SessionRecord, 'replacementContinuation'> & {
   readonly [Key in SessionSummarySourceFieldsV1]?: SessionSummary[Key] | null;
 } & { rollbackEligibleTurnStarts?: readonly number[] | null };
 
@@ -89,8 +90,9 @@ export function projectSessionSummaryV1(input: Readonly<{
   const tag = typeof metadata?.tag === 'string' ? metadata.tag : undefined;
   const title = typeof summary?.text === 'string' ? summary.text.trim() : undefined;
   const path = typeof metadata?.path === 'string' ? metadata.path : undefined;
-  const host = typeof metadata?.host === 'string' ? metadata.host : undefined;
-  const machineId = typeof metadata?.machineId === 'string' ? metadata.machineId.trim() : undefined;
+  const replacement = row.replacementContinuation?.status === 'resume' ? row.replacementContinuation : undefined;
+  const host = !replacement && typeof metadata?.host === 'string' ? metadata.host : undefined;
+  const machineId = replacement?.machineId ?? (typeof metadata?.machineId === 'string' ? metadata.machineId.trim() : undefined);
   const timestamp = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
   const nullableTimestamp = (value: unknown): value is number | null => value === null || timestamp(value);
   const share = row.share === null ? null : row.share && typeof row.share.accessLevel === 'string'

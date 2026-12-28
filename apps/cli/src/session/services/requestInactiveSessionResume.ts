@@ -217,6 +217,8 @@ export function projectResumeActionFailure(value: unknown): Extract<InactiveSess
   };
 }
 
+export type AdmittedResumeReplacement = Extract<NonNullable<RawSessionRecord['replacementContinuation']>, { status: 'resume' }>;
+
 /** Canonical inactive resume; automatic delivery retains explicit Stop custody. */
 export async function requestInactiveSessionResume(params: Readonly<{
   credentials: StoredCredentials;
@@ -240,6 +242,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
   unattendedStart?: Readonly<{ accountEncryptionMode: AccountEncryptionMode }>;
   /** Existing admitted Action context; the native Session owner retains launch custody. */
   actionContext?: ActionExecutorContext;
+  admittedReplacement?: AdmittedResumeReplacement;
   externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
   /** The hosting daemon reuses its existing exact-machine launch owner. */
   spawnSession?: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
@@ -305,8 +308,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
     ...(params.explicitResumeRequestedAt !== undefined ? { requestedAt: params.explicitResumeRequestedAt } : {}),
   }) : undefined;
   // The Session's Machine owns its launch; an installed transport serves only its own Machine.
+  const receiverMachineId = params.admittedReplacement?.machineId ?? machineId;
   const machineRpcTransport = params.machineRpcTransportMachineId === undefined
-    || params.machineRpcTransportMachineId === machineId ? params.machineRpcTransport : undefined;
+    || params.machineRpcTransportMachineId === receiverMachineId ? params.machineRpcTransport : undefined;
   const followsHistoricalSession = params.executionAuthority === 'present_user' && !params.spawnSession
     && !params.machineRpcTransportMachineId && !params.externalAction
     && !params.actionContext?.externalActionExecutionAuthorization && !params.actionContext?.externalActionCredential;
@@ -315,7 +319,10 @@ export async function requestInactiveSessionResume(params: Readonly<{
     ? { ok: false, code: 'requester_session_custody_unavailable', message: 'This replacement cannot open the original Session.', effectAttempted: false }
     : { ok: false, code: 'authority_unavailable', message: 'Home has no available replacement for this Session.', effectAttempted: false };
   const replacement = continuation?.status === 'resume' ? continuation : undefined;
-  let readinessTarget: { machineId: string; expectedInstallationId?: string } = { machineId };
+  let readinessTarget: { machineId: string; expectedInstallationId?: string } = {
+    machineId: receiverMachineId,
+    ...(params.admittedReplacement ? { expectedInstallationId: params.admittedReplacement.installationId } : {}),
+  };
   const startedAtMs = Date.now();
   const readinessSpawnNonce = params.waitForReady === true
     ? createStableSpawnNonce('inactive-session.resume', {
@@ -403,7 +410,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
         )
       : await callMachineRpc({
           credentials: params.credentials,
-          machineId: replacement?.predecessorMachineId ?? machineId,
+          machineId: replacement?.predecessorMachineId ?? receiverMachineId,
           method,
           requestId: spawnRpcRequestId,
           request,

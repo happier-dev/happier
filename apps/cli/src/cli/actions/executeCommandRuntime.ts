@@ -736,6 +736,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       await reportFailure({
         json,
         kind,
+        actionId: command.actionId,
         failure: { ...classified, ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) },
         extraFields: presentation?.failureFields?.(classified, context) ?? null,
         data: json ? presentation?.failureData?.(classified, context) : null,

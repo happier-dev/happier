@@ -102,7 +102,8 @@ function buildCliSessionAwarenessInputFromPresentationV1(
   const controlServiceability = readSessionTerminalControlServiceabilityStateV1(terminal?.controlServiceabilityV1);
   const forkParentSessionId = fork?.v === 1 ? readText(fork.parentSessionId) : null;
   const path = readText(metadata?.path);
-  const machineId = readText(metadata?.machineId);
+  const machineId = row.replacementContinuation?.status === 'resume' ? row.replacementContinuation.machineId
+    : readText(metadata?.machineId);
   const workflow = SessionWorkflowActivityHeadlineV1Schema.safeParse(metadata?.sessionWorkflowActivityHeadlineV1);
 
   // V2 active/activeAt are the persisted Session publisher-presence facts also read by

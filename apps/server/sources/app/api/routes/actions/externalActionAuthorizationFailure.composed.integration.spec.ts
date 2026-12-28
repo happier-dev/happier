@@ -104,6 +104,25 @@ it.each(['plain', 'e2ee'] as const)('allows the recorded full replacement to ver
         await pointReplacementAt(successor.machine.id);
         expectOriginalTargetRefusal(await verify(unrelated, SESSION_OPEN_ACTION_ID_V1));
         expectOriginalTargetRefusal(await verify(successor, SESSION_MESSAGE_SEND_ACTION_ID_V1));
+
+        const successorWhere = { id: successor.machine.id };
+        await db.machine.update({ where: successorWhere, data: { accessClass: 'restricted' } });
+        expectOriginalTargetRefusal(await verify(successor, SESSION_OPEN_ACTION_ID_V1));
+        await db.machine.update({ where: successorWhere, data: { accessClass: 'full' } });
+
+        const sessionWhere = { id: sessionId };
+        await db.session.update({ where: sessionWhere, data: { active: true } });
+        expectOriginalTargetRefusal(await verify(successor, SESSION_OPEN_ACTION_ID_V1));
+        await db.session.update({ where: sessionWhere, data: { active: false, archivedAt: new Date() } });
+        expectOriginalTargetRefusal(await verify(successor, SESSION_OPEN_ACTION_ID_V1));
+        const runtimeTarget = (receiver: typeof successor) => ({
+            homeId: serverId, accountId: owner.id, sessionId, machineId: receiver.machine.id,
+            installationId: receiver.machine.installationId!,
+        });
+        await db.session.update({ where: sessionWhere, data: { archivedAt: null, runtimeMachineTarget: runtimeTarget(unrelated) } });
+        expectOriginalTargetRefusal(await verify(successor, SESSION_OPEN_ACTION_ID_V1));
+        await db.session.update({ where: sessionWhere, data: { runtimeMachineTarget: runtimeTarget(predecessor) } });
+
         expect(await db.accessKey.count({ where: { sessionId } })).toBe(0);
         const response = await verify(successor, SESSION_OPEN_ACTION_ID_V1);
         expect(response.statusCode, response.body).toBe(200);
