@@ -126,16 +126,18 @@ it('leads one Check with the card summary: its value, what it measures and the t
   expect(loading.findByTestId('l.readings')).not.toBeNull();
 });
 
-it('shows a pinned check’s runs as history while its observer is offline', async () => {
+it('shows a pinned check’s runs as history while paused or offline', async () => {
   const { act } = await import('@/dev/testkit');
   const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
   const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
   const { ServiceCheckBars } = await import('./ServiceCheckBars');
+  const { ReadingDots } = await import('@happier-dev/plugin-ui/presentation');
+  const { formatShortRelativeTime } = await import('@/utils/time/formatShortRelativeTime');
   const now = Date.now();
   const observer = createMachineFixture({ id: 'collector', active: true, activeAt: now, presenceProtocolVersion: 1, storageMode: 'plain' });
   const scope = await account.restore({ machines: [observer] });
   const row = { ...createServiceCheckRowFixture({ key: 'checkout', keyFlow: checkout, state: 'failing',
-    failingValue: 1420, nowMs: NOW }), scope };
+    failingValue: 1420, nowMs: now - 3 * 60 * 60 * 1000 }), scope };
   let setEnabled: React.Dispatch<React.SetStateAction<boolean>> = () => {};
   function PinnedCheck() {
     const [enabled, updateEnabled] = React.useState(true);
@@ -157,14 +159,21 @@ it('shows a pinned check’s runs as history while its observer is offline', asy
     expect(meta.getTextContent()).toBe('Failing');
     expect(summary()?.tone).toBe('warning');
     const cells = runHistory()?.cells;
+    const dots = () => screen.findAllByType(ReadingDots)[0]?.props;
+    const until = dots()?.until;
+    if (typeof until !== 'number') throw new Error('Expected the plot to end at its latest observation');
+    const historicalLabel = formatShortRelativeTime(until);
+    expect(dots()?.endLabel).toBe('Now');
     await updatePresence(false, now + 1);
     expect(meta.getTextContent()).toContain('Not checked since');
     expect(summary()).toMatchObject({ figure: formatServiceCheckLatency(1420) });
     expect(summary()?.tone).toBeUndefined();
     expect(runHistory()).toMatchObject({ cells, stale: true });
+    expect(dots()).toMatchObject({ until, endLabel: historicalLabel });
     await act(async () => setEnabled(false));
     await meta.update(<>{lent.meta}</>);
     expect(meta.getTextContent()).toBe('Paused');
+    expect(dots()).toMatchObject({ until, endLabel: historicalLabel });
     await act(async () => setEnabled(true));
     await updatePresence(true, now + 2);
     expect(meta.getTextContent()).toBe('Failing');

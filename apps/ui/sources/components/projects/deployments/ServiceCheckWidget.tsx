@@ -232,7 +232,7 @@ export function ServiceCheckWidgetView(props: Readonly<{ row: ManagedConfiguredC
   return (
     <ServiceCheckGlance testID={props.testID} cells={facts.status === 'loading' ? 'loading' : cells} partialLead={facts.recent.partialLead}
       readings={facts.status === 'loading' ? 'loading' : facts.readings} limit={facts.limit}
-      until={facts.recent.bars.at(-1)?.observedAt ?? null} stale={stale}
+      until={facts.recent.bars.at(-1)?.observedAt ?? null} stale={stale} historical={!enabled || stale}
       metric={{ value: facts.valueText ?? '—', ...(facts.valueLabel ? { unit: facts.valueLabel } : {}),
         ...(caption ? { caption } : {}), ...(tone && caption ? { tone } : {}) }} />
   );
@@ -259,6 +259,7 @@ function ServiceCheckGlance(props: Readonly<{
   until: number | null;
   partialLead: boolean;
   stale?: boolean;
+  historical?: boolean;
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
@@ -299,7 +300,7 @@ function ServiceCheckGlance(props: Readonly<{
           {...(plotHeight === undefined ? {} : { plotHeight })}
           {...(props.until === null ? {} : { until: props.until })}
           startLabel={readings[0] ? formatShortRelativeTime(readings[0].at) : ''}
-          endLabel={readings.length === 0 ? '' : props.stale
+          endLabel={readings.length === 0 ? '' : props.historical
             ? (props.until === null ? '' : formatShortRelativeTime(props.until))
             : t('homeWidgets.latestRunsNow')} />
       </CorePluginUiPresentationScope>
