@@ -91,6 +91,7 @@ export type BundledPluginTranslationKey =
     | 'channels.telegram.setup.transport.poll'
     | 'channels.telegram.setup.transport.webhooks'
     | 'connectedServices.accountStatusConsent.devinNoticeBody'
+    | 'connectedServices.accountStatusConsent.githubCopilotNotice'
     | 'connectedServices.accountStatusConsent.googleAccountServiceNotice'
     | 'discord.automation.messageSource.setup.channel'
     | 'discord.automation.messageSource.setup.channel.description'
@@ -2359,10 +2360,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.catalogue.emptyDetail'
     | 'plugins.database.catalogue.emptyDetailTeams'
     | 'plugins.database.catalogue.next'
+    | 'plugins.database.catalogue.nextIndexes'
     | 'plugins.database.catalogue.nextSchemas'
     | 'plugins.database.catalogue.nextTables'
     | 'plugins.database.catalogue.noQueries'
     | 'plugins.database.catalogue.noTeamQueries'
+    | 'plugins.database.catalogue.previousIndexes'
     | 'plugins.database.catalogue.previousSchemas'
     | 'plugins.database.catalogue.previousTables'
     | 'plugins.database.catalogue.queriesDetail'
@@ -2661,6 +2664,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.noStatements'
     | 'plugins.database.insights.noTables'
     | 'plugins.database.insights.nothingFound'
+    | 'plugins.database.insights.nothingFoundOnPage'
     | 'plugins.database.insights.ofShownTime'
     | 'plugins.database.insights.ofStatementTime'
     | 'plugins.database.insights.oneCallLine'
@@ -11892,6 +11896,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.telegram.setup.transport.poll",
   "channels.telegram.setup.transport.webhooks",
   "connectedServices.accountStatusConsent.devinNoticeBody",
+  "connectedServices.accountStatusConsent.githubCopilotNotice",
   "connectedServices.accountStatusConsent.googleAccountServiceNotice",
   "discord.automation.messageSource.setup.channel",
   "discord.automation.messageSource.setup.channel.description",
@@ -14160,10 +14165,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.catalogue.emptyDetail",
   "plugins.database.catalogue.emptyDetailTeams",
   "plugins.database.catalogue.next",
+  "plugins.database.catalogue.nextIndexes",
   "plugins.database.catalogue.nextSchemas",
   "plugins.database.catalogue.nextTables",
   "plugins.database.catalogue.noQueries",
   "plugins.database.catalogue.noTeamQueries",
+  "plugins.database.catalogue.previousIndexes",
   "plugins.database.catalogue.previousSchemas",
   "plugins.database.catalogue.previousTables",
   "plugins.database.catalogue.queriesDetail",
@@ -14462,6 +14469,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.noStatements",
   "plugins.database.insights.noTables",
   "plugins.database.insights.nothingFound",
+  "plugins.database.insights.nothingFoundOnPage",
   "plugins.database.insights.ofShownTime",
   "plugins.database.insights.ofStatementTime",
   "plugins.database.insights.oneCallLine",
