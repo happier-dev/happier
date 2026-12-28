@@ -12,6 +12,8 @@ import type { FileFindSeed } from '@/components/appShell/panes/fileFindSeedHando
 import { getFileLanguageFromPath } from '@/utils/code/fileLanguage';
 import { RichMarkdownEditorPanel } from '@/components/ui/markdown/editor/RichMarkdownEditorPanel';
 import { useMarkdownEditMode } from '@/components/ui/markdown/editor/useMarkdownEditMode';
+import { resolveMarkdownRichDisabledReasonCopy } from '@/components/ui/markdown/editor/core/eligibility/markdownRichDisabledReasonCopy';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 import { useMarkdownLiveValue, type MarkdownLiveValueStore } from './useMarkdownLiveValue';
 import { Text } from '@/components/ui/text/Text';
 import type { MarkdownEditorController } from '@/components/ui/markdown/editor/markdownEditorTypes';
@@ -111,7 +113,8 @@ export type MarkdownCodeEditorFieldProps = Readonly<{
 const TOOLBAR_SLOT_STYLE = { flex: 1, minWidth: 0 } as const;
 // One key tall, so the switch stands centred on the toolbar's last line however many lines it wraps to.
 const MODE_MENU_SLOT_STYLE = { flexShrink: 0, minHeight: EDITOR_ACCESSORY_KEY_SIZE, justifyContent: 'center' } as const;
-const TOOLBAR_SPACER_STYLE = { flex: 1, minHeight: EDITOR_ACCESSORY_KEY_SIZE } as const;
+const TOOLBAR_SPACER_STYLE = { flex: 1, minWidth: 0, minHeight: EDITOR_ACCESSORY_KEY_SIZE, justifyContent: 'center' } as const;
+const RAW_REASON_ABOVE_TEXT_STYLE = { paddingBottom: 8 } as const;
 
 export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
     // A standalone field owns its document lifetime. File pages pass their existing buffer's history.
@@ -189,6 +192,18 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
 
     const showRich = props.sourceOnly !== true && richModeVisible;
 
+    // Raw by preference or by choice needs no explanation; only Raw because Rich can't open this text does.
+    const defaultEditMode = useSetting('markdownDefaultEditMode');
+    const [rawChosen, setRawChosen] = React.useState(defaultEditMode === 'raw');
+    const changeMode = React.useCallback((next: typeof markdownEditMode) => {
+        if (next === markdownEditMode) return;
+        setRawChosen(next === 'raw');
+        void onToggle(next);
+    }, [markdownEditMode, onToggle]);
+    const rawReason = markdownEditMode === 'raw' && !rawChosen && !richEligibilityPending && props.readOnly !== true
+        ? resolveMarkdownRichDisabledReasonCopy(richDisabledReason) : undefined;
+    const rawReasonTestID = props.testID ? `${props.testID}:raw-reason` : 'markdown-raw-reason';
+
     // Live controller of the embedded rich surface — set when the rich panel
     // mounts, cleared when it unmounts (or when we switch to raw). Drives the
     // inline header toolbar so prompt-editor screens see formatting affordances
@@ -217,8 +232,8 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
         mode: markdownEditMode,
         richEligible,
         richDisabledReason,
-        onChange: (next: typeof markdownEditMode) => { void onToggle(next); },
-    } : null, [markdownEditMode, onToggle, props.sourceOnly, richDisabledReason, richEligible, showToggle]);
+        onChange: changeMode,
+    } : null, [changeMode, markdownEditMode, props.sourceOnly, richDisabledReason, richEligible, showToggle]);
     usePublishMarkdownEditModeControl(props.modeControl, editModeControlState);
     // The raw surface's live handle drives the key row's history (Undo) and its commands.
     const [rawHandle, setRawHandle] = React.useState<TextEditorHandle | null>(null);
@@ -275,22 +290,27 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
                         />
                         </View>
                     ) : (
-                        // Empty flexible spacer keeps the switch right-aligned, one toolbar key
-                        // tall so the header height holds across mode switches.
-                        <View style={TOOLBAR_SPACER_STYLE} />
+                        // The flexible spacer keeps the switch right-aligned, one toolbar key tall so the
+                        // header height holds across mode switches; in Raw it says why Rich can't open this text.
+                        <View style={TOOLBAR_SPACER_STYLE}>
+                            {showRich ? null : <RawReasonLine reason={rawReason} testID={rawReasonTestID} />}
+                        </View>
                     )}
                     {/* The mode menu keeps its width; on a narrow column the keys wrap beside it. */}
                     {modeMenuInHeader ? (
                         <View style={MODE_MENU_SLOT_STYLE}>
                             <MarkdownEditModeMenu
                                 mode={markdownEditMode}
-                                onChange={(next) => { void onToggle(next); }}
+                                onChange={changeMode}
                                 richEligible={richEligible}
                                 richDisabledReason={richDisabledReason}
                             />
                         </View>
                     ) : null}
                 </View>
+            ) : showToggle && props.sourceOnly !== true && !showRich ? (
+                // No header here (the switch sits in the form's footer): the sentence leads the text.
+                <RawReasonLine reason={rawReason} testID={rawReasonTestID} style={RAW_REASON_ABOVE_TEXT_STYLE} />
             ) : null}
             <View style={{ flex: 1 }}>
                 {props.sourceOnly !== true && markdownEditMode === 'rich' && richEligibilityPending && !showRich ? (
@@ -353,6 +373,20 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
             </View>
             {keyRow}
         </View>
+    );
+}
+
+/** Once shown, the sentence keeps its room when typing removes its cause, so the text below never moves. */
+function RawReasonLine(props: Readonly<{ reason: string | undefined; testID: string; style?: { paddingBottom: number } }>) {
+    const { theme } = useUnistyles();
+    const held = React.useRef(props.reason);
+    if (props.reason) held.current = props.reason;
+    if (!held.current) return null;
+    return (
+        <Text variant="meta" testID={props.reason ? props.testID : undefined} aria-hidden={props.reason ? undefined : true}
+            style={[props.style, { color: theme.colors.text.secondary, opacity: props.reason ? 1 : 0 }]}>
+            {held.current}
+        </Text>
     );
 }
 
