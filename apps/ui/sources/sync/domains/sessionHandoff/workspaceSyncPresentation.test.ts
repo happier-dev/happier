@@ -41,6 +41,14 @@ describe('workspaceSyncPresentation', () => {
         expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'requestId', value: 'private-request-reference' }));
     });
 
+    it('names the refused nested repository in the copy failure', () => {
+        const code = 'workspace_file_unsupported';
+        const message = 'packages/inner is a separate Git repository inside this folder. Copy it separately.';
+        for (const error of [new RpcError(message, code), { ok: false, errorCode: code, error: message }]) {
+            expect(presentWorkspaceSyncFailure(error)).toMatchObject(failure(message, code));
+        }
+    });
+
     it('says that earlier files wait beside the folder and names it under Technical details', () => {
         const sentence = 'The folders are linked. Some files that were in /target before could not be put back. Nothing was deleted: they are in /.before.1.';
         const code = 'workspace_previous_files_set_aside';

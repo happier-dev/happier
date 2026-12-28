@@ -65,6 +65,7 @@ import { admitHerdrCore } from '@/integrations/herdrCore/adapter';
 import { resolveHerdrCoreSocketPath } from '@/integrations/herdrCore/endpoint';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { resolveBackendExecutionSurfaces } from '@/agent/runtime/registry/engineRegistry';
+import { WorkspaceTransferUnsupportedPathError } from '@/scm/workspace/workspaceTransferErrors';
 import { logger } from '@/ui/logger';
 import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -1224,7 +1225,13 @@ export async function executeSpawnSessionRequest(
                     activeServerDir: configuration.activeServerDir,
                     allocationId: managedDirectory.allocationId,
                     seed: options.managedDirectorySeed,
+                }).catch((error: unknown) => {
+                    if (error instanceof WorkspaceTransferUnsupportedPathError) return error;
+                    throw error;
                 });
+                if (seeded instanceof WorkspaceTransferUnsupportedPathError) {
+                    return await refuseSpawn(projectSessionTargetLaunchFailure(seeded));
+                }
                 if (!seeded.ok) {
                     return await refuseSpawn(projectWorkspaceSpawnFailure(seeded.errorCode, 'workspace_seed_source_missing'));
                 }

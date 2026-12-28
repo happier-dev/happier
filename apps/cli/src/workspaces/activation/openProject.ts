@@ -1,3 +1,4 @@
+import { readWorkspaceTransferUnsupportedMessage } from '@/scm/workspace/workspaceTransferErrors';
 import { readProjectCloneSource } from './readProjectCloneSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { selectHostRequesterExecutionIdentity, isHostAgentIsolationPolicyUnread, isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost,
@@ -116,11 +117,13 @@ function projectRefusal(code: string, error?: unknown): Extract<OpenProjectResul
   let refusal: Extract<OpenProjectResultV1, { kind: 'refused' }> = { kind: 'refused', code };
   if (error && typeof error === 'object') {
     const failure = normalizeActionExecutorThrownError(error, 'projects.open');
+    const message = readWorkspaceTransferUnsupportedMessage(error);
     const details = failure.details;
     const checkoutDetails = isPluginError(error) && 'details' in error.data ? error.data.details : undefined;
     const checkout = checkoutDetails && typeof checkoutDetails === 'object' && 'checkout' in checkoutDetails
       && checkoutDetails.checkout && typeof checkoutDetails.checkout === 'object' ? checkoutDetails.checkout : error;
     const result = OpenProjectResultV1Schema.safeParse({ kind: 'refused', code,
+      ...(message === undefined ? {} : { message }),
       ...('details' in error && error.details && typeof error.details === 'object' && 'destinationReview' in error.details
         ? { destinationReview: error.details.destinationReview } : {}),
       failureCause: failure.failureCause,
@@ -779,7 +782,9 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           confirmedSyncRefusal = true;
           await discardRefusedCopyTarget();
           return { ...refused(materialized.data.code, materialized.data.failureCause
-            ? { failureCause: materialized.data.failureCause } : undefined), ...(unavailableMachine ? { unavailableMachine } : {}) };
+            ? { failureCause: materialized.data.failureCause } : undefined),
+            ...(materialized.data.message === undefined ? {} : { message: materialized.data.message }),
+            ...(unavailableMachine ? { unavailableMachine } : {}) };
         }
         copyOnceBaseline = materialized.data.copyOnceBaseline;
         copyOnceExcludedPaths = materialized.data.copyOnceExcludedPaths;
@@ -973,10 +978,10 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
 export async function materializeProjectSyncOnSource(input: OpenProjectInputV1, runtime: ProjectOpenRuntime, context?: RpcHandlerContext): Promise<ProjectOpenSyncMaterializationResultV1> {
   // The wire settlement carries the code and, unchanged, a typed cause its owner attached.
   const refused = (code: string, error?: unknown): ProjectOpenSyncMaterializationResultV1 => {
-    projectRefusal(code, error);
+    const { message } = projectRefusal(code, error);
     const cause = error && typeof error === 'object' && 'failureCause' in error
       ? ActionFailureCauseV1Schema.safeParse(error.failureCause) : null;
-    return { kind: 'refused', code, ...(cause?.success ? { failureCause: cause.data } : {}) };
+    return { kind: 'refused', code, ...(message === undefined ? {} : { message }), ...(cause?.success ? { failureCause: cause.data } : {}) };
   };
   const homeId = await resolveServerProfileHomeIdentityId(runtime.serverId);
   if (!homeId || !await isServerProfileHomeIdentity(runtime.serverId, input.serverId)) return refused('target_mismatch');

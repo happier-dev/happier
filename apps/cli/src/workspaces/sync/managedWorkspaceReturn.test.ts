@@ -620,7 +620,7 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('man
         return projectManagedWorkspaceReturnFailure(error, 'workspace.return.prepare');
       });
     expect(failure).toMatchObject({ ok: false, errorCode: 'workspace_file_unsupported',
-      details: { appliedPaths: [], path: 'nested' } });
+      error: expect.stringContaining('nested'), details: { appliedPaths: [], path: 'nested' } });
   });
 
   it('captures only O(K) changed host paths via atomic captureLeaf without scanning the full remote tree', async () => {

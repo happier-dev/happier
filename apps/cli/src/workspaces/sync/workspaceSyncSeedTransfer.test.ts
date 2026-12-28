@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkspaceManifest } from '@happier-dev/protocol';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { WORKTREE_RELATIVE_PARENT_DIR } from '@happier-dev/protocol/scm/worktreeName';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -387,6 +389,151 @@ describe('workspace sync seed transfer', () => {
         .rejects.toMatchObject({ code: 'workspace_file_unsupported', path: 'nested-repository' });
       expect(await readFile(join(nested, 'work.txt'), 'utf8')).toBe('nested work stays available\n');
     } finally { await rm(repository.rootPath, { recursive: true, force: true }); }
+  });
+
+  describe('full Git exports of nested repositories', () => {
+    const registration = createGitScmBackendRuntimeRegistration();
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+      executableDefinition: registration.runtime!, registration,
+    })]);
+
+    async function withNestedRepository(run: (root: string, nested: string, state: string) => Promise<void>) {
+      const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'full-nested-parent-' });
+      const state = await mkdtemp(join(tmpdir(), 'full-nested-export-'));
+      try {
+        const nested = join(repository.rootPath, 'inner');
+        runScmExecutable(repository.rootPath, 'git', ['clone', '.', nested]);
+        await writeFile(join(nested, 'tracked.txt'), 'local changes');
+        await writeFile(join(nested, 'new.txt'), 'new file');
+        await run(repository.rootPath, nested, state);
+      } finally {
+        await Promise.all([rm(repository.rootPath, { recursive: true, force: true }), rm(state, { recursive: true, force: true })]);
+      }
+    }
+
+    const workspaceTransfer = resolveWorkspaceSyncSeedTransfer({
+      selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [],
+    });
+
+    it('copies a checkout with worktrees of its own repository and refuses a separate clone', async () => {
+      const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'full-own-worktrees-' });
+      const activeServerDir = await mkdtemp(join(tmpdir(), 'full-own-worktrees-export-'));
+      try {
+        const root = repository.rootPath;
+        const first = join(root, WORKTREE_RELATIVE_PARENT_DIR, 'first');
+        const second = join(root, '.claude/worktrees/second');
+        const nested = join(first, WORKTREE_RELATIVE_PARENT_DIR, 'nested');
+        for (const [branch, path] of [['first', first], ['second', second], ['nested', nested]] as const) {
+          runScmExecutable(root, 'git', ['worktree', 'add', '-b', branch, path]);
+          await writeFile(join(path, `${branch}-only.txt`), branch);
+        }
+        await writeFile(join(first, 'tracked.txt'), 'linked checkout changes');
+        for (const [operationId, sourcePath] of [['main', root], ['linked', first]] as const) {
+          const targetPath = join(activeServerDir, operationId);
+          const copied = await materializeLocalWorkspaceSyncSeed({
+            operationId, sourcePath, targetPath, activeServerDir, workspaceTransfer, registry,
+          });
+          await copied.commit();
+          expect(await readFile(join(targetPath, 'tracked.txt'), 'utf8')).toBe(operationId === 'linked' ? 'linked checkout changes' : await readFile(join(root, 'tracked.txt'), 'utf8'));
+          expect(await readFile(join(targetPath, 'first-only.txt'), 'utf8').catch(() => null)).toBe(operationId === 'linked' ? 'first' : null);
+          expect(await readdir(targetPath)).not.toContain('.dev');
+          expect(await readdir(targetPath)).not.toContain('.claude');
+        }
+        runScmExecutable(root, 'git', ['clone', '.', join(root, 'separate')]);
+        await expect(createWorkspaceSyncSeedExport({ operationId: 'separate', sourcePath: root, activeServerDir, workspaceTransfer, registry }))
+          .rejects.toMatchObject({ code: 'workspace_file_unsupported', path: 'separate', message: expect.stringContaining('separate') });
+      } finally {
+        await Promise.all([rm(repository.rootPath, { recursive: true, force: true }), rm(activeServerDir, { recursive: true, force: true })]);
+      }
+    });
+
+    it('refuses a worktree of a different repository inside the selected checkout', async () => {
+      const parent = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'full-foreign-parent-' });
+      const foreign = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'full-foreign-owner-' });
+      const activeServerDir = await mkdtemp(join(tmpdir(), 'full-foreign-worktree-export-'));
+      try {
+        const path = `${WORKTREE_RELATIVE_PARENT_DIR}/foreign`;
+        runScmExecutable(foreign.rootPath, 'git', ['worktree', 'add', '-b', 'foreign', join(parent.rootPath, path)]);
+        await expect(createWorkspaceSyncSeedExport({ operationId: 'foreign', sourcePath: parent.rootPath, activeServerDir, workspaceTransfer, registry }))
+          .rejects.toMatchObject({ code: 'workspace_file_unsupported', path, message: expect.stringContaining(path) });
+      } finally {
+        await Promise.all([parent.rootPath, foreign.rootPath, activeServerDir].map(path => rm(path, { recursive: true, force: true })));
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')('refuses a literal backslash filename before it can collide with a Git directory path', async () => {
+      const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'full-git-backslash-' });
+      const activeServerDir = await mkdtemp(join(tmpdir(), 'full-git-backslash-export-'));
+      try {
+        const sourcePath = repository.rootPath;
+        const filename = String.raw`a\b`;
+        await mkdir(join(sourcePath, 'a'));
+        await writeFile(join(sourcePath, 'a', 'b'), 'directory entry');
+        await writeFile(join(sourcePath, filename), 'literal backslash entry');
+        const paths = runScmExecutable(sourcePath, 'git', ['ls-files', '-z', '--others', '--exclude-standard']).split('\0');
+        expect(paths).toEqual(expect.arrayContaining([filename, 'a/b']));
+        const result = await createWorkspaceSyncSeedExport({
+          operationId: 'backslash', sourcePath, activeServerDir, workspaceTransfer, registry,
+        }).then(async exported => {
+          await exported.payloadSource.dispose?.();
+          return 'exported';
+        }, (error: unknown) => error);
+        expect(result).toMatchObject({ code: 'workspace_file_unsupported', path: filename, message: expect.stringContaining(filename) });
+        expect(await readdir(activeServerDir)).toEqual([]);
+
+        // Ignoring the literal name must leave the distinct directory entry selected.
+        await writeFile(join(sourcePath, '.gitignore'), String.raw`a\\b` + '\n');
+        const targetPath = join(activeServerDir, 'ignored-backslash');
+        const copied = await materializeLocalWorkspaceSyncSeed({
+          operationId: 'ignored-backslash', sourcePath, targetPath, activeServerDir, registry,
+          workspaceTransfer: resolveWorkspaceSyncSeedTransfer({ selection: 'git_worktree', extraIncludePatterns: [], extraIgnorePatterns: [] }),
+        });
+        await copied.commit();
+        expect(await readFile(join(targetPath, 'a', 'b'), 'utf8')).toBe('directory entry');
+        expect(await readdir(targetPath)).not.toContain(filename);
+        expect(copied.excludedPaths ?? []).not.toContain('a/b');
+      } finally {
+        await Promise.all([rm(repository.rootPath, { recursive: true, force: true }), rm(activeServerDir, { recursive: true, force: true })]);
+      }
+    });
+
+    it('refuses a full parent export that would omit a nested repository and releases the Git bundle', async () => {
+      await withNestedRepository(async (sourcePath, nested, activeServerDir) => {
+        expect(runScmExecutable(sourcePath, 'git', ['ls-files', '--others', '--exclude-standard', '--', 'inner'])).toBe('inner/');
+        const result = await createWorkspaceSyncSeedExport({
+          operationId: 'full-parent', sourcePath, activeServerDir, workspaceTransfer, registry,
+        }).then(async exported => {
+          try {
+            if (exported.payloadSource.kind !== 'buffer') throw new Error('Expected a seed manifest');
+            return JSON.parse(exported.payloadSource.payload.toString('utf8')).workspaceExportArtifacts.manifest;
+          } finally {
+            await exported.payloadSource.dispose?.();
+          }
+        }, (error: unknown) => error);
+        expect(result).toMatchObject({ code: 'workspace_file_unsupported', path: 'inner', message: expect.stringContaining('inner') });
+        expect(normalizeActionExecutorThrownError(result, 'session.target.prepare')).toMatchObject({
+          errorCode: 'workspace_file_unsupported', error: expect.stringContaining('inner'),
+        });
+        expect(await readdir(activeServerDir)).toEqual([]);
+        expect(await readFile(join(nested, 'new.txt'), 'utf8')).toBe('new file');
+      });
+    });
+
+    it('copies changed and new files when the nested repository itself is selected for full export', async () => {
+      await withNestedRepository(async (_root, sourcePath, activeServerDir) => {
+        const targetPath = join(activeServerDir, 'copy');
+        const copied = await materializeLocalWorkspaceSyncSeed({
+          operationId: 'full-nested', sourcePath, targetPath, activeServerDir, workspaceTransfer, registry,
+        });
+        await copied.commit();
+        expect(await readFile(join(targetPath, 'tracked.txt'), 'utf8')).toBe('local changes');
+        expect(await readFile(join(targetPath, 'new.txt'), 'utf8')).toBe('new file');
+        expect(runScmExecutable(targetPath, 'git', ['rev-parse', 'HEAD'])).toBe(
+          runScmExecutable(sourcePath, 'git', ['rev-parse', 'HEAD']),
+        );
+      });
+    });
   });
 
   it('refuses plain-folder export without nested repository ignore semantics instead of leaking ignored files', async () => {

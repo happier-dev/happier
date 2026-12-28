@@ -14,6 +14,7 @@ import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifes
 import type { WorkspaceContentPolicyV1 } from '@happier-dev/protocol';
 import type { ActionOperationProgressUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 import type { ManagedSessionTarget } from '@/machines/managed/acquire';
+import { WorkspaceTransferUnsupportedPathError } from '@/scm/workspace/workspaceTransferErrors';
 import { logger } from '@/ui/logger';
 
 import type { ScmBackendRegistry } from '@/scm/registry';
@@ -308,6 +309,7 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
     }, { includeHostingProviders: false }));
   } catch (cause) {
     input.signal.throwIfAborted();
+    if (cause instanceof WorkspaceTransferUnsupportedPathError) throw cause;
     throw Object.assign(new Error('Project files could not be copied into the target', { cause }), {
       code: 'project_files_copy_failed',
       failureCause: projectActionFailureCauseV1(cause, 'session.target.prepare'),

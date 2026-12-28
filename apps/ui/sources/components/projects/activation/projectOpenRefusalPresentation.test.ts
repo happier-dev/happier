@@ -3,11 +3,21 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { t } from '@/text';
-import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { INSTALLATION_KEY_REFUSAL_CODES_V1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { projectOpenRefusalPresentation, readProjectOpenPrivateDestinationReview } from './projectOpenRefusalPresentation';
 
 describe('Project Open refusal presentation', () => {
+    it('names the refused nested repository in Project Open and its Action result', () => {
+        const code = 'workspace_file_unsupported';
+        const message = 'packages/inner is a separate Git repository inside this folder. Copy it separately.';
+        const refusal = OpenProjectResultV1Schema.parse({ kind: 'refused', code, message });
+        if (refusal.kind !== 'refused') throw new Error('Expected Project Open to refuse');
+        expect(projectOpenRefusalPresentation(code, null, undefined, null, undefined, null, undefined, refusal.message))
+            .toMatchObject({ title: message, details: [code] });
+        expect(projectOpenProjectRefusalV1(refusal)).toMatchObject({ errorCode: code, error: message });
+    });
+
     it('explains why Git files were refused and how to choose All files', () => {
         expect(projectOpenRefusalPresentation('git_selection_unavailable', null)).toEqual({
             title: t('workspaceSync.error.gitPreparationFailed'), details: ['git_selection_unavailable'],

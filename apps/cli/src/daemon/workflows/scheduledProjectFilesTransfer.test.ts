@@ -1,3 +1,5 @@
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
+
 import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -173,6 +175,7 @@ it.each([
   'machines_unreachable_no_relay',
   'project_files_copy_source_offline',
   'project_files_copy_source_unreadable',
+  'workspace_file_unsupported',
 ] as const)('keeps the scheduled Copy once failure %s', async (code) => {
   const executionTarget = { serverId: 'home', machineId: 'receiver' };
   const projectFiles = { kind: 'copy_once' } as const;
@@ -181,7 +184,7 @@ it.each([
     installation: { version: 1, installationId: 'receiver-installation', createdAt: 0, publicKey: '', privateKey: '' },
     runCredentials: { kind: 'installed', credentials: { token: 'fixture', encryption: null } },
     client: {
-      callScheduledProjectFilesCopy: async () => { throw Object.assign(new Error('Source unavailable'), { code }); },
+      callScheduledProjectFilesCopy: async () => { throw new RpcError(code === 'workspace_file_unsupported' ? 'inner is a separate Git repository inside this folder. Copy it separately.' : 'Source unavailable', code); },
       readOwnScheduledProjectFilesSource: async () => null,
     },
     openTunnel: async (request) => {
@@ -201,5 +204,6 @@ it.each([
     placement: { kind: 'machine', target: executionTarget, projectFiles,
       projectFilesSource: { target: { serverId: 'home', machineId: 'source' }, directory: '/source' } },
   });
-  expect(result).toEqual({ ok: false, code });
+  expect(result).toEqual({ ok: false, code, ...(code === 'workspace_file_unsupported'
+    ? { message: expect.stringContaining('inner') } : {}) });
 });

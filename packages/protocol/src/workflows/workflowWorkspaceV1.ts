@@ -1,3 +1,4 @@
+import { WORKSPACE_FILE_UNSUPPORTED } from '../workspaces/manifestSchema.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -190,7 +191,8 @@ export function isWorkflowProjectFilesCopyRefusalV1(code: string | undefined): c
 export type WorkflowAcceptedWorkspaceTargetPreparation =
   | Readonly<{ ok: true; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1 }>
   | Readonly<{ ok: false; code: 'workspace_unavailable' | 'workspace_conflict' | 'committed_revision_unavailable' | 'workflow_in_place_not_available' | 'agent_isolation_unavailable' | WorkflowProjectFilesCopyRefusalV1
-    | 'automation_rearm_required' }>;
+    | 'automation_rearm_required' }>
+  | Readonly<{ ok: false; code: typeof WORKSPACE_FILE_UNSUPPORTED; message?: string }>;
 
 export const WorkflowWorkspaceCreationIntentV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('git_worktree'),

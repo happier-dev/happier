@@ -12,6 +12,7 @@ import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/acti
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { HandoffWorkspaceOutcomeV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { WORKSPACE_FILE_UNSUPPORTED } from '@happier-dev/protocol/workspaces/manifestSchema';
 
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -685,8 +686,10 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
             ? t(sourceCleanupWarning && !outcomeLabel ? 'sessionHandoff.failure.moved' : 'sessionHandoff.progress.completedMessage')
             : movedTo
             ? [resumeFailureMessage, t('sessionHandoff.failure.movedNotStarted')].filter(Boolean).join(' ')
-            : hasStoppedSource && operationFailureCode === SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE
-            ? t('sessionHandoff.recovery.messageAfterSourceExportFailure')
+            : hasStoppedSource && (operationFailureCode === SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE
+                || operationFailureCode === WORKSPACE_FILE_UNSUPPORTED)
+            ? [operationFailureCode === WORKSPACE_FILE_UNSUPPORTED ? failurePresentation?.message : undefined,
+                t('sessionHandoff.recovery.messageAfterSourceExportFailure')].filter(Boolean).join(' ')
             : isAwaitingRecovery
             ? [resumeFailureMessage, t('sessionHandoff.recovery.messageAfterSourceStop')].filter(Boolean).join(' ')
             : isAwaitingUserResume

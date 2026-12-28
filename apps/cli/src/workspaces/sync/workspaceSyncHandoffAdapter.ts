@@ -1,3 +1,4 @@
+import { readWorkspaceTransferUnsupportedMessage } from '@/scm/workspace/workspaceTransferErrors';
 import { type ManagedWorkspaceSync, type WorkspaceSyncCopyOnceV1 } from './workspaceSyncTypes';
 import { validateWorkspaceSyncContentPolicy } from './workspaceSyncSettings';
 import type {
@@ -202,7 +203,7 @@ function copyPreparationRefusal(request: PrepareWorkspaceSyncHandoffInput, error
   const refusedBeforeEffect = error && typeof error === 'object' && 'effectAttempted' in error && error.effectAttempted === false;
   if (!refusedBeforeEffect && !(request.action.contentPolicy.contentOnly && code === 'workspace_root_in_use')) return undefined;
   return new WorkspaceSyncPreparationRefusal(code, {
-    ok: false, errorCode: code, error: code,
+    ok: false, errorCode: code, error: readWorkspaceTransferUnsupportedMessage(error) ?? code,
     failureCause: projectActionFailureCauseV1(error, 'projects.open', { allowUnknownErrorCode: true }),
   });
 }

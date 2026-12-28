@@ -107,14 +107,19 @@ describe('SessionHandoffProgressModal', () => {
         expect(status?.props.accessibilityLabel).toContain('sessionHandoff.recovery.messageAfterSourceStop');
     });
 
-    it.each(['immediate', 'receipt'] as const)('explains a source export failure and continues on the source (%s)', async (delivery) => {
+    it.each([
+        ['immediate', SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE],
+        ['receipt', SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE],
+        ['immediate', 'workspace_file_unsupported'],
+        ['receipt', 'workspace_file_unsupported'],
+    ] as const)('explains the source export refusal on %s and continues on the source (%s)', async (delivery, errorCode) => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const { executeSessionHandoffAction } = await import('@/sync/domains/sessionHandoff/executeSessionHandoffAction');
         const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
         const { useSessionResumeRequestListener } = await import('@/components/sessions/model/sessionResumeRequests');
         const recovery = { kind: 'session_handoff_source_stopped' } as const;
-        const errorCode = SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE;
-        const error = 'source export failed';
+        const nestedRepository = errorCode === 'workspace_file_unsupported';
+        const error = nestedRepository ? 'packages/inner is a separate Git repository inside this folder. Copy it separately.' : 'source export failed';
         const failure = await executeSessionHandoffAction({ sessionId: 'source', targetMachineId: 'target',
             context: { surface: 'ui' }, execute: async () => ({
                 ok: false, errorCode, error, details: { handoffRecovery: recovery },
@@ -133,6 +138,7 @@ describe('SessionHandoffProgressModal', () => {
             onClose={onClose} setChrome={vi.fn()} serverId={home.id} sourceSessionId="source"
             {...(operation ? { operation } : { requestFailure: failure })} /></>);
         const label = screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel;
+        if (nestedRepository) expect(label).toContain('packages/inner');
         expect(label).toContain('sessionHandoff.recovery.messageAfterSourceExportFailure');
         expect(label).not.toContain('sessionHandoff.recovery.messageAfterSourceStop');
         await screen.pressByTestIdAsync('session-handoff-progress-resume');

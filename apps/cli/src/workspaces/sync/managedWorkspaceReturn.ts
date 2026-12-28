@@ -13,7 +13,7 @@ import type { ScmBackendRegistry } from '@/scm/registry';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import { resolveWorkspaceReplicationSourceInputsWithScmWorkspace } from '@/scm/workspace/workspaceTransferResolution';
-import { readWorkspaceTransferUnsupportedPath } from '@/scm/workspace/workspaceTransferErrors';
+import { readWorkspaceTransferUnsupportedPath, WorkspaceTransferUnsupportedPathError } from '@/scm/workspace/workspaceTransferErrors';
 import { isAdministrativeWorkspacePathWithScmWorkspace } from '@/scm/workspace/workspacePortability';
 import { scanWorkspaceManifest } from '@/scm/workspace/workspaceExportPackaging/scanWorkspaceManifest';
 import { compareWorkspaceManifests } from '@/scm/workspace/workspaceExportPackaging/compareWorkspaceManifests';
@@ -69,7 +69,8 @@ export function projectManagedWorkspaceReturnFailure(error: unknown,
     return error.failureCause ? error : { ...error, failureCause: projectActionFailureCauseV1(error, phase) };
   }
   const errorCode = readRpcErrorCode(error) ?? readActionErrorCodeV1(error) ?? 'action_failed';
-  return { ok: false, errorCode, error: errorCode, details: readManagedWorkspaceReturnErrorDetails(error),
+  const message = error instanceof WorkspaceTransferUnsupportedPathError ? error.message : errorCode;
+  return { ok: false, errorCode, error: message, details: readManagedWorkspaceReturnErrorDetails(error),
     failureCause: projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
 }
 

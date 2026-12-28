@@ -1,3 +1,4 @@
+import { WORKSPACE_FILE_UNSUPPORTED } from '../../workspaces/manifestSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { parseWorkflowDefinitionRefV1, WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
@@ -20,6 +21,7 @@ export const WORKFLOW_START_FILTERED_V1 = 'filtered';
 export const WorkflowStartRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   ...WORKFLOW_OPERATION_ERROR_CODES_V1,
   WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1,
+  WORKSPACE_FILE_UNSUPPORTED,
   ...WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1,
 ]));
 /** Failure phase of a Trigger saved by an Environment's Previews settings; it is saved again from there. */

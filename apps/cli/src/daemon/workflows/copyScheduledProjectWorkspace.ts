@@ -1,3 +1,5 @@
+import { WORKSPACE_FILE_UNSUPPORTED } from '@happier-dev/protocol/workspaces/manifestSchema';
+import { readWorkspaceTransferUnsupportedMessage } from '@/scm/workspace/workspaceTransferErrors';
 import { randomUUID } from 'node:crypto';
 
 import { buildSessionProjectFilesSourceOpenInputV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
@@ -94,6 +96,9 @@ export function createScheduledProjectWorkspaceCopy(input: Readonly<{
       const code = readActionErrorCodeV1(error) ?? undefined;
       logger.warnLocalFile('[Workflow] Project files copy failed', { runId: claim.runId, sourceMachineId: source.machineId,
         errorName: error instanceof Error ? error.name : typeof error, ...(code ? { errorCode: code } : {}) });
+      if (code === WORKSPACE_FILE_UNSUPPORTED) {
+        return { ok: false, code, message: readWorkspaceTransferUnsupportedMessage(error) };
+      }
       if (code === 'automation_rearm_required' || isWorkflowProjectFilesCopyRefusalV1(code)) {
         return { ok: false, code };
       }

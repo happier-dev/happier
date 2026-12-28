@@ -5799,6 +5799,7 @@ export class ApiMachineClient {
                         && Reflect.get(availability, 'reason') === 'machine_offline';
                 },
             });
+            readMachineActionRpcResult(result);
             if (result && typeof result === 'object' && typeof Reflect.get(result, 'errorCode') === 'string') {
                 throw Object.assign(new Error('Scheduled Project files unavailable'), { code: Reflect.get(result, 'errorCode') });
             }

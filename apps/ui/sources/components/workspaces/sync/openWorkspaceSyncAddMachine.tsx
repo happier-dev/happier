@@ -113,7 +113,7 @@ function readAddMachineFailure(caught: unknown, placement?: Parameters<typeof pr
  */
 function readProjectOpenRefusal(refusal: Extract<OpenProjectResultV1, { kind: 'refused' }>, failure?: ActionExecuteFailure | null): AddMachineFailure {
     const envelope = { ...projectOpenProjectRefusalV1(refusal), ...failure };
-    const { title } = projectOpenRefusalPresentation(refusal.code, null, refusal.remediation, null, envelope.failureCause);
+    const { title } = projectOpenRefusalPresentation(refusal.code, null, refusal.remediation, null, envelope.failureCause, null, undefined, refusal.message);
     const { technicalDetails } = presentActionExecutionFailure(envelope, title, { closedCodesOnly: true });
     return { message: title, technicalDetails };
 }

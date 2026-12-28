@@ -23,7 +23,7 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     failureCause?: ActionFailureCauseV1,
     /** The subfolder this Open asked for; null when it asked for the whole repository. */
     subfolder?: string | null,
-    unavailableMachine?: Readonly<{ reason: MachineAvailabilityDiagnosticV1['reason']; name: string }>): ProjectOpenRefusalPresentation {
+    unavailableMachine?: Readonly<{ reason: MachineAvailabilityDiagnosticV1['reason']; name: string }>, message?: string): ProjectOpenRefusalPresentation {
     const failed = failureCause?.errorCode ?? failureCause?.errorClass;
     const nativeReason = failureCause && 'nativeErrorReason' in failureCause ? failureCause.nativeErrorReason : undefined;
     const details = [code];
@@ -31,6 +31,7 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     if (nativeReason && !details.includes(nativeReason)) details.push(nativeReason);
     const shown = (title: string, description?: string): ProjectOpenRefusalPresentation =>
         ({ title, ...(description ? { description } : {}), details });
+    if (message) return shown(message);
     if (code === PAIRING_CONTENT_RELINK_REQUIRED) return shown(t('errors.ownMachineKeysOutdated'));
     if (isInstallationKeyRefusalV1(code)) return shown(t('deploymentRecovery.remedy.installation_key_unbound'));
     if (code === 'REMOTE_AUTH_REQUIRED') return shown(

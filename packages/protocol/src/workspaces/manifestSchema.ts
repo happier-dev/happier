@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
+export const WORKSPACE_FILE_UNSUPPORTED = 'workspace_file_unsupported';
+
 export const WorkspaceManifestRelativePathSchema = lazyZodSchema(() => z
   .string().check(z.minLength(1), z.refine((value) => !value.startsWith('/') && !value.startsWith('\\') && !/^[a-zA-Z]:[\\/]/.test(value), {
     message: 'Workspace manifest paths must be relative',

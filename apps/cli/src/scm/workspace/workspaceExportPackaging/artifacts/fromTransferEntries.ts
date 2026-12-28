@@ -55,14 +55,18 @@ function buildDirectoryManifestEntry(relativePath: string): Extract<WorkspaceMan
 async function buildWorkspaceExportManifestEntryWithSourcePath(params: Readonly<{
     entry: WorkspaceExportTransferEntry;
     shouldIgnoreAccessError?: (error: unknown) => boolean;
+    onDirectory?: (entry: WorkspaceExportTransferEntry) => Promise<void>;
 }>): Promise<Readonly<{
     manifestEntry: Extract<WorkspaceManifestEntry, { kind: 'file' | 'symlink' }>;
     sourcePath?: string;
     disposeSource?: () => Promise<void> | void;
 }> | null> {
+    const sourcePath = params.entry.relativePath.endsWith('/')
+        ? params.entry.sourcePath.replace(/[\\/]$/u, '')
+        : params.entry.sourcePath;
     let stats;
     try {
-        stats = await currentWorkspaceSource().lstat(params.entry.sourcePath);
+        stats = await currentWorkspaceSource().lstat(sourcePath);
     } catch (error) {
         if (params.shouldIgnoreAccessError?.(error) === true) {
             return null;
@@ -73,7 +77,7 @@ async function buildWorkspaceExportManifestEntryWithSourcePath(params: Readonly<
     if (stats.isSymbolicLink()) {
         let target: string;
         try {
-            target = await currentWorkspaceSource().readlink(params.entry.sourcePath);
+            target = await currentWorkspaceSource().readlink(sourcePath);
         } catch (error) {
             if (params.shouldIgnoreAccessError?.(error) === true) {
                 return null;
@@ -88,6 +92,11 @@ async function buildWorkspaceExportManifestEntryWithSourcePath(params: Readonly<
                 symlinkTarget: target,
             }) as Extract<WorkspaceManifestEntry, { kind: 'symlink' }>,
         };
+    }
+
+    if (stats.isDirectory()) {
+        await params.onDirectory?.(params.entry);
+        return null;
     }
 
     if (!stats.isFile()) {
@@ -120,6 +129,7 @@ async function buildWorkspaceExportManifestEntryWithSourcePath(params: Readonly<
 export async function buildWorkspaceExportArtifactsWithSourcePathBlobProviderFromTransferEntries(params: Readonly<{
     entries: readonly WorkspaceExportTransferEntry[];
     shouldIgnoreAccessError?: (error: unknown) => boolean;
+    onDirectory?: (entry: WorkspaceExportTransferEntry) => Promise<void>;
 }>): Promise<WorkspaceExportArtifactsWithSourcePathBlobProviderResult> {
     const manifestEntries = new Map<string, WorkspaceManifestEntry>();
     const blobSourcePathsByDigest = new Map<string, string>();
@@ -134,6 +144,7 @@ export async function buildWorkspaceExportArtifactsWithSourcePathBlobProviderFro
             const built = await buildWorkspaceExportManifestEntryWithSourcePath({
                 entry,
                 shouldIgnoreAccessError: params.shouldIgnoreAccessError,
+                onDirectory: params.onDirectory,
             });
             if (built && !entry.generatedArtifact) hasProjectContent = true;
             return built;

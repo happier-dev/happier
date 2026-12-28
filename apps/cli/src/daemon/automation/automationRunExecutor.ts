@@ -420,7 +420,7 @@ export async function executeClaimedRun(params: {
             errorCode: result.reason,
             ...(failureCause === undefined ? {} : { failureCause }),
             ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),
-            errorMessage: `${refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
+            errorMessage: `${result.message ?? refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
           });
         }
         return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };

@@ -1,3 +1,4 @@
+import { readWorkspaceTransferUnsupportedMessage } from '@/scm/workspace/workspaceTransferErrors';
 import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkspaceSyncRuntimeErrorCode } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
 import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
@@ -3745,12 +3746,15 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         result = { kind: 'materialized', ...copyFacts };
       } catch (error) {
         const effectsIssued = effectPhase !== undefined;
+        const refusalMessage = readWorkspaceTransferUnsupportedMessage(
+          error instanceof WorkspaceSyncPreparationRefusal ? error.cause : error,
+        );
         if (action.kind === 'copy_once') {
           const phase = effectPhase ?? 'prepare';
           const actionPhase = `workspace_sync.copy_once.${phase}`;
           const cause = projectActionFailureCauseV1(error, actionPhase, { allowUnknownErrorCode: true });
           const sourceCode = cause.errorCode;
-          // The result carries codes only, so an error without one would leave no trace of its reason.
+          // Even without a public code, retain the failure in the local diagnostic.
           if (!sourceCode) factories.warn(`Managed Project copy failed during ${phase}`, error);
           const code = context.signal.aborted ? 'cancelled'
             : sourceCode && sourceCode !== 'indeterminate' && !isActionOutcomeUnknownErrorCodeV1(sourceCode) ? sourceCode
@@ -3761,13 +3765,16 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             try { await runtime.handoffAdapter.abort({ operationId: copyOperationId }); }
             catch (cleanupError) { factories.warn('Failed to release refused managed Project copy', projectActionFailureCauseV1(cleanupError)); }
           }
-          return { kind: 'refused', code, effectAttempted: effectsIssued, failureCause: code === sourceCode ? cause
+          const message = code === sourceCode ? refusalMessage : undefined;
+          return { kind: 'refused', code, ...(message === undefined ? {} : { message }),
+            effectAttempted: effectsIssued, failureCause: code === sourceCode ? cause
             : { phase: actionPhase, errorClass: cause.errorClass, errorCode: code, httpStatus: cause.httpStatus } };
         }
         if (error instanceof WorkspaceSyncPreparationRefusal && !context.signal.aborted) {
           const cause = error.cause && typeof error.cause === 'object' && 'failureCause' in error.cause
             ? ActionFailureCauseV1Schema.safeParse(error.cause.failureCause) : null;
           return { kind: 'refused', code: error.code, effectAttempted: effectsIssued,
+            ...(refusalMessage === undefined ? {} : { message: refusalMessage }),
             ...(cause?.success ? { failureCause: cause.data } : {}) };
         }
         if (effectsIssued) {

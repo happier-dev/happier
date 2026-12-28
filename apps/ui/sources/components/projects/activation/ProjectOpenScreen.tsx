@@ -1057,7 +1057,7 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
             return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
                 {...projectOpenRefusalPresentation(result.code, props.gitRef, result.remediation, props.repository, result.failureCause, props.subfolder,
                     result.unavailableMachine && { reason: result.unavailableMachine.diagnostic.reason,
-                        name: props.sentenceMachineName(result.unavailableMachine.machineId) })}
+                        name: props.sentenceMachineName(result.unavailableMachine.machineId) }, result.message)}
                 action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
     }
 }

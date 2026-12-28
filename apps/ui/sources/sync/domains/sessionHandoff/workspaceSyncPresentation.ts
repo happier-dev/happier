@@ -1,4 +1,5 @@
 import { t } from '@/text';
+import { WORKSPACE_FILE_UNSUPPORTED } from '@happier-dev/protocol/workspaces/manifestSchema';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -137,7 +138,12 @@ export function presentWorkspaceSyncFailure(error: unknown, placement?: Workspac
         key = 'workspaceSync.error.reviewedFolderChanged';
     }
     if (key === 'workspaceSync.error.ownFolderOnly' && placement !== 'destination_open') key = 'workspaceSync.error.needsAttention';
-    const message = key ? t(key) : presentation.reason;
+    const folderRefusal = code === WORKSPACE_FILE_UNSUPPORTED
+        ? received?.error ?? (error instanceof Error ? error.message : failure.error)
+        : undefined;
+    const message = folderRefusal && folderRefusal !== code
+        ? redactBugReportSensitiveText(folderRefusal)
+        : key ? t(key) : presentation.reason;
     // Only the computer's own sentence names the folder where earlier files wait.
     const ownSentence = code === 'workspace_previous_files_set_aside'
         ? received?.error ?? (error instanceof Error ? error.message : failure.error)

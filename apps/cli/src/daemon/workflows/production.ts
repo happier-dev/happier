@@ -2177,6 +2177,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   state: 'failed' | 'skipped';
   reason: string;
   blockId?: string;
+  message?: string;
   targetUnavailableReason?: WorkflowTargetUnavailableReasonV1;
   targetUnavailablePlatformReason?: WorkflowTargetUnavailableDiagnosticV1['platformReason'];
   /** Why this computer's installer could not add the missing Agent. */
@@ -2797,7 +2798,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // project that execution receives, without creating any Run-owned worktree.
       const fingerprintWorkspace = originSessionId && source.definition.inputs.some((input) => input.name === 'diffFingerprint')
         ? await prepareClaimWorkspace() : undefined;
-      if (fingerprintWorkspace?.ok === false) return refuse('workspace', fingerprintWorkspace.code);
+      const refuseWorkspace = (failure: Extract<Awaited<ReturnType<typeof prepareClaimWorkspace>>, { ok: false }>) => ({
+        ...refuse('workspace', failure.code),
+        ...('message' in failure ? { message: failure.message } : {}),
+      });
+      if (fingerprintWorkspace?.ok === false) return refuseWorkspace(fingerprintWorkspace);
       const fingerprint = fingerprintWorkspace?.ok ? await (async () => {
         const read = () => readWorktreeChangeFingerprint(fingerprintWorkspace.workspaceTarget.project.directory);
         return fingerprintWorkspace.workspaceSource ? await runWithWorkspaceSourceDemand(fingerprintWorkspace.workspaceSource, read) : await read();
@@ -2818,7 +2823,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return refuse('inputs', error instanceof WorkflowInputResolutionError ? error.code : 'content_unavailable');
       }
       const workspace = fingerprintWorkspace ?? await prepareClaimWorkspace();
-      if (!workspace.ok) return refuse('workspace', workspace.code);
+      if (!workspace.ok) return refuseWorkspace(workspace);
       workspaceSource = workspace.workspaceSource;
       if (!params.resolveMaterializationHost) return refuse('materialization_host', 'target_unavailable', undefined,
         { reason: 'materialization_owner_unavailable' });

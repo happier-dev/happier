@@ -278,7 +278,7 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     // A Project that could not be opened says what the Open dialog says for the same refusal.
     const refusedOpen = snapshot.actionId === 'projects.open' ? OpenProjectRefusalV1Schema.safeParse(unwrapResult(snapshot)) : null;
     const openRefusal = refusedOpen?.success ? projectOpenRefusalPresentation(refusedOpen.data.code, null,
-        refusedOpen.data.remediation, null, refusedOpen.data.failureCause) : null;
+        refusedOpen.data.remediation, null, refusedOpen.data.failureCause, null, undefined, refusedOpen.data.message) : null;
     const refusedStart = snapshot.actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(snapshot.result) : null;
     const launchCode = refusedStart && 'launchError' in refusedStart ? refusedStart.launchError?.code : undefined;
     return {

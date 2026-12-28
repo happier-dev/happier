@@ -7,10 +7,6 @@ import { runScmCommand } from '../runtime.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { repositoryJoin } from '../repositoryPath.js';
 
-function normalizeRelativePath(value: string): string {
-    return value.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '');
-}
-
 const DEFAULT_GIT_LS_FILES_MAX_OUTPUT_BYTES = 128 * 1024 * 1024;
 
 function resolveGitLsFilesMaxOutputBytes(): number {
@@ -45,7 +41,7 @@ async function runGitNullSeparatedPathList(params: Readonly<{
     }
 
     return {
-        paths: result.stdout.split('\0').map(normalizeRelativePath).filter(entry => entry.length > 0),
+        paths: result.stdout.split('\0').filter(entry => entry.length > 0),
         // ls-files can succeed while skipping a directory it could not open.
         skippedUnreadableDirectory: params.inspectUnreadableSelection === true
             && /^warning: could not open directory /mu.test(result.stderr),
@@ -200,6 +196,14 @@ export async function resolveGitWorkspaceTransferSelection(input: ScmWorkspaceIn
         for (const relativePath of selectedIgnored.paths) {
             relativePaths.add(relativePath);
             excludedPaths.delete(relativePath);
+        }
+    }
+
+    // An ignored embedded repository is listed as a directory placeholder, not as its files.
+    // Preserve its omission from portable copies even when ignored files are explicitly included.
+    if (input.artifactDirectory) {
+        for (const relativePath of ignored.paths) {
+            if (relativePath.endsWith('/')) relativePaths.delete(relativePath);
         }
     }
 

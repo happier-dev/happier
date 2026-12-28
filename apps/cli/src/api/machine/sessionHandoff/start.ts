@@ -1,4 +1,5 @@
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents/session/controls/vendorHandoffPolicy';
+import { WorkspaceTransferUnsupportedPathError } from '@/scm/workspace/workspaceTransferErrors';
 import { logger } from '@/ui/logger';
 import { isActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveSessionHandoffLocalDirectory } from '../../../session/handoff/paths/sessionHandoffPathNormalization';
@@ -357,7 +358,8 @@ export function createSessionHandoffStartActionHandler(
         ...('nativeErrorCode' in failureCause ? { nativeErrorCode: failureCause.nativeErrorCode } : {}),
         ...(context?.transportRequestId ? { requestId: context.transportRequestId } : {}),
       });
-      const errorCode = error !== null && typeof error === 'object' && 'code' in error
+      const errorCode = error instanceof WorkspaceTransferUnsupportedPathError ? error.code
+        : error !== null && typeof error === 'object' && 'code' in error
         && error.code === 'SESSION_DIRECTORY_MISSING' ? error.code : 'source_export_failed';
       const failure = isActionExecuteFailure(error) && error.errorCode === VENDOR_HANDOFF_UNSUPPORTED
         ? { ...error }
