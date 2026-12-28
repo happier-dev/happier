@@ -119,8 +119,8 @@ declare module 'fastify' {
         apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
         /** The batch route's Session operation, selected by `body.op.kind`; an unmapped kind names no operation and fails closed. */
         apiTokenSessionActionByBodyOp?: Readonly<Record<string, ActionId>>;
-        /** Account Directory tokens are denied unless a Directory route opts in. */
-        allowAccountDirectoryToken?: true;
+        /** Directory-only by default when enabled. Shared routes explicitly admit both token families. */
+        allowAccountDirectoryToken?: true | "alongsideHome";
         /** Cloud Publisher credentials are admitted by Community Index publication routes only. */
         allowCommunityIndexPublisherToken?: true;
         /** Released pre-provenance Home credentials are denied (403, never 401) when a route family opts out. */

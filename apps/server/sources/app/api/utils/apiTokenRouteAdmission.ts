@@ -854,8 +854,10 @@ export function isRestrictedAuthTokenDeniedForRoute(
             return request.apiTokenPrincipal !== undefined
                 && isApiTokenGrantRestrictedV1(request.apiTokenPrincipal.grant)
                 && request.routeOptions.config.allowScopedApiToken !== true;
-        case "account_directory":
-            return request.routeOptions?.config?.allowAccountDirectoryToken !== true;
+        case "account_directory": {
+            const admission = request.routeOptions?.config?.allowAccountDirectoryToken;
+            return admission !== true && admission !== "alongsideHome";
+        }
         case "community_index_publisher":
             return request.routeOptions?.config?.allowCommunityIndexPublisherToken !== true;
         case "restricted_machine": {

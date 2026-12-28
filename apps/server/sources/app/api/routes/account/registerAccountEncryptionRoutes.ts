@@ -262,7 +262,11 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         "/v1/account/encryption",
         {
             bodyLimit: 12 * 1024,
-            preHandler: [app.authenticate, requireOwnSignIn],
+            // The same enrollment proof binds either credential to its own Account.
+            config: { allowAccountDirectoryToken: "alongsideHome" },
+            preHandler: [app.authenticate, async (request, reply) => {
+                if (request.authTokenKind !== "account_directory") return requireOwnSignIn(request, reply);
+            }],
             schema: {
                 body: AccountPqEnrollmentMutationRequestV1Schema,
                 response: {

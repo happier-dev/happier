@@ -159,6 +159,33 @@ export class AccountDirectorySession {
         return await this.client.getMe();
     }
 
+    async prepareHomeLink(input: Readonly<{
+        homeServerIdentityId: string;
+        label: string;
+        connectionDescriptor: HomeConnectionDescriptorV1;
+        account: Pick<AccountDirectoryMeResponseV1, 'accountId' | 'encryptionMode'>;
+        useServiceHome: boolean;
+        isCurrent: () => boolean;
+    }>): Promise<() => Promise<AccountDirectoryHomeEntryV1>> {
+        if (this.capability?.homeDirectory !== true) throw new Error('Account Service Home directory is unsupported');
+        const { homeServerIdentityId, label, account } = input;
+        let connectionDescriptor = input.connectionDescriptor;
+        if (input.useServiceHome) {
+            // Same-service sign-up can publish its own Home and trust atomically on the server.
+            const ownHome = (await this.client.listHomes()).homes.find(home => home.homeServerIdentityId === homeServerIdentityId);
+            if (!ownHome) throw new Error('Account Service did not publish its own Home');
+            connectionDescriptor = ownHome.connectionDescriptor;
+        }
+        const secret = this.keyAuthSecret;
+        if (account.encryptionMode === 'e2ee' && secret && !this.keyAuthLocator) {
+            await this.client.ensureRecoveryRecipient({
+                accountId: account.accountId, recoverySecret: secret, isCurrent: input.isCurrent,
+            });
+        }
+        if (!input.isCurrent()) throw new Error('Account Service credential custody superseded');
+        return await this.client.prepareHome({ homeServerIdentityId, label, connectionDescriptor });
+    }
+
     /** Idempotent directory publication of one Home entry; requires the advertised Home directory capability. */
     async putHome(home: Readonly<{
         homeServerIdentityId: string;

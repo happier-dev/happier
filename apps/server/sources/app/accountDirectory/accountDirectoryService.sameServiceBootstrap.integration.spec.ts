@@ -30,6 +30,7 @@ import {
     prepareSameServiceHomeEntry,
     listAccountHomeDirectory,
     mintAccountHomeLoginAssertion,
+    upsertAccountDirectoryLink,
     upsertAccountHomeDirectoryEntry,
 } from "./accountDirectoryService";
 
@@ -406,6 +407,29 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
         expect(outcome).toEqual({ status: "not_dual_role", reason: "server_identity_mismatch" });
         expect(await db.accountHomeDirectoryEntry.count({ where: { accountId: account.id } })).toBe(0);
         expect(await db.accountDirectoryLink.count({ where: { accountId: account.id } })).toBe(0);
+    });
+
+    it("refuses a subject already linked by another Home Account without offering relink", async () => {
+        const first = await db.account.create({ data: { publicKey: "issuer-subject-first-owner" } });
+        const second = await db.account.create({ data: { publicKey: "issuer-subject-second-owner" } });
+        const signing = accountDirectorySigningKeyMetadata(process.env);
+        const binding = {
+            issuerServerIdentityId: "srv_distinct_account_service",
+            issuerSubjectId: "one-account-service-subject",
+            issuerSigningKeyId: signing.keyId,
+            issuerSigningPublicKeyBase64Url: signing.publicKeyBase64Url,
+        };
+        await upsertAccountDirectoryLink({ ...binding, accountId: first.id });
+
+        for (const relink of [false, true]) {
+            await expect(upsertAccountDirectoryLink({ ...binding, accountId: second.id, relink }))
+                .rejects.toMatchObject({ code: "invalid_request", statusCode: 400 });
+        }
+        const links = await db.accountDirectoryLink.findMany({
+            where: { issuerServerIdentityId: binding.issuerServerIdentityId },
+            select: { accountId: true },
+        });
+        expect(links).toEqual([{ accountId: first.id }]);
     });
 
     it("fails closed on an existing different link instead of silently relinking", async () => {

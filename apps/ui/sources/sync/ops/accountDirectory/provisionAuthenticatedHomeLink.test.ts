@@ -59,13 +59,13 @@ describe('provisionAuthenticatedHomeLink', () => {
         issuerServerIdentityId: fixture.service.serverIdentityId, capability: fixture.service.capability,
     });
 
-    it('publishes the Home trust link before its Directory entry', async () => {
+    it('prepares the Directory entry before writing Home trust, then publishes it', async () => {
         expect(await provisionAuthenticatedHomeLink(input())).toEqual({ kind: 'linked', homeServerIdentityId: fixture.home.homeServerIdentityId });
         expect(boundary.request.mock.calls.map(([path]) => path)).toEqual([
             '/v1/account-directory/me',
-            '/v1/account/directory-links/' + fixture.service.serverIdentityId,
             '/v1/account-directory/me',
             '/v1/account-directory/private-labels/recipient-census',
+            '/v1/account/directory-links/' + fixture.service.serverIdentityId,
             '/v1/account-directory/homes/' + fixture.home.homeServerIdentityId,
         ]);
     });
@@ -129,7 +129,7 @@ describe('provisionAuthenticatedHomeLink', () => {
         );
         release();
         expect(await result).toMatchObject({ kind: 'failed' });
-        expect(boundary.request.mock.calls.map(([path]) => path)).toEqual(['/v1/account-directory/me']);
+        expect(boundary.request.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
         expect(boundary.release).toHaveBeenCalledOnce();
     });
 });

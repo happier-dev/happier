@@ -83,7 +83,7 @@ const { restoreServerAccountForTest } =
 const { AuthProvider, useAuth } = await import('@/auth/context/AuthContext');
 const { accountDirectoryAuthClient, createVerifiedAccountServiceAuthority } =
   await import('@/auth/accountDirectory/accountDirectoryAuthClient');
-const { authenticateSelectedAccountServiceWithKey } =
+const { authenticateSelectedAccountServiceWithGeneratedKey, authenticateSelectedAccountServiceWithKey } =
   await import('@/auth/accountDirectory/accountDirectoryKeyAuth');
 const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
 const { resolveHomeAuthenticationTarget } =
@@ -104,7 +104,7 @@ const { adoptHomeProfile, setActiveServerId } =
   await import('@/sync/domains/server/serverProfiles');
 const { storage } = await import('@/sync/domains/state/storage');
 const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
-const { completeAccountServicePostAuth } =
+const { completeAccountServicePostAuth, resumeAccountServicePostAuth } =
   await import('@/sync/ops/accountDirectory/completeAccountServicePostAuth');
 const { createFrontDoorActionExecute } =
   await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -243,6 +243,7 @@ async function openNewDevice() {
       endpoints: [{ kind: 'https', url: homeUrl }],
     },
     source: 'manual',
+    suggestedName: 'Personal test Home',
     descriptorAuthority: 'current_connection_observation',
   });
   await setActiveServerId(home.id, { scope: 'device' });
@@ -873,4 +874,120 @@ it('signing in again restores the original content key on a device that saved th
     sessionTitle: oldSessionTitle,
     usageObservedAtMs: account.older.observedAtMs,
   });
+});
+
+it('publishes the Home label after a generated Account Service sign-up and opens it on another device', async () => {
+  database.resetEnv({ HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'self' });
+  await openNewDevice();
+  refusals.length = 0;
+  const service = await discoverService();
+  const auth = await authenticateSelectedAccountServiceWithGeneratedKey({ service });
+  expect(auth.kind, JSON.stringify(refusals)).toBe('authenticated');
+  if (auth.kind !== 'authenticated') throw new Error('Expected generated Account Service sign-up');
+  try {
+    const { accountId } = await auth.session.readAccountSummary();
+    const previousHomeSignIn = await authGetTokenAtEndpoint({
+      endpointUrl: homeUrl,
+      serverId: homeId,
+      serverIdentityId: homeId,
+      secret: randomBytes(32),
+    });
+    await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, previousHomeSignIn);
+    const input = {
+      ...auth,
+      intent: { kind: 'link' as const, homeServerIdentityId: homeId },
+    };
+    expect(await completeAccountServicePostAuth(input), JSON.stringify(refusals))
+      .toEqual({ kind: 'home_linked', homeServerIdentityId: homeId });
+    const [linkedHome] = auth.session.snapshot.homes;
+    expect(linkedHome).toMatchObject({ homeServerIdentityId: homeId });
+    expect(linkedHome?.label).toBe('Personal test Home');
+    const selfLink = await db.accountDirectoryLink.findUniqueOrThrow({
+      where: { issuerServerIdentityId_issuerSubjectId: { issuerServerIdentityId: homeId, issuerSubjectId: accountId } },
+    });
+    expect(selfLink.accountId).toBe(accountId);
+
+    await openNewDevice();
+    const again = await authenticateSelectedAccountServiceWithKey({
+      service: await discoverService(),
+      secret: auth.recoverySecret,
+    });
+    expect(again.kind).toBe('authenticated');
+    if (again.kind !== 'authenticated') throw new Error('Expected saved-key sign-in');
+    await again.session.refresh();
+    expect(again.session.snapshot.homes).toEqual([linkedHome]);
+  } finally {
+    auth.recoverySecret.fill(0);
+  }
+});
+
+it('retries a failed first recipient enrollment before writing trust to a different Home', async () => {
+  database.resetEnv({ HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'disabled' });
+  await openNewDevice();
+  const externalUrl = 'https://other-home.test';
+  const descriptor = {
+    v: 1 as const,
+    homeServerIdentityId: 'srv_other_home',
+    canonicalServerUrl: externalUrl,
+    revision: 1,
+    endpoints: [{ kind: 'https' as const, url: externalUrl }],
+  };
+  const home = await adoptHomeProfile({
+    descriptor, source: 'manual', suggestedName: 'Other test Home',
+    descriptorAuthority: 'current_connection_observation',
+  });
+  const homeSignIn = await authGetTokenAtEndpoint({
+    endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId, secret: randomBytes(32),
+  });
+  await TokenStorage.setCredentialsForServerUrl(externalUrl, { serverId: home.id }, homeSignIn);
+  let link: unknown;
+  let unavailable = true;
+  setRuntimeFetch(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.origin === externalUrl) {
+      // The service and completing App are real. This is the other Home's HTTP boundary.
+      if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+        return Response.json({
+          features: {}, capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+          homeConnectionDescriptor: descriptor,
+        });
+      }
+      if (init?.method !== 'PUT' || url.pathname !== '/v1/account/directory-links/' + homeId) {
+        return Response.json({ error: 'invalid_request' }, { status: 400 });
+      }
+      if (new Headers(init.headers).get('authorization') !== 'Bearer ' + homeSignIn.token) {
+        return Response.json({ error: 'invalid_token' }, { status: 401 });
+      }
+      const { relink: _relink, ...binding } = JSON.parse(String(init.body));
+      link = binding;
+      return Response.json(binding);
+    }
+    if (unavailable && url.pathname === '/v1/account/encryption' && init?.method === 'PATCH') {
+      return Response.json({ error: 'internal' }, { status: 503 });
+    }
+    return await requestRealHome(input, init);
+  });
+  const auth = await authenticateSelectedAccountServiceWithGeneratedKey({ service: await discoverService() });
+  if (auth.kind !== 'authenticated') throw new Error('Expected generated Account Service sign-up');
+  try {
+    const input = {
+      ...auth,
+      intent: { kind: 'link' as const, homeServerIdentityId: descriptor.homeServerIdentityId },
+    };
+    const refusal = await completeAccountServicePostAuth(input);
+    expect(link, JSON.stringify(refusals)).toBeUndefined();
+    expect(refusal).toMatchObject({ kind: 'failure', stage: 'link', recovery: 'retry_stage' });
+    expect((await auth.session.refresh()).homes).toEqual([]);
+
+    unavailable = false;
+    expect(await resumeAccountServicePostAuth(input, refusal), JSON.stringify(refusals))
+      .toEqual({ kind: 'home_linked', homeServerIdentityId: descriptor.homeServerIdentityId });
+    const { accountId } = await auth.session.readAccountSummary();
+    expect(link).toMatchObject({ issuerServerIdentityId: homeId, issuerSubjectId: accountId });
+    expect(auth.session.snapshot.homes).toMatchObject([
+      { homeServerIdentityId: descriptor.homeServerIdentityId, label: 'Other test Home' },
+    ]);
+  } finally {
+    auth.recoverySecret.fill(0);
+  }
 });
