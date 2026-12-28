@@ -3,6 +3,7 @@ import type { RegistryKindV1 } from '@happier-dev/protocol/registries';
 
 import type { CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { t } from '@/text';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import {
   RegistrySourceSelect,
@@ -48,7 +49,7 @@ export function useRegistrySourcesSlot(
 export function useRegistrySourcesSlotWithSources(
   kind: RegistryKindV1,
   registry: ReturnType<typeof useRegistrySources>,
-  opts?: Parameters<typeof useRegistrySourcesSlot>[1],
+  opts?: NonNullable<Parameters<typeof useRegistrySourcesSlot>[1]> & { lifetime?: ServerAccountScopeLifetime },
 ): RegistrySourcesSlot {
   const [choice, setChoice] = React.useState(() => ({
     sources: registry.sources,
@@ -69,6 +70,7 @@ export function useRegistrySourcesSlotWithSources(
     onSelectionChange?.(next);
   }, [onSelectionChange]);
   const itemsFromSource = opts?.itemsFromSource;
+  const lifetime = opts?.lifetime;
   const testID = opts?.testID ?? `registries.${kind}`;
   const sources = React.useMemo<RegistrySourcesSlot['sources']>(
     () => ({
@@ -87,6 +89,7 @@ export function useRegistrySourcesSlotWithSources(
           <RegistrySourcesViewWithSources
             kind={kind}
             registry={registry}
+            lifetime={lifetime}
             initialIntent={intent}
             {...(itemsFromSource ? { itemsFromSource } : {})}
             onSourceAdded={(sourceId) => {
@@ -103,7 +106,7 @@ export function useRegistrySourcesSlotWithSources(
         subtitle: t('capabilities.registries.view.purpose', { kind }),
       },
     }),
-    [itemsFromSource, kind, registry.sources, registry.hasValue, registry.loading, registry.error,
+    [itemsFromSource, kind, lifetime, registry.sources, registry.hasValue, registry.loading, registry.error,
       registry.failureStatus, registry.status, registry.refresh, selection, setSelection, testID],
   );
   const sourceIds = React.useMemo(

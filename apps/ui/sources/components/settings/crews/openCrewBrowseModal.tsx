@@ -72,7 +72,7 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
     const needle = query.trim();
     const registry = useRegistrySources('crew', true, scope);
     const { destinations } = useStorePublishDestinations(scope);
-    const slot = useRegistrySourcesSlotWithSources('crew', registry, { testID: `${TEST_ID}.registries` });
+    const slot = useRegistrySourcesSlotWithSources('crew', registry, { testID: `${TEST_ID}.registries`, lifetime: binding });
     const sourceTitle = React.useCallback((sourceId: string) => registry.sources.find(source => source.id === sourceId)?.title
         ?? t('capabilities.store.unnamedCatalog'), [registry.sources]);
     const machineId = useCrewCatalogMachineId(scope.serverId);
