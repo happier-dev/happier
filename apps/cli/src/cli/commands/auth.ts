@@ -54,12 +54,12 @@ export async function handleAuthCommand(
         return await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['recovery-key', 'login', ...args.slice(1)], signal);
       }
       if (argvBeforeOptionTerminator(args).includes('--keep-machine-id')) {
-        return await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
+        return await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal, explicitServerSelection);
       }
       if (hasFlagValue(args.slice(1), '--email')) {
         return await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['login', ...args.slice(1)], signal);
       }
-      return await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
+      return await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal, explicitServerSelection);
     case 'request':
       await (await import('./auth/request')).handleAuthRequest(args.slice(1), signal);
       return;

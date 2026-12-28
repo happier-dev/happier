@@ -364,7 +364,7 @@ async function chooseMethod(
       'How would you like to find your Homes?',
       ...presentedMethods.map((entry) => entry.kind === 'oauth'
         ? entry.method.action === 'provision'
-          ? `  ${entry.displayIndex}) New here? Continue with ${entry.method.displayName}`
+          ? `  ${entry.displayIndex}) New here? Continue with ${entry.method.displayName} (${entry.method.mode === 'keyed' ? 'with end-to-end encryption' : 'without encryption'})`
           : `  ${entry.displayIndex}) Continue with ${entry.method.displayName}${preferenceLabel(entry.method.providerId)}`
         : entry.method.action === 'login'
           ? `  k) Use an account key${preferenceLabel('key_challenge')}`

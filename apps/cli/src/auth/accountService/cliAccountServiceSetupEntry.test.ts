@@ -2092,6 +2092,7 @@ describe('production CLI Account Service approval continuation', () => {
                 actions: [
                   { id: 'login', enabled: true, mode: 'keyless' },
                   { id: 'provision', enabled: true, mode: 'keyed' },
+                  { id: 'provision', enabled: true, mode: 'keyless' },
                 ],
                 ui: { displayName: 'GitHub Enterprise' },
               },
@@ -2108,7 +2109,8 @@ describe('production CLI Account Service approval continuation', () => {
     authenticateCliAccountServiceMock.mockResolvedValue({ kind: 'failed' });
     promptMultipleChoiceMock.mockImplementationOnce(async (message: string) => {
       expect(message).toContain('Continue with GitHub Enterprise');
-      expect(message).toContain('New here? Continue with GitHub Enterprise');
+      expect(message).toContain('New here? Continue with GitHub Enterprise (with end-to-end encryption)');
+      expect(message).toContain('New here? Continue with GitHub Enterprise (without encryption)');
       expect(message).toContain('Use an account key');
       expect(message).toContain('Continue with Google Workspace');
       expect(message.indexOf('Continue with GitHub Enterprise')).toBeLessThan(message.indexOf('Use an account key'));

@@ -1,6 +1,9 @@
 import { type MachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { AUTHENTICATION_DECLINED_EXIT_CODE } from './exitCodes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveServerStoredTokenValidationResult } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -38,10 +41,6 @@ vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({ promptConfirmYesNo: ()
 
 vi.mock('@/auth/validateStoredAuthTokenAgainstActiveServer', () => ({
   validateStoredAuthTokenAgainstActiveServer: (token: string) => validateStoredAuthTokenAgainstActiveServerMock(token),
-}));
-
-vi.mock('@/server/serverSelection', () => ({
-  applyServerSelectionFromArgs: async (args: string[]) => args,
 }));
 
 vi.mock('@/persistence', async (importOriginal) => ({
@@ -197,6 +196,25 @@ describe('happier auth login', () => {
       expect(process.env.HAPPIER_AUTH_PRINT_CONFIGURE_LINKS).toBeUndefined();
     } finally {
       consoleSpy.mockRestore();
+    }
+  });
+
+  it.each([false, true])('explains whether the Home stays selected (persist: %s)', async (persist) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-auth-selection-'));
+    const selectionEnv = createEnvKeyScope(['HOME', 'HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID',
+      'HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    selectionEnv.patch({ HOME: home, HAPPIER_HOME_DIR: home });
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const { handleAuthLogin } = await import('./login');
+      await handleAuthLogin(['--server-url', 'https://auth.example.test', ...(persist ? ['--persist'] : [])]);
+      const message = output.mock.calls.flat().join(' ');
+      expect(message).toContain('Signed in');
+      expect(message.includes('--persist to keep this Home selected for later commands')).toBe(!persist);
+    } finally {
+      output.mockRestore();
+      selectionEnv.restore();
+      await rm(home, { recursive: true, force: true });
     }
   });
 

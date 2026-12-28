@@ -10,7 +10,7 @@ import { authAndSetupMachineIfNeeded, resolveMachineSignInRePairTarget } from '@
 import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
 import { logger } from '@/ui/logger';
 import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
-import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { applyResolvedServerSelection, resolveServerSelectionFromArgs, type EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { createOutputBuilder, definitionList, errorFrame, ok, warn } from '@happier-dev/cli-common/output';
 import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
 
@@ -39,14 +39,24 @@ async function recordMachineAccountBeforeClearing(token: string | undefined): Pr
   if (accountId && registration.machineId && !registration.accountId) await ensureLocalMachineId({ accountId });
 }
 
-export async function handleAuthLogin(args: string[], signal?: AbortSignal): Promise<SignInFailure | void> {
+export async function handleAuthLogin(
+  args: string[],
+  signal?: AbortSignal,
+  prefixSelection?: EphemeralResolvedServerSelection,
+): Promise<SignInFailure | void> {
   signal?.throwIfAborted();
   if (args.includes('--help') || args.includes('-h')) {
     showAuthHelp();
     return;
   }
 
-  args = await applyServerSelectionFromArgs(args);
+  const { rest, selection } = await resolveServerSelectionFromArgs(args);
+  if (selection) await applyResolvedServerSelection(selection);
+  args = rest;
+  const selectedHome = selection ?? prefixSelection;
+  const selectionHint = selectedHome?.application.kind === 'ephemeralEnv' && selectedHome.homeTarget.authority === 'manual_url'
+    ? 'Add --persist to keep this Home selected for later commands.'
+    : null;
 
   const callerIntent = args.includes('--no-daemon-start') ? 'setup-managed' : 'standalone';
   const requireAccountMaterial = args.includes('--recover-account-material');
@@ -168,6 +178,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     ) {
       const out = createOutputBuilder();
       out.line(ok('Already authenticated'));
+      if (selectionHint) out.line(selectionHint);
       out.definitionList([
         { label: 'Machine ID', value: readiness.machineId ?? '' },
         { label: 'Host', value: os.hostname() },
@@ -199,6 +210,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     const out = createOutputBuilder();
     out.blank();
     out.line(ok('Signed in'));
+    if (selectionHint) out.line(selectionHint);
     out.definitionList([
       { label: 'Machine ID', value: result.machineId },
     ], { indent: '  ' });
