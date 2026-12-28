@@ -6,6 +6,8 @@ import { parseHomeQrInviteV2Payload, type HomeConnectionDescriptorV1 } from '@ha
 
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
+import { CLI_HOME_UNREACHABLE_MESSAGE } from '@/auth/terminalAuthEnrollmentClient';
+import { handleHomeCommand } from '@/cli/commands/home';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readSettings, updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
@@ -31,9 +33,13 @@ describe('direct Home QR from authenticated URL-only profiles', () => {
     publicFallback?: boolean;
     mismatchedIdentity?: boolean;
     advisory?: boolean;
+    exact?: boolean;
     origin?: string;
     localOrigin?: string;
     unauthorized?: boolean;
+    publicProbeStatus?: number;
+    unreachable?: boolean;
+    commandMessage?: string | RegExp;
     boundQrDisabled?: boolean;
   }>) {
     const nowMs = 1_800_000_000_000;
@@ -70,8 +76,8 @@ describe('direct Home QR from authenticated URL-only profiles', () => {
         v: 1, homeServerIdentityId: 'srv_profile_home', canonicalServerUrl: origin,
         revision: 1, endpoints: [{ kind: 'https', url: origin }],
       };
-      if (input.advisory) {
-        await adoptServerProfileHomeConnectionDescriptor({ descriptor, expectedProfileId: id, observation: 'advisory' });
+      if (input.advisory || input.exact) {
+        await adoptServerProfileHomeConnectionDescriptor({ descriptor, expectedProfileId: id, observation: input.advisory ? 'advisory' : 'exact' });
       }
       const controller = new AbortController();
       const requests: Array<{ origin: string; path: string }> = [];
@@ -80,6 +86,11 @@ describe('direct Home QR from authenticated URL-only profiles', () => {
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
         const target = new URL(String(url));
         requests.push({ origin: target.origin, path: target.pathname });
+        if (input.unreachable) throw new TypeError('fetch failed');
+        if (target.pathname === '/v1/features' && input.publicProbeStatus) {
+          expect(new Headers(init?.headers).get('Authorization')).toBeNull();
+          return new Response(null, { status: input.publicProbeStatus });
+        }
         if (target.pathname === '/v1/features/authenticated' && input.unauthorized) {
           return new Response(null, { status: 401 });
         }
@@ -109,6 +120,16 @@ describe('direct Home QR from authenticated URL-only profiles', () => {
         if (target.pathname === '/v1/auth/pairing/consume') return new Response(null, { status: 204 });
         throw new Error(`Unexpected network request: ${target.pathname}`);
       }));
+      if (input.commandMessage) {
+        const error: unknown = await handleHomeCommand(['pair-device', '--copy-link', '--home', id]).catch((error: unknown) => error);
+        expect(error).toMatchObject({
+          code: 'pairing_failed',
+          message: typeof input.commandMessage === 'string' ? input.commandMessage : expect.stringMatching(input.commandMessage),
+        });
+        if (!(error instanceof Error)) throw new Error('Expected the Home pairing command to reject');
+        const result: unknown = error.cause;
+        return { result, inviteHome: null, requests, profile: await getServerProfile(id), descriptor };
+      }
       let inviteHome: HomeConnectionDescriptorV1 | null = null;
       const result = await runCliDirectHomeQr({
         profileRef: id, copyLink: true, signal: controller.signal,
@@ -254,8 +275,33 @@ describe('direct Home QR from authenticated URL-only profiles', () => {
     expect(outcome.profile.homeConnectionDescriptor).toBeUndefined();
   });
 
+  it('keeps the carrier refusal when an exact Home cannot be reached', async () => {
+    const outcome = await runCase({ source: 'stack', exact: true, unreachable: true, commandMessage: CLI_HOME_UNREACHABLE_MESSAGE });
+    expect(outcome.result).toMatchObject({
+      kind: 'carrier_failed', reason: 'unavailable', carrierFailure: { attemptedCarrier: 'https', reason: 'unavailable' },
+    });
+    expect(outcome.requests.map((request) => request.path)).toEqual(['/v1/features']);
+  });
+
+  it('keeps the transport failure when the selected Home cannot be reached', async () => {
+    const outcome = await runCase({ source: 'stack', unreachable: true, commandMessage: CLI_HOME_UNREACHABLE_MESSAGE });
+    expect(outcome.result).toMatchObject({ kind: 'features_failed', cause: { reason: 'network' } });
+    expect(outcome.inviteHome).toBeNull();
+  });
+
+  it('reports the HTTP status when the public identity probe is refused', async () => {
+    const outcome = await runCase({ source: 'stack', exact: true, publicProbeStatus: 403, commandMessage: /\(HTTP 403\)/ });
+    expect(outcome.result).toMatchObject({
+      kind: 'carrier_failed',
+      carrierFailure: { attemptedCarrier: 'https', reason: 'unavailable' },
+      cause: { reason: 'response_status', httpStatus: 403 },
+    });
+    expect(outcome.requests.map((request) => request.path)).toEqual(['/v1/features']);
+  });
+
   it('does not establish authority from a rejected credential', async () => {
-    const outcome = await runCase({ source: 'stack', unauthorized: true });
+    const outcome = await runCase({ source: 'stack', unauthorized: true, commandMessage: /\(HTTP 401\)/ });
+    expect(outcome.result).toMatchObject({ kind: 'features_failed', cause: { reason: 'response_status', httpStatus: 401 } });
     expect(outcome.inviteHome).toBeNull();
     expect(outcome.profile.homeConnectionDescriptor).toBeUndefined();
     expect(outcome.requests.map((request) => request.path)).toEqual(['/v1/features/authenticated']);

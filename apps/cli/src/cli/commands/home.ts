@@ -996,7 +996,11 @@ export async function handleHomeCommand(
         const pairingReentry = invokingClientEnrollment.kind === 'enrolled'
           ? `happier home pair-device --home ${created.homeServerIdentityId}`
           : `happier home create --ssh ${sshFlag.value} --link-account ${linkAccountMode}`;
-        if (pairing.kind === 'cancelled' || pairing.kind === 'expired') {
+        if (pairing.kind === 'carrier_failed' || pairing.kind === 'features_failed') {
+          const { describeCliHomeQrAcquisitionFailure } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
+          console.log(describeCliHomeQrAcquisitionFailure(pairing));
+          console.log(`Retry pairing with \`${pairingReentry}\`.`);
+        } else if (pairing.kind === 'cancelled' || pairing.kind === 'expired') {
           console.log(`Device pairing did not complete. Retry with \`${pairingReentry}\`.`);
         } else if (pairing.kind !== 'completed' && pairing.kind !== 'not_requested') {
           console.log(`The Home was created, but device pairing is incomplete. Retry with \`${pairingReentry}\`.`);
@@ -1031,6 +1035,10 @@ export async function handleHomeCommand(
       const paired = await deps.pairDevice({ profileRef: created.profileId, copyLink: false, signal });
       if (paired.kind === 'update_required') {
         console.log('This Home requires an update before another device can be paired. Retry with `happier home pair-device`.');
+      } else if (paired.kind === 'carrier_failed' || paired.kind === 'features_failed') {
+        const { describeCliHomeQrAcquisitionFailure } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
+        console.log(describeCliHomeQrAcquisitionFailure(paired));
+        console.log('Retry with `happier home pair-device`.');
       } else if (paired.kind !== 'completed' && paired.kind !== 'cancelled' && paired.kind !== 'expired') {
         console.log('Device pairing did not complete. Retry with `happier home pair-device`.');
       }
@@ -1114,6 +1122,10 @@ export async function handleHomeCommand(
     if (outcome.kind === 're_link_required') {
       const { CLI_HOME_QR_RELINK_REQUIRED_MESSAGE } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
       throw Object.assign(new Error(CLI_HOME_QR_RELINK_REQUIRED_MESSAGE), { code: outcome.kind });
+    }
+    if (outcome.kind === 'carrier_failed' || outcome.kind === 'features_failed') {
+      const { describeCliHomeQrAcquisitionFailure } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
+      throw Object.assign(new Error(describeCliHomeQrAcquisitionFailure(outcome), { cause: outcome }), { code: 'pairing_failed' });
     }
     if (outcome.kind === 'failed') throw Object.assign(new Error(`Device pairing failed (${outcome.status}).`), { code: 'pairing_failed' });
     throw Object.assign(new Error('Device pairing did not reach a terminal state.'), { code: 'pairing_failed' });
@@ -2029,7 +2041,10 @@ async function parseRemotePersonalHomeCreateTaskData(
   const { HomeConnectionDescriptorV1Schema } = await import('@happier-dev/protocol/auth/accountDirectory');
   const data = value.personalHome;
   const descriptor = HomeConnectionDescriptorV1Schema.safeParse(data.descriptor);
-  const pairing = parseRemoteHomePairingResult(data.pairing);
+  const { parseDirectHomeQrResult } = await import('@happier-dev/cli-common/homeEnrollment');
+  const pairing = isRecord(data.pairing) && data.pairing.kind === 'not_requested' && Object.keys(data.pairing).length === 1
+    ? { kind: 'not_requested' } as const
+    : parseDirectHomeQrResult(data.pairing);
   const invokingClientEnrollment = parseRemoteInvokingClientEnrollmentResult(data.invokingClientEnrollment);
   if (data.status !== 'complete'
     || typeof data.homeServerIdentityId !== 'string'
@@ -2051,28 +2066,6 @@ async function parseRemotePersonalHomeCreateTaskData(
     pairing,
     invokingClientEnrollment,
   };
-}
-
-function parseRemoteHomePairingResult(value: unknown): RemoteHomePairingResult | null {
-  if (!isRecord(value) || typeof value.kind !== 'string') return null;
-  if ((value.kind === 'not_requested' || value.kind === 'cancelled' || value.kind === 'expired'
-    || value.kind === 'invalid_request' || value.kind === 'update_required' || value.kind === 're_link_required')
-    && Object.keys(value).length === 1) {
-    return { kind: value.kind };
-  }
-  if (value.kind === 'completed'
-    && Object.keys(value).length === 2
-    && Object.hasOwn(value, 'requestedDeviceLabel')
-    && (value.requestedDeviceLabel === null || typeof value.requestedDeviceLabel === 'string')) {
-    return { kind: 'completed', requestedDeviceLabel: value.requestedDeviceLabel };
-  }
-  if (value.kind === 'failed'
-    && Object.keys(value).length === 2
-    && Number.isInteger(value.status)
-    && Number(value.status) >= 0) {
-    return { kind: 'failed', status: Number(value.status) };
-  }
-  return null;
 }
 
 function parseRemoteInvokingClientEnrollmentResult(

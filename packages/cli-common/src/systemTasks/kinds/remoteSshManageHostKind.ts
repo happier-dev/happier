@@ -1,11 +1,11 @@
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import type { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import { basename, resolve } from 'node:path';
 import { normalizePublicReleaseRingLabel, resolvePublicReleaseRingIdForLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
+import type { DirectHomeQrResult } from '../../homeEnrollment/directHomeQrResult.js';
 import { shouldPersistDefaultManagedReleaseChannel } from '../../firstPartyRuntime/installLayoutContract.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
@@ -136,11 +136,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     homeServerIdentityId: string;
     args: readonly string[];
     signal?: AbortSignal;
-  }>) => Promise<Readonly<
-    | { kind: 'completed'; requestedDeviceLabel: string | null }
-    | { kind: 'cancelled' | 'expired' | 'invalid_request' | 'update_required' | typeof PAIRING_CONTENT_RELINK_REQUIRED }
-    | { kind: 'failed'; status: number }
-  >>;
+  }>) => Promise<DirectHomeQrResult>;
   enrollInvokingClient?: (params: Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     auth: RemoteSshAuth;
@@ -641,11 +637,7 @@ export function createRemoteSshManageHostTaskKind(
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           const created = parseRemotePersonalHomeCreateResult(raw, { channel: runtimeChannel, mode: runtimeMode });
-          let pairing: Readonly<
-            | { kind: 'completed'; requestedDeviceLabel: string | null }
-            | { kind: 'cancelled' | 'expired' | 'invalid_request' | 'update_required' | 'not_requested' | typeof PAIRING_CONTENT_RELINK_REQUIRED }
-            | { kind: 'failed'; status: number }
-          > = { kind: 'not_requested' };
+          let pairing: DirectHomeQrResult | Readonly<{ kind: 'not_requested' }> = { kind: 'not_requested' };
           if (parsed.pairDevice) {
             if (!deps.runPersonalHomePairDevice) {
               pairing = { kind: 'failed', status: 501 };

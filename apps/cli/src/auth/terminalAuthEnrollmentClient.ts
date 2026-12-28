@@ -66,6 +66,32 @@ export class HomeFeaturesUnreadableError extends TerminalAuthEnrollmentVerificat
   }
 }
 
+export const CLI_HOME_UNREACHABLE_MESSAGE =
+  'Can\u2019t reach the selected Home. Check its address and your connection, then try again.';
+
+export function createTerminalAuthHomeFeaturesError(
+  snapshot: Extract<CliServerFeaturesSnapshot, { status: 'error' }>,
+  carrier?: TerminalAuthEnrollmentRuntime['carrier'],
+): TerminalAuthEnrollmentVerificationError {
+  if (snapshot.reason === 'network') {
+    return new TerminalAuthEnrollmentVerificationError(
+      'HOME_FEATURES_NETWORK', 'The selected Home features could not be reached. Check connectivity and retry.',
+      { cause: { code: 'ERR_NETWORK' }, authCategory: snapshot.transportCategory ?? 'network_error', ...(carrier ? { carrierFailure: { attemptedCarrier: carrier, reason: 'transport' } } : {}) },
+    );
+  }
+  if (snapshot.reason === 'timeout') {
+    return new TerminalAuthEnrollmentVerificationError(
+      'HOME_FEATURES_TIMEOUT', 'The selected Home features request timed out. Check server availability and retry.',
+      { cause: { code: 'ETIMEDOUT' } },
+    );
+  }
+  return new TerminalAuthEnrollmentVerificationError(
+    'HOME_FEATURES_HTTP_ERROR',
+    `The selected Home features request failed${snapshot.httpStatus === undefined ? '' : ` (HTTP ${snapshot.httpStatus})`}. Check the server response and retry.`,
+    { status: snapshot.httpStatus },
+  );
+}
+
 export function readTerminalAuthHomeIdentity(snapshot: CliServerFeaturesSnapshot, carrier?: TerminalAuthEnrollmentRuntime['carrier']): string | null {
   if (snapshot.status === 'unsupported') {
     if (snapshot.reason === 'invalid_payload') throw new HomeFeaturesUnreadableError();
@@ -74,25 +100,7 @@ export function readTerminalAuthHomeIdentity(snapshot: CliServerFeaturesSnapshot
       'The selected Home does not provide the features endpoint needed to verify its identity. Update the server and retry.',
     );
   }
-  if (snapshot.status === 'error') {
-    if (snapshot.reason === 'network') {
-      throw new TerminalAuthEnrollmentVerificationError(
-        'HOME_FEATURES_NETWORK', 'The selected Home features could not be reached. Check connectivity and retry.',
-        { cause: { code: 'ERR_NETWORK' }, authCategory: snapshot.transportCategory ?? 'network_error', ...(carrier ? { carrierFailure: { attemptedCarrier: carrier, reason: 'transport' } } : {}) },
-      );
-    }
-    if (snapshot.reason === 'timeout') {
-      throw new TerminalAuthEnrollmentVerificationError(
-        'HOME_FEATURES_TIMEOUT', 'The selected Home features request timed out. Check server availability and retry.',
-        { cause: { code: 'ETIMEDOUT' } },
-      );
-    }
-    throw new TerminalAuthEnrollmentVerificationError(
-      'HOME_FEATURES_HTTP_ERROR',
-      `The selected Home features request failed${snapshot.httpStatus === undefined ? '' : ` (HTTP ${snapshot.httpStatus})`}. Check the server response and retry.`,
-      { status: snapshot.httpStatus },
-    );
-  }
+  if (snapshot.status === 'error') throw createTerminalAuthHomeFeaturesError(snapshot, carrier);
   return normalizeServerIdentityIdCapability(snapshot.features.capabilities.serverIdentity?.serverIdentityId) ?? null;
 }
 

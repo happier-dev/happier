@@ -32,6 +32,7 @@ import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SESSION_CONTENT_ROOT_UPGRADE_COMMAND, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { configuration } from '@/configuration';
+import { CLI_HOME_UNREACHABLE_MESSAGE } from '@/auth/terminalAuthEnrollmentClient';
 import { parseApplicationUrl } from '@happier-dev/cli-common/homeTarget';
 import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
@@ -73,7 +74,7 @@ class NativeEmailCommandError extends Error {
       unsupported: 'This Home does not support this operation. Update it and try again.',
       [OLDER_HOME_CODE]: OLDER_HOME_MESSAGE,
       home_not_selected: 'No Home is selected. Run happier server set --server-url <address> first.',
-      home_unreachable: 'Can\u2019t reach the selected Home. Check its address and your connection, then try again.',
+      home_unreachable: CLI_HOME_UNREACHABLE_MESSAGE,
       not_authenticated: 'Run happier auth login for the selected Home first.',
       present_user_required:
         'Use the selected Home\u2019s stored interactive login. API tokens cannot change email or passwords.',

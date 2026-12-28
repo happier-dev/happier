@@ -24,6 +24,9 @@ import { logger } from '@/ui/logger';
 import { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import type { TerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentClient';
 
+type HomeFeaturesFailure = Extract<CliServerFeaturesSnapshot, { status: 'error' }>;
+type HomeApplicationObservationError = HomeCarrierPolicyError & Readonly<{ featuresFailure?: HomeFeaturesFailure }>;
+
 export type AcquiredTerminalAuthEnrollmentRuntime =
   | Readonly<{
       ok: true;
@@ -36,6 +39,7 @@ export type AcquiredTerminalAuthEnrollmentRuntime =
       reason: 'unavailable' | 'fail_closed';
       error: unknown;
       carrierFailure: HomeEnrollmentCarrierFailure;
+      publicFeaturesFailure?: HomeFeaturesFailure;
     }>;
 
 export async function closeTerminalAuthEnrollmentRuntime(
@@ -66,7 +70,7 @@ async function observeHttpsHome(
   runtimeOrigin: string,
   descriptor: HomeConnectionDescriptorV1,
   signal?: AbortSignal,
-): Promise<HomeCarrierPolicyError | CliServerFeaturesSnapshot> {
+): Promise<HomeApplicationObservationError | CliServerFeaturesSnapshot> {
   if (!HomeApplicationOriginV1Schema.safeParse(runtimeOrigin).success) {
     return new HomeCarrierPolicyError('unavailable', 'Selected Home application origin is unavailable');
   }
@@ -76,7 +80,7 @@ async function observeHttpsHome(
   });
   const identity = readServerIdentityIdFromFeaturesSnapshot(snapshot);
   if (identity === undefined) return Object.assign(new HomeCarrierPolicyError('unavailable', 'Declared HTTPS Home features are unavailable'),
-    snapshot.status === 'error' ? { status: snapshot.httpStatus, authCategory: snapshot.reason === 'response_status' ? 'http_error'
+    snapshot.status === 'error' ? { featuresFailure: snapshot, status: snapshot.httpStatus, authCategory: snapshot.reason === 'response_status' ? 'http_error'
       : snapshot.reason === 'timeout' ? 'deadline_elapsed' : snapshot.transportCategory ?? 'network_error' } : {});
   return identity === descriptor.homeServerIdentityId
     ? snapshot
@@ -166,10 +170,11 @@ export async function acquireTerminalAuthEnrollmentRuntime(
     },
   });
 
-  const refuseDeclaredOrigin = (error: HomeCarrierPolicyError) => ({
+  const refuseDeclaredOrigin = (error: HomeApplicationObservationError) => ({
     ok: false as const,
     reason: error.code === 'unavailable' ? 'unavailable' as const : 'fail_closed' as const,
     error,
+    ...(error.featuresFailure ? { publicFeaturesFailure: error.featuresFailure } : {}),
     carrierFailure: { attemptedCarrier: 'https' as const, reason: error.code,
       ...(irohFailureReason ? { irohAttempt: { outcome: 'unavailable' as const, reason: irohFailureReason } } : {}) },
   });

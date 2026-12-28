@@ -775,7 +775,10 @@ describe('handleHomeCommand', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('reports an optional post-create pairing failure without failing or claiming Home rollback', async () => {
+  it.each([
+    { pairing: { kind: 'failed', status: 503 }, message: 'pairing is incomplete' },
+    { pairing: { kind: 'features_failed', cause: { status: 'error', reason: 'response_status', httpStatus: 401 } }, message: 'HTTP 401' },
+  ] satisfies Array<{ pairing: SystemTaskJsonObject; message: string }>)('reports optional post-create pairing failure $pairing.kind', async ({ pairing, message }) => {
     const remoteCreated = success('remote-create-pair-failed', {
       action: 'personalHome.create',
       personalHome: {
@@ -786,7 +789,7 @@ describe('handleHomeCommand', () => {
         channel: 'stable',
         mode: 'user',
         descriptor: { v: 1, homeServerIdentityId: 'srv_remote_home', canonicalServerUrl: 'http://127.0.0.1:43123', revision: 1, endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] },
-        pairing: { kind: 'failed', status: 503 },
+        pairing,
         invokingClientEnrollment: { kind: 'not_requested' },
       },
     });
@@ -797,7 +800,7 @@ describe('handleHomeCommand', () => {
 
     const text = output.mock.calls.flat().join('\n');
     expect(text).toContain('Remote Personal Home ready');
-    expect(text).toContain('pairing is incomplete');
+    expect(text).toContain(message);
     expect(text).not.toMatch(/rolled back|removed|creation failed/i);
     expect(process.exitCode).toBeUndefined();
   });
