@@ -576,7 +576,7 @@ describe('TeamCredentialDetailScreen', () => {
         const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-recovery')).not.toBeNull());
         await screen.pressByTestIdAsync('team-credential-recovery');
-        expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('/settings/providers/pc_team-gateway'));
+        expect(routerPush).toHaveBeenCalledWith(`/(app)/settings/providers/pc_team-gateway?serverId=${encodeURIComponent(serverId)}`);
     });
 
     it.each([true, false])('keeps unavailable broker guidance role-specific and names the saved machine consistently (custodian=%s)', async (custodian) => {

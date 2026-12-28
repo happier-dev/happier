@@ -163,8 +163,9 @@ function openCredentialRecovery(
     if (recovery.destination === 'retry') void target.reload();
     else if (recovery.destination === 'app_update') target.router.push(UPDATES_ROUTE);
     else if (recovery.destination === 'choose_another_resource') target.router.push(teamCredentialsPath(target.address));
-    else if (recovery.destination === 'provider_connection' && target.connectionId !== undefined) target.router.push(providerConnectionDetailRoute(target.connectionId));
-    else target.router.push(teamCredentialEditPath(target.address, target.resourceId));
+    else if (recovery.destination === 'provider_connection' && target.connectionId !== undefined) {
+        target.router.push(providerConnectionDetailRoute(target.connectionId, { serverId: target.address.serverId }));
+    } else target.router.push(teamCredentialEditPath(target.address, target.resourceId));
 }
 
 /**

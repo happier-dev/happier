@@ -288,6 +288,49 @@ describe('ProviderConnectionsSettingsScreen', () => {
         });
     });
 
+    it('reads the disabled connection on the share Home while Providers targets another Home', async () => {
+        const { teamCredentialResourceFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+        const { ProviderConnectionSecurityFingerprintV1Schema } = await import('@happier-dev/protocol/providers/fingerprints');
+        const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
+        const { TeamCredentialDetailScreen } = await import('@/components/settings/teams/credentials/TeamCredentialDetailScreen');
+        const { ProviderConnectionRoute } = await import('@/app/(app)/settings/providers/[connectionId]');
+        const serverId = await account.addHome({
+            name: 'Share Home', serverUrl: 'https://share-home.test', serverIdentityId: 'srv_share_home',
+            accountId: 'account-ada', teamsEnabled: true, credentialResourcesEnabled: true,
+            features: createRootLayoutFeaturesResponse({ features: {
+                providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
+            } }),
+        });
+        await account.home.selectHomes([account.serverId, serverId]);
+        const connectionId = ProviderConnectionIdSchema.parse('pc_shared');
+        const connection = ProviderConnectionV1Schema.parse({ v: 1, id: connectionId,
+            source: { kind: 'contribution', contributionKey: 'happier.provider.ollama/ollama' },
+            role: 'named', displayName: 'Shared connection', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, revision: 1, createdAt: 1, updatedAt: 1 });
+        account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { body: {
+            status: 'present', revision: 1, content: { t: 'plain', v: {
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+            } },
+        } });
+        account.home.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
+        account.home.answer(serverId, '/v1/teams/credential-resources/get', { body: teamCredentialResourceFixture({
+            custodianAccountId: 'account-ada', sourcePresentation: { kind: 'provider', provider: null },
+            source: { v: 1, kind: 'provider_connection', connectionId, credentialSlotId: 'apiKey',
+                connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse(`connection-security:v1:${'c'.repeat(43)}`) },
+            readiness: { kind: 'source_unavailable', reason: 'shared_connection_off' }, recoveryAction: 'source_owner_action',
+        }) });
+        const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-credential-recovery')).not.toBeNull());
+        await screen.pressByTestIdAsync('team-credential-recovery');
+        const route = new URL(routerPush.mock.lastCall![0], 'https://app.test');
+        navigationState.params = { connectionId: route.pathname.split('/').at(-1)!, ...Object.fromEntries(route.searchParams) };
+        const before = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+        await screen.update(<ProviderConnectionRoute />);
+        await waitForHomeGovernance(() => expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
+            .slice(before).map(request => request.serverId)).toEqual([serverId]));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Shared connection'));
+    });
+
     it('opens a Team-provided Provider resource on its exact Home route', async () => {
         const resource = {
             ...teamCredentialCatalogEntryFixture({ id: 'resource-1', displayName: 'Shared OpenRouter' }),
