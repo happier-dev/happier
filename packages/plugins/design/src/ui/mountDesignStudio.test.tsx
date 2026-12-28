@@ -1132,12 +1132,13 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(repoHeadline(studio.root).textContent).toBe('Edit five');
 });
 
-it.each(['save the draft', 'delete after Undo',
+it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on touch',
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'fill with a replacement photo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
+  const touchHistory = recovery === 'undo and redo after Refresh on touch';
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-checkout-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -1243,7 +1244,7 @@ it.each(['save the draft', 'delete after Undo',
   const mountedEdit = recovery === 'a mounted agent edit after Refresh';
   type MountedAction = Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
   let receiveMountedAction: MountedAction | undefined;
-  const openStudio = () => mountStudio({ width: 1440, ...(mountedEdit || recovery === 'save the draft' ? {
+  const openStudio = () => mountStudio({ width: touchHistory ? 390 : 1440, ...(mountedEdit || recovery === 'save the draft' ? {
     watchCurrentUiAction: async listener => {
       receiveMountedAction = listener;
       return { dispose() { receiveMountedAction = undefined; } };
@@ -1668,6 +1669,29 @@ it.each(['save the draft', 'delete after Undo',
   expect.soft(notice?.textContent, 'CHECKOUT_SAVE_OWNER_PRESENTATION_IS_VISIBLE').toContain(presentation.reason);
   expect.soft(notice?.textContent, 'CHECKOUT_SAVE_OWNER_RECOVERY_IS_VISIBLE').toContain(presentation.nextStep);
   expect.soft(notice?.querySelector('details')?.textContent, 'CHECKOUT_SAVE_OWNER_DIAGNOSTICS_ARE_AVAILABLE').toContain('version_mismatch');
+  if (touchHistory) {
+    const refresh = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = refresh.resolve;
+    await act(async () => {
+      button(studio.root, 'Refresh').click();
+      await (await refresh.promise).result;
+    });
+    expect(repoHeadline(studio.root).textContent).toBe('External edit');
+    const header = studio.root.querySelector<HTMLElement>('.dce-touch .dce-ttop')!;
+    const historyAction = async (label: 'Undo' | 'Redo') => {
+      await act(async () => button(header, 'More').click());
+      const menu = studio.root.querySelector<HTMLElement>('[role="dialog"][aria-label="More"]')!;
+      await act(async () => button(menu, label).click());
+    };
+    await historyAction('Undo');
+    expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+    await historyAction('Redo');
+    expect(repoHeadline(studio.root).textContent).toBe('External edit');
+    await historyAction('Undo');
+    expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+    await expect(readFile(framePath, 'utf8')).resolves.toBe(external);
+    return;
+  }
   expect(button(studio.root, 'Undo').disabled).toBe(false);
   checkoutOffline = true;
   await act(async () => {

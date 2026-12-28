@@ -1234,10 +1234,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     setSheet(null);
     setInsertPanel({ replace: { frameId, layerId, layer: designLayerName(frame, layerId), frame: work.nodes[frameId]?.title || say('plugins.design.ui.frame', 'Frame') } });
   };
+  const undo = editable && props.canUndo ? props.onUndo : undefined;
+  const redo = editable && props.canRedo ? props.onRedo : undefined;
   editorCommands.current = {
     duplicate: onDuplicateLayers, deleteSelection: onDeleteLayers, layer: onLayerCommand,
-    undo: editable && props.canUndo ? props.onUndo : undefined,
-    redo: editable && props.canRedo ? props.onRedo : undefined,
+    undo,
+    redo,
     insert: canvasInsert,
     copy(event) {
       const frameId = activeFrameRef.current;
@@ -1909,7 +1911,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const lastStroke = !covered && drawing ? strokes.at(-1) : undefined;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
-      || showComments || props.checkout?.onOpenFile
+      || showComments || props.checkout?.onOpenFile || undo || redo
       ? () => setSheet('more') : undefined;
     function askAboutSelection(frameId: string, nodeId: string) {
       const existing = comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId);
@@ -2017,6 +2019,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
           {props.checkout?.onOpenFile ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.checkout?.onOpenFile?.(); }}>{say('plugins.design.ui.openFile', 'Open file')}</button> : null}
           {checkoutRefreshButton(() => setSheet(null))}
+          {undo || redo ? <>
+            <button type="button" className="dce-btn ghost" disabled={!undo} onClick={() => { setSheet(null); void undo?.(); }}>{say('plugins.design.ui.undo', 'Undo')}</button>
+            <button type="button" className="dce-btn ghost" disabled={!redo} onClick={() => { setSheet(null); void redo?.(); }}>{say('plugins.design.ui.redo', 'Redo')}</button>
+          </> : null}
           {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>{say('plugins.design.ui.share', 'Share')}</button> : null}
           {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
           {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>{say('plugins.design.ui.history', 'History')}</button> : null}
@@ -2087,11 +2093,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {!mainPageOpen && editable && !filling && (props.onUndo || props.onRedo) ? (
             <span className="dce-undo" role="group" aria-label={say('plugins.design.ui.undoAndRedo', 'Undo and redo')}>
               <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.undo', 'Undo')} title={say('plugins.design.ui.undoZ', 'Undo  ⌘Z')} aria-keyshortcuts="Meta+Z Control+Z"
-                disabled={!props.canUndo || !props.onUndo} onClick={() => void props.onUndo?.()}>
+                disabled={!undo} onClick={() => void undo?.()}>
                 <DesignIcon name="undo" />
               </button>
               <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.redo', 'Redo')} title={say('plugins.design.ui.redoZ', 'Redo  ⇧⌘Z')} aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
-                disabled={!props.canRedo || !props.onRedo} onClick={() => void props.onRedo?.()}>
+                disabled={!redo} onClick={() => void redo?.()}>
                 <DesignIcon name="redo" />
               </button>
             </span>
