@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from 'react';
 import {
   Platform,
@@ -323,6 +324,8 @@ export type HappierFieldProps = Readonly<{
    * not grow under the person's hands (a step keeps its size).
    */
   reserveIssue?: boolean;
+  /** The field's root, including its label and companion controls. */
+  viewRef?: Ref<View>;
   children?: ReactNode;
   theme: HappierUiTheme;
   testID?: string;
@@ -425,6 +428,7 @@ export function HappierField(props: HappierFieldProps) {
       <HappierFieldScopeContext.Provider value>
       <HappierFieldReadOnlyContext.Provider value={props.readOnly === true}>
       <View
+        ref={props.viewRef}
         testID={props.testID}
         {...(rowLayout === null ? { onLayout: handleLayout } : {})}
         style={[{ gap: props.theme.spacing.xsmall, opacity: props.disabled ? HAPPIER_FIELD_DISABLED_OPACITY : 1 }, props.style]}

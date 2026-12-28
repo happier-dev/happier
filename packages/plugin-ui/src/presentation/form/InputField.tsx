@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -169,6 +169,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
   const renderPicker = (render: (open: () => Promise<void>) => ReactNode) => props.renderPicker && picker.affordance
     ? props.renderPicker({ label: picker.affordance.label, disabled: disabled || !optionsSettled, open: picker.open, render })
     : render(picker.open);
+  const focusScopeRef = useRef<View | null>(null);
   let control: ReactNode;
   if (presentation.kind === 'structured') {
     const Field = presentation.widget === 'date_range' ? HappierDateRangeField : HappierDatabaseValuesField;
@@ -269,7 +270,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         {...(props.valueLabel === undefined ? {} : { reading: props.valueLabel })}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
         triggerTestID={allowsCustomValue ? undefined : props.controlTestID}
-        {...(props.openRequest === undefined ? {} : { openRequest: props.openRequest })}
+        {...(props.openRequest === undefined ? {} : { openRequest: props.openRequest, focusScopeRef })}
         {...(props.renderChoiceControls === undefined ? {} : { renderControls: props.renderChoiceControls })}
         {...(props.choiceFooterAction === undefined ? {} : { footerAction: props.choiceFooterAction })}
         disabled={disabled || !allowsCustomValue && (!optionsSettled || noChoices)}
@@ -316,7 +317,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
   ));
   if (props.frame === 'none') {
     return (
-      <View testID={props.testID} style={[{ gap: theme.spacing.small }, props.style]}>
+      <View ref={focusScopeRef} testID={props.testID} style={[{ gap: theme.spacing.small }, props.style]}>
         {props.leading}
         {control}
         {optionsNotice}
@@ -329,6 +330,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
   }
   return (
     <HappierField
+      viewRef={focusScopeRef}
       label={label}
       description={field.description}
       required={field.required}

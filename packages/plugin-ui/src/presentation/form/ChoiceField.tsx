@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import {
   resolveHappierUiPalette,
@@ -93,8 +93,10 @@ export function HappierChoiceField<Value = string>(
      * the field's spoken name.
      */
     fact?: HappierFieldFact;
-    /** Each new positive value shows the rows once the field is enabled. */
+    /** Each new positive value opens the enabled field unless focus moved to another control while waiting. */
     openRequest?: number;
+    /** Includes companion controls that can hold focus while the choice trigger is disabled. */
+    focusScopeRef?: RefObject<View | null>;
     /**
      * One action after the choices, under a divider ("New folder…"): it makes a choice rather than being one, so it
      * closes the rows and never changes the value itself. The host selects what it made.
@@ -122,18 +124,34 @@ export function HappierChoiceField<Value = string>(
     triggerTestID?: string;
   }>,
 ) {
-  const { theme, openRequest } = props;
+  const { theme, openRequest, focusScopeRef } = props;
+  const localFocusScopeRef = useRef<View | null>(null);
   const [open, setOpen] = useState(false);
   const disabled = props.disabled === true || props.busy === true;
   const handledOpenRequest = useRef<number | null>(null);
   useEffect(() => {
     if (!openRequest) {
       handledOpenRequest.current = null;
-    } else if (!disabled && openRequest !== handledOpenRequest.current) {
+      return;
+    }
+    if (openRequest === handledOpenRequest.current) return;
+    if (!disabled) {
       handledOpenRequest.current = openRequest;
       setOpen(true);
+      return;
     }
-  }, [disabled, openRequest]);
+    if (Platform.OS !== 'web' || typeof HTMLElement === 'undefined') return;
+    const scope: unknown = (focusScopeRef ?? localFocusScopeRef).current;
+    if (!(scope instanceof HTMLElement)) return;
+    const onBlur = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && next !== scope.ownerDocument.body && !scope.contains(next)) {
+        handledOpenRequest.current = openRequest;
+      }
+    };
+    scope.addEventListener('focusout', onBlur);
+    return () => scope.removeEventListener('focusout', onBlur);
+  }, [disabled, openRequest, focusScopeRef]);
   const palette =
     useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const localization = useOptionalHappierUiLocalization();
@@ -311,7 +329,7 @@ export function HappierChoiceField<Value = string>(
   const render = ({ onOpenChange, onQueryChange }: Readonly<{
     onOpenChange: (open: boolean) => void; onQueryChange: (query: string) => void;
   }>) => (
-    <View style={{ gap: theme.spacing.small, alignSelf: 'stretch' }}>
+    <View ref={localFocusScopeRef} style={{ gap: theme.spacing.small, alignSelf: 'stretch' }}>
       <HappierPressable
         testID={props.testID === undefined || props.onOpen
           ? props.testID ?? props.triggerTestID

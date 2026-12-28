@@ -18,7 +18,7 @@ import { WidgetSetupStep } from './WidgetSetupStep';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it.each(['typing', 'arrival'] as const)('preserves the %s focus after the setup command through rerender and late choices', async intent => {
+it.each(['typing', 'arrival', 'unfocused arrival', 'segmented arrival'] as const)('preserves the %s focus after the setup command through rerender and late choices', async intent => {
     const search = document.createElement('input');
     const container = document.createElement('div');
     document.body.append(search, container);
@@ -40,7 +40,7 @@ it.each(['typing', 'arrival'] as const)('preserves the %s focus after the setup 
     };
     const render = (ready: boolean) => <>
         <WidgetSetupStep setup={ready ? { ...setup, fields: fields.map(entry => ({ ...entry, field: {
-            ...entry.field, options: Array.from({ length: 6 }, (_, index) => ({ value: `session-${index}`, label: `Session ${index}` })),
+            ...entry.field, options: Array.from({ length: intent === 'segmented arrival' ? 3 : 6 }, (_, index) => ({ value: `session-${index}`, label: `Session ${index}` })),
         } })) } : { ...setup }} phone={false} commandRef={commandRef} onDone={() => {}} testID="setup" />
     </>;
     try {
@@ -48,24 +48,41 @@ it.each(['typing', 'arrival'] as const)('preserves the %s focus after the setup 
         search.focus();
         expect(commandRef.current).toBeTypeOf('function');
         await act(async () => { commandRef.current!(); root.render(render(false)); });
-        expect(document.querySelector('[data-testid="setup.field.session"]')?.contains(document.activeElement)).toBe(true);
+        const fieldFocus = document.activeElement;
+        expect(document.querySelector('[data-testid="setup.field.session"]')?.contains(fieldFocus)).toBe(true);
         if (intent === 'typing') {
             // Real typing goes to the input the user focuses. Dispatching a key to an
             // unfocused sibling during layout did not represent a browser interaction.
-            search.focus();
-            search.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }));
-            search.value = 'Session summaryx';
-            search.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'x' }));
+            await act(async () => {
+                search.focus();
+                search.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }));
+                search.value = 'Session summaryx';
+                search.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'x' }));
+            });
+        } else if (intent === 'unfocused arrival') {
+            expect(document.activeElement).toBeInstanceOf(HTMLElement);
+            await act(async () => (document.activeElement as HTMLElement).blur());
+            expect(document.activeElement).toBe(document.body);
         }
         expect(document.querySelector('[data-testid="setup.field.session.option.0"]')).toBeNull();
         await act(async () => root.render(render(false)));
         await act(async () => root.render(render(true)));
-        const first = document.querySelector('[data-testid="setup.field.session.option.0"]');
-        expect(first).not.toBeNull();
-        if (intent === 'typing') expect(document.activeElement).toBe(search);
-        // The choices float beside the field and take the focus with them; it never falls back to the page.
-        else expect(document.activeElement).not.toBe(document.body);
-        if (intent === 'typing') expect(search.value).toBe('Session summaryx');
+        const firstOption = () => document.querySelector('[data-testid="setup.field.session.option.0"]');
+        if (intent === 'typing') {
+            expect(firstOption()).toBeNull();
+            expect(document.activeElement).toBe(search);
+            expect(search.value).toBe('Session summaryx');
+            const trigger = container.querySelector<HTMLElement>('[data-testid="setup.field.session.control.trigger"]');
+            expect(trigger).not.toBeNull();
+            await act(async () => trigger?.click());
+            expect(firstOption()).not.toBeNull();
+        } else if (intent === 'segmented arrival') {
+            expect(container.querySelector('[data-testid="setup.field.session.control.segmented"]')).not.toBeNull();
+            expect(document.activeElement).toBe(fieldFocus);
+        } else {
+            expect(firstOption()).not.toBeNull();
+            expect(document.activeElement).not.toBe(document.body);
+        }
     } finally {
         await act(async () => root.unmount());
         measure.mockRestore();
