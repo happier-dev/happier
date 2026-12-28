@@ -9,7 +9,9 @@ import { delimiter, join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
+import {
+  directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch, waitForGeneratedFiles,
+} from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
 import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchContext.mjs';
@@ -120,6 +122,47 @@ test('direct mode prepares a Home restart from the checkout without building a s
       serverEnv: { ...serverEnv }, sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir: fixture.path('stack'),
         logger: { log() {} } } })).sourceRuntimeLaunchSpec.identity,
     'each preparation is a new generation, so the reload owner never skips a changed checkout');
+});
+
+test('a direct Home and daemon wait while the generated files are behind the landed sources, and say so when it takes long', async t => {
+  const fixture = await createCheckout(t, 'hstack-direct-generated-');
+  const repo = fixture.root;
+  const sourceRuntimeOptions = { repoDir: repo, stackBaseDir: fixture.path('stack'), logger: { log() {}, warn() {} }, retryMs: 20 };
+  const check = 'apps/cli/scripts/build-owned/bundledPlugins/actionSurfaceParity.ts';
+  await mkdir(fixture.path('apps/cli/scripts/build-owned/bundledPlugins'), { recursive: true });
+  await writeFile(fixture.path(check), `import { readFileSync } from 'node:fs';
+    export const readBundledManifestFindings = () => JSON.parse(readFileSync(${JSON.stringify(fixture.path('findings'))}, 'utf8'));`);
+  const behind = value => writeFile(fixture.path('findings'), value);
+  const said = [];
+  const wait = options => waitForGeneratedFiles({ ...sourceRuntimeOptions,
+    logger: { log: line => said.push(line), warn: line => said.push(line) }, sayAfterMs: 0, ...options });
+
+  await behind('["deploy: missing field"]');
+  await wait();
+  assert.deepEqual(said, [], 'a checkout without the shared note has no generator to wait for');
+
+  const note = fixture.path('.project/tmp/P03-ASSESS-1223/NOW.md');
+  await mkdir(join(note, '..'), { recursive: true });
+  await writeFile(note, '# Now\n- a line of somebody else\n');
+  const settled = [];
+  const env = { HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_DB_PROVIDER: 'sqlite', RUN_MIGRATIONS: '0' };
+  const waits = [wait().then(() => settled.push('wait')),
+    preflightDevServerRestart({ serverDir: fixture.path('apps/server'), serverComponentName: 'happier-server-light',
+      serverEnv: env, sourceRuntimeOptions }).then(() => settled.push('home')),
+    prepareDevDaemonSourceRuntime({ sourceRuntimeOptions, env }, { logger: { log() {} } }).then(() => settled.push('daemon'))];
+  while (!(await readFile(note, 'utf8')).includes('deploy: missing field')) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(settled, []);
+  await behind('[]');
+  await Promise.all(waits);
+  assert.equal(await readFile(note, 'utf8'), '# Now\n- a line of somebody else\n');
+  assert.equal(said.filter(line => line.includes('deploy: missing field')).length, 1);
+
+  await writeFile(fixture.path(check), 'throw new Error("cannot load");');
+  await wait();
+  assert.match(said.at(-1), /cannot load/u, 'a check that cannot run holds nothing up');
+
+  await writeFile(fixture.path(check), 'export const readBundledManifestFindings = () => ["behind"];');
+  await assert.rejects(wait({ signal: AbortSignal.timeout(1_000) }), { name: 'TimeoutError' });
 });
 
 test('an exporting direct Home serves while its guest package failure is logged', { timeout: 15_000 }, async t => {

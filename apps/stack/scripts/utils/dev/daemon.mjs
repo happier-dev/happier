@@ -20,7 +20,7 @@ import { isPidAlive, readStackRuntimeStateFile } from '../stack/runtime_state.mj
 import { resolveHappyCliRuntimeInputGroups } from '../proc/cli_runtime_inputs.mjs';
 import { daemonNativeWatchPaths } from '../../build/sourceRuntimeNativeInputs.mjs';
 import { readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
-import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceDaemonLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
+import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceDaemonLaunch, waitForGeneratedFiles } from '../../runtime/launch/directSourceRuntime.mjs';
 
 const inFlightDevDaemonStarts = new Map();
 
@@ -55,6 +55,7 @@ export async function prepareDevDaemonSourceRuntime({
   logger = console,
 } = {}) {
   if (isDirectSourceRuntimeMode(env)) {
+    await waitForGeneratedFiles({ ...sourceRuntimeOptions, env, logger });
     logger.log('[local] daemon: running checkout source directly (no bundle)');
     return await prepareDirectSourceDaemonLaunch({ ...sourceRuntimeOptions, env });
   }

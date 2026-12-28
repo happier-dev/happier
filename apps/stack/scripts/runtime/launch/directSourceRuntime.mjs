@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:f
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
@@ -86,6 +87,49 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
     loadsBeforeActivation: serverComponent !== 'happier-server',
     env: { ...loadedSourceEnv, ...guestPackage?.env, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
       HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') } } };
+}
+
+const GENERATED_FILES_CHECK = 'apps/cli/scripts/build-owned/bundledPlugins/actionSurfaceParity.ts';
+
+/** A landing's generated files follow it some minutes later. A process started in between serves broken plugin pages, so
+ * its preparation waits here and the one that runs stays. Only the shared folder, which has the note, gets them. */
+export async function waitForGeneratedFiles({ repoDir, stackBaseDir, env = process.env, signal, logger = console,
+  retryMs = 60_000, sayAfterMs = 10 * 60_000 }) {
+  const note = join(repoDir, '.project/tmp/P03-ASSESS-1223/NOW.md');
+  if (!existsSync(note) || !existsSync(join(repoDir, GENERATED_FILES_CHECK))) return;
+  const { runCapture } = await import('../../utils/proc/proc.mjs');
+  // An installed Stack has no such file, and no note either.
+  const { writeOwnLine } = await import('../../../../../scripts/landed/ownLine.mjs');
+  const code = `const { readBundledManifestFindings } = await import(${JSON.stringify(pathToFileURL(join(repoDir, GENERATED_FILES_CHECK)).href)});
+    console.log(JSON.stringify(readBundledManifestFindings()));`;
+  const mark = `${basename(stackBaseDir)} (writes this line itself):`;
+  const startedAt = Date.now();
+  let waiting = false;
+  try {
+    for (;;) {
+      let findings;
+      try {
+        findings = JSON.parse(await runCapture(process.execPath,
+          sourceBuildNodeArgs({ repoDir, scriptPath: '--input-type=module', args: ['-e', code] }),
+          { cwd: repoDir, signal, env: { ...env, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
+            HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') } }));
+      } catch (error) {
+        signal?.throwIfAborted();
+        logger.warn(`[local] could not compare the generated files with their sources: ${error.err?.trim() || error.message}`);
+        return;
+      }
+      if (!findings.length) return;
+      const behind = `the generated files are behind the landed sources (${findings[0]}${findings.length > 1 ? `, ${findings.length - 1} more` : ''})`;
+      if (!waiting) logger.log(`[local] ${behind}; waiting for the generator, what runs stays up`);
+      waiting = true;
+      if (Date.now() - startedAt >= sayAfterMs) {
+        writeOwnLine(note, mark, `not started anew since ${new Date(startedAt).toISOString().slice(11, 16)}Z: ${behind}`);
+      }
+      await delay(retryMs, undefined, { signal }).catch(() => signal.throwIfAborted());
+    }
+  } finally {
+    if (waiting) writeOwnLine(note, mark);
+  }
 }
 
 /** Prepare host Session executables and bundled plugin screens before launching the daemon. */
