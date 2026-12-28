@@ -95,6 +95,8 @@ export async function createRetainedVoiceAgentRpcBoundary(params: Readonly<{
                     runClass: request.start.runClass, ioMode: request.start.ioMode,
                     status: 'running', startedAtMs: 1,
                     voicePolicy: ExecutionRunVoiceAgentIntentInputV1Schema.parse(request.start.intentInput).voicePolicy,
+                    // The daemon reports the conversation period a Run was started for.
+                    ...(request.start.transcript ? { transcript: request.start.transcript } : {}),
                 });
                 return ExecutionRunEnsureOrStartResponseSchema.parse({ ok: true, runId: retainedRun.runId,
                     callId: retainedRun.callId, sidechainId: retainedRun.sidechainId, created });
