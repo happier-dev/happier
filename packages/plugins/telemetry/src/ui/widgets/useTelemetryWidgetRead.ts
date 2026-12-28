@@ -8,6 +8,7 @@
  */
 
 import * as React from 'react';
+import { telemetryComparisonReasons } from '../comparisonReasons.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -234,11 +235,20 @@ export function useTelemetryWidgetRead<T>(
         );
         return page.items;
       },
-      metrics: (measure) =>
-        callAction<TelemetryMetricsReadResultV1>(
+      metrics: async (measure) => {
+        const read = await callAction<TelemetryMetricsReadResultV1>(
           METRICS_ACTION,
           { serverId, environmentId, ...window, measure } as unknown as JsonValue,
-        ),
+        );
+        const reason = read.result.cause?.reason;
+        if (reason === 'metrics_disabled') {
+          const [message] = telemetryComparisonReasons([reason], (key, fallback) =>
+            translateRef.current('plugins.telemetry.comparison.' + key, fallback),
+          );
+          throw new TelemetryWidgetReadError({ code: reason, message: message! });
+        }
+        return read;
+      },
       compare: async (serviceName, measure) => {
         try {
           const result = await callAction<ProtocolSchemaOutput<typeof regressionCompareResultSchema>>(

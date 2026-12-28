@@ -265,6 +265,15 @@ describe('App vitals widget', () => {
     expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
   });
 
+  it.each(['vitals', 'heap'] as const)('shows the Metrics settings guidance for disabled %s', async widget => {
+    const { page } = await mount(widget === 'vitals' ? renderAppVitals : renderMetric,
+      { environment: ENVIRONMENT, metric: 'heap' },
+      () => ({ result: { status: 'unknown', cause: { reason: 'metrics_disabled' } }, routes: [], trend: [] }));
+    await vi.waitFor(async () => {
+      await expect(page.getByText('Turn on Metrics in the Environment’s Telemetry settings.')).resolves.toBeDefined();
+    });
+  });
+
   it("shows the collector's typed refusal as the error block, with Retry", async () => {
     let unavailable = true;
     const { page, calls, resourceReads } = await mount(
