@@ -175,7 +175,7 @@
   "plugins.database.readSetup.nativeBody": "Configura un accés de només lectura per explorar les taules d’aquesta base de dades.",
   "plugins.database.readSetup.nativeCreate": "Configura un accés de només lectura",
   "plugins.database.connect.section": "Connexió",
-  "plugins.database.connect.sectionDescription": "Comparteix-la amb un equip o elimina-la de Happier.",
+  "plugins.database.connect.sectionDescription": "Comparteix-la amb un equip o elimina-la de Happier. Compartir-la o deixar de compartir-la només funciona en un ordinador amb la sessió iniciada al teu compte.",
   "plugins.database.connect.shareWithTeam": "Comparteix amb l’equip",
   "plugins.database.connect.teamGets": "Què rep l’equip",
   "plugins.database.connect.teamReadOnly": "Un inici de sessió de només lectura",

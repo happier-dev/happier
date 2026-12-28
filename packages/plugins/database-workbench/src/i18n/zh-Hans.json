@@ -175,7 +175,7 @@
   "plugins.database.readSetup.nativeBody": "设置只读登录后即可浏览此数据库的表。",
   "plugins.database.readSetup.nativeCreate": "设置只读登录",
   "plugins.database.connect.section": "连接",
-  "plugins.database.connect.sectionDescription": "与团队共享，或将其从 Happier 中移除。",
+  "plugins.database.connect.sectionDescription": "与团队共享，或将其从 Happier 中移除。只能在已登录你账号的电脑上共享或停止共享。",
   "plugins.database.connect.shareWithTeam": "与团队共享",
   "plugins.database.connect.teamGets": "团队将获得",
   "plugins.database.connect.teamReadOnly": "只读登录",

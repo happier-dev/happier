@@ -175,7 +175,7 @@
   "plugins.database.readSetup.nativeBody": "Configurez un identifiant en lecture seule pour parcourir les tables de cette base.",
   "plugins.database.readSetup.nativeCreate": "Configurer un identifiant en lecture seule",
   "plugins.database.connect.section": "Connexion",
-  "plugins.database.connect.sectionDescription": "Partage-la avec une équipe ou retire-la de Happier.",
+  "plugins.database.connect.sectionDescription": "Partage-la avec une équipe ou retire-la de Happier. Le partage et son arrêt ne fonctionnent que sur un ordinateur connecté à ton compte.",
   "plugins.database.connect.shareWithTeam": "Partager avec l’équipe",
   "plugins.database.connect.teamGets": "Ce que reçoit l’équipe",
   "plugins.database.connect.teamReadOnly": "Un identifiant en lecture seule",

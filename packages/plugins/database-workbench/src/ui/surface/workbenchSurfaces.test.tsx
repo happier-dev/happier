@@ -3350,6 +3350,7 @@ describe('Database workbench surfaces', () => {
     try {
       await fixture.findByRole('button', { name: 'Try again' });
       expect(await fixture.queryByRole('button', { name: 'Share with Team' })).toBeTruthy();
+      expect(await fixture.getByText('Share it with a Team, or remove it from Happier. Sharing and stopping work only on a computer signed in to your Account.')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
       await act(async () => control.press('Remove connection'));
       await settle();

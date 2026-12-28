@@ -175,7 +175,7 @@
   "plugins.database.readSetup.nativeBody": "Skonfiguruj konto tylko do odczytu, aby przeglądać tabele w tej bazie danych.",
   "plugins.database.readSetup.nativeCreate": "Skonfiguruj konto tylko do odczytu",
   "plugins.database.connect.section": "Połączenie",
-  "plugins.database.connect.sectionDescription": "Udostępnij je zespołowi lub usuń z Happier.",
+  "plugins.database.connect.sectionDescription": "Udostępnij je zespołowi lub usuń z Happier. Udostępnianie i jego zakończenie działa tylko na komputerze zalogowanym na twoje konto.",
   "plugins.database.connect.shareWithTeam": "Udostępnij zespołowi",
   "plugins.database.connect.teamGets": "Co otrzyma zespół",
   "plugins.database.connect.teamReadOnly": "Logowanie tylko do odczytu",

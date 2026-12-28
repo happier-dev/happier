@@ -175,7 +175,7 @@
   "plugins.database.readSetup.nativeBody": "設定唯讀登入即可瀏覽此資料庫的資料表。",
   "plugins.database.readSetup.nativeCreate": "設定唯讀登入",
   "plugins.database.connect.section": "連線",
-  "plugins.database.connect.sectionDescription": "與團隊共用，或將其從 Happier 中移除。",
+  "plugins.database.connect.sectionDescription": "與團隊共用，或將其從 Happier 中移除。只能在已登入你帳號的電腦上共用或停止共用。",
   "plugins.database.connect.shareWithTeam": "與團隊分享",
   "plugins.database.connect.teamGets": "團隊將獲得",
   "plugins.database.connect.teamReadOnly": "唯讀登入",

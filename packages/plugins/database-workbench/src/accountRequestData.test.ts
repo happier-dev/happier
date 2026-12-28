@@ -12,6 +12,10 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
+import {
+    DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID,
+    DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
+} from './actionIdsDatabaseConnections.js';
 import { databaseRequestDataActions } from './accountRequestData.js';
 import { computerOwnerEngines } from './computerFiles.testkit.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
@@ -227,6 +231,21 @@ describe('an encrypted person on somebody else’s computer', () => {
         expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
         expect(left()).toBe(0);
     }, 60_000);
+
+    it('requires Account storage on the computer to share a personal login or stop sharing without a Team login', async () => {
+        const { connections, onComputer } = accounts();
+        const target = { ownerAccountId: 'nora', connectionId: 'personal-login' };
+        const saved = await connections.put({ ...target, engine: 'postgresql', label: 'Shop',
+            placement: 'machine', agentAccess: 'none', originMachine: computer, originScope: scope,
+            savedSecretRef: 'own-login' }, { expectedRevision: 'absent' });
+        await expect(onComputer(DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, {
+            target, id: DATABASE_CONNECTION_SHARED_SECRET_ID, purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+            audience: { teamGrants: ['analytics'] },
+        })).rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+        await expect(onComputer(DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, { target }))
+            .rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+        expect(await connections.get(target.connectionId)).toEqual(saved);
+    });
 
     it('is asked for exactly the declared work', () => {
         const { requestDataFor } = databaseRequestDataActions['request-data'].execution;

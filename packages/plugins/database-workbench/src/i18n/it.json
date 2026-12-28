@@ -175,7 +175,7 @@
   "plugins.database.readSetup.nativeBody": "Configura un accesso di sola lettura per esplorare le tabelle del database.",
   "plugins.database.readSetup.nativeCreate": "Configura accesso di sola lettura",
   "plugins.database.connect.section": "Connessione",
-  "plugins.database.connect.sectionDescription": "Condividila con un team o rimuovila da Happier.",
+  "plugins.database.connect.sectionDescription": "Condividila con un team o rimuovila da Happier. Condividerla o interrompere la condivisione funziona solo su un computer connesso al tuo account.",
   "plugins.database.connect.shareWithTeam": "Condividi con il team",
   "plugins.database.connect.teamGets": "Cosa riceve il team",
   "plugins.database.connect.teamReadOnly": "Un accesso in sola lettura",

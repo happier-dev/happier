@@ -175,7 +175,7 @@
   "plugins.database.readSetup.nativeBody": "データベースのテーブルを閲覧するには読み取り専用ログインを設定してください。",
   "plugins.database.readSetup.nativeCreate": "読み取り専用ログインを設定",
   "plugins.database.connect.section": "接続",
-  "plugins.database.connect.sectionDescription": "チームと共有するか、Happier から削除します。",
+  "plugins.database.connect.sectionDescription": "チームと共有するか、Happier から削除します。共有と共有の停止は、自分のアカウントにサインインしているコンピューターでのみ行えます。",
   "plugins.database.connect.shareWithTeam": "チームと共有",
   "plugins.database.connect.teamGets": "チームに渡すもの",
   "plugins.database.connect.teamReadOnly": "読み取り専用ログイン",

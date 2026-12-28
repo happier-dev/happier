@@ -175,7 +175,7 @@
   "plugins.database.readSetup.nativeBody": "Richte eine Leseanmeldung ein, um die Tabellen dieser Datenbank zu durchsuchen.",
   "plugins.database.readSetup.nativeCreate": "Leseanmeldung einrichten",
   "plugins.database.connect.section": "Verbindung",
-  "plugins.database.connect.sectionDescription": "Teile sie mit einem Team oder entferne sie aus Happier.",
+  "plugins.database.connect.sectionDescription": "Teile sie mit einem Team oder entferne sie aus Happier. Teilen und Freigabe beenden geht nur auf einem Computer, der mit deinem Konto angemeldet ist.",
   "plugins.database.connect.shareWithTeam": "Mit Team teilen",
   "plugins.database.connect.teamGets": "Was das Team bekommt",
   "plugins.database.connect.teamReadOnly": "Eine schreibgeschützte Anmeldung",
