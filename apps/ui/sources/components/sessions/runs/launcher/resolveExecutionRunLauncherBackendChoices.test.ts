@@ -39,6 +39,23 @@ const acpCatalogSnapshot: AcpCatalogSnapshotV1 = {
 };
 
 describe('resolveExecutionRunLauncherBackendChoices', () => {
+    it('keeps the built-in Codex and its same-named configured Agent on their own inventory entries', () => {
+        const configured = 'agent:happier.agent.custom-acp/custom-acp:definition:codex';
+        const bundled = 'agent:happier.agent.codex/codex';
+        const choices = resolveExecutionRunLauncherBackendChoices({
+            enabledAgentIds: ['codex'], intent: 'delegate',
+            acpCatalogSnapshot: { ...acpCatalogSnapshot, record: AcpCatalogRecordV1Schema.parse({
+                ...record, definitions: [{ ...record.definitions[0], id: 'codex', name: 'codex', title: 'Local Codex' }],
+            }) },
+            executionRunsBackends: { codex: { available: true, intents: ['delegate'] },
+                [configured]: { available: false, intents: ['delegate'] } },
+        });
+        expect(choices.map(({ targetKey, disabled }) => ({ targetKey, disabled }))).toEqual(expect.arrayContaining([
+            { targetKey: bundled, disabled: false }, { targetKey: configured, disabled: true },
+        ]));
+        expect(choices).toHaveLength(2);
+    });
+
     it('projects declared engine runners without standalone reviewer readiness', () => {
         const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const choices = resolveExecutionRunLauncherBackendChoices({ enabledAgentIds: ['codex'], intent: 'review', executionRunsBackends: {},
