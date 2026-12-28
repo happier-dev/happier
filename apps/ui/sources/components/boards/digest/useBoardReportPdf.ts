@@ -52,7 +52,7 @@ function untilThere(capture: WidgetSnapshotCaptureSlot, over: AbortSignal): Prom
     });
 }
 
-/** A card that is refreshing or behind reads again, as its own Retry does. */
+/** A card that is refreshing or behind reconciles before capture. */
 const catchUp = async (capture: WidgetSnapshotCaptureSlot) => {
     const shown = capture.capture();
     if (shown && !shown.current) await shown.refresh().catch(() => {});

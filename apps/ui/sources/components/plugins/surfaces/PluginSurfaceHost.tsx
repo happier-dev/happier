@@ -766,7 +766,7 @@ function DeclarativePluginSurfaceDocumentContent(
                 }),
             }}
             documentSourceSnapshot={{ current: document.presentation === 'fresh', readIdentity: document.readIdentity,
-                readAuthorized: document.readAuthorized, digest: document.digest, refresh: document.retry }}
+                readAuthorized: document.readAuthorized, digest: document.digest, refresh: document.refresh }}
             captureIsCurrent={props.controller.isCurrent}
             renderTargetedSurface={props.renderTargetedSurface}
             reportUnsupportedNestedTargetedSurface={props.reportUnsupportedNestedTargetedSurface}

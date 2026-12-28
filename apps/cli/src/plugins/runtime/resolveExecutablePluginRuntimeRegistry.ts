@@ -9372,6 +9372,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     pluginId: resourceParams.callerPluginId,
                     resourceId: resourceParams.resourceId,
                     preferDemandedSnapshot: true,
+                    ...(resourceParams.fresh ? { fresh: resourceParams.fresh } : {}),
                     ...(resourceParams.requesterAccountId ? { requesterAccountId: resourceParams.requesterAccountId } : {}),
                     ...(resourceParams.requesterContext ? { requesterContext: resourceParams.requesterContext } : {}),
                     ...(resourceParams.query ? { query: resourceParams.query } : {}),

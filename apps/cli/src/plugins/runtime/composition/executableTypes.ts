@@ -680,6 +680,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         expectedCallerOccurrenceId: string;
         callerPluginId: string;
         resourceId: string;
+        fresh?: true;
         query?: import('@happier-dev/protocol/inputs/inputTypeRuntime').InputTypeOptionsQueryV1;
         /** Host-stamped exact target context; contextual Resources require it. */
         context?: PluginResourceContextV1;

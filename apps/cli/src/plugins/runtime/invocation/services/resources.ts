@@ -83,8 +83,10 @@ type BindPluginResources = Readonly<{
     onReadAuthorityRetired?: () => void;
     /** Host-private dependency chain of invocation-bound own Resource reads. */
     readChain?: readonly DynamicResourceContextState[];
-    /** Only producer composition consumes an already demanded snapshot. Host reads stay fresh. */
+    /** Allow an ordinary read to reuse the live demand's current observation. */
     preferDemandedSnapshot?: boolean;
+    /** A foreground refresh requires a new acquisition through the same producer. */
+    fresh?: true;
 }>;
 
 const sessionResourceAccessAdmissionBrand = Symbol('sessionResourceAccessAdmission');
@@ -1759,18 +1761,28 @@ async function createStablePluginResourcesOwnerFromNormalized(
         guard: () => void,
         options: Readonly<{
             preferDemandedSnapshot?: boolean;
+            fresh?: true;
             readChain?: readonly DynamicResourceContextState[];
             invalidatedScopes?: DynamicResourceInvalidatedScopes;
         }> = {},
     ): Promise<ResourceSnapshot> {
         guard();
-        const { preferDemandedSnapshot, readChain = [], invalidatedScopes } = options;
+        const { fresh, preferDemandedSnapshot, readChain = [], invalidatedScopes } = options;
         const parent = readChain.at(-1);
         if (readChain.includes(context) || (parent && reachesReadDependency(context, parent))) {
             return fail('plugin_resource_dependency_cycle', 'Resource dependency contains a cycle');
         }
+        // A foreground refresh needs an acquisition started after this request: let
+        // the one already running settle, then start or join the next.
+        if (fresh && context.inFlight) {
+            try {
+                await readSharedDynamicBytes(resource, context, signal, guard, { readChain });
+            } catch {
+                guard();
+            }
+        }
         parent?.readDependencies.add(context);
-        if (!context.inFlight && preferDemandedSnapshot && context.demandedSnapshot) {
+        if (!context.inFlight && !fresh && preferDemandedSnapshot && context.demandedSnapshot) {
             return context.demandedSnapshot;
         }
         const consumerCurrent = () => {
@@ -3176,7 +3188,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                                 acquired.context,
                                 operationSignal,
                                 guardDynamicRead,
-                                { preferDemandedSnapshot: bindParams.preferDemandedSnapshot, readChain: bindParams.readChain },
+                                { preferDemandedSnapshot: bindParams.preferDemandedSnapshot, fresh: bindParams.fresh, readChain: bindParams.readChain },
                             ));
                             if (observed.bytes.byteLength > normalizedOptions.maxBytes) {
                                 return fail('plugin_resource_too_large', 'Resource read exceeds its byte limit');

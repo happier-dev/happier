@@ -55,7 +55,7 @@ export function useAnalyticsViewDetail(input: ReturnType<typeof AnalyticsViewWid
     const subscribe = useCallback((listener: () => void) => enabled ? selection.subscribe(listener, true) : () => {},
         [selection, enabled, revision]);
     const snapshot = useSyncExternalStore(subscribe, selection.getSnapshot, selection.getSnapshot);
-    const refresh = useCallback(async () => { if (enabled) await entry.refresh({ supersede: true }); }, [entry, enabled]);
+    const refresh = useCallback(async () => { if (enabled) await entry.refresh({ fresh: true }); }, [entry, enabled]);
     const unavailable = useMemo<PluginUiResourceError | undefined>(() => !pending && ready === false ? {
         code: 'unavailable', message: 'Resource execution is unavailable', ...(cause === undefined ? {} : { readinessCause: cause }),
     } : undefined, [pending, ready, cause]);

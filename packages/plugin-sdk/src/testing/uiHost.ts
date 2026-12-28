@@ -434,6 +434,7 @@ export type PluginUiTestkitExecuteActionInput = Readonly<{
 export type PluginUiTestkitReadResourceInput = Readonly<{
     resource: PluginUiResourceReference;
     input?: JsonValue;
+    fresh?: true;
     signal: AbortSignal;
 }>;
 
@@ -1592,9 +1593,11 @@ async function createPluginUiTestkitInternal<TSurface>(
             case 'readResource': {
                 if (!handlers.readResource) throw fixtureError('unsupported_method', 'readResource is not installed.');
                 const payload = requireRecord(message.payload, 'readResource payload');
+                if (payload.fresh !== undefined && payload.fresh !== true) throw fixtureError('invalid_payload', 'readResource freshness is invalid.');
                 return encodeResource(await handlers.readResource({
                     resource: readResourceReference(payload.resource, 'resource'),
                     ...(payload.input === undefined ? {} : { input: payload.input }),
+                    ...(payload.fresh ? { fresh: payload.fresh } : {}),
                     signal,
                 }));
             }

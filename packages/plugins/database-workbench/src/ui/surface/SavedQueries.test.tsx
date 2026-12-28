@@ -41,8 +41,9 @@ import { completePresentationPluginUiDataClient } from '../../../../../../apps/u
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import {
   ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1,
-  type PluginDynamicResourceRuntime, type ResourcesService,
+  type PluginDynamicResourceInvocationOptionsV1, type PluginDynamicResourceRuntime, type PluginResourceContextV1, type ResourcesService,
 } from '@happier-dev/plugin-sdk/resources';
+import { PluginDynamicResourceContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import {
@@ -80,6 +81,33 @@ import { computerOwnerEngines } from '../../computerFiles.testkit.js';
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+const postgres = vi.hoisted(() => ({
+  connect: vi.fn(),
+  query: vi.fn<(sql: string) => { fields: { name: string; dataTypeID: number }[]; rows: string[][]; rowCount: number | null; command: string }>(),
+}));
+
+vi.mock('pg', async importOriginal => {
+  const { EventEmitter } = await import('node:events');
+  const pg = await importOriginal<typeof import('pg')>();
+  class Client extends EventEmitter {
+    connection = new EventEmitter();
+    // Use pg's callback result path, as with a configured driver timeout.
+    connectionParameters = { query_timeout: 1 };
+    async connect() {
+      postgres.connect();
+      this.connection.emit('parameterStatus', { parameterName: 'standard_conforming_strings', parameterValue: 'on' });
+    }
+    query(request: { text: string; callback: (error: Error | null, result?: ReturnType<typeof postgres.query>) => void }) {
+      queueMicrotask(() => {
+        try { request.callback(null, postgres.query(request.text)); }
+        catch (error) { request.callback(error instanceof Error ? error : new Error(String(error))); }
+      });
+    }
+    async end() {}
+  }
+  return { ...pg, Client };
+});
+
 const owner = 'owner-account';
 const connectionRef = { ownerAccountId: owner, connectionId: 'billing' };
 const chosenMachine = { machineId: 'machine', installationId: 'installation' };
@@ -110,6 +138,7 @@ async function settle(rounds = 10) {
 async function daemon(
   setup?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void,
   holdSqliteConnection = false,
+  postgresAddress?: string,
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'dbw-saved-query-ui-'));
   const path = join(directory, 'billing.sqlite');
@@ -128,7 +157,7 @@ async function daemon(
   await connectionRows.put(
     {
       ...connectionRef,
-      engine: 'sqlite',
+      engine: postgresAddress ? 'postgresql' : 'sqlite',
       label: 'billing_dev',
       savedSecretRef: 'opaque-ref',
       placement: 'machine',
@@ -192,7 +221,7 @@ async function daemon(
   };
   const storage = { ...createMemoryDaemonStorageFixture().storage, account };
   const secrets = {
-    readSavedSecret: async () => pathToFileURL(path).href,
+    readSavedSecret: async () => postgresAddress ?? pathToFileURL(path).href,
     saveShared: unexpected,
     status: unexpected,
     get: unexpected,
@@ -1379,6 +1408,184 @@ describe('saved queries in the Console', () => {
       input: { artifactId },
     })));
     expect(writes).toHaveLength(2);
+  });
+
+  it('refreshes a mounted shared PostgreSQL View and retries a refused refresh', async () => {
+    vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+    cleanups.push(async () => { vi.useRealTimers(); postgres.connect.mockReset(); postgres.query.mockReset(); });
+    const sql = 'SELECT day AS period, orders FROM report_days';
+    let orders = 81;
+    postgres.query.mockImplementation(statement => statement.includes('FROM report_days') ? {
+      fields: [{ name: 'period', dataTypeID: 1082 }, { name: 'orders', dataTypeID: 23 }],
+      rows: [['2026-12-09', String(orders)]], rowCount: 1, command: 'SELECT',
+    } : { fields: [], rows: [], rowCount: null, command: statement });
+    const statements = () => postgres.query.mock.calls.filter(([statement]) => statement.includes(sql));
+    const remote = await daemon(undefined, false, 'postgresql://reader:fixture@postgres.invalid/reporting');
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Daily orders', connectionRef, sql, parameters: [],
+    }));
+    const viewer = { accountId: 'viewer-account', access: 'view' } as const;
+    const artifactId = 'c55aa117-d21e-4d93-b7db-0171d8f6cd64';
+    const artifact = ArtifactActionOutputSchemasV1['artifact.get'].parse({
+      artifact: {
+        ...encodeAnalyticsViewArtifact({
+          title: 'Daily orders', source: { kind: 'database-query', savedQuery: { ownerAccountId: owner, rowId: saved.rowId, revision: saved.revision } },
+          presentation: { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'orders', granularity: 'day' } },
+        }),
+        artifactId, ownerAccountId: owner, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'view',
+        publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+      },
+    });
+    const kit = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
+    cleanups.push(() => kit.dispose());
+    const pluginId = ANALYTICS_VIEWS_PLUGIN_ID;
+    const resourceId = ANALYTICS_VIEW_DETAIL_RESOURCE_ID;
+    const declarations = [resourceId, ANALYTICS_VIEW_DOCUMENT_ID].map(localId => {
+      const runtime = kit.registration('resources', localId);
+      const declaration = analyticsViews.manifest.contributes.resources?.find(resource => resource.id === localId);
+      if (!runtime || !declaration) throw new Error(`Missing saved View resource: ${localId}`);
+      return { localId, runtime, declaration: PluginDynamicResourceContributionV2Schema.parse(declaration) };
+    });
+    const source = { kind: 'archive', locator: 'analytics.tgz', trustPolicy: 'prompt', installPolicy: 'copy' } as const;
+    const mountInstanceKey = 'shared-postgres-view';
+    const execute = async (action: string | { localId: string }, input: unknown) => {
+      if (action === 'artifact.get') return artifact;
+      if (typeof action === 'object' && action.localId === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1)) {
+        return remote.invoke(action.localId, input, viewer);
+      }
+      throw new Error('Unexpected View Action');
+    };
+    const unavailable = () => { throw new Error('Unused Actions transport'); };
+    const resourceOwnerOptions = {
+      registry: { resources: declarations.map(({ declaration }) => ({
+        provenance: 'external', source: { kind: 'archive' }, sourceSpec: source, pluginId,
+        pluginRootPath: '/fixture', manifestPath: '/fixture/plugin.json', daemonEntryPath: null,
+        definition: { ...declaration, kindVersion: 1, type: declaration.kind },
+      })) },
+      generations: new Map(),
+      dynamicOccurrenceIdsByPluginId: new Map([[pluginId, 'analytics-fixture']]),
+      dynamicProducers: declarations.map(({ localId, runtime }) => ({ pluginId, localId, runtime })),
+      accountContext: 'admitted' as const,
+      bindDynamicResourceActions: (): Pick<PluginDynamicResourceInvocationOptionsV1, 'readAction' | 'observeAction'> => ({
+        async readAction(ref, input) {
+          return { ok: true, result: projectNativeJsonValueForTransport(await kit.invokeAction(ref.localId, input ?? null, {
+            ...ownerCall, requesterAccount: { accountId: viewer.accountId }, surface: 'ui',
+            services: { actions: {
+              execute: execute as ActionsService['execute'], observe: unavailable,
+              executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+              executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+            } },
+          })) };
+        },
+        // Home's artifact/query change feed stays quiet when the external SQL data changes.
+        async observeAction() { return { dispose() {} }; },
+      }),
+    };
+    // Load the real CLI owner without pulling the CLI project into the plugin's test typecheck.
+    const { createStablePluginResourcesOwner } = await vi.importActual<{
+      createStablePluginResourcesOwner(options: typeof resourceOwnerOptions): Promise<{
+        bindForResource(input: {
+          pluginId: string;
+          resourceId: string;
+          requesterAccountId: string;
+          signal: AbortSignal;
+          isOccurrenceCurrent(): boolean;
+          preferDemandedSnapshot: true;
+          fresh?: true;
+          context: PluginResourceContextV1;
+        }): Promise<Pick<ResourcesService, 'read' | 'watch'>>;
+        retirePlugin(pluginId: string): void;
+      }>;
+    }>('../../../../../../apps/cli/src/plugins/runtime/invocation/services/resources.js');
+    const resourceOwner = await createStablePluginResourcesOwner(resourceOwnerOptions);
+    cleanups.push(async () => resourceOwner.retirePlugin(pluginId));
+    const bind = (signal: AbortSignal, localId: string, launchInput: JsonValue, fresh?: true) => resourceOwner.bindForResource({
+      pluginId, resourceId: localId, requesterAccountId: viewer.accountId, signal, isOccurrenceCurrent: () => true,
+      preferDemandedSnapshot: true,
+      ...(fresh ? { fresh } : {}),
+      context: { kind: 'surface', mountInstanceKey: localId === resourceId ? mountInstanceKey : 'shared-board-view', launchInput },
+    });
+    const watchReady = createDeferred<void>();
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: mountInstanceKey, mountNonce: mountInstanceKey },
+      authorPlugin: { id: pluginId, version: '0.0.0' },
+      surface: renderSavedView,
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId, localId: ANALYTICS_VIEW_DETAIL_ID }, container: 'appPage' },
+        target: { kind: 'app' },
+      }),
+      launchInput: { artifactId },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {
+        async readResource({ input, signal, fresh }) {
+          return (await bind(signal, resourceId, input ?? null, fresh)).read(resourceId);
+        },
+        async watchResource({ input, signal }) {
+          try {
+            const service = await bind(signal, resourceId, input ?? null);
+            const watch = await service.watch(resourceId, () => {});
+            cleanups.push(async () => watch.dispose());
+            const { digest } = await service.read(resourceId);
+            watchReady.resolve();
+            return { digest };
+          } catch (error) {
+            watchReady.reject(error);
+            throw error;
+          }
+        },
+        publishCurrentUiContext() {},
+      },
+    });
+    cleanups.push(() => page.dispose());
+    await act(async () => { await watchReady.promise; });
+    const expectChart = async (value: number, time: string) => {
+      expect(document.querySelector('[data-testid="plugin-declarative-chart"]')?.getAttribute('aria-label'))
+        .toMatch(new RegExp(`\\b${value}\\b`));
+      expect(await page.queryByText(`Dec 10, 2026, ${time} PM UTC`)).toBeTruthy();
+    };
+    await vi.waitFor(() => expectChart(81, '12:00'));
+    const initialReads = statements().length;
+    expect(initialReads).toBe(1);
+    const ordinary = await bind(new AbortController().signal, resourceId, { artifactId });
+    await ordinary.read(resourceId);
+    expect(statements()).toHaveLength(initialReads);
+
+    vi.setSystemTime(new Date('2026-12-10T12:05:00Z'));
+    orders = 42;
+    await page.press(await page.getByRole('button', { name: 'Refresh' }));
+    await vi.waitFor(() => expectChart(42, '12:05'));
+    expect(statements()).toHaveLength(initialReads + 1);
+
+    postgres.connect.mockImplementationOnce(() => { throw Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' }); });
+    await page.press(await page.getByRole('button', { name: 'Refresh' }));
+    const retry = await page.getByRole('button', { name: 'Retry' });
+    expect(await page.queryByText('Daily orders')).toBeTruthy();
+    expect(await page.queryByText('Plugin content may be out of date')).toBeTruthy();
+    await expectChart(42, '12:05');
+
+    vi.setSystemTime(new Date('2026-12-10T12:10:00Z'));
+    orders = 63;
+    await page.press(retry);
+    await vi.waitFor(() => expectChart(63, '12:10'));
+    expect(await page.queryByRole('button', { name: 'Retry' })).toBeFalsy();
+    expect(statements()).toHaveLength(initialReads + 2);
+
+    const cardResource = ANALYTICS_VIEW_DOCUMENT_ID;
+    const board = new AbortController();
+    cleanups.push(async () => { board.abort(); });
+    const firstCard = await bind(board.signal, cardResource, { artifactId });
+    const secondCard = await bind(board.signal, cardResource, { artifactId });
+    const cardWatch = await firstCard.watch(cardResource, () => {});
+    cleanups.push(async () => cardWatch.dispose());
+    const [first, second] = await Promise.all([firstCard.read(cardResource), secondCard.read(cardResource)]);
+    expect(first.digest).toBe(second.digest);
+    expect(statements()).toHaveLength(initialReads + 3);
+    orders = 77;
+    const refreshedCard = await bind(board.signal, cardResource, { artifactId }, true);
+    const freshDocument = await refreshedCard.read(cardResource);
+    expect(freshDocument.digest).not.toBe(first.digest);
+    expect((await secondCard.read(cardResource)).digest).toBe(freshDocument.digest);
+    expect(statements()).toHaveLength(initialReads + 4);
   });
 
   it.each([

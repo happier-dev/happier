@@ -1065,6 +1065,7 @@ export type DaemonPluginUiArtifactBytesReadResponse = z.infer<
 export const DaemonPluginUiDeclaredResourceReadRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),
   ...PluginUiDeclaredResourceBindingV1Schema.shape,
+  fresh: z.optional(z.literal(true)),
 }));
 export const DaemonPluginUiResourceReadRequestSchema = lazyZodSchema(() => z.union([
   DaemonPluginUiDeclaredResourceReadRequestSchema,

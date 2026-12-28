@@ -1307,6 +1307,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const result = await transport.request('readResource', {
                 resource: canonicalResourceReferencePayload(resource),
                 ...(options?.input === undefined ? {} : { input: options.input }),
+                ...(options?.fresh ? { fresh: options.fresh } : {}),
             }, options?.signal ? { signal: options.signal } : undefined);
             const resourceContent = await readCanonicalResource(result);
             assertDeliveryActive(options?.signal);

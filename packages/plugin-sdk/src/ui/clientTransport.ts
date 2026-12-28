@@ -1114,7 +1114,8 @@ export async function createPluginUiHostApiClientFromTransport(
         readResource: async (resource, requestOptions): Promise<ResourceContent> => {
             const decoded = decodePluginUiResourceContent(
                 await request('readResource', { resource: asJsonResourceReference(resource),
-                    ...(requestOptions?.input === undefined ? {} : { input: requestOptions.input }) }, requestOptions?.signal),
+                    ...(requestOptions?.input === undefined ? {} : { input: requestOptions.input }),
+                    ...(requestOptions?.fresh ? { fresh: requestOptions.fresh } : {}) }, requestOptions?.signal),
                 decodeBase64,
             );
             if (!decoded.ok) throw new PluginUiHostApiClientError('invalid_payload', decoded.diagnostic);

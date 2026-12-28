@@ -3130,6 +3130,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 resourceId: request.data.resource.localId,
+                ...(request.data.fresh ? { fresh: request.data.fresh } : {}),
                 ...(request.data.context === undefined ? {} : { context: request.data.context }),
                 ...(context?.signal ? { signal: context.signal } : {}),
             });

@@ -121,7 +121,9 @@ export type DeclarativeDocumentSourceResult = Readonly<{
     subscription: PluginUiResourceSnapshot['subscription'];
     /** The mounted Resource owner's bounded transport/protocol failure, if any. */
     resourceError?: PluginUiResourceError;
-    /** Re-read through the mounted L1 Resource owner. */
+    /** Reconcile the mounted Resource before capturing its document. */
+    refresh: () => Promise<void>;
+    /** Reacquire the Resource in response to the visible Retry control. */
     retry: () => Promise<void>;
 }>;
 
@@ -437,6 +439,7 @@ export function useDeclarativeDocumentSource(input: DeclarativeDocumentSourceInp
     }
     const hostApi = usePluginHostApi();
     const { resource, refresh } = useLivePluginResource(sourceId);
+    const retry = React.useCallback(() => refresh({ fresh: true }), [refresh]);
     useWidgetFrameResourceActivity(resource.pending === 'refresh');
     const identity = readRecord(input.staticModel.identity);
     const occurrenceId = readString(identity?.occurrenceId);
@@ -593,7 +596,8 @@ export function useDeclarativeDocumentSource(input: DeclarativeDocumentSourceInp
         pending: resource.pending,
         subscription: resource.subscription,
         ...(resource.error === undefined ? {} : { resourceError: resource.error }),
-        retry: refresh,
+        refresh,
+        retry,
     }), [
         sourceScope,
         currentSourceScopeIsCurrent,
@@ -603,6 +607,7 @@ export function useDeclarativeDocumentSource(input: DeclarativeDocumentSourceInp
         currentState.digest,
         presentation,
         refresh,
+        retry,
         resource.error,
         resource.freshness,
         resource.pending,

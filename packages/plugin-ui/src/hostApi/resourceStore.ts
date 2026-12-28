@@ -142,6 +142,8 @@ export type PluginUiResourceSelection<T> = Readonly<{
 /** Explicit recovery may retire an unresolved read; ordinary invalidations coalesce. */
 export type PluginUiResourceRefreshOptions = Readonly<{
   supersede?: boolean;
+  /** Read the dynamic Resource anew when a person explicitly refreshes it. */
+  fresh?: true;
   /** Continue a finite host-owned window on explicit demand. */
   continuation?: boolean;
 }>;
@@ -708,6 +710,7 @@ export function createPluginUiResourceStore(input: Readonly<{
     requestedPending: 'initial' | 'refresh',
     options?: Readonly<{
       retainFreshSnapshot?: boolean;
+      fresh?: true;
       /** An establishment digest that can satisfy this queued baseline resync. */
       expectedDigest?: string;
       /** Retry a transient failure of this invalidation-triggered reread. */
@@ -753,6 +756,7 @@ export function createPluginUiResourceStore(input: Readonly<{
     };
     let failureContent: ResourceContent | undefined;
     void input.client.readResource(entry.resource, { signal: controller.signal,
+      ...(options?.fresh ? { fresh: options.fresh } : {}),
       onProgress: value => admitValue(value, requestedPending),
       onFailureContent: value => { failureContent = value; },
     }).then(
@@ -1171,13 +1175,14 @@ export function createPluginUiResourceStore(input: Readonly<{
               if (resolvedEntry.snapshot.value === undefined && !resolvedEntry.reading) requestRead(resolvedEntry, 'initial');
               return;
             }
-            if (options?.supersede) supersedeRead(resolvedEntry);
+            if (options?.supersede || options?.fresh) supersedeRead(resolvedEntry);
             const { subscription, error } = resolvedEntry.snapshot;
             (resolvedEntry.reading ? resolvedEntry.queuedRefreshWaiters : resolvedEntry.refreshWaiters).add(resolve);
             if (subscription === 'reconnecting' || (subscription === 'ended' && error?.code === 'expired_resource')) {
               startWatch(resolvedEntry);
             }
-            requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh');
+            requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh',
+              options?.fresh ? { fresh: options.fresh } : undefined);
           });
         },
         select<T, Selected>(projection: PluginUiResourceProjection<T>,

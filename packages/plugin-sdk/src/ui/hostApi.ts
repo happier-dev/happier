@@ -668,8 +668,9 @@ export interface PluginUiHostApi {
      * Host-read references borrow the Account Resource owner after normal Action caller admission.
      * A daemon-backed surface Resource may select an input operand; watch and read must use the same input.
      * Omission uses the mount's launch input. Host identity and target remain host-owned.
+     * An explicit refresh can request a new acquisition of a daemon-backed dynamic Resource.
      */
-    readResource(resource: PluginUiResourceReference, options?: PluginCancellationOptions & Readonly<{ input?: JsonValue }>): Promise<ResourceContent>;
+    readResource(resource: PluginUiResourceReference, options?: PluginCancellationOptions & Readonly<{ input?: JsonValue; fresh?: true }>): Promise<ResourceContent>;
     /**
      * Read host-derived metadata for the exact opaque workspace-file reference
      * bound to this selected viewer mount. No path-resolution or directory API
