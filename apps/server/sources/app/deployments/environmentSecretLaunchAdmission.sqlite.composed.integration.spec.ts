@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { machineSecretGrantStorageKey, readEnvironmentMachineSecretGrantsInTx, readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi, beforeEach } from 'vitest';
 import * as serverLog from '@/utils/logging/log';
@@ -39,6 +41,7 @@ import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccou
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createSavedSecretResourceInTx, setSavedSecretResourceGrantsInTx, updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -1576,20 +1579,34 @@ describe('private installed Environment secret launch transport', () => {
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const actionId = 'action.invoke' as const;
         const service = { pluginId: 'happier.deploy.neon', localId: 'neon' };
-        const read = async (accountId: string, tokenEpoch: number, path = `/v1/deployments/environments/${row.id}?serverId=${serverId}`,
-            signer: Readonly<{ machineId: string; installationId: string; keys: nacl.SignKeyPair }> = f.controller) => {
+        const environmentPath = `/v1/deployments/environments/${row.id}?serverId=${serverId}`;
+        // An Environment update preview under this root (an app health check) reads its Project's deployment defaults.
+        const defaultsPath = `/v1/projects/${row.projectSourceId}/deployment-defaults?serverId=${serverId}`;
+        const token = await auth.createApiToken({ accountId: f.owner.id, tokenId: crypto.randomUUID(),
+            label: plainPrivateLabel('Provider read'), grant: API_TOKEN_FULL_GRANT_V1 });
+        const tokenPrincipal = await auth.verifyPat(token.token);
+        if (!tokenPrincipal.ok) throw new Error('Expected an admitted API token');
+        const listInput = { action: parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1)!, input: { scope: {
+            kind: 'environment' as const, environment: { serverId, projectSourceId: row.projectSourceId, environmentId: row.id } } } };
+        const read = async (accountId: string, tokenEpoch: number, path = environmentPath,
+            signer: Readonly<{ machineId: string; installationId: string; keys: nacl.SignKeyPair }> = f.controller,
+            root?: 'api-token' | 'database-listing') => {
             const target = { kind: 'machine' as const, machineId: signer.machineId };
             const credentialRef = { service, accountId: crypto.randomUUID() };
-            const actionInput = { action: { pluginId: 'happier.deploy.neon', localId: 'projects-list-read' }, input: { v: 1, serverId,
+            const actionInput = root === 'database-listing' ? listInput : { action: { pluginId: 'happier.deploy.neon', localId: 'projects-list-read' }, input: { v: 1, serverId,
                 credentialRef, credentialPrincipal: { kind: 'account', accountId, purpose: { consumer: { pluginId: 'happier.deploy.neon',
                     localId: 'projects-list-read' }, purpose: 'deploy-manage' }, target: { kind: 'account', account: credentialRef } },
                 providerEnvironment: { kind: 'native', selection: {} }, environmentId: row.id, expectedRevision: row.revision,
                 providerAccountId: 'org-fixture' } };
             const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: actionInput };
-            expect(projectDeploymentReadAdmissionV1(actionId, actionInput)).toBeUndefined();
+            const deploymentReadAdmission = projectDeploymentReadAdmissionV1(actionId, actionInput);
+            expect(deploymentReadAdmission !== undefined).toBe(root === 'database-listing');
             const authorization = await auth.mintExternalActionExecutionAuthorization({ accountId, serverIdentityId: serverId,
-                authentication: { kind: 'account', tokenEpoch }, actionId, machineId: target.machineId, target,
-                requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) });
+                ...(root === 'api-token' ? { principalId: tokenPrincipal.principalId, credentialId: tokenPrincipal.credentialId,
+                    grant: tokenPrincipal.grant } : { authentication: { kind: 'account' as const, tokenEpoch } }),
+                actionId, machineId: target.machineId, target, ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
+                requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+            { input: actionInput });
             const url = path;
             return { method: 'GET' as const, url, headers: {
                 [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
@@ -1600,7 +1617,7 @@ describe('private installed Environment secret launch transport', () => {
                     method: 'GET', path: url, privateKey: signer.keys.secretKey }),
             } };
         };
-        await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); artifactsRoutes(app); }, async app => {
+        await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); artifactsRoutes(app); projectSourceRoutes(app); }, async app => {
             const manager = await app.inject(await read(f.owner.id, f.owner.tokenEpoch));
             expect(manager.statusCode, manager.body).toBe(200);
             expect(manager.json()).toMatchObject({ ok: true, environment: { id: row.id } });
@@ -1613,18 +1630,51 @@ describe('private installed Environment secret launch transport', () => {
             expect(linkContent.statusCode, linkContent.body).toBe(200);
             // An outsider's valid root on its own Machine passes the verifier; the route keeps its own access.
             const outsiderMachine = await ownInstalledMachine(outsider.id);
-            for (const path of [`/v1/deployments/environments/${row.id}?serverId=${serverId}`, `/v1/artifacts/${link.contentArtifactId}`]) {
+            for (const path of [environmentPath, defaultsPath, `/v1/artifacts/${link.contentArtifactId}`]) {
                 const foreign = await app.inject(await read(outsider.id, outsider.tokenEpoch, path, outsiderMachine));
                 expect(foreign.statusCode, foreign.body).not.toBe(200);
                 expect(foreign.statusCode, foreign.body).not.toBe(401);
             }
             // A foreign custodian that cannot read this Environment itself cannot name it, or its link content, under the requester's root.
             await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: machine.accountId } });
-            for (const path of [`/v1/deployments/environments/${row.id}?serverId=${serverId}`, `/v1/artifacts/${link.contentArtifactId}`]) {
+            for (const path of [environmentPath, `/v1/artifacts/${link.contentArtifactId}`]) {
                 const custodian = await app.inject(await read(f.owner.id, f.owner.tokenEpoch, path));
                 expect(custodian.statusCode, custodian.body).toBe(401);
             }
+            // The manager's sign-in and API token read the Project's saved defaults and their content wherever they read its Environment.
             await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: f.owner.id } });
+            const former = await f.artifact('project-deployment-defaults.v1');
+            const current = await f.artifact('project-deployment-defaults.v1');
+            await db.projectDeploymentDefaults.create({ data: { projectSourceId: row.projectSourceId, ...former } });
+            expect.soft((await app.inject(await read(f.owner.id, f.owner.tokenEpoch, `/v1/artifacts/${former.contentArtifactId}`))).statusCode).toBe(200);
+            await db.projectDeploymentDefaults.update({ where: { projectSourceId: row.projectSourceId }, data: { revision: 2, ...current } });
+            const contentPath = `/v1/artifacts/${current.contentArtifactId}`;
+            const statuses: Record<string, Record<string, number>> = {};
+            for (const [computer, custodianAccountId] of [['own', f.owner.id], ['teammate', f.requester.id], ['stranger', machine.accountId]] as const) {
+                await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: custodianAccountId } });
+                for (const root of [undefined, 'api-token'] as const) {
+                    const status = async (path: string) => (await app.inject(await read(f.owner.id, f.owner.tokenEpoch, path, f.controller, root))).statusCode;
+                    statuses[`${computer} ${root ?? 'sign-in'}`] = { environment: await status(environmentPath), defaults: await status(defaultsPath),
+                        content: await status(contentPath) };
+                }
+            }
+            expect(statuses).toEqual({
+                'own sign-in': { environment: 200, defaults: 200, content: 200 }, 'own api-token': { environment: 200, defaults: 200, content: 200 },
+                'teammate sign-in': { environment: 200, defaults: 200, content: 200 }, 'teammate api-token': { environment: 200, defaults: 200, content: 200 },
+                'stranger sign-in': { environment: 401, defaults: 401, content: 401 }, 'stranger api-token': { environment: 401, defaults: 401, content: 401 },
+            });
+            await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: f.owner.id } });
+            const defaults = await app.inject(await read(f.owner.id, f.owner.tokenEpoch, defaultsPath));
+            expect(defaults.json()).toMatchObject({ ok: true, projectSourceId: row.projectSourceId, content: current });
+            // Content that the Project no longer names is closed again.
+            const replaced = await app.inject(await read(f.owner.id, f.owner.tokenEpoch, `/v1/artifacts/${former.contentArtifactId}`));
+            expect(replaced.statusCode, replaced.body).toBe(401);
+            // Another Home's Project stays closed, and a database listing stays inside its Environment.
+            const otherHome = await app.inject(await read(f.owner.id, f.owner.tokenEpoch,
+                `/v1/projects/${row.projectSourceId}/deployment-defaults?serverId=${crypto.randomUUID()}`));
+            expect(otherHome.statusCode, otherHome.body).toBe(401);
+            const listed = async (path: string) => (await app.inject(await read(f.owner.id, f.owner.tokenEpoch, path, f.controller, 'database-listing'))).statusCode;
+            expect([await listed(environmentPath), await listed(defaultsPath), await listed(contentPath)]).toEqual([200, 401, 401]);
             // Only a live link's content crosses: a detached, then a deleted link no longer names its Environment.
             await db.deploymentTargetLink.update({ where: { id: f.payload.targetLinkId }, data: { detachedAt: new Date() } });
             const detached = await app.inject(await read(f.owner.id, f.owner.tokenEpoch, `/v1/artifacts/${link.contentArtifactId}`));

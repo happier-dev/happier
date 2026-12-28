@@ -265,8 +265,9 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowListRequestV1Schema, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateInputV1Schema, ProjectSourcePublicationPatchV1Schema,
     ProjectSourcesDeleteInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ProjectDeploymentDefaultsReadActionInputV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
 import { PROJECT_STARTER_CHILD_ACTION_IDS_V1, PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
-import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { PROJECT_DEFINITION_INSPECT_ACTION_ID } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1,
     ProjectTrustMutationRequestV1Schema, ProjectTrustReadRequestV1Schema, ProjectTrustListRequestV1Schema,
@@ -4364,9 +4365,10 @@ async function isAdmittedDeclaredDeploymentReadInScope(
  * linked read (Neon branches), the named target link's content Artifact, or (a database target list) the
  * active native receipt and its content on the placed installation, with its
  * admitted contributed root; that root carries no deployment read admission, except a database target list's
- * admitted Environment (`databaseEnvironment`), which confines these reads to that Environment. The Environment and
- * Artifact routes keep the requester's own access, as for the requester's bearer read. A foreign
- * custodian (a Team member's Machine) chose the operand itself, so it names only an Environment its own
+ * admitted Environment (`databaseEnvironment`), which confines these reads to that Environment. A contributed
+ * Action that previews an Environment update also reads its Project's deployment defaults and their current
+ * content Artifact. The Environment, Project and Artifact routes keep the requester's own access, as for the requester's bearer read. A foreign
+ * custodian (a Team member's Machine) chose the operand itself, so it names only an Environment or Project its own
  * Account can read, as readDeploymentReferenceHttpPurpose does.
  */
 // Not the admitted read-root rule: action.invoke is not a read root, and a foreign custodian reads only its own Environments.
@@ -4378,6 +4380,16 @@ async function isContributedRootEnvironmentRead(verified: VerifiedSignedChildReq
     const contributedRoot = isContributedActionRoot(binding.actionId);
     if (!(contributedRoot || binding.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1) || verified.effectActionId !== binding.actionId
         || listing !== undefined && !('databaseEnvironment' in listing)) return false;
+    const readsProject = async (projectSourceId: string) => {
+        if (listing) return false;
+        if (binding.custodianAccountId === binding.accountId) return true;
+        const { resolveProjectSourceAccessInTx } = await import('@/app/projects/sources/projectSourceService');
+        return (await resolveProjectSourceAccessInTx(db, binding.custodianAccountId, projectSourceId)).ok;
+    };
+    if (contributedRoot && isAccountActionHttpOperation(PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, proof)) {
+        const read = ProjectDeploymentDefaultsReadActionInputV1Schema.safeParse(proof.routeInput);
+        return read.success && read.data.serverId === binding.serverIdentityId && await readsProject(read.data.id);
+    }
     const batch = listing ? readArtifactBatchHttpPurpose(proof) : null;
     let environmentId: string;
     if (isAccountActionHttpOperation(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, proof)) {
@@ -4403,7 +4415,7 @@ async function isContributedRootEnvironmentRead(verified: VerifiedSignedChildReq
         if (batch.artifactIds.some(artifactId => !admittedArtifactIds.has(artifactId))) return false;
         environmentId = listing.environmentId;
     } else {
-        // The content Artifact is the Environment's own, or a current target link's that it names.
+        // The content Artifact is the Environment's own, a current target link's that it names, or its Project's saved defaults.
         const artifactId = readArtifactGetHttpPurpose(proof);
         const content = artifactId === null ? null : await db.deploymentEnvironment.findFirst({ where: {
             contentArtifactId: artifactId, deletedAt: null }, select: { id: true } })
@@ -4412,6 +4424,9 @@ async function isContributedRootEnvironmentRead(verified: VerifiedSignedChildReq
         if (content) {
             environmentId = content.id;
         } else {
+            const defaults = !contributedRoot || artifactId === null ? null : await db.projectDeploymentDefaults.findFirst({ where: {
+                contentArtifactId: artifactId, projectSource: { deletedAt: null } }, select: { projectSourceId: true } });
+            if (defaults) return await readsProject(defaults.projectSourceId);
             if (artifactId === null || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1
                 || verified.boundMachineSigned !== true || binding.target.kind !== 'machine') return false;
             const receipt = await db.deployment.findFirst({ where: {
