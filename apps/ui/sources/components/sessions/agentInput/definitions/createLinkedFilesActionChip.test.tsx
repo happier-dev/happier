@@ -78,6 +78,20 @@ describe('createLinkedFilesActionChip', () => {
         expect(requestClose).toHaveBeenCalled();
     });
 
+    it('passes a Windows file relative to the selected root, preserving its spelling and spaces', async () => {
+        const { createNewSessionLinkedFilesActionChip } = await import('./createLinkedFilesActionChip');
+        const onPickPath = vi.fn();
+        const chip = createNewSessionLinkedFilesActionChip({
+            machineId: 'windows', rootDirectoryPath: 'C:\\Work\\Repo', disabled: false, onPickPath,
+        });
+        const renderContent = chip.collapsedContentPopover?.renderContent;
+        if (typeof renderContent !== 'function') throw new Error('Expected file picker content');
+        const screen = await renderScreen(<>{renderContent({ requestClose: vi.fn(), maxHeight: 420 })}</>);
+        const picker = screen.findByType('LinkFilePickerPopoverContent');
+        picker?.props.onPickPath('c:\\work\\repo\\Nested\\File Name.ts');
+        expect(onPickPath).toHaveBeenCalledWith('Nested/File Name.ts');
+    });
+
     it('uses the @ icon for link-file chips', async () => {
         const { createLinkedFilesActionChip } = await import('./createLinkedFilesActionChip');
 

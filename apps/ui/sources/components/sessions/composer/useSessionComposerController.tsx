@@ -134,6 +134,7 @@ import { executePendingMessageEditWithActionApproval } from "@/components/sessio
 import { useActionApprovalContinuation } from "@/components/approvals/useActionApprovalContinuation";
 import type { ComposerDraftFieldCurrentness, MutableComposerDocumentOwner } from "@/components/sessions/composer/composerDocumentOwner";
 import { createEphemeralComposerDocumentOwner, sameComposerAttachmentViews } from "@/components/sessions/composer/composerDocumentOwner";
+import { buildFileReferenceOperation } from '@/components/sessions/composer/composerEntityDrop';
 import { projectComposerDocumentSnapshot } from "@/components/sessions/composer/composerSnapshotProjection";
 import { composerAttachmentDraftToView, composerAttachmentViewToDraft, composerReferencesFromStructuredMentions, composerStructuredMentionsFromReferences, resolveCurrentComposerAttachmentCatalogEntry } from "@/components/sessions/composer/composerScopeAdapters";
 import { prepareComposerSubmissionSnapshot, submitComposerSnapshot, type ComposerSubmissionAdmissionHandoff, type ComposerSubmissionAdmissionOutcome, type ComposerSubmissionResult, type ComposerSubmissionSnapshot } from "@/components/sessions/composer/composerSubmissionCoordinator";
@@ -5827,12 +5828,19 @@ export function useSessionComposerController({
             takeAttachmentPhoto(filePickerRef.current);
         }, [filePickerRef]);
         const appendComposerLinkedPath = React.useCallback((path: string) => {
-            setVisibleComposerDraftValue((prev) => {
-                const base = prev ?? '';
-                const spacer = base.length === 0 || base.endsWith(' ') || base.endsWith('\n') ? '' : ' ';
-                return `${base}${spacer}@${path} `;
-            });
-        }, [setVisibleComposerDraftValue]);
+            const ref = activeComposerRef;
+            const target = ref.kind === 'session' && sessionRouteServerId
+                ? readSessionComposerPresentationTargetAtAddress({ serverId: sessionRouteServerId, sessionId: ref.sessionId })
+                : null;
+            const snapshot = ref.kind === 'session' ? target?.readSnapshot?.() : readComposerPresentationSnapshot(ref);
+            if (!snapshot) return;
+            const transaction = {
+                expectedRevision: snapshot.revision,
+                operations: buildFileReferenceOperation(path, snapshot, { kind: 'offset', offset: snapshot.text.length }),
+            };
+            if (target) target.applyTransaction(transaction);
+            else applyComposerPresentationTransaction({ ref, transaction });
+        }, [activeComposerRef, sessionRouteServerId]);
         const openComposerFork = useSessionReplayForkLauncher({
             sessionId,
             session,

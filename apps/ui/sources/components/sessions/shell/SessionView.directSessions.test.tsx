@@ -10480,7 +10480,7 @@ describe('SessionView (direct sessions)', () => {
     expect(remaining.map((draft) => draft.id)).toEqual(['detached-draft']);
   });
 
-	  it('promotes project file link into canonical extra control metadata', async () => {
+	  it('appends a project file with spaces as a typed reference in the Session draft', async () => {
 	    const screen = await renderSessionViewAndSettle();
 
 	    const agentInput = findAgentInput(screen);
@@ -10490,7 +10490,17 @@ describe('SessionView (direct sessions)', () => {
 	      key: 'project-file-link',
 	      controlId: 'linkedFiles',
 	    }));
-	    expect(linkFileChip?.collapsedContentPopover).toBeTruthy();
+	    const content = linkFileChip?.collapsedContentPopover?.renderContent({ requestClose: vi.fn(), maxHeight: 300 });
+	    expect(React.isValidElement(content)).toBe(true);
+	    if (!React.isValidElement(content)) throw new Error('Expected the link-file picker');
+	    const picker = React.Children.only((content.props as { children: React.ReactNode }).children);
+	    if (!React.isValidElement(picker)) throw new Error('Expected the lazy picker');
+	    await act(async () => (picker.props as { onPickPath: (path: string) => void }).onPickPath('docs/release notes.md'));
+	    const { readSessionComposerPresentationTargetAtAddress } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+	    const target = readSessionComposerPresentationTargetAtAddress({ serverId: canonicalDraftScope.serverId, sessionId: 's1' });
+	    expect(target?.readSnapshot?.()?.references).toEqual([
+	        expect.objectContaining({ label: 'release notes.md' }),
+	    ]);
 	  });
 
   it('retains exact Run delivery controls when the local participant roster is absent', async () => {

@@ -7,6 +7,7 @@ import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/mac
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
 import type { BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
+import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { ImperativeRouter } from 'expo-router';
 
 import { describeMachineStartUnavailable } from '@/components/machines/page/machineStartAvailability';
@@ -24,6 +25,8 @@ import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSe
 import type { ChooseNewSessionCheckout } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutSelectionState';
 import type { NewSessionTranscriptStorage } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
 import { t } from '@/text';
+import { buildFileReferenceOperation } from '@/components/sessions/composer/composerEntityDrop';
+import { applyComposerPresentationTransaction, readComposerPresentationSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createNewSessionLinkedFilesActionChip } from '@/components/sessions/agentInput/definitions/createLinkedFilesActionChip';
 import { canAttemptMachineSpawn, type MachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { resolveMachineDestinationPurposeEligibility, describeMachineDestinationWorkerFacts } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
@@ -70,7 +73,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
     router: ImperativeRouter;
     promptStore: NewSessionPromptStore;
-    setSessionPrompt: React.Dispatch<React.SetStateAction<string>>;
+    composerRef: Extract<ComposerRefV1, { kind: 'newSession' }>;
     handleCreateSession: (opts?: HandleCreateSessionOptions) => void;
     backendTarget: BackendTargetRefV2;
     agentType: string;
@@ -216,11 +219,18 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     ]);
 
 
+    const { composerRef } = params;
     const handleAppendLinkedPath = React.useCallback((path: string) => {
-        const base = params.promptStore.getPrompt();
-        const spacer = base.length === 0 || base.endsWith(' ') || base.endsWith('\n') ? '' : ' ';
-        params.setSessionPrompt(`${base}${spacer}@${path} `);
-    }, [params.promptStore, params.setSessionPrompt]);
+        const snapshot = readComposerPresentationSnapshot(composerRef);
+        if (!snapshot) return;
+        applyComposerPresentationTransaction({
+            ref: composerRef,
+            transaction: {
+                expectedRevision: snapshot.revision,
+                operations: buildFileReferenceOperation(path, snapshot, { kind: 'offset', offset: snapshot.text.length }),
+            },
+        });
+    }, [composerRef]);
 
     const linkFileChip = React.useMemo<AgentInputExtraActionChip>(() => {
         return createNewSessionLinkedFilesActionChip({

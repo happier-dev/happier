@@ -5385,7 +5385,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         pendingGitWorktreeSourceKindRef,
         router,
         promptStore,
-        setSessionPrompt,
+        composerRef: newSessionComposerDocument.ref,
         handleCreateSession,
         backendTarget: operationalBackendTarget,
         agentType: selectedUiAgentType,
