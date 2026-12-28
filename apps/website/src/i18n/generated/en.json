@@ -770,6 +770,7 @@
   "pageProse.PAGE_PROSE.agentsIndex.p11": "When one of them ships in {UPCOMING_RELEASE} it moves up into the grid and gets a page of its own.",
   "pageProse.PAGE_PROSE.agentsIndex.p12": "Or bring your own",
   "pageProse.PAGE_PROSE.agentsIndex.p13": "Running any of them",
+  "pageProse.PAGE_PROSE.agentsIndex.p14": "Explore {length} detailed agent guides, with more shipped integrations listed below. They run on your own computers, with your own subscriptions and API keys, in one open-source app for phone, browser and desktop.",
   "pageProse.PAGE_PROSE.alternatingFeatures.p0": "Happier is the mobile-native control layer for the AI coding agents you already use. It mirrors your terminal, syncs every session, and gives you back the things a CLI can't: presence, approvals, voice, and one inbox for all of it.",
   "pageProse.PAGE_PROSE.alternatingFeatures.p1": "What Happier does",
   "pageProse.PAGE_PROSE.alternatingFeatures.p2": "One control room\nfor every coding agent.",
