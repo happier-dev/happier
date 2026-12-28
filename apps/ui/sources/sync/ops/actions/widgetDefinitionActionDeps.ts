@@ -32,9 +32,10 @@ export function createWidgetDefinitionActionDepsV1(account: LazyActionAccountCon
             const placements = [];
             const unavailableScopes: string[] = ['sessionBoard', 'companion', 'project', 'pluginArea'];
             const accountRef = { serverId: account.serverId, accountId: account.accountId };
-            if (deps.homeHubArtifacts) {
-                const layout = await deps.homeHubArtifacts.read(context.signal);
-                account.assertCurrent();
+            const layout = await deps.homeHubArtifacts?.read(context.signal).catch(() => null);
+            context.signal?.throwIfAborted();
+            account.assertCurrent();
+            if (layout) {
                 for (const { instance } of flattenWidgetLayoutWidgetsV1(layout.items)) if (instance.definition.kind === 'artifact' && instance.definition.artifactId === artifactId)
                     placements.push({ surface: { ...accountRef, owner: { kind: 'home' as const } }, instanceId: instance.id });
             } else unavailableScopes.push('home');

@@ -24,6 +24,7 @@ export type PublicProfileWidgetArea = Readonly<{
   area: WidgetAreaLayout<WidgetSurfaceContext>;
   candidate: Readonly<{ layout: PublicProfileLayoutV1; selection: WidgetAreaLayoutV1 }> | null;
   status: 'ready' | 'unavailable' | 'loading';
+  compilationFailed: boolean;
 }>;
 
 /** Private placement remains an Account Artifact; this is only its inert reviewed-copy adapter. */
@@ -87,6 +88,7 @@ export function usePublicProfileWidgetArea(serverId: string,
   }, [source]);
 
   const candidate = compiled?.source === source ? compiled.candidate : null;
-  const unavailable = state.status === 'unavailable' || state.status === 'ready' && Boolean(state.readFailure) || failure === source;
-  return { binding, area, candidate, status: unavailable ? 'unavailable' as const : candidate ? 'ready' as const : 'loading' as const };
+  const compilationFailed = failure === source && !candidate;
+  const unavailable = state.status === 'unavailable' || state.status === 'ready' && Boolean(state.readFailure) || compilationFailed;
+  return { binding, area, candidate, compilationFailed, status: unavailable ? 'unavailable' as const : candidate ? 'ready' as const : 'loading' as const };
 }

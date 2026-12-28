@@ -6,13 +6,16 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfileOwnerRecordV1Schema, PublicProfilePublishBodyV1Schema, PublicProfileUpdateBodyV1Schema,
   type PublicProfileOwnerRecordV1 } from '@happier-dev/protocol/account/publicProfilePublication';
-import { projectPublicProfileMetadata } from '@happier-dev/protocol/account/projectPublicProfile';
+import { projectPublicProfileMetadata, projectPublicProfileSnapshot } from '@happier-dev/protocol/account/projectPublicProfile';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCost';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { ScmWorkEvidenceReadResponseSchema, type ScmWorkEvidenceReadResponse } from '@happier-dev/protocol/scm';
-import { buildWidgetSurfaceArtifactIdV1 } from '@happier-dev/protocol/widgets';
+import { buildWidgetDefinitionArtifactHeaderV1, buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1,
+  WidgetAreaLayoutV1Schema, WidgetDefinitionV1Schema, type PublicProfileLayoutV1 } from '@happier-dev/protocol/widgets';
+import { buildHomeHubArtifactIdV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { UsageCrew, UsagePeriodSummaryBody } from '@happier-dev/plugin-ui/presentation';
 
 import { standardCleanup } from '@/dev/testkit';
@@ -79,10 +82,10 @@ afterEach(async () => {
 
 async function openEditor(published: boolean, usage?: Readonly<{ eventCount: number;
   work?: Promise<ScmWorkEvidenceReadResponse> }>, lifecycle = false,
-  publicationBeforeResponse = true, policy = DEFAULT_PUBLIC_PROFILE_POLICY_V1, initialBio?: string, secondUpdateReply?: 'lost' | 'refused') {
+  publicationBeforeResponse = true, policy = DEFAULT_PUBLIC_PROFILE_POLICY_V1, initialBio?: string, secondUpdateReply?: 'lost' | 'refused', initialPeriod: ReturnType<typeof normalizeUsageQuery>['period'] = { relative: '90days' }) {
   const startMs = Date.parse('2026-10-20T00:00:00Z');
   const endMs = startMs + 86_400_000;
-  const query = normalizeUsageQuery({ population: 'public_eligible_personal', period: { relative: '90days' },
+  const query = normalizeUsageQuery({ population: 'public_eligible_personal', period: initialPeriod,
     includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false,
     includeQuotaHistory: false, includeActivity: true, includeComparison: false });
   let record: PublicProfileOwnerRecordV1 | null = published ? {
@@ -119,7 +122,8 @@ async function openEditor(published: boolean, usage?: Readonly<{ eventCount: num
   harness.answer(serverId, 'GET /v1/account/public-profile', { select: () => ({ body: PublicProfileOwnerReadV1Schema.parse(
     record ? { kind: 'ready', context, record } : { kind: 'absent', context }) }) });
   const eventCount = usage?.eventCount ?? 1;
-  const fixtureAtMs = usage ? startMs + 100 : endMs;
+  const fixtureAtMs = 'startMs' in initialPeriod && initialPeriod.startMs !== undefined
+    ? initialPeriod.startMs + 100 : usage ? startMs + 100 : endMs;
   const rowTokens = { input: 8, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 };
   const tokens = { ...rowTokens, input: eventCount * 8, output: eventCount * 2, total: eventCount * 10 };
   const accounting = repriceUsageAnalyticsResponse(UsageAnalyticsQueryResponseSchema.parse({ v: 1,
@@ -245,6 +249,13 @@ async function openEditor(published: boolean, usage?: Readonly<{ eventCount: num
     : expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
   return { screen, writes, serverId, deliveries, batchRequests,
     visitorMetadata: () => record?.policy ? projectPublicProfileMetadata(record.metadata ?? {}, record.policy) : null,
+    readRecord: () => record,
+    editLayoutOnB: async (layout: PublicProfileLayoutV1) => {
+      if (!record) throw new Error('Expected published profile');
+      record = { ...record, layout };
+      await act(async () => { publishHomeAccountChangeWake(serverId,
+        { t: 'account-change', changeKinds: ['account'], entityIds: ['public-profile'], sessionSystemRecords: [] }, 'socket'); });
+    },
     editBioOnB: async (bio: string) => {
       if (!record) throw new Error('Expected published profile');
       record = { ...record, metadata: { ...record.metadata, bio } };
@@ -572,6 +583,49 @@ it('Apply and its Undo execute through the prepared Action without another discl
   } finally { await screen.unmount(); }
 });
 
+it('Undo restores the absolute range replaced by Apply', async () => {
+  const today = new Date().setUTCHours(0, 0, 0, 0);
+  const day = 86_400_000;
+  const period = { startMs: today - 7 * day, endMs: today - 2 * day };
+  const { screen, writes, readRecord, serverId } = await openEditor(true, undefined, false, true, DEFAULT_PUBLIC_PROFILE_POLICY_V1, undefined, undefined, period);
+  const ownerReads = () => harness.requests.filter(request => request.path === '/v1/account/public-profile' && request.method === 'GET').length;
+  try {
+    await screen.pressByTestIdAsync('public-profile-editor-details');
+    await screen.pressByTestIdAsync('public-profile-details-period:30days');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('public-profile-editor-submit');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-undo')).not.toBeNull());
+    expect(writes[0]).toHaveProperty('query.period.relative', '30days');
+    await screen.pressByTestIdAsync('public-profile-editor-undo');
+    await vi.waitFor(() => expect(readRecord()?.query?.period).toEqual(period));
+    const readsBeforeWake = ownerReads();
+    await act(async () => { publishHomeAccountChangeWake(serverId,
+      { t: 'account-change', changeKinds: ['account'], entityIds: ['public-profile'], sessionSystemRecords: [] }, 'socket'); });
+    await vi.waitFor(() => expect(ownerReads()).toBeGreaterThan(readsBeforeWake));
+    const restored = readRecord();
+    if (!restored?.snapshot || !restored.policy) throw new Error('Expected the restored public snapshot');
+    expect(projectPublicProfileSnapshot(restored.snapshot, restored.policy).period).toMatchObject(period);
+  } finally { await screen.unmount(); }
+});
+
+it('withdraws Undo when another device changes the layout it would restore', async () => {
+  const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, bio: true } };
+  const { screen, readRecord, editBioOnB, editLayoutOnB } = await openEditor(true, undefined, false, true, policy, 'Original bio');
+  try {
+    await screen.pressByTestIdAsync('public-profile-editor-details');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('public-profile-editor-submit');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-undo')).not.toBeNull());
+    await editBioOnB('A bio from another device');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-details-bio')?.props.value).toBe('A bio from another device'));
+    expect(screen.findByTestId('public-profile-editor-undo')).not.toBeNull();
+    const layout = readRecord()?.layout;
+    if (!layout || layout.items.length === 0) throw new Error('Expected applied profile blocks');
+    await editLayoutOnB({ ...layout, items: layout.items.slice(1) });
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-undo')).toBeNull());
+  } finally { await screen.unmount(); }
+});
+
 it('retires an open Publish review when its captured Account changes, without dispatching it', async () => {
   const { screen, writes, serverId } = await openEditor(false);
   try {
@@ -580,6 +634,56 @@ it('retires an open Publish review when its captured Account changes, without di
     await act(async () => { await harness.switchAccount(serverId, 'account-b'); });
     await vi.waitFor(() => expect(screen.findByTestId('public-profile-review-confirm')).toBeNull());
     expect(writes).toEqual([]);
+  } finally { await screen.unmount(); }
+});
+
+it('keeps a readable widget in Preview when Home placements fail and explains a missing definition', async () => {
+  const { screen, serverId } = await openEditor(true);
+  const area = () => screen.findAll(node => node.type === PublicProfileWidgetArea)[0]?.props.widgetArea;
+  const submit = () => screen.findByTestId('public-profile-editor-submit');
+  try {
+    const { surface } = area().area.state;
+    const store = harness.artifacts(serverId);
+    const seed = (id: string, rawHeader: Readonly<Record<string, unknown>>, body: unknown) =>
+      store.replaceStoredRow(createPlainArtifactHttpFixture({
+        id, isDecrypted: true, title: typeof rawHeader.title === 'string' ? rawHeader.title : 'Widget artifact', rawHeader, body: JSON.stringify(body),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      }, 'account-a'));
+    const definition = WidgetDefinitionV1Schema.parse({
+      v: 1, id: 'c9631a66-49b3-4f90-b042-d448cf6ff2bd', name: 'Days',
+      sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
+      inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
+      body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Private widget body' } } },
+      publicPresentation: { kind: 'declarative', document: { version: 1,
+        root: { kind: 'metric', label: 'Active days', data: { kind: 'value', value: { kind: 'public_profile' } },
+          value: { path: ['snapshot', 'facts', 'activeDays'], type: 'number' } } } },
+    });
+    seed(definition.id, buildWidgetDefinitionArtifactHeaderV1(definition), definition);
+    const homeId = buildHomeHubArtifactIdV1('account-a');
+    let refusedReads = 0;
+    harness.answer(serverId, `GET /v1/artifacts/${homeId}`, {
+      select: () => { refusedReads++; return { status: 503, body: { error: 'unavailable' } }; },
+    });
+    const setWidget = async (artifactId: string) => {
+      const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface,
+        items: [{ kind: 'widget', instance: { v: 1, id: 'saved-days', definition: { kind: 'artifact', artifactId }, bindings: {} } }] });
+      const id = buildWidgetSurfaceArtifactIdV1(surface);
+      seed(id, buildWidgetSurfaceArtifactHeaderV1(layout), layout);
+      const stored = store.read(id);
+      if (!stored) throw new Error('Expected seeded widget area');
+      harness.answer(serverId, `GET /v1/artifacts/${id}`, { body: stored });
+      await act(async () => { await area().area.reload(); });
+    };
+    await setWidget(definition.id);
+    await vi.waitFor(() => {
+      expect(area().candidate?.layout.items).toMatchObject([{ id: 'saved-days', presentation: definition.publicPresentation }]);
+      expect(submit()?.props.disabled).toBe(false);
+    });
+    expect(refusedReads).toBeGreaterThan(0);
+
+    await setWidget('60cb5354-e4ca-4636-8ca1-f354da6cbcef');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('publicIdentity.profile.reasons.preparation_unavailable')));
+    expect(submit()?.props.disabled).toBe(true);
   } finally { await screen.unmount(); }
 });
 

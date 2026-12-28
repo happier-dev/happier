@@ -11,6 +11,7 @@ import {
   type PublicProfileField,
   type PublicProfilePolicyV1,
 } from '@happier-dev/protocol/account/publicProfile';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { createPublicProfileProjector, projectPublicProfileIdentity, projectPublicProfilePreview } from '@happier-dev/protocol/account/projectPublicProfile';
 import { PublicProfilePreviewResultV1Schema, type PublicProfilePreparationUnavailableReasonV1,
@@ -204,7 +205,9 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const [noticeState, setNoticeState] = React.useState<Readonly<{ text: string; tone: 'success' | 'warning'; link?: string; copied?: boolean }> | null>(null);
   const setNotice = React.useCallback((text: string | null, tone: 'success' | 'warning' = 'warning') =>
     setNoticeState(text ? { text, tone } : null), []);
-  const notice = noticeState?.text ?? null;
+  const visibleNotice = widgetArea.compilationFailed
+    ? { text: t('publicIdentity.profile.reasons.preparation_unavailable'), tone: 'warning' as const, link: undefined, copied: undefined }
+    : noticeState;
   const [publishMoment, setPublishMoment] = React.useState<number | null>(null);
   // The moment lives until its result line has entered; then Edit/Preview remounts show the settled page.
   const settlePublishMoment = React.useCallback(() => setPublishMoment(null), []);
@@ -216,8 +219,13 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const lookAnchor = React.useRef<View>(null);
   const dataAnchor = React.useRef<View>(null);
   const detailsAnchor = React.useRef<View>(null);
-  // The edition an Apply replaced, kept on this device for its direct Undo.
-  const [undoable, setUndoable] = React.useState<PublicProfileUpdateIntentV1 | null>(null);
+  const [undoable, setUndoable] = React.useState<{
+    inverse: PublicProfileUpdateIntentV1;
+    acknowledged: PublicProfileOwnerRecordV1;
+  } | null>(null);
+  if (undoable && !isPublicProfileUndoCurrent(undoable, record)) {
+    setUndoable(null);
+  }
   React.useEffect(() => {
     if (record?.state === 'published') return;
     // A local result belongs to the live publication, including when another Session withdraws it.
@@ -485,9 +493,12 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
         await reportPublicProfileMutationFailure(outcome, setNotice, reload);
         return;
       }
-      const outcomeNotice = settlePublicProfileMutation(outcome.result, (record, omittedCount) => {
-        acknowledgeDraft(record, draft);
+      setUndoable(null);
+      const outcomeNotice = settlePublicProfileMutation(outcome.result, (acknowledged, omittedCount) => {
+        acknowledgeDraft(acknowledged, draft);
         setOmittedPrivateProjectCount(omittedCount);
+        const inverse = !publishing && record ? publicProfileUndo(record, changed, appliedAppearance) : null;
+        if (inverse && acknowledged) setUndoable({ inverse, acknowledged });
       });
       if (outcomeNotice) setNotice(outcomeNotice);
       else if (publishing && context?.urls?.page) {
@@ -496,9 +507,6 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
         setPublishMoment(moment => (moment ?? 0) + 1);
       }
       else setNotice(publishing ? t('publicIdentity.editor.published') : t('publicIdentity.editor.applied'), 'success');
-      // Undo applies the edition this one replaced; a picture it no longer has
-      // on this device cannot be put back, so a changed picture look offers no Undo.
-      setUndoable(!publishing && !outcomeNotice && record ? publicProfileUndo(record, changed, appliedAppearance) : null);
       // The publication push owns the edition read; a confirmed write is not another invalidation.
     } catch {
       await reportPublicProfileMutationFailure(undefined, setNotice, reload);
@@ -526,7 +534,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     if (result?.ok) setNoticeState(current => current?.link === link ? { ...current, copied: true } : current);
   }, [execution]);
   const undo = React.useCallback(async () => {
-    const prior = undoable;
+    const prior = undoable?.inverse;
     if (!prior || !draft) return;
     const reconcileUndo = () => {
       setUndoable(null);
@@ -599,17 +607,17 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           storePublished={storePublished}
           renderBand={renderBand}
           singleColumn={singleColumn}
-          notice={notice}
+          notice={visibleNotice?.text ?? null}
           omittedPrivateProjectCount={omittedPrivateProjectCount}
-          noticeTone={noticeState?.tone}
-          noticeAction={undoable && noticeState?.tone === 'success'
+          noticeTone={visibleNotice?.tone}
+          noticeAction={undoable && visibleNotice?.tone === 'success'
             ? { label: t('publicIdentity.publicData.consent.undo'), onPress: () => { void undo(); } }
-            : noticeState?.link ? { testID: 'public-profile-editor-copy-link', onPress: () => { void copyLink(noticeState.link!); },
-                label: noticeState.copied ? t('publicIdentity.share.copied') : t('publicIdentity.share.copyLink') } : null}
-          noticeDetail={noticeState?.link ? publicProfileLinkLabel(noticeState.link) : null}
-          noticeMoment={noticeState?.link ? publishMoment : null}
+            : visibleNotice?.link ? { testID: 'public-profile-editor-copy-link', onPress: () => { void copyLink(visibleNotice.link!); },
+                label: visibleNotice.copied ? t('publicIdentity.share.copied') : t('publicIdentity.share.copyLink') } : null}
+          noticeDetail={visibleNotice?.link ? publicProfileLinkLabel(visibleNotice.link) : null}
+          noticeMoment={visibleNotice?.link ? publishMoment : null}
           onNoticeEntered={settlePublishMoment}
-          noticeSecondaryAction={noticeState?.link ? { testID: 'public-profile-editor-badge', label: t('publicIdentity.share.output_badge'),
+          noticeSecondaryAction={visibleNotice?.link ? { testID: 'public-profile-editor-badge', label: t('publicIdentity.share.output_badge'),
             onPress: () => openUsageRecapComposer({ query: normalizeUsageQuery(query), serverId, initialOutput: 'badge' }, RecapCommandBridge) } : null}
           submitting={submitting || consent.state.kind === 'pending'}
           canSubmit={widgetArea.candidate !== null && !nothingToShow}
@@ -752,6 +760,20 @@ function ProfileLookBand(props: Readonly<{ draft: PublicProfileDraft; applied: P
   return <AtmospherePreview target={target} frame="band" />;
 }
 
+function isPublicProfileUndoCurrent(
+  undo: Readonly<{ inverse: PublicProfileUpdateIntentV1; acknowledged: PublicProfileOwnerRecordV1 }>,
+  current: PublicProfileOwnerRecordV1 | null,
+): boolean {
+  if (current?.state !== 'published') return false;
+  const { inverse, acknowledged } = undo;
+  if (current === acknowledged) return true;
+  return (!inverse.query || sameStrictJsonValue(current.query, acknowledged.query))
+    && (!inverse.layout || sameStrictJsonValue(current.layout, acknowledged.layout))
+    && (!inverse.appearance || sameStrictJsonValue(current.appearance, acknowledged.appearance))
+    && (!inverse.metadataSelection || (sameStrictJsonValue(current.metadata, acknowledged.metadata)
+      && sameStrictJsonValue(current.projectSelections, acknowledged.projectSelections)));
+}
+
 /** The members an Apply changed, as the edition it replaced held them; null when they cannot be put back. */
 function publicProfileUndo(record: PublicProfileOwnerRecordV1, changed: ReturnType<typeof resolvePublicProfileDraftChanges>,
   appliedAppearance: PublicProfilePreparedAppearanceV1 | null): PublicProfileUpdateIntentV1 | null {
@@ -761,7 +783,7 @@ function publicProfileUndo(record: PublicProfileOwnerRecordV1, changed: ReturnTy
     ...(changed.layout && record.layout ? { layout: record.layout } : {}),
     ...(changed.appearance && appliedAppearance ? { appearance: appliedAppearance } : {}),
     ...(changed.metadata ? { metadataSelection: prior.metadata } : {}),
-    ...(changed.period ? { query: normalizeUsageQuery(publicProfileDraftQuery(prior)) } : {}),
+    ...(changed.period && record.query ? { query: record.query } : {}),
   };
   if (!Object.keys(update).length) return null;
   return update;
