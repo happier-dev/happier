@@ -91,7 +91,7 @@ function groupCommentRows(comments: readonly ReviewCommentV1[]): readonly Commen
             .sort((left, right) => left.createdAt - right.createdAt);
         return [root, ...replies].map((comment, index) => ({
             comment,
-            isReply: index > 0,
+            isReply: Boolean(comment.parentCommentId),
             isThreadEnd: index === replies.length,
         }));
     });

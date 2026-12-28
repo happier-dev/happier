@@ -994,6 +994,32 @@ describe('ReviewCommentsSessionSurface', () => {
         expect(screen.getTextContent()).not.toContain('Sensitive body.');
     });
 
+    it('keeps a visible reply attached to its root when the root is filtered or settled', async () => {
+        let root = comment({ id: 'root', threadId: 'root', state: 'proposed', serverRevision: 3 });
+        const response = comment({ id: 'answer', threadId: 'root', parentCommentId: 'root', state: 'open' });
+        const execute = async (actionId: ActionId, input: unknown) => {
+            if (actionId === 'reviews.comments.list') return { items: [root, response], cursor: null };
+            const action = ReviewCommentTransitionRequestV1Schema.parse(input);
+            expect(action.commentId).toBe(root.id);
+            expect(reviewCommentTransitionAllowedV1(root.state, action.toState)).toBe(true);
+            root = { ...root, state: action.toState, serverRevision: root.serverRevision + 1 };
+            return { comment: root };
+        };
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />);
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('review-comment-filter-state-proposed');
+        expect(screen.findHostByTestId('review-comment-root')).toBeNull();
+        expect(screen.findHostByTestId('review-comment-answer')).not.toBeNull();
+        expect(screen.findByTestId('review-comment-answer-reply')).toBeNull();
+        await screen.pressByTestIdAsync('review-comment-filter-state-proposed');
+        expect(screen.findByTestId('review-comment-root-reply')).not.toBeNull();
+        await screen.pressByTestIdAsync('review-comment-root-dismiss');
+        await screen.pressByTestIdAsync('comments-show-history');
+        expect(screen.findHostByTestId('review-comment-root')).not.toBeNull();
+        expect(screen.findHostByTestId('review-comment-answer')).not.toBeNull();
+        expect(screen.findByTestId('review-comment-answer-reply')).toBeNull();
+    });
+
     it('filters active durable comments by selected state without changing the unresolved badge count', async () => {
         const execute = vi.fn(async (actionId: ActionId) => {
             if (actionId !== 'reviews.comments.list') {
