@@ -88,10 +88,8 @@ export function useChangedFilesReviewDiffLoading(input: {
         if (!Array.isArray(requestedPaths)) return null;
         const out: string[] = [];
         for (const p of requestedPaths) {
-            if (typeof p !== 'string') continue;
-            const trimmed = p.trim();
-            if (trimmed.length === 0) continue;
-            out.push(trimmed);
+            if (typeof p !== 'string' || p.length === 0) continue;
+            out.push(p);
         }
         return out;
     }, [requestedPaths]);
