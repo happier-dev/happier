@@ -1,5 +1,6 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { ProtocolComposerReferenceResolutionV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { deriveTriageConfiguredSourceInstanceDigestV1 } from '@happier-dev/triage-sources/runtime';
 import { describe, expect, it, vi } from 'vitest';
 
 import queryIssueEventsPage from '../api/__fixtures__/queryIssueEventsPage.json' with { type: 'json' };
@@ -118,6 +119,7 @@ function sourceContext(
 function disclosedCandidate(options: Readonly<{
     selected?: PosthogProjectedIssueEvent;
     selectedAbsoluteOffset?: number;
+    pageOffset?: number;
 }> = {}) {
     const candidate = createPosthogEvidenceCandidate({
         instance: configuredInstance(),
@@ -135,8 +137,8 @@ function disclosedCandidate(options: Readonly<{
             filterTestAccounts: false,
             onlyAppFrames: false,
             include: ['exception', 'stacktrace', 'navigation', 'correlation'],
-            limit: 3,
-            offset: 0,
+            limit: 20,
+            offset: options.pageOffset ?? 0,
         },
         // Every candidate names an absolute row position, even when this fixture uses
         // the first row; a later case proves a non-first row cannot replay page start.
@@ -366,17 +368,37 @@ describe('the PostHog selected-evidence Composer reference', () => {
         expect(host.request).toHaveBeenCalledTimes(1);
     });
 
+    it('replays an occurrence from a saved draft using the previous candidate format', async () => {
+        const digest = deriveTriageConfiguredSourceInstanceDigestV1(configuredInstance());
+        const id = [
+            'ph2', configuredInstance().instance.sourceInstanceId, digest,
+            '00000000-0000-4000-8000-0000000000d1', ENTRY_ID,
+            '2026-07-16T00:00:00.000Z', '2026-08-15T00:00:00.000Z',
+            'q1', '3', '0', '0', EVENT_ID,
+        ].join('|');
+        const host = sourceContext({
+            ...queryIssueEventsPage,
+            results: [queryIssueEventsPage.results[0]],
+            hasMore: false,
+            limit: 1,
+            offset: 0,
+        });
+
+        await expect(resolvePosthogEvidenceReference(id, host.value)).resolves.toMatchObject({ id });
+    });
+
     it('replays the selected row\'s absolute offset rather than the frozen page start', async () => {
         const candidate = disclosedCandidate({
             selected: selectedEvent(SECOND_EVENT_ID),
-            selectedAbsoluteOffset: 1,
+            selectedAbsoluteOffset: 21,
+            pageOffset: 20,
         });
         const host = sourceContext({
             ...queryIssueEventsPage,
             results: [{ ...queryIssueEventsPage.results[0], uuid: SECOND_EVENT_ID }],
             hasMore: false,
             limit: 1,
-            offset: 1,
+            offset: 21,
         });
 
         await expect(resolvePosthogEvidenceReference(candidate.candidate.id, host.value))
@@ -385,7 +407,17 @@ describe('the PostHog selected-evidence Composer reference', () => {
         const request = host.request.mock.calls[0]?.[0] as Readonly<{ body: Uint8Array }>;
         expect(JSON.parse(new TextDecoder().decode(request.body))).toMatchObject({
             limit: 1,
-            offset: 1,
+            offset: 21,
         });
+
+        const changed = sourceContext({
+            ...queryIssueEventsPage,
+            results: [queryIssueEventsPage.results[0]],
+            hasMore: false,
+            limit: 1,
+            offset: 21,
+        });
+        await expect(resolvePosthogEvidenceReference(candidate.candidate.id, changed.value))
+            .rejects.toMatchObject({ code: 'posthog/evidence-unavailable' });
     });
 });

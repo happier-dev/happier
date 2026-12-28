@@ -55,8 +55,6 @@ export type DecodedPosthogEvidenceCandidate = Readonly<{
     filterTestAccounts: false;
     onlyAppFrames: false;
     include: typeof POSTHOG_ISSUE_EVENTS_INCLUDE;
-    originalLimit: number;
-    frozenOffset: number;
     selectedOffset: number;
     selectedUuid: string;
 }>;
@@ -128,8 +126,6 @@ function encodeCandidate(
         value.from,
         value.to ?? '',
         FROZEN_QUERY_PROFILE,
-        String(value.originalLimit),
-        String(value.frozenOffset),
         String(value.selectedOffset),
         value.selectedUuid,
     ].map(encodePart).join(CANDIDATE_SEPARATOR);
@@ -146,7 +142,7 @@ export function decodePosthogEvidenceCandidate(
         if (part === null) return null;
         parts.push(part);
     }
-    if (parts.length !== 12) return null;
+    if (parts.length !== 10 && parts.length !== 12) return null;
     const [
         prefix = '',
         sourceInstanceId = '',
@@ -156,15 +152,21 @@ export function decodePosthogEvidenceCandidate(
         from = '',
         toRaw = '',
         frozenQueryProfile = '',
-        originalLimitRaw = '',
-        frozenOffsetRaw = '',
-        selectedOffsetRaw = '',
-        selectedUuid = '',
+        ...selection
     ] = parts;
     if (prefix !== CANDIDATE_PREFIX) return null;
-    const originalLimit = Number(originalLimitRaw);
-    const frozenOffset = Number(frozenOffsetRaw);
+    const [selectedOffsetRaw = '', selectedUuid = ''] = selection.slice(-2);
     const selectedOffset = Number(selectedOffsetRaw);
+    // Saved drafts may still carry the original page bounds.
+    if (selection.length === 4) {
+        const originalLimit = Number(selection[0]);
+        const frozenOffset = Number(selection[1]);
+        if (!isPositiveInteger(originalLimit)
+            || originalLimit > POSTHOG_ISSUE_EVENTS_MAX_LIMIT
+            || !isNonNegativeInteger(frozenOffset)
+            || selectedOffset < frozenOffset
+            || selectedOffset - frozenOffset >= originalLimit) return null;
+    }
     if (
         !isUuid(sourceInstanceId)
         || !CANONICAL_DIGEST_PATTERN.test(instanceDigest)
@@ -172,12 +174,7 @@ export function decodePosthogEvidenceCandidate(
         || !isUuid(entryId)
         || from.length === 0
         || frozenQueryProfile !== FROZEN_QUERY_PROFILE
-        || !isPositiveInteger(originalLimit)
-        || originalLimit > POSTHOG_ISSUE_EVENTS_MAX_LIMIT
-        || !isNonNegativeInteger(frozenOffset)
         || !isNonNegativeInteger(selectedOffset)
-        || selectedOffset < frozenOffset
-        || selectedOffset - frozenOffset >= originalLimit
         || !isUuid(selectedUuid)
     ) return null;
     return Object.freeze({
@@ -190,8 +187,6 @@ export function decodePosthogEvidenceCandidate(
         filterTestAccounts: false,
         onlyAppFrames: false,
         include: POSTHOG_ISSUE_EVENTS_INCLUDE,
-        originalLimit,
-        frozenOffset,
         selectedOffset,
         selectedUuid,
     });
@@ -240,8 +235,6 @@ export function createPosthogEvidenceCandidate(
         entryId: input.localRef.entryId,
         from: input.frozenRequest.from,
         to: input.frozenRequest.to,
-        originalLimit: input.frozenRequest.limit,
-        frozenOffset: input.frozenRequest.offset,
         selectedOffset: input.selectedAbsoluteOffset,
         selectedUuid: input.selected.uuid,
     });
