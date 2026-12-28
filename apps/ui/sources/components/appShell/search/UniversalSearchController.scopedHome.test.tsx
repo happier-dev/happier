@@ -710,7 +710,9 @@ describe('UniversalSearchController exact Home scope', () => {
         else expect(selectionListProps()?.filters?.find(filter => filter.id === 'source')?.valueLabel).toBe(controlId);
     });
 
-    it.each(['first', 'second'] as const)('updates open native Search when the %s Workflow page arrives', async expectedPage => {
+    it.each([
+        ['first', 'a Session'], ['second', 'a Session'], ['first', 'no Session'],
+    ] as const)('updates open native Search when the %s Workflow page arrives with %s', async (expectedPage, context) => {
         fixture.featureEnabled.workflows = true;
         fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
         const sessionId = 'workflow-search-session';
@@ -749,9 +751,9 @@ describe('UniversalSearchController exact Home scope', () => {
             return createArtifactListHttpResponse(url, artifacts);
         };
         try {
-            const { renders } = await renderNativeSearch('Juniper Workflow', {
+            const { renders } = await renderNativeSearch('Juniper Workflow', context === 'a Session' ? {
                 accountId: 'account-a', serverId: HOME_A, sessionId, machineId: 'machine-a', rootPath: '/repo/a',
-            });
+            } : undefined);
             const workflowOptions = () => selectionListProps()?.rootStep.sections.flatMap(section =>
                 section.kind === 'static' ? section.options.filter(option => option.testID?.includes(':workflow:')) : []) ?? [];
             const labels = () => workflowOptions().map(option => option.label);

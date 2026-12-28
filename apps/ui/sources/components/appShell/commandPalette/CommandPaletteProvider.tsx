@@ -168,7 +168,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         [segments],
     );
     const commandContextSessionId = universalSearchRouteActive
-        ? normalizeSessionId(routeParams.sessionId)
+        ? normalizeSessionId(routeParams.sessionId) || null
         : activeSessionId;
     const commandContextServerId = normalizeSessionId(routeParams.serverId);
     const universalSearchRouteOpenRequestedRef = React.useRef(universalSearchRouteActive);
