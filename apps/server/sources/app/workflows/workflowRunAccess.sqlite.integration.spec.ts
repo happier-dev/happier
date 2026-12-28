@@ -333,7 +333,13 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(page.runs.map(run => run.id)).toEqual(expect.arrayContaining([f.runId, incompleteRunId]));
             expect(page.displayEnvelopesByRunId).toEqual({ [f.runId]: f.displayEnvelope });
             expect(page.keyCensusByRunId).not.toHaveProperty(incompleteRunId);
-            expect(selects).toHaveLength(1);
+            expect(selects).toEqual([
+                expect.objectContaining({ select: expect.objectContaining({
+                    id: true, workflowDisplaySummaryEnvelope: true, workflowAcceptedSnapshotEnvelope: false,
+                }) }),
+                expect.objectContaining({ where: expect.objectContaining({ id: { in: [f.runId] },
+                    workflowInvocations: { some: { lifecycle: "failed" } } }), select: { id: true } }),
+            ]);
             selects.length = 0;
             const membership = await listWorkflowRuns({ ...query, projection: "membership" });
             expect(membership.displayEnvelopesByRunId).toBeUndefined();

@@ -793,6 +793,7 @@ describe('consumed ACP input → host turn → Pending', () => {
             expect(await readQuiet()).toMatchObject({ status: 'queued', deliveryState: 'delivering' });
             await reconnectPublisher();
             expect(await readQuiet()).toMatchObject({ status: 'queued', deliveryState: 'delivering', deliveryBlockedReason: null });
+            await client.updateRuntimeActivityProjection({ runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 });
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
                 .toMatchObject({ pendingCount: 1, pendingBlockedCount: 0 });
         }

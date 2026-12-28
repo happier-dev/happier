@@ -3138,7 +3138,7 @@ describe('managed Machine detail', () => {
             expect(enabledKeepChoices(screen, ['until-delete', 'deadline'])).toEqual([]);
             await act(async () => initialOptions.resolve());
         }
-        if (variant !== 'unavailable' && variant !== 'different-launch') await waitForHomeGovernance(async () => {
+        if (variant !== 'different-launch') await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.disabled).toBe(false);
         });

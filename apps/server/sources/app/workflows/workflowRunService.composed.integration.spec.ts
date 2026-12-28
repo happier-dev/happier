@@ -2824,7 +2824,7 @@ describe("workflowRunService (integration)", () => {
         const content = { t: "plain" as const, v: { role: "user", content: { type: "text", text: "Step task" } } };
         for (const [position, step] of steps.entries()) {
             const localId = taskOf(position === 0 ? seeded.invocationId : second.id);
-            if (step === "waiting") await db.sessionPendingMessage.create({ data: { sessionId, authorAccountId: accountId, localId, content, requestedAction: {}, position } });
+            if (step === "waiting") await db.sessionPendingMessage.create({ data: { sessionId, authorAccountId: accountId, localId, content, requestedAction: { v: 1, kind: "enqueue" }, position } });
             else await db.sessionMessage.create({ data: { sessionId, localId, seq: position + 1, content, messageRole: "user" } });
         }
         await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
@@ -5929,9 +5929,15 @@ describe("workflowRunService (integration)", () => {
                     cancel: async () => { throw new Error("Terminal startup"); }, wait: async () => { throw new Error("Terminal startup"); } } });
             const recover = createWorkflowRunRecoveryReader({ accountId: seeded.accountId, machineId: seeded.machineId, storage,
                 resolveAccountEncryption: async () => ({ kind: "available", witness }), reconcileInvocation: observer });
-            await expect(recover("startup")).rejects.toThrow(scenario === "aggregate" ? "storage_unavailable" : "workflow_outcome_unresolved");
-            await recover("reconnect");
+            if (scenario === "aggregate") {
+                await expect(recover("startup")).rejects.toThrow("storage_unavailable");
+            } else {
+                await recover("startup");
+                expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: childId }, select: { lifecycle: true } }))
+                    .toEqual({ lifecycle: "running" });
+            }
             expect(rejectWrite).toBe(false);
+            await recover("reconnect");
             const current = await getWorkflowRun({ accountId: seeded.accountId, runId });
             expect(current.run.state).toBe("interrupted");
             const writer = createWorkflowInvocationRecoveryFactWriter({ accountId: seeded.accountId, run: current.run,
