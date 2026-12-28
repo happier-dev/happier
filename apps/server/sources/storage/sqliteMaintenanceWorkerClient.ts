@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 
 import type { SqliteMaintenanceClient } from "./prismaClientConstruction";
+import { resolveNodeSqliteOpenPath } from "./resolveNodeSqliteOpenPath";
 
 export type SqliteMaintenanceWorkerOptions = Readonly<{
     path: string;
@@ -201,7 +202,7 @@ export async function createSqliteMaintenanceWorkerClient(
     const worker = new Worker(SQLITE_MAINTENANCE_WORKER_SCRIPT, {
         eval: true,
         workerData: {
-            path: options.path,
+            path: typeof process.versions.bun === "string" ? options.path : resolveNodeSqliteOpenPath(options.path),
             busyTimeoutMs: options.busyTimeoutMs,
         },
     });
