@@ -2,16 +2,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { expandHomeDirPath } from '../path/expandHomeDirPath.js';
+import { resolvePluginStorageDir } from './managedToolsRoot.js';
 import { resolveHappyHomeDirFromEnvironment } from './resolveHappyHomeDir.js';
 
 /** Keys under this prefix belong to the host, never to the plugin. */
 export const PLUGIN_HOST_STORAGE_KEY_PREFIX = '@happier/';
 export const PLUGIN_SETTINGS_STORAGE_KEY = `${PLUGIN_HOST_STORAGE_KEY_PREFIX}settings/v1`;
-
-/** Where one computer keeps what its plugins store. */
-export function resolvePluginStorageDir(happyHomeDir: string): string {
-  return join(happyHomeDir, 'plugins', 'plugins', 'storage');
-}
 
 export function normalizePluginStorageNamespace(pluginId: string): string {
   const trimmed = pluginId.trim();
