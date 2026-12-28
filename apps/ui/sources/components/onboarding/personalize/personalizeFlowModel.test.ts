@@ -72,6 +72,20 @@ describe('Personalize choices', () => {
         expect(resolvePersonalizeStepWrite('look', choices, custom, local).settings).toEqual([]);
     });
 
+    it('writes only Finished when other notification groups have mixed values', () => {
+        const mixed = applyLocalSettings(local, { attentionDeviceOverridesV1: {
+            ...local.attentionDeviceOverridesV1,
+            localNotifications: {
+                ...local.attentionDeviceOverridesV1.localNotifications,
+                events: { ...local.attentionDeviceOverridesV1.localNotifications.events, permission_request: true, user_action_request: false },
+                previewBehavior: 'account', requestPreviewBehavior: 'status_only',
+            },
+        } });
+        const choices = readPersonalizeChoices(account, mixed);
+        expect(resolvePersonalizeStepWrite('notifications', { ...choices, notifyFinished: false }, account, mixed).settings)
+            .toEqual([{ anchor: 'notifications.ready', value: false }]);
+    });
+
     it('writes this device\'s notifications as a whole and turns them on when an event is chosen', () => {
         const off = applyLocalSettings(local, { attentionDeviceOverridesV1: { ...local.attentionDeviceOverridesV1, localNotifications: { ...local.attentionDeviceOverridesV1.localNotifications, enabled: false } } });
         const choices = readPersonalizeChoices(account, off);
