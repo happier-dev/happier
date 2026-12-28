@@ -10,6 +10,7 @@ import {
 import {
     MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1,
     MAX_TRIAGE_PAGING_TOKEN_UTF8_BYTES_V1,
+    TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1,
     TriageGetResultV1Schema,
     TriageListInstancesResultV1Schema,
     TriageScanResultV1Schema,
@@ -1975,6 +1976,64 @@ describe('PostHog sampled occurrence coverage', () => {
 
 
 describe('PostHog source-global field ordering', () => {
+    it.each([
+        ['updated', 10, 400],
+        ['created', 12, 190],
+        ['updated', 4, 850],
+    ] as const)('continues in ordinary order if %s cannot fit %s environment pages', async (field, environmentCount, descriptionLength) => {
+        const base = configuredInstance();
+        const configuration = decodePosthogConfiguration(base.configuration)!;
+        const id = (number: number) => '00000000-0000-4000-8000-' + String(number).padStart(12, '0');
+        const environments = Array.from({ length: environmentCount }, (_, index) => ({
+            teamPathId: 4821 + index, teamUuid: id(9000 + index), displayName: 'Environment ' + index,
+        }));
+        const encoded = encodePosthogConfiguration({
+            ...configuration,
+            environments,
+            include: { kind: 'selected', unitIds: environments.map(environment => environment.teamUuid) },
+        });
+        if (!encoded.ok) throw new Error('fixture config');
+        const instance = { ...base, configuration: { v: 1, token: encoded.token } };
+        const limit = 56;
+        const host = context([], [], {
+            request: async (request) => {
+                const team = Number(new URL(request.url).pathname.split('/')[3]) - 4821;
+                return {
+                    status: 200, finalUrl: request.url, headers: { 'content-type': 'application/json' },
+                    body: new TextEncoder().encode(JSON.stringify({
+                        results: Array.from({ length: limit }, (_, index) => ({
+                            ...queryIssuesPage2.results[0],
+                            id: id(team * limit + index + 1),
+                            description: 'x'.repeat(descriptionLength),
+                        })),
+                        hasMore: false, offset: 0, limit,
+                    })),
+                };
+            },
+        });
+        const sort = { field, direction: 'desc' } as const;
+        const scan = { v: 1, instance, sort } as const;
+        let result = await scanPosthogSource({ ...scan, page: { kind: 'initial', limit } }, host.value);
+        const ids: string[] = [];
+        let ordinary = false;
+        for (let call = 0; call <= 2 * environmentCount; call++) {
+            expect(TriageScanResultV1Schema.safeParse(result).success).toBe(true);
+            if (result.kind === 'failed') throw new Error(result.failure.code);
+            ordinary ||= result.evidence.kind === 'partial' && result.evidence.failure?.code === TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1;
+            ids.push(...result.observations.map(entry => entry.localRef.entryId));
+            if (result.kind === 'complete') break;
+            if (ordinary && ids.length === limit) {
+                const page = { kind: 'continuation', continuation: result.continuation };
+                await expect(scanPosthogSource({ v: 1, instance, page }, host.value)).resolves.toMatchObject({ kind: 'failed' });
+                await expect(scanPosthogSource({ ...scan, sort: { ...sort, direction: 'asc' }, page }, host.value))
+                    .resolves.toMatchObject({ kind: 'failed' });
+            }
+            result = await scanPosthogSource({ ...scan, page: { kind: 'continuation', continuation: result.continuation } }, host.value);
+        }
+        expect(ids).toEqual(Array.from({ length: environmentCount * limit }, (_, index) => id(index + 1)));
+        expect(ordinary).toBe(true);
+    });
+
     it.each([['updated', 'desc'], ['updated', 'asc'], ['created', 'desc'], ['created', 'asc']] as const)('merges native %s %s heads across environments and retains unshown rows', async (field, direction) => {
         const base = configuredInstance();
         const configuration = decodePosthogConfiguration(base.configuration);
