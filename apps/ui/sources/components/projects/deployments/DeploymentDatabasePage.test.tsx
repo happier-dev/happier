@@ -203,6 +203,8 @@ async function renderDatabase(
     /** The Environment shares the database on a private network (its saved export). */
     shared?: boolean;
     sharedDirectExport?: boolean;
+    otherServiceExports?: boolean;
+    databaseUsernameVariable?: string;
     /** The Environment only has a public export (must not be offered as a Connect choice). */
     publicExportOnly?: boolean;
     /** Source database declares both DB_USER (value) and DB_PASSWORD (secret ref) bindings. */
@@ -335,6 +337,7 @@ async function renderDatabase(
     ],
     retention: input.keepLastWithVolume ? { kind: 'keep' as const, last: 3 } : { kind: 'keepEverything' as const },
   };
+  const usernameVariable = input.databaseUsernameVariable ?? 'DB_USER';
   const authored = createDeploymentEnvironmentDetailV1({
     content: {
       ...base.content,
@@ -342,13 +345,19 @@ async function renderDatabase(
       ...(input.storedDefinition ? { definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`,
         document: input.moveDestination && !input.databaseOnly
           ? 'services:\n  app:\n    image: shop:1\n    environment:\n      DATABASE_URL: postgres://shop:password@postgres:5432/shop\n    depends_on: [postgres]\n  postgres:\n    image: postgres:17\n'
-          : 'services:\n  postgres:\n    image: postgres:17\n', profiles: [], services: input.moveDestination && !input.databaseOnly ? ['app', 'postgres'] : ['postgres'],
+          : 'services:\n  postgres:\n    image: postgres:17\n'
+            + (input.otherServiceExports ? '  web:\n    image: shop:1\n  metrics:\n    image: metrics:1\n' : ''),
+        profiles: [], services: input.moveDestination && !input.databaseOnly ? ['app', 'postgres']
+          : input.otherServiceExports ? ['postgres', 'web', 'metrics'] : ['postgres'],
         primaryService: input.moveDestination && !input.databaseOnly ? 'app' : 'postgres' } } : {}),
       ...(input.shared ? { ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true, serviceExports: [
         { key: 'database', service: 'postgres', containerPort: 5432, scheme: 'postgres', exposure: 'privateNetwork' as const,
           privateNetwork: 'shop-net' },
         ...(input.sharedDirectExport ? [{ key: 'database-direct', service: 'postgres', containerPort: 5433, scheme: 'postgres',
           exposure: 'privateNetwork' as const, privateNetwork: 'shop-net' }] : []),
+      ] } } : input.otherServiceExports ? { ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true, serviceExports: [
+        { key: 'postgres', service: 'web', containerPort: 80, scheme: 'http', exposure: 'privateNetwork' as const, privateNetwork: 'shop-net' },
+        { key: 'postgres-2', service: 'metrics', containerPort: 9090, scheme: 'http', exposure: 'privateNetwork' as const, privateNetwork: 'shop-net' },
       ] } } : input.publicExportOnly ? { ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true, serviceExports: [
         { key: 'public-db', service: 'postgres', containerPort: 5432, scheme: 'postgres', exposure: 'public' as const },
       ] } } : {}),
@@ -358,7 +367,7 @@ async function renderDatabase(
           name: 'POSTGRES_DB', phase: 'runtime', source: { kind: 'value', value: input.databaseRuntimeName },
         })] : []),
         ...(input.databaseCredentials ? [
-          createDeploymentVariableBindingV1({ name: 'DB_USER', phase: 'runtime', source: { kind: 'value', value: 'happier' } }),
+          createDeploymentVariableBindingV1({ name: usernameVariable, phase: 'runtime', source: { kind: 'value', value: 'happier' } }),
           createDeploymentSecretVariableBindingV1({ name: 'DB_PASSWORD', phase: 'runtime', resourceId: 'db-pass', resourceRevision: 2 }),
         ] : []),
         ...(input.plainPasswordCredential ? [
@@ -386,7 +395,7 @@ async function renderDatabase(
           port: 5432,
           ...(input.databaseRuntimeName || input.databaseCredentials || input.plainPasswordCredential ? { variables: {
             ...(input.databaseRuntimeName ? { database: 'POSTGRES_DB' } : {}),
-            ...(input.databaseCredentials || input.plainPasswordCredential ? { username: 'DB_USER', password: 'DB_PASSWORD' } : {}),
+            ...(input.databaseCredentials || input.plainPasswordCredential ? { username: usernameVariable, password: 'DB_PASSWORD' } : {}),
           } } : {}),
         }, ...(input.movePickerScope ? [] : [{ engine: 'mysql' as const, service: 'mysql', port: 3306 }])],
       },
@@ -3321,6 +3330,87 @@ describe('Environment → Data → Database page (P9)', () => {
         expect.objectContaining({ name: 'DB_USER', source: { kind: 'value', value: 'happier' } }),
         expect.objectContaining({ name: 'DB_PASSWORD', source: expect.objectContaining({ kind: 'secret' }) }),
       ]));
+    } finally { await view.dispose(); }
+  });
+
+  it.each([
+    { definition: 'stored', storedDefinition: true },
+    { definition: 'repository', storedDefinition: false },
+  ])('preserves exports already used by other services in a $definition definition', async ({ storedDefinition }) => {
+    const view = await renderDatabase({ storedDefinition, otherServiceExports: true, connectWorkflow: true });
+    try {
+      await view.settle(`${page}.connect`);
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      await view.settle('project-deployments.connect.destination:environment-web');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      await view.settle('project-deployments.connect.reviewCard');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review.technical');
+      const reviewed = view.screen.getTextContent();
+
+      await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
+      await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
+      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as {
+        inputs: { connect: {
+          dataUpdate: { patch: { ownServer: { serviceExports: Array<{ key: string; service: string }> } } };
+          bindings: { set: Array<{ name: string; source: { export?: string } }> };
+        } };
+      };
+      const { dataUpdate, bindings } = started.inputs.connect;
+      const exports = dataUpdate.patch.ownServer.serviceExports;
+      const databaseKey = bindings.set.find(binding => binding.name === 'DATABASE_URL')?.source.export;
+      const serviceFor = (key: string | undefined) => exports.find(entry => entry.key === key)?.service;
+      expect(serviceFor('postgres')).toBe('web');
+      expect(serviceFor('postgres-2')).toBe('metrics');
+      expect(serviceFor(databaseKey)).toBe('postgres');
+      expect(databaseKey).toBe('postgres-3');
+      expect(reviewed).toContain(databaseKey);
+    } finally { await view.dispose(); }
+  });
+
+  it.each([
+    { collision: 'DB_USER', shared: false, initialName: 'DB_USER', correctedName: 'DATABASE_URL' },
+    { collision: 'DIRECT_URL', shared: true, initialName: 'DATABASE_URL', correctedName: 'APP_DATABASE_URL' },
+  ])('stops at the variable field when $collision would be written twice', async ({
+    collision, shared, initialName, correctedName,
+  }) => {
+    const view = await renderDatabase({ storedDefinition: true, shared, sharedDirectExport: shared,
+      databaseCredentials: true, databaseUsernameVariable: collision, connectWorkflow: true });
+    const nameField = 'project-deployments.connect.variable';
+    const reviewButton = 'project-deployments.connect.review';
+    const setName = async (name: string) => {
+      await act(async () => { changeTextTestInstance(view.screen.findHostByTestId(nameField)!, name); });
+    };
+    try {
+      await view.settle(`${page}.connect`);
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      await view.settle('project-deployments.connect.destination:environment-web');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await setName(correctedName);
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId(reviewButton)?.props.disabled).toBe(false));
+      await setName(initialName);
+      await view.screen.pressByTestIdAsync(reviewButton);
+      expect(view.screen.findByTestId('project-deployments.connect.reviewCard')).toBeNull();
+      expect(view.screen.findByTestId(reviewButton)?.props.disabled).toBe(true);
+      const { t } = await import('@/text');
+      expect(view.screen.getTextContent()).toContain(`${collision} · ${t('projects.deployments.variableExists')}`);
+      expect(view.effects.filter(effect => effect.actionId === 'workflow.run.start')).toHaveLength(0);
+
+      await setName(correctedName);
+      await view.screen.pressByTestIdAsync(reviewButton);
+      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
+      await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
+      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as {
+        inputs: { connect: { bindings: { set: Array<{ name: string; source: { kind: string } }> } } };
+      };
+      expect(started.inputs.connect.bindings.set.filter(binding => binding.name === collision)).toEqual([
+        expect.objectContaining({ source: { kind: 'value', value: 'happier' } }),
+      ]);
+      expect(started.inputs.connect.bindings.set).toContainEqual(
+        expect.objectContaining({ name: correctedName, source: expect.objectContaining({ kind: 'reference' }) }),
+      );
     } finally { await view.dispose(); }
   });
 
