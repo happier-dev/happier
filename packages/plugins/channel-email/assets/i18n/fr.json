@@ -28,7 +28,7 @@
   "channels.email.setup.authResultsDescription": "Il doit ajouter une ligne qui commence par « Authentication-Results ». La plupart le font.",
   "channels.email.setup.domainsDescription": "Tu ne pourras alors autoriser que des personnes qui y ont une adresse. Sépare-les par des virgules.",
   "channels.email.setup.historyDescription": "Les logiciels de messagerie répètent les messages précédents sous une réponse.",
-  "channels.email.setup.bodyFormatDescription": "La façon dont les réponses sont rédigées. Markdown, sauf si tu choisis le texte brut.",
+  "channels.email.setup.bodyFormatDescription": "Affichage des e-mails reçus dans Channels. Markdown par défaut, sauf si tu choisis le texte brut.",
   "plugins.channel.email.actions.notifications.setup": "Choisir où envoyer les notifications par e-mail",
   "plugins.channel.email.actions.channel.setup-v1": "Configurer les canaux e-mail",
   "plugins.channel.email.actions.channel.connection-test-v1": "Tester la connexion e-mail",

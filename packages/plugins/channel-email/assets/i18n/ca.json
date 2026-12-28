@@ -28,7 +28,7 @@
   "channels.email.setup.authResultsDescription": "Ha d’afegir una línia que comenci per «Authentication-Results». La majoria ho fa.",
   "channels.email.setup.domainsDescription": "Així només podràs permetre persones que hi tinguin una adreça. Separa’ls amb comes.",
   "channels.email.setup.historyDescription": "Els programes de correu repeteixen els missatges anteriors sota una resposta.",
-  "channels.email.setup.bodyFormatDescription": "Com s’escriuen les respostes. Markdown, tret que triïs text pla.",
+  "channels.email.setup.bodyFormatDescription": "Com es mostren els correus entrants a Channels. S’utilitza Markdown tret que triïs text pla.",
   "plugins.channel.email.actions.notifications.setup": "Tria la destinació de les notificacions per correu",
   "plugins.channel.email.actions.channel.setup-v1": "Configura els canals de correu",
   "plugins.channel.email.actions.channel.connection-test-v1": "Prova la connexió de correu",

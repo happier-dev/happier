@@ -28,7 +28,7 @@
   "channels.email.setup.authResultsDescription": "「Authentication-Results」で始まる行を追加するサーバーが必要です。ほとんどのサーバーが対応しています。",
   "channels.email.setup.domainsDescription": "ここにアドレスを持つ人だけを許可できます。コンマで区切ってください。",
   "channels.email.setup.historyDescription": "メールソフトは、返信の下に以前のメッセージを繰り返し表示します。",
-  "channels.email.setup.bodyFormatDescription": "返信の書式です。プレーンテキストを選ばない限り Markdown です。",
+  "channels.email.setup.bodyFormatDescription": "Channels での受信メールの表示形式です。プレーンテキストを選ばない限り Markdown です。",
   "plugins.channel.email.actions.notifications.setup": "メールの通知先を選択",
   "plugins.channel.email.actions.channel.setup-v1": "メールのチャンネルを設定",
   "plugins.channel.email.actions.channel.connection-test-v1": "メールの接続をテスト",

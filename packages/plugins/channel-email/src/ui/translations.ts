@@ -29,6 +29,6 @@ export const EMAIL_UI_TRANSLATIONS = {
     'channels.email.setup.authResultsDescription': 'It must add a line that starts with “Authentication-Results”. Most do.',
     'channels.email.setup.domainsDescription': 'You can then only let in people with an address there. Separate them with commas.',
     'channels.email.setup.historyDescription': 'People’s mail programs repeat the earlier messages below a reply.',
-    'channels.email.setup.bodyFormatDescription': "How replies are written. Markdown unless you choose plain text.",
+    'channels.email.setup.bodyFormatDescription': "How incoming email appears in Channels. Markdown unless you choose plain text.",
   },
 } as const;
