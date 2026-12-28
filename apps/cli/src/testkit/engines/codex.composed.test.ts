@@ -7,6 +7,7 @@ import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/s
 import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
@@ -24,7 +25,7 @@ import commandRelayRecording from './recordings/codex-command-relay.json';
 import scriptRefusalRecording from './recordings/codex-script-refusal.json';
 import recording from './recordings/codex.json';
 import { describeEngine } from './engineContract';
-import { createRunParentSession, openSession, startRun, withLostSecondSendResponse } from './host';
+import { createRunParentSession, openSession, startRun, withLostSecondSendResponse, withRuntimeObserver } from './host';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { splitDurableSessionToolOutput } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -572,25 +573,29 @@ describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => 
         await conversation.answer('approved');
         expect(await reply).toBe('accept');
         await vendor.replay!([
-          { method: 'item/completed', params: { ...child, item: { ...command, status: 'completed', exitCode: 0 } } },
           { method: 'item/agentMessage/delta', params: { ...child, itemId: 'child-message', delta: 'Written.' } },
           { method: 'item/completed', params: { ...child, item: { type: 'agentMessage', id: 'child-message', text: 'Written.', phase: 'final_answer' } } },
           { method: 'turn/completed', params: { threadId: child.threadId, turn: { id: child.turnId, status: 'completed' } } },
+          { method: 'item/completed', params: { ...child, item: { ...command, status: 'completed', exitCode: 0,
+            aggregatedOutput: 'Subagent command finished.' } } },
         ]);
         await vendor.say('The parent answer');
         await vendor.finishTurn();
         expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
         expect(conversation.asked).toBe(1);
+        expect(runtimeEvents).toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: request.itemId,
+          sidechainId: child.threadId, output: expect.objectContaining({ aggregatedOutput: 'Subagent command finished.' }) }));
         if (surface === 'Session') {
           expect(custody?.writes.at(-1)).toMatchObject({ status: 'completed',
             content: { t: 'plain', v: { nativeChild: { vendorSessionId: child.threadId, sidechainId: child.threadId } } } });
           expect(conversation.shown()).toContain('"name":"SubAgent"');
           expect(conversation.shown()).toContain('"sidechainId":"child-thread"');
           expect(conversation.shown()).toContain('Written.');
+          expect(conversation.shown()).toContain('Subagent command finished.');
         } else {
-          expect(events).toContainEqual(expect.objectContaining({ type: 'tool-call', toolName: 'SubAgent',
+          expect(messages).toContainEqual(expect.objectContaining({ type: 'tool-call', toolName: 'SubAgent',
             args: expect.objectContaining({ sidechainId: child.threadId }) }));
-          expect(events).toContainEqual(expect.objectContaining({ type: 'native-subagent-chunk',
+          expect(messages).toContainEqual(expect.objectContaining({ type: 'native-subagent-chunk',
             launchToolCallId: child.threadId, text: 'Written.' }));
         }
       } finally {

@@ -182,7 +182,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
       publishNativeChildStatus(child, 'running');
     }
     const key = child.key;
-    if (child.terminal) return;
+    if (child.terminal && method !== 'item/completed' && method !== 'rawResponseItem/completed') return;
     if (method === 'error') {
       if (readRecord(notificationParams)?.willRetry === true) {
         child.projector.supersedeUnfinishedAssistantMessages({ sidechainId: childThreadId, streamScopeId: key });
@@ -195,11 +195,12 @@ export function createCodexNativeChildObserver(params: Readonly<{
         toolCallId: output.callId, progress: output.progress });
       return;
     }
-    for (const event of child.tools.project({ method, notificationParams, scopeId: key })) {
+    for (const event of child.tools.project({ method, notificationParams, scopeId: key, lateResultOnly: child.terminal })) {
       const sidechainId = event.sidechainId ?? childThreadId;
       if (event.type === 'tool-call') params.publish({ kind: 'tool-call', sidechainId, toolCallId: event.callId, toolName: event.name, toolInput: event.input });
       else params.publish({ kind: 'tool-result', sidechainId, toolCallId: event.callId, output: event.output, ...(event.isError === undefined ? {} : { isError: event.isError }) });
     }
+    if (child.terminal) return;
     if (method === 'turn/completed' || method === 'turn/interrupted') {
       const outcome = readCodexTerminalOutcome(method, notificationParams);
       child.terminal = true;
