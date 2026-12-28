@@ -672,6 +672,45 @@ describe('Design Fill', () => {
     expect(created[1]).not.toHaveProperty('projectSourceId');
   });
 
+  it.each(['file', 'paste'] as const)('Bulk: a phone row editor uses the replacement %s values', async source => {
+    const kit = await mountKit('touch');
+    const paste = async (rows: string) => {
+      await kit.press('Paste rows');
+      await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, rows);
+      await kit.press('Use rows');
+    };
+    const cell = () => kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]')!;
+    const enter = (input: HTMLInputElement) => act(async () =>
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await paste('headline\nOriginal');
+    await kit.press('Select row 1');
+    await kit.type(cell(), 'Edited original');
+    await enter(cell());
+    await paste('[invalid');
+    expect(cell().value).toBe('Edited original');
+    expect(kit.host.querySelector('.dcf-prow')?.textContent).toContain('Edited original');
+    await kit.press('Cancel');
+    if (source === 'file') {
+      const file = new File(['headline\nReplacement'], 'replacement.csv', { type: 'text/csv' });
+      Object.defineProperty(file, 'text', { value: async () => 'headline\nReplacement' });
+      const input = kit.host.querySelector<HTMLInputElement>('input[type=file]')!;
+      Object.defineProperty(input, 'files', { value: [file] });
+      await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+    } else {
+      await paste('headline\nReplacement');
+    }
+    await kit.press('Select row 1');
+    const reopened = cell();
+    if (source === 'file') await act(async () => { reopened.focus(); reopened.blur(); });
+    else await enter(reopened);
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [{ title: 'Replacement', values: { headline: 'Replacement' } }],
+    })]);
+  });
+
   it('starts a manual Bulk draft and hands its parameter keys to Side Chat', async () => {
     const kit = await mountKit();
     await kit.press('Fill');

@@ -606,6 +606,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
       editedRecords: emptyEdits,
       mapping: designBulkMapping(source.columns, parameters),
     } });
+    return true;
   };
   const edit = (index: number, column: string, value: string) => {
     if (!bulk || draft.getSnapshot().creating) return;
@@ -1286,6 +1287,10 @@ export function DesignFill(props: {
   const [downloadError, setDownloadError] = useState<string>();
   const [selected, setSelected] = useState(0);
   const [editingPhoneRow, setEditingPhoneRow] = useState(false);
+  const resetBulkSelection = () => {
+    setSelected(0);
+    setEditingPhoneRow(false);
+  };
   const phoneFormats = useRef<HTMLDivElement>(null);
   const phonePager = useRef<HTMLElement>(null);
   const source = useMemo(() => sourceFrames(work), [work]);
@@ -1293,6 +1298,9 @@ export function DesignFill(props: {
   const bulkFormat = sourcePlacements.find(placement => placement.key === formatKey) ?? sourcePlacements[0];
   const formatFrameId = bulkFormat?.sourceFrameId ?? '';
   const bulk = useBulk(work, media, draft, fill.bulk, formatFrameId);
+  const loadBulk = (text: string, name: string) => {
+    if (bulk.load(text, name)) resetBulkSelection();
+  };
   // What another press sends: the refused rows, and the rows left out before that are fixed now.
   const retryRows = useMemo(() => batch?.outcomes.flatMap((row, index) =>
     (row ? row.status === 'failed' : !bulk.failedByIndex.has(index)) ? [index] : []) ?? [], [batch, bulk.failedByIndex]);
@@ -1514,8 +1522,7 @@ export function DesignFill(props: {
     ) : null}
     <button type="button" className="dce-btn secondary" disabled={creating} onClick={() => {
       bulk.clear();
-      setSelected(0);
-      setEditingPhoneRow(false);
+      resetBulkSelection();
     }}>{say('plugins.design.ui.newBatch', 'New batch')}</button>
     {retryRows.length ? (
       <button type="button" className="dce-btn primary" disabled={creating} onClick={retryBulk}>
@@ -1738,7 +1745,7 @@ export function DesignFill(props: {
                 ) : null}
                 {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected}
                   mapping={bulk.bulk.mapping} record={phoneRecord} onEdit={bulk.edit} /> : null}
-                <BulkSourceCard bulk={bulk.bulk} onLoad={bulk.load} compact />
+                <BulkSourceCard bulk={bulk.bulk} onLoad={loadBulk} compact />
                 <div className="dcf-acts">{askAgent}{addRow}</div>
                 {formatPicker}
                 {outputChoice}
@@ -1773,7 +1780,7 @@ export function DesignFill(props: {
             </>
           ) : (
             <>
-              <BulkSourceCard bulk={bulk.bulk} onLoad={bulk.load} />
+              <BulkSourceCard bulk={bulk.bulk} onLoad={loadBulk} />
               {askAgent || !bulk.bulk ? <div className="dcf-acts">{askAgent}{!bulk.bulk ? addRow : null}</div> : null}
               {formatPicker}
               {outputChoice}
