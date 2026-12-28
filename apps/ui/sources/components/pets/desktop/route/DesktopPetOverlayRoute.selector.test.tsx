@@ -326,9 +326,12 @@ function RouteWithAdmittedActivity({ element }: { element: React.ReactElement<De
     }) });
 }
 
-async function renderScreen(element: React.ReactElement<DesktopPetOverlayRouteProps>) {
+async function renderScreen(
+    element: React.ReactElement<DesktopPetOverlayRouteProps>,
+    options?: Parameters<typeof renderTestkitScreen>[1],
+) {
     seedPetsStorage();
-    const screen = await renderTestkitScreen(<RouteWithAdmittedActivity element={element} />);
+    const screen = await renderTestkitScreen(<RouteWithAdmittedActivity element={element} />, options);
     return { ...screen, update: (next: React.ReactElement<DesktopPetOverlayRouteProps>) =>
         screen.update(<RouteWithAdmittedActivity element={next} />) };
 }
@@ -1409,6 +1412,30 @@ describe('DesktopPetOverlayRoute selectors', () => {
         });
     });
 
+    it('makes Reply and Dismiss available before the first tap on touch web', async () => {
+        vi.stubGlobal('matchMedia', (query: string) => ({
+            matches: query === '(pointer: coarse)' || query === '(hover: none)',
+        }));
+        onTestFinished(() => vi.unstubAllGlobals());
+        sessionsState.current = [createSessionFixture({ id: 'session-touch', active: true, pendingCount: 1 })];
+        const screen = await renderScreen(<DesktopPetOverlayRoute />);
+        const replyId = 'desktop-pet-overlay-tray-reply-action-session-touch';
+        const dismissId = 'desktop-pet-overlay-tray-dismiss-session-touch';
+
+        for (const id of [replyId, dismissId]) {
+            const action = screen.findByTestId(id);
+            expect(action?.props.pointerEvents).toBe('auto');
+            expect(resolvePressableStyle(action?.props.style).opacity).toBe(1);
+        }
+        await screen.pressByTestIdAsync(replyId);
+        expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-touch')).not.toBeNull();
+        await screen.pressByTestIdAsync(dismissId);
+        expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-touch')).not.toBeNull();
+        await screen.pressByTestIdAsync(dismissId);
+        expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-touch')).toBeNull();
+        expect(showMainWindowFromDesktopPetOverlayMock).not.toHaveBeenCalled();
+    });
+
     it('dismisses tray items from the no-drag tray action', async () => {
         sessionsState.current = [
             createSessionFixture({ id: 'session-dismiss', active: true, pendingCount: 1 }),
@@ -1447,6 +1474,55 @@ describe('DesktopPetOverlayRoute selectors', () => {
         sessionsState.current = [ask('next')];
         await act(async () => seedPetsStorage());
         expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-dismissed')).not.toBeNull();
+    });
+
+    it('fits a wrapped quick reply across edits and changes in available width', async () => {
+        sessionsState.current = [createSessionFixture({ id: 'wrapped-reply', active: true, pendingCount: 1 })];
+        const inputId = 'desktop-pet-overlay-tray-reply-input-wrapped-reply';
+        let contentHeight = 28;
+        const textarea = {
+            style: { height: '30px', minHeight: '30px' },
+            offsetHeight: 30,
+            clientHeight: 28,
+            get scrollHeight() {
+                return this.style.height === 'auto' && this.style.minHeight === '0px' ? contentHeight : Math.max(contentHeight, 79);
+            },
+        };
+        const screen = await renderScreen(<DesktopPetOverlayRoute />, {
+            createNodeMock: (node) => node.props.testID === inputId ? textarea : null,
+        });
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-tray-item-wrapped-reply'), 'onHoverIn');
+        });
+        await screen.pressByTestIdAsync('desktop-pet-overlay-tray-reply-action-wrapped-reply');
+
+        const expectSize = (height: number, overflowY: 'hidden' | 'auto') => {
+            expect(StyleSheet.flatten(screen.findByTestId(inputId)?.props.style)).toMatchObject({ height, overflowY });
+            expect(StyleSheet.flatten(screen.findByTestId('desktop-pet-overlay-tray-reply-input-shell-wrapped-reply')?.props.style)).toMatchObject({ height });
+            expect(StyleSheet.flatten(screen.findByTestId('desktop-pet-overlay-tray-reply-row-wrapped-reply')?.props.style)).toMatchObject({ maxHeight: height });
+        };
+        const resize = async (width: number) => act(async () => {
+            screen.findByTestId(inputId)?.props.onLayout?.({ nativeEvent: { layout: { width } } });
+        });
+        const edit = async (value: string) => act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId(inputId), 'onChangeText', value);
+        });
+
+        expectSize(30, 'hidden');
+        await resize(240);
+        contentHeight = 45;
+        await edit('A paragraph that wraps in the reply field without a newline.');
+        expectSize(47, 'hidden');
+        contentHeight = 79;
+        await resize(150);
+        expectSize(81, 'hidden');
+        contentHeight = 96;
+        await resize(110);
+        expectSize(81, 'auto');
+        contentHeight = 28;
+        await edit('Short');
+        expectSize(30, 'hidden');
+        expect(textarea.style).toEqual({ height: '30px', minHeight: '30px' });
     });
 
     it('sends quick replies through the existing session message action path', async () => {
@@ -1538,38 +1614,6 @@ describe('DesktopPetOverlayRoute selectors', () => {
         await act(async () => {
             invokeTestInstanceHandler(input, 'onChangeText', '  Ship it\nwith details  ');
         });
-        const multilineInputStyle = StyleSheet.flatten(
-            screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-reply')?.props.style,
-        );
-        expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-reply')?.props.numberOfLines).toBe(2);
-        expect(multilineInputStyle?.height).toBeGreaterThan(30);
-        expect(multilineInputStyle?.maxHeight).toBe(multilineInputStyle?.height);
-        expect(multilineInputStyle?.overflowY).toBe('hidden');
-
-        await act(async () => {
-            invokeTestInstanceHandler(
-                screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-reply'),
-                'onChangeText',
-                'line 1\nline 2\nline 3\nline 4',
-            );
-        });
-        const wrappedInputStyle = StyleSheet.flatten(
-            screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-reply')?.props.style,
-        );
-        const wrappedReplyRowStyle = StyleSheet.flatten(
-            screen.findByTestId('desktop-pet-overlay-tray-reply-row-session-reply')?.props.style,
-        );
-        expect(wrappedInputStyle?.height).toBeGreaterThan(60);
-        expect(wrappedInputStyle?.overflowY).toBe('auto');
-        expect((wrappedReplyRowStyle?.maxHeight ?? 0)).toBeGreaterThanOrEqual(wrappedInputStyle?.height ?? 0);
-        await act(async () => {
-            invokeTestInstanceHandler(
-                screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-reply'),
-                'onChangeText',
-                '  Ship it\nwith details  ',
-            );
-        });
-
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
         onTestFinished(() => { alert.mockRestore(); });
         const expectRefusal = () => {

@@ -504,13 +504,13 @@ describe('PetAppShellCompanionMount.native', () => {
         );
 
         await act(async () => {
-            invokeTestInstanceHandler(input, 'onChangeText', '  Reply from native\nwith detail  ');
+            invokeTestInstanceHandler(input, 'onChangeText', '  Reply from native with detail  ');
+            input?.props.onContentSizeChange?.({ nativeEvent: { contentSize: { width: 150, height: 47 } } });
         });
         const multilineInputStyle = StyleSheet.flatten(
             screen.findByTestId('desktop-pet-overlay-tray-reply-input-native-pet-session')?.props.style,
         );
-        expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-native-pet-session')?.props.numberOfLines).toBe(2);
-        expect(multilineInputStyle?.height).toBeGreaterThan(30);
+        expect(multilineInputStyle?.height).toBe(47);
         expect(multilineInputStyle?.maxHeight).toBe(multilineInputStyle?.height);
 
         const shiftEnterEvent = {
@@ -542,7 +542,7 @@ describe('PetAppShellCompanionMount.native', () => {
         expect(enterEvent.preventDefault).toHaveBeenCalled();
         expect(executePetCompanionActionSpy).toHaveBeenCalledWith(
             'session.message.send',
-            { sessionId: 'native-pet-session', message: 'Reply from native\nwith detail' },
+            { sessionId: 'native-pet-session', message: 'Reply from native with detail' },
             { defaultSessionId: 'native-pet-session', serverId: homeB },
         );
         expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-native-pet-session')?.props.value).toBe('');
@@ -588,13 +588,11 @@ describe('PetAppShellCompanionMount.native', () => {
         const { PetAppShellCompanionMount } = await import('./PetAppShellCompanionMount.native');
 
         const screen = await renderScreen(<PetAppShellCompanionMount />);
-        await act(async () => {
-            invokeTestInstanceHandler(
-                screen.findByTestId('desktop-pet-overlay-tray-reply-action-native-close-reply-session'),
-                'onPress',
-                { stopPropagation: vi.fn() },
-            );
-        });
+        const replyId = 'desktop-pet-overlay-tray-reply-action-native-close-reply-session';
+        const dismissId = 'desktop-pet-overlay-tray-dismiss-native-close-reply-session';
+        expect(screen.findByTestId(replyId)?.props.pointerEvents).toBe('auto');
+        expect(screen.findByTestId(dismissId)?.props.pointerEvents).toBe('auto');
+        await screen.pressByTestIdAsync(replyId);
         expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-native-close-reply-session')).not.toBeNull();
 
         await act(async () => {
