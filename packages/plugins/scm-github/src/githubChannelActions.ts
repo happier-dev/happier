@@ -102,16 +102,9 @@ function userUrl(): string {
   return 'https://api.github.com/user';
 }
 
-function issueUrl(repository: GithubRepositorySourceConfigV1, issueNumber: number): string {
+function issueUrl(repositoryId: string, issueNumber: number): string {
   return new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/issues/${issueNumber}`,
-    'https://api.github.com',
-  ).toString();
-}
-
-function commentUrl(repository: GithubRepositorySourceConfigV1, issueNumber: number): string {
-  return new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/issues/${issueNumber}/comments`,
+    `${githubRepositoryApiPath(repositoryId)}/issues/${issueNumber}`,
     'https://api.github.com',
   ).toString();
 }
@@ -402,7 +395,7 @@ export async function resolveGithubChannelEndpoint(
     if (issueNumber === null) return ConversationEndpointResolveResultV1Schema.parse({ kind: 'resolved', candidates: [] });
     const client = await createGithubChannelApiClient(context, credentialRef, config);
     if ('kind' in client) return ConversationEndpointResolveResultV1Schema.parse(client);
-    const response = await client.request({ url: issueUrl(config.repository, issueNumber) });
+    const response = await client.request({ url: issueUrl(config.repository.repositoryId, issueNumber) });
     if (response.status !== 200) throw new GithubApiResponseError(response);
     const issue = parseGithubIssue(decodeGithubJsonResponse(response));
     if (issue.number !== issueNumber) throw new RangeError('GitHub issue identity did not match the resolved number');
@@ -544,9 +537,10 @@ export async function deliverGithubChannelMessage(
       kind: 'notDelivered', retry: client.reason === 'network' ? 'safe' : 'never',
     });
   }
+  const endpointUrl = issueUrl(config.repository.repositoryId, endpoint.issueNumber);
   let revalidated: GithubApiResponseV1;
   try {
-    revalidated = await client.request({ url: issueUrl(config.repository, endpoint.issueNumber) });
+    revalidated = await client.request({ url: endpointUrl });
   } catch (error) {
     rethrowConversationProviderLifecycleFailureV1(error, context.signal);
     // This is the endpoint GET, not a comment POST, so GitHub has no message
@@ -573,7 +567,7 @@ export async function deliverGithubChannelMessage(
   }
   try {
     const response = await client.request({
-      url: commentUrl(config.repository, endpoint.issueNumber),
+      url: `${endpointUrl}/comments`,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       // GitHub has no request-level mention suppression switch. Acceptance

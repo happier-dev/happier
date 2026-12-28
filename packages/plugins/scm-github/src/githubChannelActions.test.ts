@@ -1244,7 +1244,7 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (request: GithubHttpRequestInput) => (
-        request.url === 'https://api.github.com/repos/acme/widgets/issues/12'
+        request.url === 'https://api.github.com/repositories/77/issues/12'
           ? jsonResponse({
             id: 300,
             number: 12,
@@ -1341,7 +1341,7 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (request: GithubHttpRequestInput) => (
-        request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+        request.url === 'https://api.github.com/repositories/77/issues/1'
           ? jsonResponse({ message: 'Not Found' }, 404)
           : request.url.startsWith('https://api.github.com/search/users?')
             ? jsonResponse({ message: 'API rate limit exceeded' }, 403, {
@@ -1522,7 +1522,7 @@ describe('GitHub Channel Actions', () => {
     )).rejects.toBe(cancellation);
     expect(http.request).toHaveBeenCalledOnce();
     expect(http.request.mock.calls[0]?.[0]).toMatchObject({
-      url: 'https://api.github.com/repos/acme/widgets/issues/1',
+      url: 'https://api.github.com/repositories/77/issues/1',
     });
   });
 
@@ -1549,25 +1549,34 @@ describe('GitHub Channel Actions', () => {
     )).rejects.toBe(retirement);
     expect(http.request).toHaveBeenCalledOnce();
     expect(http.request.mock.calls[0]?.[0]).toMatchObject({
-      url: 'https://api.github.com/repos/acme/widgets/issues/1',
+      url: 'https://api.github.com/repositories/77/issues/1',
     });
   });
 
-  it('revalidates the frozen issue endpoint before one mention-neutralized delivery request', async () => {
+  it('delivers one mention-neutralized comment after the repository is renamed and its old slug reused', async () => {
     const connectedAccounts = {
       materialize: vi.fn(async () => ({
         kind: 'httpHeaders' as const,
         headers: { Authorization: 'Bearer exact-account-token' },
       })),
     };
+    const originalIssueUrl = 'https://api.github.com/repositories/77/issues/1';
+    const recycledIssueUrl = 'https://api.github.com/repos/acme/widgets/issues/1';
     const http = {
-      request: vi.fn(async (request: GithubHttpRequestInput) => (
-        request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
-          ? jsonResponse({ id: 5, number: 1, title: 'Issue title' })
-          : request.url === 'https://api.github.com/repos/acme/widgets/issues/1/comments'
-            ? jsonResponse({ id: 700 }, 201)
-            : Promise.reject(new Error(`Unexpected GitHub request: ${request.url}`))
-      )),
+      request: vi.fn(async (request: GithubHttpRequestInput) => {
+        if (request.url === recycledIssueUrl) {
+          return jsonResponse({ id: 900, number: 1, title: 'Replacement issue' });
+        }
+        if (request.url === originalIssueUrl) {
+          return jsonResponse({
+            id: 5, number: 1, title: 'Issue title', html_url: 'https://github.com/acme/renamed/issues/1',
+          });
+        }
+        if (request.url === `${originalIssueUrl}/comments` && request.method === 'POST') {
+          return jsonResponse({ id: 700 }, 201);
+        }
+        throw new Error(`Unexpected GitHub request: ${request.url}`);
+      }),
     };
     const providerConfig = {
       v: 1,
@@ -1606,8 +1615,8 @@ describe('GitHub Channel Actions', () => {
     });
 
     expect(http.request.mock.calls.map(([request]) => request.url)).toEqual([
-      'https://api.github.com/repos/acme/widgets/issues/1',
-      'https://api.github.com/repos/acme/widgets/issues/1/comments',
+      originalIssueUrl,
+      `${originalIssueUrl}/comments`,
     ]);
     const body = http.request.mock.calls[1]?.[0]?.body;
     expect(JSON.parse(new TextDecoder().decode(body))).toEqual({
@@ -1624,9 +1633,9 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (request: GithubHttpRequestInput) => (
-        request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+        request.url === 'https://api.github.com/repositories/77/issues/1'
           ? jsonResponse({ id: 5, number: 1, title: 'Issue title' })
-          : request.url === 'https://api.github.com/repos/acme/widgets/issues/1/comments'
+          : request.url === 'https://api.github.com/repositories/77/issues/1/comments'
             ? jsonResponse({ id: 701 }, 201)
             : Promise.reject(new Error(`Unexpected GitHub request: ${request.url}`))
       )),
@@ -1668,8 +1677,8 @@ describe('GitHub Channel Actions', () => {
       providerMessageIds: ['701'],
     });
     expect(http.request.mock.calls.map(([request]) => request.url)).toEqual([
-      'https://api.github.com/repos/acme/widgets/issues/1',
-      'https://api.github.com/repos/acme/widgets/issues/1/comments',
+      'https://api.github.com/repositories/77/issues/1',
+      'https://api.github.com/repositories/77/issues/1/comments',
     ]);
   });
 
@@ -1682,7 +1691,7 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (request: GithubHttpRequestInput) => (
-        request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+        request.url === 'https://api.github.com/repositories/77/issues/1'
           ? jsonResponse({ message: 'You have exceeded a secondary rate limit.' }, 403)
           : Promise.reject(new Error(`Unexpected GitHub request: ${request.url}`))
       )),
@@ -1865,7 +1874,7 @@ describe('GitHub Channel Actions', () => {
     expect(context.services.logger.warn).toHaveBeenCalledWith(expect.any(String), { failureCause: expect.objectContaining({ errorCode: 'ECONNRESET' }) });
     expect(http.request).toHaveBeenCalledOnce();
     expect(http.request.mock.calls[0]?.[0]).toMatchObject({
-      url: 'https://api.github.com/repos/acme/widgets/issues/1',
+      url: 'https://api.github.com/repositories/77/issues/1',
     });
   });
 
@@ -1914,7 +1923,7 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (request: GithubHttpRequestInput) => (
-        request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+        request.url === 'https://api.github.com/repositories/77/issues/1'
           ? jsonResponse({ id: 5, number: 1, title: 'Issue title' })
           : Promise.reject(Object.assign(new Error('GitHub comment POST transport ambiguity'), { code: 'ECONNRESET' }))
       )),
@@ -1927,8 +1936,8 @@ describe('GitHub Channel Actions', () => {
     )).resolves.toEqual({ kind: 'outcomeUnknown' });
     expect(context.services.logger.warn).toHaveBeenCalledWith(expect.any(String), { failureCause: expect.objectContaining({ errorCode: 'ECONNRESET' }) });
     expect(http.request.mock.calls.map(([request]) => request.url)).toEqual([
-      'https://api.github.com/repos/acme/widgets/issues/1',
-      'https://api.github.com/repos/acme/widgets/issues/1/comments',
+      'https://api.github.com/repositories/77/issues/1',
+      'https://api.github.com/repositories/77/issues/1/comments',
     ]);
   });
 
@@ -1941,9 +1950,9 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (request: GithubHttpRequestInput) => (
-        request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+        request.url === 'https://api.github.com/repositories/77/issues/1'
           ? jsonResponse({ id: 5, number: 1, title: 'Issue title' })
-          : request.url === 'https://api.github.com/repos/acme/widgets/issues/1/comments'
+          : request.url === 'https://api.github.com/repositories/77/issues/1/comments'
             ? jsonResponse({ message: 'You have exceeded a secondary rate limit.' }, 403)
             : Promise.reject(new Error(`Unexpected GitHub request: ${request.url}`))
       )),
@@ -2000,9 +2009,9 @@ describe('GitHub Channel Actions', () => {
     let deliveredCommentCount = 0;
     const http = {
       request: vi.fn(async (request: GithubHttpRequestInput) => (
-        request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+        request.url === 'https://api.github.com/repositories/77/issues/1'
           ? jsonResponse({ id: 5, number: 1, title: 'Issue title' })
-          : request.url === 'https://api.github.com/repos/acme/widgets/issues/1/comments'
+          : request.url === 'https://api.github.com/repositories/77/issues/1/comments'
             ? jsonResponse({ id: String(++deliveredCommentCount) }, 201)
             : Promise.reject(new Error(`Unexpected GitHub request: ${request.url}`))
       )),
@@ -2045,8 +2054,8 @@ describe('GitHub Channel Actions', () => {
     });
 
     expect(http.request.mock.calls.map(([request]) => request.url)).toEqual([
-      'https://api.github.com/repos/acme/widgets/issues/1',
-      'https://api.github.com/repos/acme/widgets/issues/1/comments',
+      'https://api.github.com/repositories/77/issues/1',
+      'https://api.github.com/repositories/77/issues/1/comments',
     ]);
     const postedBody = JSON.parse(new TextDecoder().decode(http.request.mock.calls[1]![0].body)).body;
     expect([...postedBody].length).toBe(65_536);
@@ -2071,9 +2080,9 @@ describe('GitHub content-creation 422 classification', () => {
   function commentPostHttp(commentResponse: ReturnType<typeof jsonResponse>) {
     return {
       request: vi.fn(async (request: GithubHttpRequestInput) => (
-        request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+        request.url === 'https://api.github.com/repositories/77/issues/1'
           ? jsonResponse({ id: 5, number: 1, title: 'Issue title' })
-          : request.url === 'https://api.github.com/repos/acme/widgets/issues/1/comments'
+          : request.url === 'https://api.github.com/repositories/77/issues/1/comments'
             ? commentResponse
             : Promise.reject(new Error(`Unexpected GitHub request: ${request.url}`))
       )),
