@@ -163,7 +163,7 @@ export interface ClaudeUnifiedTuiControlController {
    * never be typed mid-generation); a deferred mode result is re-stashed for the next prompt.
    */
   applyPermissionModeInFlight(desired: ClaudeDesiredInFlightModeConfig): Promise<RuntimeConfigApplyOutcome>;
-  applyPendingPermissionMode(): Promise<RuntimeConfigApplyOutcome | null>;
+  applyPendingRuntimeConfig(includeNonMode: boolean): Promise<RuntimeConfigApplyOutcome | null>;
   scheduleDesiredRuntimeConfig(input: ApplyRuntimeConfigInput): RuntimeConfigScheduleOutcome;
   reconcileAfterProviderPromptSubmit(metadata: ClaudePromptSubmitMetadata): void;
   /**

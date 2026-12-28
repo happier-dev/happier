@@ -294,7 +294,7 @@ const withTerminal = (
       const promptId = randomUUID();
       await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: promptId });
       await row({ type: 'user', promptId, message: { role: 'user', content: text } });
-      prompts.push({ text, conversation: providerSessionId, resumed, model: null, effort: null, terminalMode, promptId });
+      prompts.push({ text, conversation: providerSessionId, resumed, model: null, effort: appliedEffort, terminalMode, promptId });
     });
     void input.catch(() => undefined);
     return receipt;
@@ -955,6 +955,28 @@ it('preserves a terminal slash draft while App effort waits, then applies on an 
       await expect(session.updateConfiguration(next)).resolves.toMatchObject({ status: 'applied' });
       expect(vendor.readAppliedEffort()).toBe('medium');
       expect(vendor.readDraft()).toBe('');
+    } finally { await session.dispose(); }
+  }, true));
+
+it('applies the effort deferred by a draft before sending the next App prompt', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start the session');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+      vendor.writeDraft('A terminal draft');
+      await expect(session.updateConfiguration({
+        configOption: { id: engine.effortOption, value: 'high' },
+      })).resolves.toMatchObject({ status: 'applied', timing: 'before_next_prompt' });
+      expect(vendor.readAppliedEffort()).toBeNull();
+      expect(vendor.readDraft()).toBe('A terminal draft');
+
+      vendor.writeDraft('');
+      await session.send('Use the selected effort');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(vendor.prompts[1]).toMatchObject({ effort: 'high' });
     } finally { await session.dispose(); }
   }, true));
 

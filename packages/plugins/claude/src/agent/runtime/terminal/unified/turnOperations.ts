@@ -1540,10 +1540,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
     return true;
   }
 
-  async function applyModeBeforePromptWrite(): Promise<boolean> {
-    // The arbiter reached a writable composer. Reuse the controller's stashed mode; the
-    // terminal control must prove it before the arbiter can write the pending prompt.
-    const outcome = await tuiController?.applyPendingPermissionMode();
+  async function applyRuntimeConfigBeforePromptWrite(includeNonMode: boolean): Promise<boolean> {
+    const outcome = await tuiController?.applyPendingRuntimeConfig(includeNonMode);
     if (outcome) {
       rememberRuntimeConfigModeChange(outcome);
       await publishRuntimeConfigOutcome(outcome);
@@ -1832,8 +1830,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
   });
   const arbiter = createClaudeUnifiedInputArbiter({
     preparePromptWrite: () => {
-      if (pendingRuntimeConfigDeliveryBlocker === null) return true;
-      if (pendingRuntimeConfigDeliveryBlocker === 'mode_pending') return applyModeBeforePromptWrite();
+      const idleComposer = lastReadinessKind === 'writable';
+      if (pendingRuntimeConfigDeliveryBlocker === null) {
+        return idleComposer && tuiController?.hasPendingRuntimeConfig()
+          ? applyRuntimeConfigBeforePromptWrite(true)
+          : true;
+      }
+      if (pendingRuntimeConfigDeliveryBlocker === 'mode_pending') {
+        return applyRuntimeConfigBeforePromptWrite(idleComposer);
+      }
       rejectCurrentQueuedPromptBeforeProvider('runtime_config_blocked');
       return false;
     },

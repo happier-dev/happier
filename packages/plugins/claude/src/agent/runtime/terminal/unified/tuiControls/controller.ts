@@ -514,12 +514,13 @@ export function createClaudeUnifiedTuiControlController(
       });
     },
 
-    async applyPendingPermissionMode() {
+    async applyPendingRuntimeConfig(includeNonMode) {
       return runExclusive(async () => {
-        if (disposed || !deps.featureEnabled || !hasModeChange(pending)) return null;
+        if (disposed || !deps.featureEnabled) return null;
         const { permissionMode, agentModeId, modeCycle, ...otherPending } = pending;
-        const desired = { permissionMode, agentModeId, modeCycle };
-        pending = otherPending;
+        const desired = includeNonMode ? pending : { permissionMode, agentModeId, modeCycle };
+        if (describeChangeKeys(desired) === 'none') return null;
+        pending = includeNonMode ? {} : otherPending;
         const { changes, scheduled } = await applyControls(desired, 'before_prompt');
         pending = mergeDesired(pending, scheduled);
         return buildApplyOutcome(changes, desired);
