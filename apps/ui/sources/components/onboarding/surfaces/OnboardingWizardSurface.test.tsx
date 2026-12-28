@@ -112,7 +112,10 @@ vi.mock('react-native-unistyles', async () => {
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ params: {}, router: expoRouterSpies }).module;
+    return createExpoRouterMock({
+        params: () => Object.fromEntries(new URLSearchParams(globalThis.location?.search)),
+        router: expoRouterSpies,
+    }).module;
 });
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
@@ -642,6 +645,15 @@ describe('OnboardingWizardSurface', () => {
     });
 
     it('shows a computer the approval code while the Home has not answered, and the link once it answers without a secure address', async () => {
+        await profiles.adoptHomeProfile({
+            descriptor: {
+                v: 1, homeServerIdentityId: 'srv_other_pairing_home', revision: 1,
+                canonicalServerUrl: 'https://other-pairing-home.example.test',
+                endpoints: [{ kind: 'https', url: 'https://other-pairing-home.example.test' }],
+            },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+        });
         await focusHomeAtAddress('http://busy-home.example.test');
         const serverId = profiles.getActiveServerId();
         reactNativeMockState.window = { width: 1440, height: 900, scale: 1, fontScale: 1 };
@@ -653,13 +665,14 @@ describe('OnboardingWizardSurface', () => {
                 layout: 'portrait', isDesktopShell: false, initialStepId: 'auth_restore', authEntryOptions: baseAuthOptions,
             }));
             const { initialView, reverseTargetProfileId } = screen.findByType(RestoreIndexEmbedded as never).props;
+            const canShowQr = screen.findByTestId('restore-sign-in-show-qr') !== null;
             await screen.unmount();
-            return { initialView, reverseTargetProfileId };
+            return { initialView, reverseTargetProfileId, canShowQr };
         };
         try {
-            expect(await openLogin()).toEqual({ initialView: 'qr', reverseTargetProfileId: serverId });
+            expect(await openLogin()).toEqual({ initialView: 'qr', reverseTargetProfileId: serverId, canShowQr: false });
             primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
-            expect(await openLogin()).toEqual({ initialView: 'paste', reverseTargetProfileId: undefined });
+            expect(await openLogin()).toEqual({ initialView: 'paste', reverseTargetProfileId: null, canShowQr: false });
         } finally {
             reactNativeMockState.window = { width: 390, height: 844, scale: 1, fontScale: 1 };
         }
@@ -912,6 +925,50 @@ describe('OnboardingWizardSurface', () => {
         expect(relayTileText(screen, 'onboarding-wizard-relay:cloud')).not.toContain(recommended);
         expect(relayTileText(screen, 'onboarding-wizard-relay:remoteComputer')).not.toContain(recommended);
         expect(relayTileText(screen, 'onboarding-wizard-relay:customUrl')).not.toContain(recommended);
+    });
+
+    it('keeps a direct Home chooser request on Welcome when Home selection is denied', async () => {
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'setup.relay.allowRelaySelection');
+        try {
+            const screen = await renderScreen(<OnboardingWizardSurface
+                layout="portrait" isDesktopShell initialStepId="relay_select" authEntryOptions={baseAuthOptions} />);
+            try {
+                expect(getOnboardingStepId(screen)).toBe('welcome');
+                expect(screen.findByTestId('onboarding-wizard-relay:remoteComputer')).toBeNull();
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each([
+        { entry: 'legacy', denied: true },
+        { entry: 'direct', denied: true },
+        { entry: 'legacy', denied: false },
+    ])('applies Home selection policy at the $entry signed-out route (denied: $denied)', async ({ entry, denied }) => {
+        if (denied) vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'setup.relay.allowRelaySelection');
+        try {
+            if (entry === 'legacy') {
+                browser!.reconfigureUrl('https://app.happier.dev/setup/wizard?scope=relay');
+                const { default: SetupWizardRoute } = await import('@/app/(app)/setup/wizard');
+                const legacy = await renderScreen(<SetupWizardRoute />);
+                await vi.waitFor(() => expect(expoRouterSpies.replace).toHaveBeenCalledWith('/?step=home'));
+                await legacy.unmount();
+            }
+            browser!.reconfigureUrl('https://app.happier.dev/?step=home');
+            const { WelcomeHost, WelcomeRoute } = await import('../preAuth/WelcomeHost');
+            const screen = await renderScreen(<WelcomeHost><WelcomeRoute /></WelcomeHost>);
+            await vi.waitFor(() => expect(screen.findByTestId(
+                denied ? 'welcome-decision-panel' : 'onboarding-wizard-relay:remoteComputer',
+            )).not.toBeNull());
+            if (denied) expect(screen.findByTestId('onboarding-wizard-relay:remoteComputer')).toBeNull();
+            await screen.unmount();
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it('hides Happier Cloud when setup surface policy denies it (no implicit profile creation)', async () => {
@@ -1974,6 +2031,31 @@ describe('OnboardingWizardSurface', () => {
         expect(getOnboardingStepId(screen)).toBe('auth_lost_access');
     });
 
+    it('returns to Welcome from a direct Home address with Back', async () => {
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(<OnboardingWizardSurface
+            layout="portrait" isDesktopShell={false} initialStepId="connect_home"
+            initialServerUrl="https://another-home.example.test" authEntryOptions={baseAuthOptions} />);
+        expect(screen.findByTestId('already-use-happier.home-address')).toBeTruthy();
+
+        await pressOnboarding(screen, 'onboarding-wizard-back');
+
+        expect(getOnboardingStepId(screen)).toBe('welcome');
+    });
+
+    it('returns to the signed-out Welcome from a supplied Home address with Escape', async () => {
+        browser!.reconfigureUrl('https://app.happier.dev/?server=https%3A%2F%2Fanother-home.example.test');
+        const { WelcomeHost, WelcomeRoute } = await import('../preAuth/WelcomeHost');
+        const screen = await renderScreen(<WelcomeHost><WelcomeRoute /></WelcomeHost>);
+        await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.home-address')).not.toBeNull());
+
+        await act(async () => {
+            browser!.window.dispatchEvent(new browser!.window.KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+        });
+
+        await vi.waitFor(() => expect(screen.findByTestId('welcome-decision-panel')).not.toBeNull());
+    });
+
     it('only opens the connect step after pressing Continue when selecting the custom Home address option', async () => {
         await focusHomeAtAddress('https://api.happier.dev');
 
@@ -2005,6 +2087,8 @@ describe('OnboardingWizardSurface', () => {
 
         expect(getOnboardingStepId(screen)).toBe('connect_home');
         expect(screen.findByTestId('already-use-happier.home-address')).not.toBeNull();
+        await pressOnboarding(screen, 'onboarding-wizard-back');
+        expect(getOnboardingStepId(screen)).toBe('relay_select');
     });
 
     it('routes the auth view change-relay action back to the wizard relay selection step', async () => {

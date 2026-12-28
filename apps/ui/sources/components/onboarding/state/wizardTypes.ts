@@ -39,6 +39,7 @@ export type WizardContext = Readonly<{
     mode: WizardMode;
     platform: WizardPlatform;
     canRunSystemTasks: boolean;
+    allowRelaySelection: boolean;
     relaySelection: WizardRelaySelection;
     relayAccessProviderId: RelayAccessProviderId | null;
     authIntent: WizardAuthIntent;

@@ -143,7 +143,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     onRestoreBackToAuth: () => void;
     onRestoreNavigationLockChange: (locked: boolean) => void;
     restoreInitialView?: 'qr' | 'scanner' | 'paste';
-    restoreTargetProfileId?: string;
+    restoreTargetProfileId?: string | null;
 
     onRelayAccessAdvance: () => void;
     onServerHomeReady: React.ComponentProps<typeof ServerHomePane>['onHomeReady'];

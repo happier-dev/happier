@@ -84,7 +84,9 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     // Production entry point for the requester-displayed direction: an explicit caller target wins; a requested
     // Approve step is for the active Home; otherwise this device's own unambiguous observed Home.
     const offeredTargetProfileId = React.useMemo(
-        () => props.reverseTargetProfileId ?? (props.repairAccountId ? null : props.initialView === 'qr' ? resolveRequestedQrTargetProfileId() : resolveReverseQrTargetProfileId()),
+        () => props.reverseTargetProfileId !== undefined
+            ? props.reverseTargetProfileId
+            : props.repairAccountId ? null : props.initialView === 'qr' ? resolveRequestedQrTargetProfileId() : resolveReverseQrTargetProfileId(),
         [props.initialView, props.repairAccountId, props.reverseTargetProfileId],
     );
     const showScannerFirst =
@@ -108,7 +110,9 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const pressed = React.useRef({ defaultView: offeredView, reverseTargetProfileId: offeredTargetProfileId });
     if (!arriving) pressed.current = { defaultView: offeredView, reverseTargetProfileId: offeredTargetProfileId };
     const { defaultView, reverseTargetProfileId } = pressed.current;
-    const activeView = ways.history.at(-1) ?? defaultView;
+    const selectedView = ways.history.at(-1) ?? defaultView;
+    const activeView = selectedView === 'qr' && props.reverseTargetProfileId === null && reverseTargetProfileId === null
+        ? 'scanner' : selectedView;
     const move = (kind: 'step' | 'back', history: readonly RestoreWay[], pastedLink?: string) => {
         const commit = () => setWays({ history, direction: kind === 'step' ? 'forward' : 'backward', pastedLink });
         if (firstRun) runStepMove({ layer: RESTORE_WAY_LAYER, kind, commit });

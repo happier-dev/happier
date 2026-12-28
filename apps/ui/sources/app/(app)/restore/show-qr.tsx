@@ -41,7 +41,7 @@ export default function RestoreShowQrRoute() {
                 <RestoreIndexEmbedded
                     entryIntent={entryIntent}
                     initialView="qr"
-                    reverseTargetProfileId={targetProfileId || null}
+                    reverseTargetProfileId={targetProfileId || undefined}
                     repairAccountId={repairAccountId}
                     onBack={handleBack}
                     onNavigationLockChange={setNavigationLocked}

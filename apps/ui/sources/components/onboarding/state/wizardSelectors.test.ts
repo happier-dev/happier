@@ -8,6 +8,7 @@ const onboardingContext = {
 
 
     canRunSystemTasks: false,
+    allowRelaySelection: true,
     relaySelection: { choiceId: null, serverUrl: null, locked: false },
     relayAccessProviderId: null,
 

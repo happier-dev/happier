@@ -171,11 +171,11 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const styles = onboardingWizardSurfaceStylesheet;
     const activeServerSnapshot = useActiveServerSnapshot();
     const wizardPlatform: WizardPlatform = props.isDesktopShell ? 'desktop' : (Platform.OS === 'web' ? 'web' : 'native');
-    const wizardCapabilities = React.useMemo(
-        () => resolveWizardCapabilities({ platform: wizardPlatform, isDesktopShell: props.isDesktopShell }),
-        [props.isDesktopShell, wizardPlatform],
-    );
     const setupPolicy = React.useMemo(() => resolveSetupSurfacePolicy(), []);
+    const wizardCapabilities = React.useMemo(
+        () => resolveWizardCapabilities({ platform: wizardPlatform, isDesktopShell: props.isDesktopShell }, setupPolicy),
+        [props.isDesktopShell, setupPolicy, wizardPlatform],
+    );
     const canonicalCloudProfile = resolveCanonicalCloudRelayProfile();
     const canonicalCloudUrl = canonicalCloudProfile?.serverUrl ?? '';
     const snapshotRelayUrl = React.useMemo(() => {
@@ -218,6 +218,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             mode: 'onboarding',
             platform: props.isDesktopShell ? 'desktop' : (Platform.OS === 'web' ? 'web' : 'native'),
             canRunSystemTasks: props.isDesktopShell,
+            allowRelaySelection: setupPolicy.relay.allowRelaySelection,
             relaySelection: buildDefaultRelaySelection(),
             relayAccessProviderId: null,
             authIntent: 'standard',
@@ -233,7 +234,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 ...context,
             },
             currentStepId: initialStepId,
-            history: [],
+            history: initialStepId === 'connect_home' ? ['welcome'] : [],
             resumeState: null,
         });
     });
@@ -800,6 +801,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
 
     const showBack = stepId !== 'welcome';
     const showSkip = stepId !== 'relay_select'
+        && (stepId !== 'welcome' || welcomeHasAuthActions || state.context.allowRelaySelection)
         && canSkipWizardStep(state.context, stepId)
         && !(
             stepId === 'welcome'
@@ -940,8 +942,10 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             dispatch({ type: 'wizard/goToStep', stepId: state.context.authIntent === 'restore' ? 'auth_restore' : 'auth' });
             return;
         }
-        dispatch({ type: 'wizard/goToStep', stepId: 'relay_select' });
-    }, [state.context.authIntent, state.context.relaySelection]);
+        if (state.context.allowRelaySelection) {
+            dispatch({ type: 'wizard/goToStep', stepId: 'relay_select' });
+        }
+    }, [state.context.allowRelaySelection, state.context.authIntent, state.context.relaySelection]);
 
     const ensureActiveServerForAuth = React.useCallback(async (retry: () => Promise<void>): Promise<boolean> => {
         const rawRelayUrl = state.context.relaySelection.serverUrl ? String(state.context.relaySelection.serverUrl).trim() : '';
@@ -1123,7 +1127,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         activePrimaryOverride
             ? activePrimaryOverride.onPress
             : stepId === 'welcome'
-                ? (welcomeHasKnownRelay ? undefined : handleWelcomeAdvance)
+                ? (welcomeHasKnownRelay || !state.context.allowRelaySelection ? undefined : handleWelcomeAdvance)
                 : stepId === 'auth_secret_key'
                     ? undefined
                 : stepId === 'relay_select'
@@ -1208,7 +1212,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         </WideStepColumn>
     );
     const restoreTargetProfileId = stepId === 'auth_restore'
-        ? resolveReverseQrTargetProfileId(activeServerSnapshot.serverId) ?? undefined
+        ? resolveReverseQrTargetProfileId(activeServerSnapshot.serverId)
         : undefined;
     const selectedProfile = preparedPersonalHome?.id === activeServerSnapshot.serverId && props.isHomeAuthenticated && stepId === 'auth'
         ? preparedPersonalHome
