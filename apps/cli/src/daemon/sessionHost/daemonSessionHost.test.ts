@@ -150,7 +150,7 @@ import type { ChildExit } from '../sessions/onChildExited';
 import { bindHostedSessionLiveWork, onHostedSessionHandover, readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
-import { endLocalSessionHostSession, holdLocalSessionHost, SESSION_HOST_HANDOVER_EXIT_CODE, type SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
+import { endLocalSessionHostSession, hasLocalSessionHostEndpoint, holdLocalSessionHost, SESSION_HOST_HANDOVER_EXIT_CODE, type SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { SessionHostLaunchAccountChangedError } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
@@ -2132,10 +2132,10 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       expect(harness.tracked.has(b.record.trackingKey)).toBe(true);
       expect(harness.hosts[0]!.host.watchSession(b.record.trackingKey)).not.toBeNull();
       expect(harness.hosts[0]!.exit).not.toHaveBeenCalled();
-      await expect(stop(c.record.happySessionId!)).resolves.toMatchObject({
-        status: 'incomplete', reason: 'terminal_control_serviceability_retirement_failed', effectAttempted: true,
-        failureCause: { phase: 'stop.plain_control_serviceability_retirement', errorClass: 'AxiosError',
-          errorCode: null, httpStatus: 403 },
+      await expect(stop(c.record.happySessionId!)).resolves.toEqual({ status: 'stopped' });
+      expect(patch.mock.calls.some(([url]) => String(url).includes(c.record.happySessionId!))).toBe(true);
+      expect(await readSessionMarker(c.record.trackingKey)).toMatchObject({
+        happySessionId: c.record.happySessionId, pid: c.record.pid, processStartTimeMs: c.record.processStartTimeMs,
       });
       expect(harness.tracked.has(c.record.trackingKey)).toBe(false);
       expect(harness.hosts[0]!.host.watchSession(b.record.trackingKey)).not.toBeNull();
@@ -2503,7 +2503,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       expect(await admission.held).toBe(true);
       admission.release();
       expect(oldHost.host.handOver()).toBe(true);
-      await vi.waitFor(async () => expect(await holdLocalSessionHost({ hostPid: process.pid }).held).toBe(false), { timeout: 20_000 });
+      await vi.waitFor(() => expect(hasLocalSessionHostEndpoint(process.pid)).toBe(false), { timeout: 20_000 });
 
       const stop = createStopSession({ trackedSessionsByKey: restarted.tracked, onChildExited: restarted.onChildExited,
         waitForTrackedRunnersExit: async () => true });
