@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { ExecutionRunTurnStreamStartRequestSchema, ExecutionRunTurnStreamStartV2RequestSchema,
   ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { createDeferred, createSessionFixture, renderScreen, waitForTestEvent } from '@/dev/testkit';
@@ -11,7 +12,7 @@ import { t } from '@/text';
 import {
   expoSpeechSpeak, getStorage, loadLocalVoiceEngineWithCompatState, localVoiceAgentRpc,
   localVoiceHomeId, localVoiceRouteState, localVoiceSpeechOutputBoundary, registerLocalVoiceEngineHarnessHooks, sessionRpcWithServerScope, warmLocalVoiceEngineHarnessGraph,
-  readLocalVoiceHttpRequests, waitForLocalVoiceBoundaryEvent, waitForLocalVoiceState,
+  localVoiceSessionSend, readLocalVoiceHttpRequests, waitForLocalVoiceBoundaryEvent, waitForLocalVoiceState,
 } from '@/voice/local/localVoiceEngine.testHarness';
 
 const restoreHarnessModuleLoader = await warmLocalVoiceEngineHarnessGraph();
@@ -302,7 +303,8 @@ describe('local conversation voice adapter', () => {
     }
   });
 
-  it('hands a spoken native Brief Action to its mounted owner and speaks the one resulting Brief', async () => {
+  it.each([{ mode: 'alone', sendMessage: false }, { mode: 'with a sibling Session send', sendMessage: true }])(
+    'hands a spoken native Brief Action to its mounted owner $mode and speaks the one resulting Brief', async ({ sendMessage }) => {
     const providerInputs: string[] = [];
     const { InboxModelBoundary } = await import('@/hooks/inbox/useInboxModel');
     const { useVoiceBriefHomeRequest } = await import('@/components/voice/brief/useVoiceBriefHomeRequest');
@@ -314,6 +316,7 @@ describe('local conversation voice adapter', () => {
     const state = storage.getState();
     const config = readLocalConversationVoiceSettings(state.settings.voice);
     storage.__setState({ settings: { ...state.settings, voice: { ...state.settings.voice,
+      ...(sendMessage ? { spokenReplies: 'always' as const } : {}),
       providers: { ...state.settings.voice.providers, local_conversation: { schemaVersion: 1,
         config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
     await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
@@ -332,40 +335,59 @@ describe('local conversation voice adapter', () => {
     if (!responder) throw new Error('Missing local Voice Socket RPC boundary');
     const nativeActionRead = createDeferred<void>();
     const briefAdmitted = createDeferred<void>();
+    const streamInputs = new Map<string, string>();
     sessionRpcWithServerScope.mockImplementation(async request => {
       if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
-        providerInputs.push(ExecutionRunTurnStreamStartV2RequestSchema.parse(request.payload).message);
-        if (providerInputs.length === 2) briefAdmitted.resolve();
-        return { streamId: `native-brief-${providerInputs.length}` };
+        const { message } = ExecutionRunTurnStreamStartV2RequestSchema.parse(request.payload);
+        providerInputs.push(message);
+        const streamId = `native-brief-${providerInputs.length}`;
+        streamInputs.set(streamId, message);
+        if (message.includes('INBOX BRIEF')) briefAdmitted.resolve();
+        return { streamId };
       }
       if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
         const { streamId } = ExecutionRunTurnStreamReadRequestSchema.parse(request.payload);
         if (streamId === 'native-brief-1') nativeActionRead.resolve();
-        return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events: streamId === 'native-brief-1' ? [
-          { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 0,
-            effectId: 'spoken-brief-request', action: { t: 'requestVoiceBrief', args: {} } } },
-          { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 1, text: '' } },
-        ] : [{ t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 0,
-          text: 'Your Inbox is caught up.' } }], nextCursor: streamId === 'native-brief-1' ? 2 : 1, done: true });
+        const actions = streamId === 'native-brief-1' ? [
+          ...(sendMessage ? [{ t: 'sendSessionMessage', args: { sessionId: 's1', message: 'Please run the checks.' } }] : []),
+          { t: 'requestVoiceBrief', args: {} },
+        ] : [];
+        const events = [
+          ...actions.map((action, seq) => ({ t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId,
+            seq, effectId: `spoken-brief-test-${seq}`, action } })),
+          { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: actions.length,
+            text: actions.length ? '' : streamInputs.get(streamId)?.includes('INBOX BRIEF')
+              ? 'Your Inbox is caught up.' : 'The provider repeated both results.' } },
+        ];
+        return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events, nextCursor: events.length, done: true });
       }
       return responder(request);
     });
     try {
       let turn: ReturnType<typeof send> | undefined;
       await React.act(async () => {
-        turn = send('Brief me', 'spoken-brief-request');
+        turn = send(sendMessage ? 'Send the checks request and brief me' : 'Brief me', 'spoken-brief-request');
         await nativeActionRead.promise;
       });
       await briefAdmitted.promise;
-      expect(providerInputs.length).toBe(2);
-      expect(providerInputs[0]).not.toContain('INBOX BRIEF');
-      expect(providerInputs[1]).toContain('INBOX BRIEF');
       await turn;
       await waitForTestEvent(localVoiceSpeechOutputBoundary.subscribeSpeech,
-        () => expoSpeechSpeak.mock.calls.length, count => count >= 2);
+        () => expoSpeechSpeak.mock.calls.some(([text]) => text === 'Your Inbox is caught up.'), spoken => spoken);
       const spoken = expoSpeechSpeak.mock.calls.map(([text]) => text);
-      expect(spoken).toHaveLength(2); // Existing dangerous-Action read-back, then the one Brief answer.
-      expect(spoken.at(-1)).toBe('Your Inbox is caught up.');
+      expect(providerInputs.filter(input => input.includes('INBOX BRIEF'))).toHaveLength(1);
+      expect(spoken.filter(text => text === 'Your Inbox is caught up.')).toHaveLength(1);
+      if (sendMessage) {
+        expect(localVoiceSessionSend.mock.calls).toEqual([[expect.objectContaining({ sessionId: 's1', message: 'Please run the checks.' })]]);
+        expect(spoken.filter(text => /sent/i.test(text)), JSON.stringify(spoken)).toHaveLength(1);
+        expect(spoken.findIndex(text => /sent/i.test(text))).toBeLessThan(spoken.indexOf('Your Inbox is caught up.'));
+        const results = providerInputs.map(parseVoiceToolResultsFollowUp).filter(result => result !== null);
+        expect(results).toHaveLength(1);
+        expect(results[0]).toMatchObject({ toolResults: [{ t: 'sendSessionMessage' }, { t: 'requestVoiceBrief' }] });
+        expect(spoken).not.toContain('The provider repeated both results.');
+      } else {
+        expect(providerInputs).toHaveLength(2);
+        expect(spoken).toHaveLength(2); // Existing Action read-back, then the one Brief answer.
+      }
       expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', canStop: true, micMuted: true });
       expect(adapter.getSnapshot().errorMessage).toBeUndefined();
     } finally {

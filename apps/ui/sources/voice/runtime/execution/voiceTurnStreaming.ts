@@ -83,7 +83,8 @@ export function createVoiceTurnStreaming(args: Readonly<{
         options?: VoiceAgentSendTurnOptions,
     ): Promise<Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }>> => {
         let lastHandle: VoiceAgentHandle | null = null;
-        let preparedPayloadText: string | null = null;
+        let preparedPendingContext: readonly string[] | null = null;
+        let pictureUnavailableOnReplacement = false;
         let turnAccepted = false;
         const onUserTranscriptAccepted = () => {
             turnAccepted = true;
@@ -91,7 +92,12 @@ export function createVoiceTurnStreaming(args: Readonly<{
         };
         let preparedAttemptContext: readonly string[] = [];
         const preparePayloadText = async (handle: VoiceAgentHandle, pictureUnavailable: boolean): Promise<string> => {
-            if (preparedPayloadText !== null) return preparedPayloadText;
+            const buildPayloadText = (pendingContext: readonly string[]) => buildVoiceAgentTurnPayload({
+                sessionId, userText, pendingContext: pictureUnavailable
+                    ? [...pendingContext, 'The shared picture for this turn is unavailable. Say that you could not see it. Do not describe it from earlier pictures.']
+                    : pendingContext,
+            }).payloadText;
+            if (preparedPendingContext !== null) return buildPayloadText(preparedPendingContext);
 
             const feature = sessionId === VOICE_AGENT_GLOBAL_SESSION_ID
                 ? await getRegisteredVoiceVisualFeature(getGlobalVoiceVisualAttemptId(handle.accountLifetime.scope))
@@ -119,30 +125,20 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 && readVoicePrivacySettings(storage.getState().settings).currentUiContextMode === 'automatic'
                     ? latestAutomaticUiContext
                     : null;
-            const pendingContext = [
+            preparedPendingContext = [
                 ...(options?.context ? [options.context] : []),
                 ...(deferredTargetSessionContext ? [deferredTargetSessionContext] : []),
                 ...preparedAttemptContext,
                 ...(automaticUiContext ? [automaticUiContext] : []),
                 ...liveContext,
-                ...(pictureUnavailable
-                    ? ['The shared picture for this turn is unavailable. Say that you could not see it. Do not describe it from earlier pictures.']
-                    : []),
             ];
-            const nextPayloadText = userText;
             if (deferredTargetSessionContext) {
                 args.deferredTargetSessionContextBySessionId.set(sessionId, null);
             }
             if (latestAutomaticUiContext) {
                 args.latestAutomaticUiContextBySessionId.delete(sessionId);
             }
-            const payload = buildVoiceAgentTurnPayload({
-                sessionId,
-                userText: nextPayloadText,
-                pendingContext,
-            });
-            preparedPayloadText = payload.payloadText;
-            return preparedPayloadText;
+            return buildPayloadText(preparedPendingContext);
         };
 
         const retireAcceptedAttemptContext = (): void => {
@@ -180,8 +176,11 @@ export function createVoiceTurnStreaming(args: Readonly<{
                     .catch(() => ({ status: 'refused', code: 'observation_unavailable' } as const))
                 : null;
             const picture = prepared?.status === 'sent' ? prepared.result : undefined;
-            const nextUserText = await preparePayloadText(handle,
-                prepared?.status === 'refused' && prepared.code === 'observation_unavailable');
+            const pictureUnavailable = firstDispatch
+                ? prepared?.status === 'refused' && prepared.code === 'observation_unavailable'
+                : pictureUnavailableOnReplacement;
+            if (firstDispatch) pictureUnavailableOnReplacement = pictureUnavailable || picture !== undefined;
+            const nextUserText = await preparePayloadText(handle, pictureUnavailable);
             const submittedUserLocalId = options?.userTranscript?.localId;
             const transcriptBaseline = submittedUserLocalId
                 ? captureAssistantTextMessageBaseline(handle.rpcSessionId)

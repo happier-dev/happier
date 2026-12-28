@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { createSessionFixture, createSessionMessagesFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, createSessionMessagesFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Message } from '@happier-dev/session-core/messages';
 import {
     createRetainedVoiceAgentRpcBoundary, createStandaloneVoicePolicyHarness, prepareStandaloneVoicePolicyHarness,
@@ -296,7 +296,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     const pastWordsByStart: string[][] = [];
     let runId: string;
     let turnsUntilRunIsLost: number | undefined;
-    let restartsBeforeNextRead: 'kept' | 'gone' | 'away' | null = null;
+    let restartsBeforeNextRead: { record: 'kept' | 'gone' | 'away'; after?: Promise<void> } | null = null;
     let homeAway = false;
     let loseOpenRequests = () => {};
     /** The computer's process is replaced: only the retained record survives, ended as the next process ends it. */
@@ -322,7 +322,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
         readRunStatus: () => runs.get(runId)?.status,
         restart,
         /** The computer restarts after it accepted the turn and before the App reads the answer. */
-        restartBeforeNextRead(record: 'kept' | 'gone' | 'away') { restartsBeforeNextRead = record; },
+        restartBeforeNextRead(record: 'kept' | 'gone' | 'away', after?: Promise<void>) { restartsBeforeNextRead = { record, after }; },
         /** The App loses its Home while the computer works on; an open read ends and nothing passes until it is back. */
         loseHome() { homeAway = true; loseOpenRequests(); },
         returnHome() { homeAway = false; },
@@ -385,8 +385,9 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
                 const params = ExecutionRunTurnStreamReadRequestSchema.parse(input);
                 if (restartsBeforeNextRead) {
-                    const record = restartsBeforeNextRead;
+                    const { record, after } = restartsBeforeNextRead;
                     restartsBeforeNextRead = null;
+                    if (after) await after;
                     // Not back yet: the Home answers for it.
                     if (record === 'away') return { ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' };
                     await restart(record);
@@ -886,6 +887,47 @@ describe('Voice streaming through retained initialization, execution transport a
             })).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
             expect(f.daemon.bodies).toHaveLength(0);
             expect(f.daemon.readRunId()).toBe(before);
+        } finally {
+            await f.close();
+        }
+    });
+
+    it('tells the replacement Run that the shared picture was unavailable after a pre-acceptance loss', async () => {
+        const f = await createSharedPictureFixture('supported', false, false);
+        const words = 'What does the new shared picture say?';
+        try {
+            await f.share();
+            f.daemon.loseRunBeforeNextTurn();
+            await f.ask('What does the original shared picture say?');
+            expect(JSON.stringify(f.daemon.bodies[0])).toContain('data:image/png;base64,AQID');
+            const priorRun = f.daemon.readRunId();
+            f.markHeldPicture('CA==');
+
+            await f.ask(words);
+
+            expect(f.daemon.readRunId()).not.toBe(priorRun);
+            expect(f.daemon.bodies).toHaveLength(2);
+            const replacement = JSON.stringify(f.daemon.bodies[1]);
+            expect(replacement.split(words)).toHaveLength(2);
+            expect(replacement).not.toContain('data:image/');
+            expect(/shared picture.*unavailable/i.test(replacement)).toBe(true);
+        } finally {
+            await f.close();
+        }
+    });
+
+    it('does not send the shared picture again after the Run accepted the turn', async () => {
+        const f = await createSharedPictureFixture('supported', false, false);
+        try {
+            await f.share();
+            const priorRun = f.daemon.readRunId();
+            const providerReceivedPicture = createDeferred<void>();
+            f.daemon.script.push(async () => { providerReceivedPicture.resolve(); });
+            f.daemon.restartBeforeNextRead('gone', providerReceivedPicture.promise);
+            await expect(f.ask('Read the shared picture once.')).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_found' });
+            expect(f.daemon.readRunId()).toBe(priorRun);
+            expect(f.daemon.bodies).toHaveLength(1);
+            expect(JSON.stringify(f.daemon.bodies[0])).toContain('data:image/png;base64,AQID');
         } finally {
             await f.close();
         }

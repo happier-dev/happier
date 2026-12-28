@@ -412,8 +412,9 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         turnIndex,
       });
 
-      if (actionRun.interruptedAfterRetainedOutcome || outcomes.some(outcome =>
-        typeof outcome !== 'string' && outcome.kind === 'delegated_reply')) {
+      const delegatedEntireReply = !spokenActionOutcome && outcomes.some(outcome =>
+        typeof outcome !== 'string' && outcome.kind === 'delegated_reply');
+      if (actionRun.interruptedAfterRetainedOutcome || delegatedEntireReply) {
         return {
           disposition: 'completed',
           assistantTurns,
