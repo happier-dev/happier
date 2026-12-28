@@ -135,7 +135,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         try { return { snapshot: previewRef ? getThemeTryOnOwner().read(previewRef) : null, error: null }; }
         catch (error) { return { snapshot: null, error }; }
     }, [previewRef]);
-    const initialMode = resolveInitialEditorMode(themePreference);
+    const initialMode = isThemeProfileAssetAppearance(startFrom) ? startFrom : resolveInitialEditorMode(themePreference);
     const reference = previewRef ? null : isNewProfile
         ? startFrom ? readThemePresetSourceReferenceId(startFrom) : selection[initialMode]
         : readThemePresetSourceReferenceId(profileId);

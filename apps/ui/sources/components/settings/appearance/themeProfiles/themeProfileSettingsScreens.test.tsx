@@ -686,6 +686,29 @@ describe('Theme profile settings screen', () => {
         expect(screen.findByTestId('settings-theme-profile-start:paperLight')?.props.accessibilityState?.selected).toBe(true);
     });
 
+    it.each(['light', 'dark'] as const)('duplicates the default %s theme into its own appearance slot', async (mode) => {
+        const opposite = mode === 'light' ? 'dark' : 'light';
+        storage.getState().applyLocalSettings({ themePreference: opposite });
+        const themes = await renderProfilesScreen();
+        await act(async () => { await findTileMenuAction(themes, mode, 'duplicate')!.onSelect(); });
+        const route = shared.routerPush.mock.lastCall?.[0];
+        expect(route).toMatchObject({ params: { profileId: 'new', from: mode } });
+        await themes.unmount();
+
+        if (!route || typeof route !== 'object') throw new Error('Missing duplicate route');
+        shared.params = route.params;
+        const screen = await renderSettingsView(<><ThemeProfileRuntimeSync /><ThemeProfileEditorScreen /></>);
+        expect(screen.findByTestId(`settings-theme-profile-start:${mode}`)?.props.accessibilityState?.selected).toBe(true);
+        expect(screen.findByTestId(`settings-theme-color-input-${mode}-background.canvas`)).not.toBeNull();
+        await saveEditor(screen);
+
+        const saved = getThemeProfiles();
+        expect(saved.profiles[0]?.assetAppearance).toBe(mode);
+        expect(saved.activeProfileIds[mode]).toBe(saved.profiles[0]?.id);
+        expect(saved.activeProfileIds[opposite]).toBeNull();
+        expect(storage.getState().localSettings.themePreference).toBe(mode);
+    });
+
     it('does not offer the edited theme as its own start-from source', async () => {
         setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('ocean')] });
         const screen = await renderEditorScreen('ocean');
