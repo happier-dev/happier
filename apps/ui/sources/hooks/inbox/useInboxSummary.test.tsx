@@ -27,7 +27,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { deleteServerFeaturesSnapshot, getServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { removeServerProfile } from '@/sync/domains/server/serverProfiles';
+import { removeServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 
 import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from './useInboxSummary';
 import { useWorkflowAttentionSource } from './useWorkflowAttentionSource';
@@ -59,6 +59,7 @@ import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixture
 const listRuns = vi.fn<(input: { operation: string; request: { attention?: string; projection?: 'membership'; limit?: number; runIds?: readonly string[] } }) => Promise<unknown>>();
 const listAutomationRuns = vi.fn<() => Promise<unknown>>();
 let workflowsEnabled = true;
+let otherApprovalHomeId: string | null = null;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const initialState = storage.getInitialState();
 let artifactRead = createUsageNoticeArtifactFixture();
@@ -239,6 +240,8 @@ describe('useInboxSummary workflow source', () => {
         await connection?.dispose();
         deleteServerFeaturesSnapshot();
         if (connection) await removeServerProfile(connection.home.id);
+        if (otherApprovalHomeId) await removeServerProfile(otherApprovalHomeId);
+        otherApprovalHomeId = null;
         connection = null;
         storage.setState(initialState, true);
     });
@@ -460,8 +463,12 @@ describe('useInboxSummary workflow source', () => {
         // The approval names its Run; an unrelated held Run and a Run on another Home keep their own rows.
         const approval = createWorkflowPublicationApprovalArtifact({ id: 'approval-held', runId: 'run-held',
             scope: { serverId: home, accountId: 'account-a' } });
+        const foreignIdentity = 'srv_inbox-summary-other';
+        const foreignHome = await setServerProfileIdentityForUrl('https://another-inbox-summary.example.test', foreignIdentity);
+        if (!foreignHome) throw new Error('Expected a registered approval Home');
+        otherApprovalHomeId = foreignHome.id;
         const foreign = createWorkflowPublicationApprovalArtifact({ id: 'approval-elsewhere', runId: 'run-interrupted',
-            scope: { serverId: 'another-home', accountId: 'account-a' } });
+            scope: { serverId: foreignIdentity, accountId: 'account-a' } });
         seedArtifacts({ [approval.id]: { ...approval, ownerAccountId: 'account-a', access: 'owner' },
             [foreign.id]: { ...foreign, ownerAccountId: 'account-a', access: 'owner' } });
         listRuns.mockResolvedValue(page(['run-held', 'run-interrupted']));
@@ -485,7 +492,14 @@ describe('useInboxSummary workflow source', () => {
         await vi.waitFor(() => expect(latest).toEqual({ count: 3, needsYouCount: 3, hasContent: true }));
         const rows = inbox!.workGroups.flatMap(group => group.items.map(item => item.key));
         expect(rows).not.toContain('run:run-held');
-        expect(rows).toEqual(expect.arrayContaining(['run:run-interrupted', 'approval:approval-held', 'approval:approval-elsewhere']));
+        expect(rows).toEqual(expect.arrayContaining([
+            'run:run-interrupted',
+            `approval:${JSON.stringify([home, approval.id])}`,
+            `approval:${JSON.stringify([home, foreign.id])}`,
+        ]));
+        expect(inbox!.items.find(item => item.focus?.id === foreign.id)?.focus).toEqual({
+            kind: 'approval', id: foreign.id, serverId: foreignHome.id,
+        });
         // Boards still know the held Run needs the person.
         expect(membership?.refs).toEqual(expect.arrayContaining([{ kind: 'workflow_run', runId: 'run-held' }]));
     });
