@@ -1,5 +1,5 @@
 import { acceptsRecipientOperationResponseContentType, projectRecipientOperationCredentialHeaders, projectRecipientOperationResponseBody } from '@happier-dev/cli-common/plugins/http';
-import { ConnectedAccountSourceReconnectRequiredError, createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
+import { ConnectedAccountSourceReconnectRequiredError, createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts/purposeBinding';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { readProviderValidationIssues, type ProviderValidationIssue } from './providerValidationFailure';
@@ -22,8 +22,6 @@ import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connected
 import { awaitSavedSecretCatalogMetadata } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { resolveUiConnectedAccountAppRuntime } from '@/sync/ops/connectedAccounts/connectedAccountAppRuntime';
-import { createUiConnectedAccountMetadataSource } from '@/sync/ops/connectedAccounts/connectedAccountFormOptions';
 import { refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import {
@@ -118,6 +116,10 @@ async function materializeAppConnectedAccountHeaders(input: Readonly<{
 }>) {
   const account = await captureLazyActionAccountContext(input.settingsScope.serverId, input.signal, undefined, input.settingsScope);
   try {
+    const [{ createUiConnectedAccountMetadataSource }, { resolveUiConnectedAccountAppRuntime }] = await Promise.all([
+      import('@/sync/ops/connectedAccounts/connectedAccountFormOptions'),
+      import('@/sync/ops/connectedAccounts/connectedAccountAppRuntime'),
+    ]);
     const metadata = createUiConnectedAccountMetadataSource(account);
     const service = input.target.kind === 'account' ? input.target.account.service : input.target.service;
     const declaration = await metadata.resolveService(service, input.signal);
