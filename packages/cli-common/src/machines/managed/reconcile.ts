@@ -414,7 +414,7 @@ export function canInspectManagedMachineWithoutProvider(machine: Pick<ManagedMac
     return machine.allocation === 'confirmed-absent'
         // The Home rents this one with its own key; its row already is the answer.
         || machine.homeStop === true && !machine.controller && !machine.reviewedFacts?.provisioner
-        || !machine.resource && !machine.nativeOperationRef && machine.allocation !== 'may-exist';
+        || machine.allocation === 'unsubmitted' && !machine.resource && !machine.nativeOperationRef;
 }
 
 /** Read retained native custody without allocating, waking or enrolling a guest. */

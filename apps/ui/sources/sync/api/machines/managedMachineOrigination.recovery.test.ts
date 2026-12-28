@@ -15,7 +15,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/t
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
-import { replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { replacePluginAccountAvailabilityProjection, retirePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { standardCleanup } from '@/dev/testkit';
 import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/machine-vercel/src/manifest';
 
@@ -30,6 +30,8 @@ afterEach(standardCleanup);
 
 it.each([
     { actionId: 'machines.managed.inspect', mode: 'plain', pendingPower: false },
+    { actionId: 'machines.managed.inspect', mode: 'plain', pendingPower: false, removedProvider: 'confirmed-absent' },
+    { actionId: 'machines.managed.inspect', mode: 'plain', pendingPower: false, removedProvider: 'bound' },
     { actionId: 'machines.managed.inspect', mode: 'e2ee', pendingPower: false },
     { actionId: 'machines.managed.inspect', mode: 'plain', pendingPower: true },
     { actionId: 'machines.managed.inspect', mode: 'e2ee', pendingPower: true },
@@ -39,9 +41,10 @@ it.each([
     { actionId: 'machines.managed.bootstrap.retry', mode: 'plain', pendingPower: false, retainedGuest: true, pressedInUpdates: true },
     { actionId: 'machines.managed.bootstrap.retry', mode: 'plain', pendingPower: false, retainedGuest: true, historicalAgent37: true },
 ] as const)(
-    'resumes $mode Account $actionId against Home retained identity with no allocation or Machine operation (pending power: $pendingPower, retained guest: $retainedGuest, November Agent37: $historicalAgent37)', async scenario => {
+    'resumes $mode Account $actionId against Home retained identity with no allocation or Machine operation (pending power: $pendingPower, retained guest: $retainedGuest, November Agent37: $historicalAgent37, removed provider: $removedProvider)', async scenario => {
     const { actionId, mode, pendingPower } = scenario;
     const retainedGuest = 'retainedGuest' in scenario;
+    const removedProvider = 'removedProvider' in scenario ? scenario.removedProvider : undefined;
     const { Modal } = await import('@/modal');
     const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
     onTestFinished(() => confirm.mockRestore());
@@ -79,13 +82,17 @@ it.each([
     }] };
     let machine = ManagedMachineV1Schema.parse({ id: historical?.id ?? 'retained', homeId, custodianAccountId: accountId,
         enrollmentAccountId: accountId, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, launch,
-        allocation: 'bound', creationState: 'active', desired: pendingPower ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 2,
+        allocation: removedProvider ?? 'bound', creationState: 'active', desired: pendingPower ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 2,
         ...(retainedGuest ? { enrolledMachineId: 'joined', bootstrapInstalled: true } : {}),
         ...(pendingPower ? { submittedNativeEffect: { intent: 'stop', requestId: 'original-power', intentRevision: 1 } } : {}),
-        resource: historical?.resource ?? { contributionRef: provider, schemaVersion: 1, value: { id: 'same-native' } },
+        ...(removedProvider === 'confirmed-absent' ? {} : {
+            resource: historical?.resource ?? { contributionRef: provider, schemaVersion: 1, value: { id: 'same-native' } },
+        }),
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-        reviewedFacts: historical?.reviewedFacts ?? { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
-            retentionCapabilities: provisioner.retention, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        ...(removedProvider ? {} : { reviewedFacts: historical?.reviewedFacts ?? {
+            launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
+            retentionCapabilities: provisioner.retention, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        } }),
     });
     onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
         packageName: '@fixture/compute', displayName: 'Cloud', normalizedManifest: manifest,
@@ -97,7 +104,7 @@ it.each([
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
             paths.push(path);
-            if (path.endsWith('/actions/get')) return Response.json({ ...machine,
+            if (path.endsWith('/actions/get')) return Response.json(removedProvider ? machine : { ...machine,
                 resource: { ...machine.resource, value: { id: 'stale-public' } } });
             if (path.endsWith('/controller/context')) {
                 expect(await new Response(init?.body).json()).toEqual({ homeId, managedId: machine.id, expectedIntentRevision: 2 });
@@ -144,6 +151,7 @@ it.each([
                     packageAssetArchive: fakeAgent37PackageAssetArchive(manifest) },
                 uiArtifacts: [], packageAssets: [],
             }) }] : [], materializations: [], snapshots: [] } });
+    if (removedProvider) retirePluginAccountAvailabilityProjection([provider.pluginId]);
     const input = { homeId, managedId: machine.id,
         ...(actionId === 'machines.managed.bootstrap.retry' ? { expectedIntentRevision: 2 } : {}) };
     const base: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionRequestId: 'new-recovery-review',
@@ -229,6 +237,14 @@ it.each([
     }
     const result = await executeManagedMachineNativeAction({ account, actionId, input, context,
         installNativePayload: async () => { installed++; return { binaryPath: '/guest/happier', installedVersion: '1.0.0' }; } });
+    if (removedProvider) {
+        expect(result).toMatchObject(removedProvider === 'confirmed-absent'
+            ? { ok: true, result: { machine: { id: machine.id, allocation: 'confirmed-absent' } } }
+            : { ok: false, errorCode: 'provider_unavailable' });
+        expect(roles).toEqual([]);
+        expect(paths.filter(path => path.includes('/controller/')).map(path => path.split('/').at(-1))).toEqual(['context']);
+        return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject(actionId === 'machines.managed.inspect'
         ? { ok: true, result: { machine: { id: machine.id, observation: { power: pendingPower ? 'stopped' : 'running' } } } }
         : { ok: true, result: { managedId: machine.id } });

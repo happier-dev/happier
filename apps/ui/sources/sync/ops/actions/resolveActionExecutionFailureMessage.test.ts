@@ -6,6 +6,7 @@ import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/pr
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -28,6 +29,13 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it.each([MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1])('uses neutral provider availability text for %s', phase => {
+        const errorCode = 'provider_unavailable';
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode, error: errorCode,
+            failureCause: { phase, errorClass: 'ManagedMachineControllerError', errorCode, httpStatus: null },
+        }, 'Fallback')).toBe(t('session.providerEndpointFailure.unavailable'));
+    });
+
     it('names the Upstream URL for an older Relay Action refusal', () => {
         const failure = { ok: false, errorCode: 'invalid_access_provider_selection', error: 'missing_upstream_url', effectAttempted: false };
         expect(resolveActionExecutionFailureMessage(failure, 'Fallback', { closedCodesOnly: true }))

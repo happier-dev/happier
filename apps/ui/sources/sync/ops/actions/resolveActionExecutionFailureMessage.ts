@@ -9,7 +9,7 @@ import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/re
 import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedPowerOrDeleteActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
@@ -450,7 +450,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A transport wrapper can say Forbidden while its producer names unavailable
     // infrastructure. Present that validated cause before the wrapper's generic copy.
     const cause = record.failureCause === undefined ? null : readActionFailureCauseV1(record.failureCause);
-    if (code === 'provider_unavailable' && (cause?.phase === MANAGED_INSPECT_ACTION_ID_V1 || cause?.phase === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1)) {
+    if (code === 'provider_unavailable' && cause
+        && (cause.phase === MANAGED_INSPECT_ACTION_ID_V1 || cause.phase === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+            || isManagedPowerOrDeleteActionIdV1(cause.phase))) {
         return t('session.providerEndpointFailure.unavailable');
     }
     if (cause && !('kind' in cause) && cause.nativeErrorReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE) {

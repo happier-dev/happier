@@ -1,4 +1,4 @@
-import { executeManagedMachineAcquire, reconcileManagedMachine, createManagedNativeBootstrapIO,
+import { canInspectManagedMachineWithoutProvider, executeManagedMachineAcquire, reconcileManagedMachine, createManagedNativeBootstrapIO,
     createManagedNativeObservationWait, hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetAcquireV1,
     prepareManagedOpaquePresetReportV1, qualifyManagedOpaquePresetProvisionerV1, readManagedGuestDiagnostics,
     readManagedOpaquePresetNativeControlResultV1,
@@ -12,7 +12,7 @@ import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedControllerContextOutputV1Schema, ManagedControllerIntentReportV1Schema,
     projectManagedOpaquePresetAcquireResultV1, projectManagedOpaquePresetIntentResultV1,
     projectManagedOpaquePresetResizeResultV1, type ManagedAcquireInputV1, type ManagedControllerResizeReportV1,
@@ -521,6 +521,11 @@ export async function executeUiManagedAccountRecovery(params: Omit<UiManagedAcco
         homeId: params.machine.homeId, managedId: params.machine.id,
         expectedIntentRevision: 'expectedIntentRevision' in params.input ? params.input.expectedIntentRevision : params.machine.intentRevision,
     }, ManagedControllerContextOutputV1Schema);
+    if (params.action === MANAGED_INSPECT_ACTION_ID_V1
+        && !('includeGuestDiagnostics' in params.input && params.input.includeGuestDiagnostics)
+        && canInspectManagedMachineWithoutProvider(retained.machine)) {
+        return { machine: retained.machine };
+    }
     const recipe = { ...params, requestId: retained.requestId, retryGuestCli: retained.guestCli };
     const opaque = isUiManagedOpaquePresetCarrier(retained)
         ? await hydrateUiManagedOpaquePreset({ account: params.account, carrier: retained, signal: params.signal }) : null;
