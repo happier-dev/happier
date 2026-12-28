@@ -1317,6 +1317,7 @@ function TeamInvitationAccountServiceStep(props: Readonly<{
 }>) {
     const flow = useAccountEntryFlow({
         request: props.request,
+        oauthReturnNotice: <Text style={styles.guidance}>{t('teams.join.accountServiceOAuthReturnHint')}</Text>,
         onExit: (_returnTo, completion) => props.onFinish(completion?.kind === 'home_entered'),
     });
     return (

@@ -22,6 +22,7 @@ export type AccountServiceAuthenticationFlowProps = Readonly<{
     intent: AccountContinuationIntent;
     returnTo: string;
     accountEntryReturnTo?: string;
+    oauthReturnNotice?: React.ReactNode;
     onResult: (result: AccountDirectoryKeyLoginOutcome) => Promise<void> | void;
     /**
      * The host adopts a key sign-in's post-auth card as its own continuation
@@ -145,6 +146,8 @@ export function AccountServiceAuthenticationFlow(props: AccountServiceAuthentica
                     else if (outcome.kind === 'failed') setLaunchFailure(outcome.presentation);
                 }} />;
         })}
+        {props.oauthReturnNotice && actions.some(({ execution }) => execution.kind === 'oauth')
+            ? props.oauthReturnNotice : null}
         <WelcomeActionCard testID="account-service-auth-back" title={t('common.back')} iconName="arrow-left" escape onPress={props.onBack} />
     </WelcomeActionList>;
 }

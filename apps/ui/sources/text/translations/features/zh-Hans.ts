@@ -20938,6 +20938,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             useAnotherAccount: '使用其他账号',
             useCurrentAccount: '使用当前账号',
             useAnotherAccountHint: '在不退出此账号的情况下登录此 Home。',
+            accountServiceOAuthReturnHint: '如果没有回到这里，请再次打开邀请。',
             hostedOn: ({ home }: { home: string }) => `托管于 ${home}`,
             personalHomeNotice: '此 Home 运行在个人机器上，离线时可能无法访问。',
             plainStorageNotice: '此 Home 上的会话未使用端到端加密存储。',

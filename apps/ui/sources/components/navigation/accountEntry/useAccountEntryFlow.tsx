@@ -84,6 +84,7 @@ export function useAccountEntryFlow(props: Readonly<{
     request: AuthenticatedAccountEntryRequest;
     routeParams?: RouteParams;
     transport?: AccountDirectoryAuthTransport;
+    oauthReturnNotice?: React.ReactNode;
     /** Completed post-auth result is present only after success; Back supplies no completion. */
     onExit: (returnTo: string, completion?: CompletedAccountPostAuthResult) => void;
 }>): AccountEntryFlow {
@@ -256,6 +257,7 @@ export function useAccountEntryFlow(props: Readonly<{
             homeServerIdentityId={state.homeServerIdentityId}
             returnTo={AUTHENTICATED_ACCOUNT_ENTRY_ROUTE}
             accountEntryReturnTo={props.request.returnTo}
+            oauthReturnNotice={props.oauthReturnNotice}
             onResult={async (result) => {
                 if (isTerminalResult(result)) {
                     completeAndExit(result);
@@ -301,6 +303,7 @@ export function useAccountEntryFlow(props: Readonly<{
             transport: props.transport,
         }} intent={state.intent} returnTo={AUTHENTICATED_ACCOUNT_ENTRY_ROUTE}
             accountEntryReturnTo={props.request.returnTo}
+            oauthReturnNotice={props.oauthReturnNotice}
             onResult={(result) => {
                 if (isTerminalResult(result)) completeAndExit(result);
             }}

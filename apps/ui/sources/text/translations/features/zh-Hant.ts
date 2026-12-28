@@ -20959,6 +20959,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             useAnotherAccount: '使用其他帳號',
             useCurrentAccount: '使用目前帳號',
             useAnotherAccountHint: '在不登出此帳號的情況下登入此 Home。',
+            accountServiceOAuthReturnHint: '如果沒有回到這裡，請再次開啟邀請。',
             hostedOn: ({ home }: { home: string }) => `託管於 ${home}`,
             personalHomeNotice: '此 Home 執行於個人機器上，離線時可能無法存取。',
             plainStorageNotice: '此 Home 上的工作階段並未使用端對端加密儲存。',

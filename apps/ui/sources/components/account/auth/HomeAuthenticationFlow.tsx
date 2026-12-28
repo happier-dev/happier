@@ -57,6 +57,8 @@ type HomeAuthenticationFlowProps = Readonly<{
     /** Optional Team entry context carried into the existing Home OAuth owner. */
     teamAdmission?: ExecuteHomeAuthenticationOptions['teamAdmission'];
     accountContinuation?: AccountHomeAuthenticationContinuation;
+    /** A host notice shown alongside OAuth in the method cards. */
+    oauthReturnNotice?: React.ReactNode;
     /** Human label for the selected Home, used in native auth failure copy. */
     homeLabel?: string;
     /** Server-validated bounded admission bearer for native Account creation. */
@@ -465,6 +467,8 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 {secondary ? <WelcomeActionCard {...secondary} presentation="link" /> : null}
             </React.Fragment>;
         })}
+        {props.oauthReturnNotice && props.actions.some(({ execution }) => execution.kind === 'oauth')
+            ? props.oauthReturnNotice : null}
         {chosenAction || props.showBackAction === false ? null : (
             <WelcomeActionCard testID="home-auth-back" title={t('common.back')} iconName="arrow-left" escape
                 onPress={() => { abortRef.current.abort(); props.onBack(); }} />

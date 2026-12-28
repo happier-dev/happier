@@ -20998,6 +20998,7 @@ const japanese: TeamsTranslationRoot = {
             useAnotherAccount: '別のアカウントを使用',
             useCurrentAccount: '現在のアカウントを使用',
             useAnotherAccountHint: 'このアカウントからサインアウトせずに、この Home にサインインします。',
+            accountServiceOAuthReturnHint: 'この画面に戻らない場合は、招待をもう一度開いてください。',
             hostedOn: ({ home }: { home: string }) => `${home} でホスト`,
             personalHomeNotice: 'この Home は個人のマシン上で動作しており、オフラインの間は利用できないことがあります。',
             plainStorageNotice: 'この Home のセッションはエンドツーエンド暗号化なしで保存されます。',

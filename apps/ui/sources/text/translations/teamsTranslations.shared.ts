@@ -1097,6 +1097,7 @@ export const english = {
             useAnotherAccount: 'Use another Account',
             useCurrentAccount: 'Use current Account',
             useAnotherAccountHint: 'Sign in on this Home without signing out of this Account.',
+            accountServiceOAuthReturnHint: "If you don't come back here, open the invitation again.",
             hostedOn: ({ home }: { home: string }) => `Hosted on ${home}`,
             personalHomeNotice: 'This Home runs on a personal Machine and may be unavailable while it is offline.',
             plainStorageNotice: 'Sessions on this Home are stored without end-to-end encryption.',

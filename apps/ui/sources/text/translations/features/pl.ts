@@ -21090,6 +21090,7 @@ const polish: TeamsTranslationRoot = {
             useAnotherAccount: 'Użyj innego konta',
             useCurrentAccount: 'Użyj bieżącego konta',
             useAnotherAccountHint: 'Zaloguj się w tym Home bez wylogowywania tego konta.',
+            accountServiceOAuthReturnHint: 'Jeśli tu nie wrócisz, otwórz zaproszenie ponownie.',
             hostedOn: ({ home }: { home: string }) => `Hostowane w ${home}`,
             personalHomeNotice: 'Ten Home działa na osobistej maszynie i może być niedostępny, gdy jest offline.',
             plainStorageNotice: 'Sesje w tym Home są przechowywane bez szyfrowania end-to-end.',

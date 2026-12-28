@@ -20867,6 +20867,7 @@ const german: TeamsTranslationRoot = {
             useAnotherAccount: 'Anderes Konto verwenden',
             useCurrentAccount: 'Aktuelles Konto verwenden',
             useAnotherAccountHint: 'Melde dich auf diesem Home an, ohne dieses Konto abzumelden.',
+            accountServiceOAuthReturnHint: 'Wenn du nicht hierher zurückkommst, öffne die Einladung erneut.',
             hostedOn: ({ home }: { home: string }) => `Gehostet auf ${home}`,
             personalHomeNotice: 'Dieses Home läuft auf einem persönlichen Rechner und kann offline nicht verfügbar sein.',
             plainStorageNotice: 'Sessions auf diesem Home werden ohne Ende-zu-Ende-Verschlüsselung gespeichert.',

@@ -21135,6 +21135,7 @@ const french: TeamsTranslationRoot = {
             useAnotherAccount: 'Utiliser un autre compte',
             useCurrentAccount: 'Utiliser le compte actuel',
             useAnotherAccountHint: 'Connecte-toi à ce Home sans déconnecter ce compte.',
+            accountServiceOAuthReturnHint: 'Si tu ne reviens pas ici, ouvre à nouveau l’invitation.',
             hostedOn: ({ home }: { home: string }) => `Hébergé sur ${home}`,
             personalHomeNotice: 'Ce Home fonctionne sur une machine personnelle et peut être indisponible lorsqu’elle est hors ligne.',
             plainStorageNotice: 'Les sessions de ce Home sont stockées sans chiffrement de bout en bout.',

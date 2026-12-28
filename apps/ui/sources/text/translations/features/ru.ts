@@ -21101,6 +21101,7 @@ const russian: TeamsTranslationRoot = {
             useAnotherAccount: 'Использовать другую учётную запись',
             useCurrentAccount: 'Использовать текущую учётную запись',
             useAnotherAccountHint: 'Войдите в этот Home, не выходя из этой учётной записи.',
+            accountServiceOAuthReturnHint: 'Если вы не вернётесь сюда, откройте приглашение снова.',
             hostedOn: ({ home }: { home: string }) => `Размещено в ${home}`,
             personalHomeNotice: 'Этот Home работает на личной машине и может быть недоступен, пока она офлайн.',
             plainStorageNotice: 'Сессии в этом Home хранятся без сквозного шифрования.',

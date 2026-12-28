@@ -21075,6 +21075,7 @@ const catalan: TeamsTranslationRoot = {
             useAnotherAccount: 'Fes servir un altre compte',
             useCurrentAccount: 'Fes servir el compte actual',
             useAnotherAccountHint: 'Inicia la sessió en aquest Home sense tancar la sessió d’aquest compte.',
+            accountServiceOAuthReturnHint: 'Si no tornes aquí, torna a obrir la invitació.',
             hostedOn: ({ home }: { home: string }) => `Allotjat a ${home}`,
             personalHomeNotice: 'Aquest Home s’executa en una màquina personal i pot no estar disponible mentre estigui fora de línia.',
             plainStorageNotice: 'Les sessions d’aquest Home es desen sense xifratge d’extrem a extrem.',

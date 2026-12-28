@@ -415,9 +415,12 @@ it.each(serviceEntryRefusals)('reports the selected sign-in service refusal %s o
     expect(chooseAnotherService).toHaveBeenCalledOnce();
 });
 
-it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere'])('%s retains service-key continuation until exact Home authentication and material are ready', async (surface) => {
+it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere', 'invitation-cancel', 'invitation-switch-account'])('%s retains service-key continuation until exact Home authentication and material are ready', async (surface) => {
     await installStorageGlobals();
-    const invitation = surface === 'invitation' || surface === 'invitation-elsewhere';
+    const invitation = surface.startsWith('invitation');
+    const cancelInvitation = surface === 'invitation-cancel';
+    const switchInvitationAccount = surface === 'invitation-switch-account';
+    const reopenNotice = "If you don't come back here, open the invitation again.";
     const invitationToken = 'I'.repeat(43);
     const materialCompletion = vi.spyOn(await import('@/sync/ops/accountDirectory/completeAccountServicePostAuth'), 'supplyAccountServiceHomeMaterial');
     const fixture = createDirectoryHttpFixture();
@@ -435,6 +438,13 @@ it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere'])('%s
         : null;
     if (previousCredentials) {
         expect(await TokenStorage.setCredentialsForServerUrl(homeA.serverUrl, { serverId: 'srv_home_a' }, previousCredentials)).toBe(true);
+    }
+    const oldHomeAccount = switchInvitationAccount
+        ? { token: createAccountTokenForTests('old-home-b-invitee', { currentAccount: true }) }
+        : null;
+    if (oldHomeAccount) {
+        expect(await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl,
+            { serverId: fixture.home.homeServerIdentityId }, oldHomeAccount)).toBe(true);
     }
     const preview = teamInvitationPreviewFixture({
         home: { serverId: fixture.home.homeServerIdentityId, displayName: 'Home B', storageMode: 'plain' },
@@ -468,12 +478,33 @@ it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere'])('%s
             expect(endpoint).toBe(homeB.serverUrl);
             expect(entryScope).toEqual({ kind: 'invitation', token: invitationToken });
             const credentials = new Headers(init?.headers).get('authorization');
+            if (oldHomeAccount && credentials === `Bearer ${oldHomeAccount.token}`) {
+                return json({ ...invitationProjection, actions: [{ kind: 'switch_account' }] });
+            }
             expect([null, `Bearer ${fixture.token}`]).toContain(credentials);
             return json(invitationProjection);
         }
         if (invitation && path === '/v1/team-invitations/accept') {
             admitted(endpoint, JSON.parse(String(init?.body)), new Headers(init?.headers).get('authorization'));
             return json({ outcome: 'joined', teamId: preview.team.teamId });
+        }
+        if (path === '/v1/auth/entry' && (
+            (cancelInvitation && endpoint === fixture.service.endpointUrl)
+            || (switchInvitationAccount && endpoint === homeB.serverUrl && entryScope?.kind === 'home')
+        )) {
+            return json(AuthEntryProjectionV1Schema.parse({
+                v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+                actions: [
+                    { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed',
+                        origin: 'home', presentation: { displayName: 'Account key' } },
+                    { kind: 'authenticate', methodId: 'github', action: 'login', mode: 'keyless',
+                        origin: 'home', presentation: { displayName: 'GitHub' } },
+                ],
+            }));
+        }
+        if (oldHomeAccount && endpoint === homeB.serverUrl && path === '/v1/account/profile'
+            && new Headers(init?.headers).get('authorization') === `Bearer ${oldHomeAccount.token}`) {
+            return json(AccountProfileSchema.parse({ id: 'old-home-b-invitee' }));
         }
         const common = answerCommonEndpointRequest(fixture, homeA, homeB.serverUrl, endpoint, path);
         if (common) return common;
@@ -504,6 +535,11 @@ it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere'])('%s
                 request={{ service: fixture.service, intent: { kind: 'enter', target: { kind: 'explicit', homeServerIdentityId: fixture.home.homeServerIdentityId } }, returnTo: '/' }}
                 routeParams={{}} onExit={onExit} />}
     </AuthProvider>);
+    if (switchInvitationAccount) {
+        await vi.waitFor(() => expect(screen?.findByTestId('team-auth-entry-use-another-account'), screen?.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('team-auth-entry-use-another-account');
+        expect(admitted).not.toHaveBeenCalled();
+    }
     if (invitation) {
         await vi.waitFor(() => expect(screen?.findByTestId('team-auth-entry-account-service'), screen?.getTextContent()).not.toBeNull());
         await screen.pressByTestIdAsync('team-auth-entry-account-service');
@@ -511,6 +547,20 @@ it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere'])('%s
     }
     const serviceKeyAction = surface === 'wizard' ? 'welcome-account-service-key' : 'account-service-auth-key_challenge-login-keyed';
     await vi.waitFor(() => expect(screen?.findByTestId(serviceKeyAction)).not.toBeNull());
+    if (invitation) {
+        if (cancelInvitation) {
+            expect(screen.findByTestId('account-service-auth-github-login-keyless')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(reopenNotice);
+            await screen.pressByTestIdAsync('account-service-auth-back');
+            await vi.waitFor(() => expect(screen?.findByTestId('team-auth-entry-account-service')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(preview.team.name);
+            expect(admitted).not.toHaveBeenCalled();
+            expect(navigation.push).not.toHaveBeenCalled();
+            expect(getActiveServerId()).toBe(originalFocus);
+            return;
+        }
+        expect(screen.getTextContent()).not.toContain(reopenNotice);
+    }
     await screen.pressByTestIdAsync(serviceKeyAction);
     const submitKey = submitServiceKey;
     await submitKey();
@@ -526,6 +576,12 @@ it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere'])('%s
         await vi.waitFor(() => expect(screen?.findByTestId('account-service-continuation-explicit_target_not_linked-action')).not.toBeNull());
         await screen.pressByTestIdAsync('account-service-continuation-explicit_target_not_linked-action');
         await vi.waitFor(() => expect(screen?.findByTestId('home-auth-key_challenge-login-keyed'), screen?.getTextContent()).not.toBeNull());
+        if (switchInvitationAccount) {
+            expect(screen.findByTestId('home-auth-github-login-keyless')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(reopenNotice);
+        } else {
+            expect(screen.getTextContent()).not.toContain(reopenNotice);
+        }
         await screen.pressByTestIdAsync('home-auth-key_challenge-login-keyed');
     }
     if (surface === 'cancel') {
