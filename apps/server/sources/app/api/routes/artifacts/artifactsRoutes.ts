@@ -76,8 +76,12 @@ import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 
 const DEFAULT_ARTIFACT_LIST_LIMIT = ARTIFACT_LIST_PAGE_MAX_ITEMS_V1;
+const artifactDatabaseUnavailableResponse = z.object({
+    error: z.enum(['database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable']),
+    statusCode: z.literal(503),
+});
 const artifactMutationUnavailableResponse = z.union([
-    z.object({ error: z.enum(['database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable']), statusCode: z.literal(503) }),
+    artifactDatabaseUnavailableResponse,
     PrivateBinaryStorageUnavailableResponseV1Schema,
     z.object({ error: z.literal('artifact_content_unavailable') }),
 ]);
@@ -872,32 +876,39 @@ export function artifactsRoutes(app: Fastify) {
                 }),
                 409: z.object({ error: z.literal('version-mismatch') }),
                 500: z.object({
-                    error: z.literal('Failed to delete artifact')
-                })
+                    error: z.literal('Failed to delete artifact'),
+                    retired: z.optional(z.literal(true)),
+                }),
+                503: z.extend(artifactDatabaseUnavailableResponse, { retired: z.literal(true) }),
             }
         }
     }, async (request, reply) => {
         const userId = request.userId;
         const { id } = request.params;
 
-        try {
-            const result = await deleteArtifact({
-                actorUserId: userId,
-                artifactId: id,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
-                ...(request.params.expectedHeaderVersion !== undefined && request.params.expectedBodyVersion !== undefined
-                    ? { expectedRevision: { headerVersion: request.params.expectedHeaderVersion, bodyVersion: request.params.expectedBodyVersion } } : {}),
-            });
-            if (!result.ok) {
-                if (result.error === 'version-mismatch') return reply.code(409).send({ error: 'version-mismatch' });
-                if (result.error === 'artifact_access_forbidden') return reply.code(403).send({ error: 'artifact_access_forbidden' });
-                if (result.error === 'not-found') {
-                    return reply.code(404).send({ error: 'Artifact not found' });
+        const result = await deleteArtifact({
+            actorUserId: userId,
+            artifactId: id,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+            ...(request.params.expectedHeaderVersion !== undefined && request.params.expectedBodyVersion !== undefined
+                ? { expectedRevision: { headerVersion: request.params.expectedHeaderVersion, bodyVersion: request.params.expectedBodyVersion } } : {}),
+        });
+        if (!result.ok) {
+            if (result.error === 'version-mismatch') return reply.code(409).send({ error: 'version-mismatch' });
+            if (result.error === 'artifact_access_forbidden') return reply.code(403).send({ error: 'artifact_access_forbidden' });
+            if (result.error === 'not-found') return reply.code(404).send({ error: 'Artifact not found' });
+            if (result.error === 'internal') {
+                if (result.databaseError) {
+                    if (!result.retired) throw result.databaseError.cause;
+                    // The cleanup transaction failed after retirement was committed.
+                    return reply.code(503).send({ error: result.databaseError.code, statusCode: 503, retired: true });
                 }
-
-                return reply.code(500).send({ error: 'Failed to delete artifact' });
+                if (result.retired) return reply.code(500).send({ error: 'Failed to delete artifact', retired: true });
             }
+            return reply.code(500).send({ error: 'Failed to delete artifact' });
+        }
 
+        try {
             const deletePayload = buildDeleteArtifactUpdate(id, result.cursor.resolveCursor(), randomKeyNaked(12));
             eventRouter.emitUpdate({
                 userId,
@@ -907,8 +918,8 @@ export function artifactsRoutes(app: Fastify) {
 
             return reply.send({ success: true });
         } catch (error) {
-            log({ module: 'api', level: 'error' }, `Failed to delete artifact: ${error}`);
-            return reply.code(500).send({ error: 'Failed to delete artifact' });
+            log({ module: 'api', level: 'error' }, `Failed to publish Artifact deletion: ${error}`);
+            return reply.code(500).send({ error: 'Failed to delete artifact', retired: true });
         }
     });
     registerDeleteArtifactRoute('/v1/artifacts/:id', false);

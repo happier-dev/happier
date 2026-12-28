@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createArtifact, createArtifactTx, deleteArtifact, updateArtifact } from './artifactWriteService';
 
@@ -19,7 +21,7 @@ describe('Artifact writer (SQLite)', () => {
     let actorUserId: string;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-artifact-writer-', initAuth: false, initEncrypt: true,
-            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: 'none' } });
+            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: 'none', HAPPIER_DB_TX_MAX_RETRIES: '0' } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
     beforeEach(async () => { actorUserId = (await db.account.create({ data: { encryptionMode: 'plain' } })).id; });
@@ -87,6 +89,40 @@ describe('Artifact writer (SQLite)', () => {
         expect(await db.artifact.findUnique({ where: { id: input.artifactId } })).toBeNull();
         expect(await changes()).toEqual([{ kind: 'artifact', entityId: input.artifactId }]);
         expect(await deleteArtifact({ actorUserId, artifactId: input.artifactId })).toEqual({ ok: false, error: 'not-found' });
+    });
+
+    it.each([
+        { action: 'updateMany', retired: false, revisionChecked: false },
+        { action: 'deleteMany', retired: true, revisionChecked: true },
+    ])('reports storage failure with retirement committed: $retired', async ({ action, retired, revisionChecked }) => {
+        const input = content();
+        expect(await createArtifact(input)).toMatchObject({ ok: true, didWrite: true });
+        const app = createAuthenticatedTestApp();
+        artifactsRoutes(app);
+        try {
+            const url = `/v1/artifacts/${input.artifactId}`;
+            const request = { method: 'DELETE' as const, url: revisionChecked ? `${url}/revision/1/1` : url,
+                headers: { 'x-test-user-id': actorUserId } };
+            const stopFault = observeSqliteRequests({ before: query => {
+                if (query.model === 'Artifact' && query.action === action) {
+                    throw Object.assign(new Error('Fixture transaction conflict'), { code: 'P2034' });
+                }
+            } });
+            const failure = await app.inject(request).finally(stopFault);
+            expect((await read(input.artifactId)).deletedAt).toEqual(retired ? expect.any(Date) : null);
+            const visible = await app.inject({ method: 'GET', url, headers: request.headers });
+            expect(visible.statusCode, visible.body).toBe(retired ? 404 : 200);
+            expect(failure.statusCode, failure.body).toBe(503);
+            const body = failure.json();
+            const code = 'database_transaction_conflict_exhausted';
+            expect(body).toEqual({ error: code, statusCode: 503, ...(retired ? { retired: true } : {}) });
+            expect(readHomeDomainConfirmedRollbackV1(failure.statusCode, body)).toEqual(retired ? null : { code, details: body });
+            const retry = await app.inject(request);
+            expect(retry.statusCode, retry.body).toBe(200);
+            expect(await db.artifact.findUnique({ where: { id: input.artifactId } })).toBeNull();
+        } finally {
+            await app.close();
+        }
     });
 
     it.each(['ui', 'package-asset'] as const)('keeps a plugin %s archive out of the generic writer', async archive => {

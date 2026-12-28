@@ -124,7 +124,7 @@ describe("Artifact delete blob cleanup (W4-LOCAL-3, real SQLite)", () => {
         });
 
         const result = await deleteArtifact({ actorUserId: owner.id, artifactId });
-        expect(result).toEqual({ ok: false, error: "internal" });
+        expect(result).toEqual({ ok: false, error: "internal", retired: true });
         expect(txSpy).toHaveBeenCalledTimes(2);
 
         const remainingBlobs = await db.artifactBlob.findMany({ where: { artifactId } });

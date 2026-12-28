@@ -5,7 +5,7 @@ import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedData
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { InvalidReviewRoundStateError, linkReviewWorkflowRunInTx, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
 import { resolveReviewCreationPolicyInTx } from '@/app/reviews/reviewCreationPolicy';
-import { isTransactionStorageError } from '@/storage/transactionErrors';
+import { isTransactionStorageError, readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { readArtifactReviewGraphsInTx, artifactReviewGraphMatches, artifactReviewGraphReplacementValid, writeArtifactReviewGraphInTx } from './artifactReviewGraphAccountEncryptionMigration';
 import { readArtifactActionTriggerDefinitionsInTx, artifactActionTriggerDefinitionsMatch, artifactActionTriggerDefinitionsReplacementValid,
     writeArtifactActionTriggerDefinitionsInTx, type ArtifactActionTriggerDefinitionMigrationRow } from './artifactActionTriggerDefinitionsAccountEncryptionMigration';
@@ -2381,8 +2381,13 @@ export type DeleteArtifactResult =
             | "invalid-params"
             | "not-found"
             | "version-mismatch"
-            | "artifact_access_forbidden"
-            | "internal";
+            | "artifact_access_forbidden";
+      }
+    | {
+        ok: false;
+        error: "internal";
+        retired?: true;
+        databaseError?: Readonly<{ code: NonNullable<ReturnType<typeof readDatabaseErrorCode>>; cause: unknown }>;
       };
 
 export async function deleteArtifact(params: {
@@ -2400,6 +2405,7 @@ export async function deleteArtifact(params: {
         return { ok: false, error: "invalid-params" };
     }
 
+    let retired: true | undefined;
     try {
         const retirement = await inTx(async (tx) => {
             await acquireArtifactPublicationLocksInTx(tx, artifactId, [actorUserId]);
@@ -2480,6 +2486,7 @@ export async function deleteArtifact(params: {
             return { ok: true as const, cursor, deletedAt, artifact, owner };
         }, { transactionClass: "artifact-delete" });
         if (!retirement.ok) return retirement;
+        retired = true;
         // Retired rows keep exact custody until every idempotent physical delete succeeds.
         // Run storage deletes in one bounded-parallel wave, then remove all succeeded blob
         // rows and (when every blob succeeded) the retired Artifact row in a single transaction.
@@ -2511,7 +2518,7 @@ export async function deleteArtifact(params: {
                 headerVersion: retirement.artifact.headerVersion, bodyVersion: retirement.artifact.bodyVersion,
             }, select: { blobs: { select: { id: true, storageKey: true }, orderBy: { id: 'asc' } } } });
             if (!current) {
-                return { ok: false as const, error: 'internal' as const };
+                return { ok: false as const, error: 'internal' as const, retired: true as const };
             }
             const deletedById = new Map(deletedBlobs.map(blob => [blob.id, blob.storageKey]));
             const removableIds = current.blobs
@@ -2523,17 +2530,19 @@ export async function deleteArtifact(params: {
                 }
             }
             if (hasDeleteFailure || removableIds.length !== current.blobs.length) {
-                return { ok: false as const, error: 'internal' as const };
+                return { ok: false as const, error: 'internal' as const, retired: true as const };
             }
             const removed = await tx.artifact.deleteMany({ where: {
                 id: artifactId, ...artifactOwnerScope(retirement.owner), deletedAt: retirement.deletedAt,
                 headerVersion: retirement.artifact.headerVersion, bodyVersion: retirement.artifact.bodyVersion,
             } });
             return removed.count === 1 ? { ok: true as const, cursor: retirement.cursor }
-                : { ok: false as const, error: 'internal' as const };
+                : { ok: false as const, error: 'internal' as const, retired: true as const };
         });
     } catch (error) {
         if (error instanceof ArtifactDeleteVersionConflictError) return { ok: false, error: "version-mismatch" };
-        return { ok: false, error: "internal" };
+        const code = readDatabaseErrorCode(error);
+        return { ok: false, error: "internal", ...(retired ? { retired } : {}),
+            ...(code ? { databaseError: { code, cause: error } } : {}) };
     }
 }
