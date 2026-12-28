@@ -12,11 +12,11 @@ describe('native PR updates in the incumbent Channels poll', () => {
     const previousName = fixture();
     const request = watched.input.client.request.bind(watched.input.client);
     let renamed = false;
-    watched.input.client.request = (input) => {
+    Object.assign(watched.input.client, { request: (input: Parameters<typeof request>[0]) => {
       const byPreviousName = new URL(input.url).pathname.startsWith('/repos/acme/widgets/');
       return rename === 'renamed and replaced' && renamed && byPreviousName
         ? previousName.input.client.request(input) : request(input);
-    };
+    } });
     await watched.poll();
     renamed = true;
     const feedback = (repository: string, id: number, body: string) => {
