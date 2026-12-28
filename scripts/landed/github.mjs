@@ -20,6 +20,8 @@ export function resultsOf(log, packages) {
     if (start) { folder = start[2]; continue; }
     const found = /^\s*(✓|❯|✗|×|FAIL)\s+(?:\|[^|]*\|\s+)?(?:(@\S+)\s+)?(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?: \(\d+ tests?|\s|$)/u.exec(line);
     if (!found || found[1] !== 'FAIL' && !/ \(\d+ tests?/u.test(line)) continue;
+    // With more in the brackets some cases were skipped. Such a file waits for the check's own run, which knows them by name.
+    if (found[1] === '✓' && !/ \(\d+ tests?\)/u.test(line)) continue;
     const base = found[2] ? packages.get(found[2]) : folder;
     if (base !== undefined) (found[1] === '✓' ? green : red).add(posix.join(base, found[3]));
   }

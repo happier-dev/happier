@@ -883,9 +883,31 @@ test('a green result from GitHub counts for what landed before it and did not ch
 
 test('a log of GitHub gives the files it names as finished, each in its folder', async () => {
   const { resultsOf } = await import('./github.mjs');
-  const log = ['\u001b[1m RUN \u001b[22m v4.0.1 /home/runner/work/x/x/apps/ui', ' ✓ |unit| sources/a.test.ts (3 tests) 5ms', ' ❯ sources/b.test.tsx (2 tests | 1 failed) 9ms', ' ✓ sources/c.test.ts (1 test) 1ms', ' FAIL  sources/c.test.ts > is there', ' ✓ sources/cut.test.ts > one case', ' ✓ @x/b src/d.spec.ts (1 test) 2ms'];
+  const log = ['\u001b[1m RUN \u001b[22m v4.0.1 /home/runner/work/x/x/apps/ui', ' ✓ |unit| sources/a.test.ts (3 tests) 5ms', ' ❯ sources/b.test.tsx (2 tests | 1 failed) 9ms', ' ✓ sources/c.test.ts (1 test) 1ms', ' FAIL  sources/c.test.ts > is there', ' ✓ sources/cut.test.ts > one case', ' ✓ @x/b src/d.spec.ts (1 test) 2ms',
+    ' ✓ sources/part.test.tsx (18 tests | 1 skipped) 684ms', ' ❯ sources/both.test.ts (3 tests | 1 failed | 1 skipped) 7ms'];
   assert.deepEqual(resultsOf(log.map(line => `2026-12-28T03:24:16.1234567Z ${line}`).join('\n'), new Map([['@x/b', 'packages/b']])),
-    { green: ['apps/ui/sources/a.test.ts', 'packages/b/src/d.spec.ts'], red: ['apps/ui/sources/b.test.tsx', 'apps/ui/sources/c.test.ts'] });
+    { green: ['apps/ui/sources/a.test.ts', 'packages/b/src/d.spec.ts'], red: ['apps/ui/sources/b.test.tsx', 'apps/ui/sources/c.test.ts', 'apps/ui/sources/both.test.ts'] });
+});
+
+test('a file of which GitHub skipped a case stays on the list, with the failures it had', async t => {
+  const { repo, entry, commit, file } = await repositoryWithTests(t);
+  const { credit } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const { resultsOf } = await import('./github.mjs');
+  const path = name => `packages/a/src/${name}.test.ts`;
+  const names = ['part', 'whole', 'edited'];
+  for (const name of names) file(name, "it('is there', () => expect(value).toBe(1));");
+  commit('test: add three', 'TWO');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const [sha, time] = git('show', '-s', '--format=%H %ct', 'HEAD').split(' ');
+  file('edited', "it('is there', () => expect(value).toBe(2));");
+  commit('test: change one', 'THREE');
+  const state = { sha: git('rev-parse', 'HEAD'), ran: {},
+    failures: Object.fromEntries(names.map(name => [name, { file: path(name), text: `${name} is red`, since: git('rev-parse', 'HEAD~2') }])),
+    open: Object.fromEntries(['part', 'whole'].map(name => [path(name), { reason: 'waits for its turn', next: 'round', since: time * 1000 }])) };
+  Object.assign(entry, state);
+  const log = [' RUN  v4.0.1 /home/runner/work/x/x/packages/a', ' ✓ src/part.test.ts (18 tests | 1 skipped) 684ms', ' ✓ src/whole.test.ts (3 tests) 5ms', ' ✓ src/edited.test.ts (3 tests) 5ms'].join('\n');
+  credit(entry, sha, resultsOf(log, new Map()));
+  assert.deepEqual([Object.keys(entry.open), Object.keys(entry.ran), Object.keys(entry.failures).sort()], [[path('part')], [path('whole')], ['edited', 'part']]);
 });
 
 test('runs edited tests and retries red and interrupted files without a new landing', async t => {
