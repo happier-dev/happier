@@ -229,6 +229,10 @@ export async function readHomeComputerLeaseLaunch(target: NonNullable<Awaited<Re
     return facts ? readHomeComputerLaunch({ entry: target.entry, ...facts }, target.size) : null;
 }
 
+export function isComputeProviderPaused(entry: HomeComputeProviderV1 | null): boolean {
+    return entry?.state === 'paused';
+}
+
 /** Starts a stopped computer again with the provider it is at: a draining one still does, a paused one doesn't. */
 export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId: string; managedMachineId: string; now: Date }>) {
     const env = await readHomeEffectiveEnv({ tx });
@@ -236,7 +240,7 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
     if (!lease) throw new SandboxCreditError('lease_unavailable');
     const holder = await readComputeLeaseEntryInTx(tx, lease, env);
     const { kind, entry } = holder;
-    if (!entry || entry.state === 'paused') throw new ManagedMachineError('acquisition_disabled');
+    if (!entry || isComputeProviderPaused(entry)) throw new ManagedMachineError('acquisition_disabled');
     const suppliedByTeam = kind === 'team';
     if (suppliedByTeam) await requireSeatedTeamComputeMemberInTx(tx, { ...input, teamId: lease.teamId, env });
     const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, {

@@ -5,7 +5,7 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 /** `failed`: the read failed and there is no earlier answer to show instead. */
-type State = Readonly<{ offer: CloudComputerOffer | null; loading: boolean; failed: boolean; readFailed: boolean; retry: () => void }>;
+type State = Readonly<{ offer: CloudComputerOffer | null; loading: boolean; readPending: boolean; failed: boolean; readFailed: boolean; retry: () => void }>;
 
 /** Each Account's last answer from its Home, so a surface that opens again stands at once and is read again behind it. */
 const lastAnswers = new Map<string, CloudComputerOffer>();
@@ -37,5 +37,6 @@ export function useCloudComputerOffer(binding: ServerCredentialAccountScopeBindi
     const offer = cacheKey === null ? null : lastAnswers.get(cacheKey) ?? null;
     const currentRead = settled?.binding === currentBinding && settled.cacheKey === cacheKey ? settled : null;
     const readFailed = currentRead?.failed === true;
-    return { offer, loading: currentBinding !== null && offer === null && currentRead === null, failed: offer === null && readFailed, readFailed, retry };
+    const readPending = currentBinding !== null && currentRead === null;
+    return { offer, loading: offer === null && readPending, readPending, failed: offer === null && readFailed, readFailed, retry };
 }

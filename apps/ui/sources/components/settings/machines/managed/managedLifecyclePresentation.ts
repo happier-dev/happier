@@ -261,7 +261,7 @@ export function describeManagedLifecycleState(
       );
     case 'stoppedStorage': {
       const startable = canStartAsleepManagedMachine(state.wake);
-      // Without hours the line itself says why nothing starts it; an earlier refusal would only repeat it.
+      // The current offer can explain why nothing starts it, superseding an earlier refusal.
       const refusal = startable ? state.refusal : undefined;
       return { ...present(
         refusal ? 'warning' : 'neutral',
@@ -521,6 +521,7 @@ function describeAsleepLine(wake: ManagedAsleepWake | undefined): string {
     case 'waitsForController': return wake.controller === null ? t('managedPower.asleepWaitsForControllerUnnamed')
       : t('managedPower.asleepWaitsForController', { controller: wake.controller });
     case 'hoursUsedUp': return [t('managedPower.asleep'), t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) })].join(' · ');
+    case 'acquisition_disabled': return [t('managedPower.asleep'), t('session.startFailure.cause.acquisition_disabled')].join(' · ');
     case 'hoursGone':
     case 'off': return t('managedPower.asleepNoWake');
     case undefined: return t('managedPower.asleep');

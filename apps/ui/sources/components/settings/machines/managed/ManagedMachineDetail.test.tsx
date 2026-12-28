@@ -2542,6 +2542,8 @@ describe('managed Machine detail', () => {
         ['an own plan that ended', {}, 'ownGone'],
         ['an own plan that ended, with no Team either', {}, 'nothingLeft'],
         ['a Home that makes no new computers, which says nothing about the hours', {}, 'draining'],
+        ['your hours when the Home provider is paused', {}, 'paused'],
+        ['a Team’s hours when the Home provider is paused', { teamId: 'team-a' }, 'paused'],
         ['a Team whose hours are used up', { teamId: 'team-empty' }, 'usedUp'],
         ['hours that ran out at the last Start', { teamId: 'team-empty' }, 'refused'],
     ] as const)('says who pays for a stopped cloud computer and when it is deleted with its files: %s', async (_label, payer, expected) => {
@@ -2573,11 +2575,14 @@ describe('managed Machine detail', () => {
         });
         await publishMachineInventoryForTest({ serverId: serverScope, accountId: 'owner' }, [guest]);
         let hoursRestored = false;
+        let providerPaused = expected === 'paused';
+        const firstOffer = providerPaused ? createDeferred<void>() : null;
         let failHoursRead = false;
         let failedHoursReads = 0;
         setRuntimeFetch(async input => {
             const url = new URL(String(input));
             if (url.pathname === '/v1/machines/managed/cloud-computers') {
+                await firstOffer?.promise;
                 if (failHoursRead) {
                     failedHoursReads += 1;
                     return Response.json({ error: 'unavailable' }, { status: 503 });
@@ -2588,7 +2593,9 @@ describe('managed Machine detail', () => {
                     { team: { id: 'team-empty', name: 'Studio' }, includedMillicredits: 30_000, availableMillicredits: hoursRestored ? 24_500 : 0 },
                     ...(hoursRestored ? [{ team: { id: 'team-gone', name: 'Backstage' }, includedMillicredits: 30_000, availableMillicredits: 24_500 }] : []),
                 ], ...(expected === 'provider' && url.searchParams.get('existingManagedId') === 'included-hours'
-                    ? { existingTeamFunding: 'provider' } : {}) });
+                    ? { existingTeamFunding: 'provider' } : {}),
+                    ...(providerPaused && url.searchParams.get('existingManagedId') === 'included-hours'
+                        && url.searchParams.get('existingStartRefusal') === '1' ? { existingStartRefusal: 'acquisition_disabled' } : {}) });
             }
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
@@ -2601,11 +2608,21 @@ describe('managed Machine detail', () => {
         const screen = await renderScreen(<ManagedEnrolledMachineSections enrolledMachineId={guest.id} serverId={target.id}
             executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
         try {
+            if (firstOffer) {
+                try {
+                    await waitForHomeGovernance(() => {
+                        expect(collectRenderedTestIds(screen.tree.toJSON()).some(id => id.startsWith('managed-machine.progress'))).toBe(true);
+                    });
+                    expect(screen.findByTestId('managed-machine.progress:start')).toBeNull();
+                    expect(screen.findByTestId('managed-machine.start')).toBeNull();
+                } finally { firstOffer.resolve(); }
+            }
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(screen.getTextContent()).toContain(expected === 'gone' ? t('cloudComputers.teamHoursGone')
                     : expected === 'ownGone' || expected === 'nothingLeft' ? t('cloudComputers.ownHoursGone')
                     : expected === 'usedUp' || expected === 'refused' ? t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) })
+                    : expected === 'paused' ? t('session.startFailure.cause.acquisition_disabled')
                     : expected === 'team' ? `${t('managedMachines.receipt.paidBy')} Atelier`
                     : expected === 'provider' ? t('cloudComputers.teamPays') : t('cloudComputers.yourHours'));
                 if (expected === 'team' || expected === 'hours') expect(screen.getTextContent()).toContain(expected === 'team'
@@ -2640,6 +2657,7 @@ describe('managed Machine detail', () => {
         // Reopening first renders the cached answer. The Home has hours again, but its first reread fails.
         const checkRetry = expected === 'gone' || expected === 'usedUp';
         hoursRestored = failHoursRead = checkRetry;
+        providerPaused = false;
         // A phone starts with who pays, what is left and Stop or Start, whatever the computer is doing.
         device.phone = true;
         const phone = await renderScreen(<ManagedEnrolledMachineSections enrolledMachineId={guest.id} serverId={target.id}
@@ -2652,6 +2670,10 @@ describe('managed Machine detail', () => {
                 const progress = shown.findIndex(id => id.startsWith('managed-machine.progress'));
                 expect([receipt >= 0, progress >= 0, receipt < progress]).toEqual([true, true, true]);
             });
+            if (expected === 'paused') {
+                await waitForHomeGovernance(() => expect(phone.findByTestId('managed-machine.progress:start')).toBeTruthy());
+                expect(phone.getTextContent()).not.toContain(t('session.startFailure.cause.acquisition_disabled'));
+            }
             if (checkRetry) {
                 await waitForHomeGovernance(() => expect(failedHoursReads).toBeGreaterThan(0));
                 expect(phone.findByTestId('managed-machine.progress:start')).toBeNull();

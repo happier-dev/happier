@@ -8,7 +8,7 @@ import type { Tx } from '@/storage/inTx';
 import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 import { resolveHomeComputerPlans } from './homeComputeSettings';
-import { readHomeComputerProvisioners, withinComputeProviderLimits } from './homeComputeProviders';
+import { isComputeProviderPaused, readHomeComputerProvisioners, withinComputeProviderLimits } from './homeComputeProviders';
 import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamProviderOfferUsageInTx, resolveSandboxResourceTier } from './sandboxLedger';
 
 function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>,
@@ -18,37 +18,47 @@ function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSl
     return HomeComputeSizeV1Schema.options.filter(size => choices.some(offered => offered && Object.hasOwn(offered, size)));
 }
 
-/** The selected lease's funding survives temporary limits on what its provider can start. */
-async function readExistingTeamFundingInTx(tx: Tx, input: Readonly<{
+/** The existing computer uses its own provider and payer, even when new computers can use other providers. */
+async function readExistingComputerOfferInTx(tx: Tx, input: Readonly<{
     managedMachineId: string; accountId: string; now: Date; env: NodeJS.ProcessEnv;
     seated: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>>;
     memberHours: Awaited<ReturnType<typeof readTeamProviderOfferUsageInTx>>['memberHours'];
     homeSources?: CloudComputerOfferV1['sources'];
-}>): Promise<CloudComputerOfferV1['existingTeamFunding']> {
+    reportStartRefusal: boolean;
+}>): Promise<Pick<CloudComputerOfferV1, 'existingTeamFunding' | 'existingStartRefusal'> | undefined> {
     const { managedMachineId, accountId, now, env, seated } = input;
     const lease = await tx.hostedSandboxLease.findUnique({
         where: { managedMachineId, accountId },
         select: { teamId: true, provider: true, status: true, resourceTier: true },
     });
-    if (!lease?.teamId || !STANDING_COMPUTE_LEASE_STATUSES.some(status => status === lease.status)) return undefined;
-    if (!seated.some(({ team }) => team.id === lease.teamId)) return 'gone';
+    if (!lease || !STANDING_COMPUTE_LEASE_STATUSES.some(status => status === lease.status)) return undefined;
+    if (lease.teamId && !seated.some(({ team }) => team.id === lease.teamId)) return { existingTeamFunding: 'gone' };
+    if (!lease.teamId && !input.reportStartRefusal) return undefined;
     const holder = await readComputeLeaseEntryInTx(tx, lease, env);
-    if (!holder.entry || (holder.kind === 'team' && holder.entry.state === 'paused')) return 'gone';
+    const offer: Pick<CloudComputerOfferV1, 'existingTeamFunding' | 'existingStartRefusal'> = {};
+    if (input.reportStartRefusal && holder.kind === 'home' && isComputeProviderPaused(holder.entry)) {
+        offer.existingStartRefusal = 'acquisition_disabled';
+    }
+    if (!lease.teamId) return offer;
+    if (!holder.entry || (holder.kind === 'team' && isComputeProviderPaused(holder.entry))) return { existingTeamFunding: 'gone' };
     const suppliedByTeam = holder.kind === 'team';
     if (!suppliedByTeam && input.homeSources) {
         const source = input.homeSources.find(({ team }) => team?.id === lease.teamId);
-        return source?.availableMillicredits === 0 ? 'usedUp' : undefined;
+        if (source?.availableMillicredits === 0) offer.existingTeamFunding = 'usedUp';
+        return offer;
     }
     // A draining Home provider can wake its computers without advertising new sizes.
     const plan = await planHostedSandboxStartInTx(tx, { accountId, teamId: lease.teamId, now, env, seatedTeams: seated,
         resourceTier: resolveSandboxResourceTier(lease.resourceTier), suppliedByTeam, alreadyReserved: !suppliedByTeam,
         teamProviderMemberHours: input.memberHours.get(lease.teamId) });
-    return plan.kind !== 'ready' ? 'usedUp' : suppliedByTeam ? 'provider' : undefined;
+    if (plan.kind !== 'ready') offer.existingTeamFunding = 'usedUp';
+    else if (suppliedByTeam) offer.existingTeamFunding = 'provider';
+    return offer;
 }
 
 /** The offer is advisory. Direct and private Broker starts each choose in their own admitted transaction. */
-export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct', existingManagedId?: string,
-    encryptedProvisioners?: Awaited<ReturnType<typeof readHomeComputerProvisioners>>): Promise<CloudComputerOfferV1> {
+export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct',
+    existing?: Readonly<{ managedId: string; reportStartRefusal: boolean }>, encryptedProvisioners?: Awaited<ReturnType<typeof readHomeComputerProvisioners>>): Promise<CloudComputerOfferV1> {
     const env = await readHomeEffectiveEnv({ tx });
     const supportsStart = ({ provider }: NonNullable<Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>[number]['entry']>) => {
         if (!encryptedProvisioners) return true;
@@ -97,24 +107,26 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
         if (teamSizes) sources.push({ team: { id, name }, includedMillicredits: 0, availableMillicredits: 0,
             directTeamProviderSizes: teamSizes });
     }
-    const existingTeamFunding = existingManagedId && seated
-        ? await readExistingTeamFundingInTx(tx, { managedMachineId: existingManagedId, accountId, now, env, seated, memberHours,
-            homeSources: sizes.length ? sources : undefined }) : undefined;
-    return { sizes, sources, ...(existingTeamFunding ? { existingTeamFunding } : {}) };
+    const existingOffer = existing && seated
+        ? await readExistingComputerOfferInTx(tx, { managedMachineId: existing.managedId, reportStartRefusal: existing.reportStartRefusal,
+            accountId, now, env, seated, memberHours, homeSources: sizes.length ? sources : undefined }) : undefined;
+    return { sizes, sources, ...existingOffer };
 }
 
 export function registerCloudComputerOfferRoute(app: Fastify): void {
     app.get(CLOUD_COMPUTER_OFFER_PATH_V1, { preHandler: app.authenticate, schema: { response: { 200: CloudComputerOfferV1Schema } } },
         async request => {
-            const query = request.query as { funding?: unknown; existingManagedId?: unknown; encryptedStartReadiness?: unknown } | undefined;
+            const query = request.query as { funding?: unknown; existingManagedId?: unknown; existingStartRefusal?: unknown; encryptedStartReadiness?: unknown } | undefined;
             const funding = query?.funding === 'direct' ? 'direct' : undefined;
-            const existingManagedId = typeof query?.existingManagedId === 'string' ? query.existingManagedId : undefined;
+            // Earlier readers parse a strict response, so only include the reason when requested.
+            const existing = typeof query?.existingManagedId === 'string'
+                ? { managedId: query.existingManagedId, reportStartRefusal: query.existingStartRefusal === '1' } : undefined;
             const provisioners = funding && query?.encryptedStartReadiness === '1' ? await readHomeComputerProvisioners() : undefined;
             return await inReadSnapshot(async tx => {
                 const account = provisioners ? await tx.account.findUniqueOrThrow({ where: { id: request.userId },
                     select: { encryptionMode: true } }) : undefined;
                 const encryptedProvisioners = account?.encryptionMode === 'e2ee' ? provisioners : undefined;
-                const offer = await readCloudComputerOfferInTx(tx, request.userId, new Date(), funding, existingManagedId, encryptedProvisioners);
+                const offer = await readCloudComputerOfferInTx(tx, request.userId, new Date(), funding, existing, encryptedProvisioners);
                 return encryptedProvisioners
                     ? { ...offer, encryptedStartReady: offer.sizes.length > 0 || offer.sources.some(source => source.directTeamProviderSizes?.length) }
                     : offer;

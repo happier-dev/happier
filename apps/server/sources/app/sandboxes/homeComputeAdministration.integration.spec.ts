@@ -1058,6 +1058,58 @@ it.each([false, true])('counts member holds across Team providers and offers the
     }
 });
 
+it.each(['personal', 'Team'] as const)('reports a paused Home provider before Start with %s hours', async payer => {
+    if (payer === 'Team') process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    else delete process.env.HAPPIER_PLANS__CONFIG;
+    const home = await openHome();
+    const member = await home.signIn('member');
+    const team = payer === 'Team' ? await db.team.create({ data: { name: 'Team hours', paidSeats: 1,
+        memberships: { create: { accountId: member.id, role: 'owner' } } } }) : undefined;
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const { managedId, isAt } = await orderComputer({ ...home, owner: member }, home.web.request, team?.id);
+    await isAt('running');
+    const readLease = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
+    const power = async (intent: 'start' | 'stop') => member.post('/v1/machines/managed/controller/admit-control', {
+        action: 'machines.managed.power.set', requestId: randomUUID(),
+        input: { homeId, managedId, intent, when: 'now', expectedRevision: (await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).intentRevision },
+    });
+    expect(await power('stop')).toMatchObject({ status: 200 });
+    await isAt('hibernated');
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const stopped = await readLease();
+    const setState = async (state: 'active' | 'draining' | 'paused') => {
+        const { revision, providers } = await home.read();
+        expect(await home.owner.post('/v1/home/compute/providers/set', { expectedRevision: revision,
+            providers: providers.map(({ entry }) => entry.id === stopped.provider ? { ...entry, state } : entry) }))
+            .toMatchObject({ status: 200 });
+    };
+    const legacyPath = `${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&existingManagedId=${encodeURIComponent(managedId)}`;
+    const path = `${legacyPath}&existingStartRefusal=1`;
+    const readOffer = async () => {
+        const response = await member.get(path);
+        expect(response.status, response.text).toBe(200);
+        return response.body;
+    };
+    expect(await readOffer()).toMatchObject({ sizes: expect.arrayContaining(['small']) });
+    await setState('paused');
+    expect.soft(await readOffer()).toMatchObject({ sizes: expect.arrayContaining(['small']), existingStartRefusal: 'acquisition_disabled' });
+    expect((await member.get(legacyPath)).body).not.toHaveProperty('existingStartRefusal');
+    expect((await home.owner.get(path)).body).not.toHaveProperty('existingStartRefusal');
+    expect(await power('start')).toMatchObject({ status: 200 });
+    await vi.waitFor(async () => {
+        const machine = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+        expect(readManagedAdmissionState(machine.admittedInput).refusedStart).toMatchObject({ errorCode: 'acquisition_disabled' });
+    });
+    expect(await readLease()).toEqual(stopped);
+    await setState('active');
+    expect(await readOffer()).not.toHaveProperty('existingStartRefusal');
+    await setState('draining');
+    expect(await readOffer()).not.toHaveProperty('existingStartRefusal');
+    expect(await power('start')).toMatchObject({ status: 200 });
+    await isAt('running');
+    expect(await readLease()).toMatchObject({ provider: stopped.provider, teamId: team?.id ?? null });
+}, 90_000);
+
 it('offers a new Team provider computer while the stopped Home computer still needs Team hours', async () => {
     process.env.HAPPIER_PLANS__CONFIG = 'cloud';
     const home = await openHome();

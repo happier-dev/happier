@@ -62,6 +62,8 @@ export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
   sizes: z.array(HomeComputeSizeV1Schema),
   /** Funding for the requester's selected existing computer, when it has a Team payer. */
   existingTeamFunding: z.optional(z.enum(['provider', 'usedUp', 'gone'])),
+  /** A paused Home provider blocks this computer's Start. Only sent when requested. */
+  existingStartRefusal: z.optional(z.literal('acquisition_disabled')),
   /** Missing on older Homes. Only an explicit true allows an encrypted start. */
   encryptedStartReady: z.optional(z.boolean()),
   /** What can pay for one. Each has its own hours; those of one never stand in for another's. */
