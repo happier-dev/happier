@@ -11,7 +11,7 @@ import { resolveRelayRuntimeDefaults } from '../firstPartyRuntime/relayRuntime.j
 import { installOrUpdateRelayRuntimeLocal } from '../firstPartyRuntime/relayRuntimeInstall.js';
 import { parseEnvText } from '../firstPartyRuntime/selfHostServerEnv.js';
 import { buildServiceDefinition } from '../service/index.js';
-import { createRelayHostEngine } from './relayHostEngine.js';
+import { createRelayHostEngine, PersonalHomeRuntimeClassificationRequiredError } from './relayHostEngine.js';
 import { provisionRelayHostServiceCommands } from './relayHostServiceCommands.fixture.js';
 
 const host = vi.hoisted(() => ({ homeDir: '', spawnSync: vi.fn(), createConnection: vi.fn() }));
@@ -43,7 +43,7 @@ const remoteUnavailable = {
 
 async function withReleasedInstall(
   run: (fixture: Awaited<ReturnType<typeof writeReleasedInstall>>) => Promise<void>,
-  layout?: 'legacy-preview' | 'custom-storage',
+  layout?: 'legacy-preview' | 'custom-storage' | 'fresh',
 ) {
   const homeDir = await mkdtemp(join(tmpdir(), 'relay-released-install-'));
   host.homeDir = homeDir;
@@ -63,7 +63,7 @@ async function withReleasedInstall(
   }
 }
 
-async function writeReleasedInstall(homeDir: string, layout?: 'legacy-preview' | 'custom-storage') {
+async function writeReleasedInstall(homeDir: string, layout?: 'legacy-preview' | 'custom-storage' | 'fresh') {
   const options = { platform: 'linux', channel: 'stable', mode: 'user', homeDir } as const;
   const defaults = resolveRelayRuntimeDefaults(options);
   const statePath = join(defaults.installRoot, 'self-host-state.json');
@@ -104,16 +104,25 @@ async function writeReleasedInstall(homeDir: string, layout?: 'legacy-preview' |
       stderrPath: join(defaults.logDir, 'server.err.log'),
     },
   });
+  await mkdir(dirname(candidateBinary), { recursive: true });
+  await writeFile(candidateBinary, '#!/bin/sh\n# candidate\n', { mode: 0o755 });
+  const fixture = { options, defaults, statePath, envPath, installedBinary, databasePath, secretPath, candidateBinary, service };
+  if (layout === 'fresh') return fixture;
+
   for (const dir of [dirname(installedBinary), defaults.configDir, dataDir, env.HAPPIER_SERVER_LIGHT_FILES_DIR,
-    env.HAPPIER_SERVER_LIGHT_DB_DIR, dirname(candidateBinary), dirname(service.path)]) {
+    env.HAPPIER_SERVER_LIGHT_DB_DIR, dirname(service.path)]) {
     await mkdir(dir, { recursive: true });
   }
   await writeFile(statePath, JSON.stringify(state));
   await writeFile(envPath, Object.entries(env).map(([key, value]) => `${key}=${value}\n`).join(''));
   await writeFile(installedBinary, '#!/bin/sh\n# installed\n', { mode: 0o755 });
-  await writeFile(candidateBinary, '#!/bin/sh\n# candidate\n', { mode: 0o755 });
-  await writeFile(secretPath, 'fixture-secret');
   await writeFile(service.path, service.contents);
+  await writeHomeData(databasePath, secretPath);
+  return fixture;
+}
+
+async function writeHomeData(databasePath: string, secretPath: string) {
+  await writeFile(secretPath, 'fixture-secret');
   const db = new DatabaseSync(databasePath);
   try {
     db.exec('CREATE TABLE Account (id TEXT PRIMARY KEY NOT NULL); CREATE TABLE SimpleCache (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)');
@@ -122,7 +131,6 @@ async function writeReleasedInstall(homeDir: string, layout?: 'legacy-preview' |
   } finally {
     db.close();
   }
-  return { options, defaults, statePath, envPath, installedBinary, databasePath, secretPath, candidateBinary, service };
 }
 
 describe.skipIf(process.platform !== 'linux')('updating a released managed relay', () => {
@@ -130,6 +138,115 @@ describe.skipIf(process.platform !== 'linux')('updating a released managed relay
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.resetAllMocks();
+  });
+
+  it.each(['relay host install', 'home create', '0.2.28'] as const)('reinstalls a retained Home from %s', async (source) => {
+    await withReleasedInstall(async ({ candidateBinary, databasePath, secretPath, envPath }) => {
+      const engine = createRelayHostEngine({
+        ...remoteUnavailable,
+        resolveLocalInstallVersion: async () => '0.3.0',
+        localInstallPolicy: { runServiceCommands: false, skipHealthCheck: true },
+      });
+      const target = { kind: 'local' } as const;
+      const install = { target, selfHostRelayBinaryOverride: candidateBinary } as const;
+      const personal = { kind: 'personal-home', canonicalServerUrl: publicUrl } as const;
+      const serviceAbsent = { status: 0, stdout: 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n', stderr: '' };
+      if (source !== '0.2.28') {
+        host.spawnSync.mockReturnValue(serviceAbsent);
+        if (source === 'home create') await writePersonalHomeServerArtifactCapability(dirname(candidateBinary));
+        await expect(engine.installOrUpdate({
+          ...install,
+          env: { HAPPIER_SERVER_HOST: address, PORT: port,
+            ...(source === 'home create' ? {} : { HAPPIER_PUBLIC_SERVER_URL: publicUrl }) },
+          ...(source === 'home create' ? { purpose: personal } : {}),
+        })).resolves.toMatchObject({ relayUrl: publicUrl });
+        if (source === 'home create') {
+          // The custom-storage lifecycle test covers an initialized Personal Home database.
+          await writeFile(secretPath, 'fixture-secret');
+        } else {
+          await writeHomeData(databasePath, secretPath);
+        }
+      }
+      const databaseBefore = source === 'home create' ? null : await readFile(databasePath);
+      const envBefore = await readFile(envPath, 'utf8');
+      await expect(engine.readStatus({ target })).resolves.toMatchObject({
+        installed: true, baseUrl: publicUrl, ...(source === '0.2.28' ? { version: 'v0.2.28' } : {}),
+      });
+      host.spawnSync.mockReturnValue(serviceAbsent);
+      await engine.control({ target, mode: 'user', action: 'uninstall' });
+      await expect(engine.readStatus({ target })).resolves.toMatchObject({ installed: false, dataPresent: true });
+      await expect(readFile(envPath, 'utf8')).resolves.toBe(envBefore);
+      if (source !== 'home create') {
+        await expect(engine.installOrUpdate({
+          ...install, purpose: { ...personal, canonicalServerUrl: 'https://other.example.test' },
+        })).rejects.toThrow(PersonalHomeRuntimeClassificationRequiredError);
+      }
+      await expect(engine.installOrUpdate(install)).resolves.toMatchObject({ relayUrl: publicUrl });
+      await expect(engine.readStatus({ target })).resolves.toMatchObject({
+        installed: true, purpose: source === 'home create' ? personal : { kind: 'generic' },
+      });
+      if (databaseBefore) await expect(readFile(databasePath)).resolves.toEqual(databaseBefore);
+      await expect(readFile(secretPath, 'utf8')).resolves.toBe('fixture-secret');
+    }, source === '0.2.28' ? undefined : 'fresh');
+  });
+
+  it('reinstalls a retained Home from the released unsuffixed preview root', async () => {
+    await withReleasedInstall(async ({ options, databasePath, candidateBinary }) => {
+      const engine = createRelayHostEngine({
+        ...remoteUnavailable,
+        resolveLocalInstallVersion: async () => '0.3.0',
+        localInstallPolicy: { runServiceCommands: false, skipHealthCheck: true },
+      });
+      const preview = { target: { kind: 'local' }, mode: 'user', channel: 'preview' } as const;
+      const databaseBefore = await readFile(databasePath);
+      await expect(engine.readStatus(preview)).resolves.toMatchObject({ installed: true, baseUrl: publicUrl });
+
+      host.spawnSync.mockReturnValue({ status: 0, stdout: 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n', stderr: '' });
+      await engine.control({ ...preview, action: 'uninstall' });
+      await expect(engine.installOrUpdate({ ...preview, selfHostRelayBinaryOverride: candidateBinary }))
+        .resolves.toMatchObject({ relayUrl: publicUrl });
+
+      const updated = resolveRelayRuntimeDefaults({ ...options, channel: 'preview' });
+      const updatedDatabasePath = join(updated.dataDir, 'happier-server-light.sqlite');
+      expect(parseEnvText(await readFile(join(updated.configDir, 'server.env'), 'utf8'))).toMatchObject({
+        DATABASE_URL: `file:${updatedDatabasePath}`,
+      });
+      await expect(readFile(updatedDatabasePath)).resolves.toEqual(databaseBefore);
+      await expect(readFile(join(updated.dataDir, 'handy-master-secret.txt'), 'utf8')).resolves.toBe('fixture-secret');
+    }, 'legacy-preview');
+  });
+
+  it('keeps a retained stable Home separate when installing preview', async () => {
+    await withReleasedInstall(async ({ options, statePath, envPath, databasePath, secretPath, candidateBinary }) => {
+      const engine = createRelayHostEngine({
+        ...remoteUnavailable,
+        resolveLocalInstallVersion: async () => '0.3.0',
+        localInstallPolicy: { runServiceCommands: false, skipHealthCheck: true },
+      });
+      const target = { kind: 'local' } as const;
+      const envBefore = await readFile(envPath, 'utf8');
+      const databaseBefore = await readFile(databasePath);
+      host.spawnSync.mockReturnValue({ status: 0, stdout: 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n', stderr: '' });
+      await engine.control({ target, mode: 'user', channel: 'stable', action: 'uninstall' });
+      const retained = await readFile(statePath, 'utf8');
+
+      const previewUrl = 'http://127.0.0.1:43124';
+      await expect(engine.installOrUpdate({
+        target, channel: 'preview', selfHostRelayBinaryOverride: candidateBinary,
+        env: { HAPPIER_SERVER_HOST: address, PORT: '43124', HAPPIER_PUBLIC_SERVER_URL: previewUrl },
+      })).resolves.toMatchObject({ relayUrl: previewUrl });
+
+      const preview = resolveRelayRuntimeDefaults({ ...options, channel: 'preview' });
+      const previewEnv = parseEnvText(await readFile(join(preview.configDir, 'server.env'), 'utf8'));
+      expect(previewEnv.DATABASE_URL?.split('?')[0]).toBe(`file:${join(preview.dataDir, 'happier-server-light.sqlite')}`);
+      await expect(readFile(statePath, 'utf8')).resolves.toBe(retained);
+      await expect(readFile(envPath, 'utf8')).resolves.toBe(envBefore);
+      await expect(readFile(databasePath)).resolves.toEqual(databaseBefore);
+      await expect(readFile(secretPath, 'utf8')).resolves.toBe('fixture-secret');
+      await expect(engine.readStatus({ target, channel: 'stable' })).resolves.toMatchObject({
+        installed: false, dataPresent: true, purpose: { kind: 'generic' },
+      });
+    });
   });
 
   it('updates the installed relay twice in place with its address and data', async () => {

@@ -43,7 +43,7 @@ describe('uninstallRelayRuntimePayloadLocal', () => {
     await expect(readFile(join(installRoot, 'operator-backups', 'snapshot.tar'), 'utf8')).resolves.toBe('keep this too');
   });
 
-  it('retains the Personal Home purpose and version needed to reinstall preserved data', async () => {
+  it('retains Home classification, release lane and version when removing the payload', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-home-uninstall-state-'));
     const installRoot = join(root, 'self-host');
     const statePath = join(installRoot, 'self-host-state.json');
@@ -60,11 +60,17 @@ describe('uninstallRelayRuntimePayloadLocal', () => {
       shimPath,
       statePath,
       logDir,
-      retainedPurpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
-      retainedVersion: '0.3.0-test',
+      retainedState: {
+        channel: 'preview',
+        mode: 'user',
+        purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+        retainedPersonalHomeVersion: '0.3.0-test',
+      },
     });
 
     await expect(readFile(statePath, 'utf8').then((text) => JSON.parse(text))).resolves.toEqual({
+      channel: 'preview',
+      mode: 'user',
       retainedPersonalHomeVersion: '0.3.0-test',
       purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
     });

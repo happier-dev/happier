@@ -64,6 +64,8 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
     await mkdir(defaults.installRoot, { recursive: true });
     await mkdir(defaults.configDir, { recursive: true });
     await writeFile(join(defaults.installRoot, 'self-host-state.json'), JSON.stringify({
+      channel: 'preview',
+      mode: 'user',
       version: '0.3.0-test',
       purpose: PERSONAL_HOME_PURPOSE,
     }), 'utf8');
@@ -477,7 +479,9 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
 
       const statePath = join(runtime.defaults.installRoot, 'self-host-state.json');
       const uninstalledState = JSON.parse(await readFile(statePath, 'utf8'));
-      expect(uninstalledState).toEqual({ retainedPersonalHomeVersion: '0.3.0-test', purpose: PERSONAL_HOME_PURPOSE });
+      expect(uninstalledState).toEqual({
+        channel: 'preview', mode: 'user', retainedPersonalHomeVersion: '0.3.0-test', purpose: PERSONAL_HOME_PURPOSE,
+      });
       await expect(readFile(customDatabasePath)).resolves.toEqual(retainedDatabase);
       await expect(readdir(installedCatalog)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await readFile(join(runtime.defaults.configDir, 'server.env'), 'utf8')).toBe(customEnv);

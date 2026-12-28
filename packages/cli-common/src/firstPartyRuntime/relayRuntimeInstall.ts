@@ -844,8 +844,12 @@ export async function uninstallRelayRuntimePayloadLocal(params: Readonly<{
   shimPath: string;
   statePath: string;
   logDir: string;
-  retainedPurpose?: ManagedRelayPurpose;
-  retainedVersion?: string;
+  retainedState?: Readonly<{
+    channel?: string;
+    mode?: string;
+    purpose: ManagedRelayPurpose;
+    retainedPersonalHomeVersion?: string;
+  }>;
 }>): Promise<void> {
   const entryNames = await listRelayRuntimeManagedRootEntries(params.installRoot);
   await clearNamedRootEntries({
@@ -853,11 +857,8 @@ export async function uninstallRelayRuntimePayloadLocal(params: Readonly<{
     entryNames,
   });
   await removeRuntimePayloadPath(params.shimPath);
-  if (params.retainedPurpose) {
-    await writeJsonFile(params.statePath, {
-      ...(params.retainedVersion ? { retainedPersonalHomeVersion: params.retainedVersion } : {}),
-      purpose: params.retainedPurpose,
-    });
+  if (params.retainedState) {
+    await writeJsonFile(params.statePath, params.retainedState);
   } else {
     await rm(params.statePath, { force: true });
   }

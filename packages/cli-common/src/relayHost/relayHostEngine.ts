@@ -2048,7 +2048,10 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const lane = { platform: process.platform, mode, channel, homeDir: homedir() };
     const defaults = resolveRelayRuntimeIncumbentPaths(await resolveLocalRelayRuntimeDefaults(lane),
       await resolveRelayRuntimeInstallRootMigrationSource(lane));
-    const persistedPurpose = await readPersistedManagedRelayPurpose(defaults);
+    const statePath = join(defaults.installRoot, 'self-host-state.json');
+    const persistedStateText = await readOptionalMutationAuthorityText(statePath);
+    const persistedState = persistedStateText ? tryParseJsonObject(persistedStateText) : null;
+    const persistedPurpose = resolvePersistedManagedRelayPurpose(persistedState);
     const purpose = resolveEffectiveLocalMutationPurpose({
       persisted: persistedPurpose,
       requested: parsed.purpose,
@@ -2058,17 +2061,23 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       homeDir: homedir(),
       platform: process.platform,
     });
-    const personalHomeLayout = purpose?.kind === 'personal-home' || (!persistedPurpose && await hasMeaningfulPersonalHomeData(mutationLayout))
+    const dataPresent = purpose?.kind !== 'personal-home' && await hasMeaningfulPersonalHomeData(mutationLayout);
+    const retainedPurpose = persistedPurpose?.kind === 'personal-home' || dataPresent ? persistedPurpose : undefined;
+    const personalHomeLayout = purpose?.kind === 'personal-home' || (!persistedPurpose && dataPresent)
       ? mutationLayout
       : null;
     const serverBinaryName = process.platform === 'win32' ? 'happier-server.exe' : 'happier-server';
     const installServerBinaryPath = join(defaults.installRoot, 'bin', serverBinaryName);
-    const statePath = join(defaults.installRoot, 'self-host-state.json');
-    const persistedStateText = await readOptionalMutationAuthorityText(statePath);
-    const persistedState = persistedStateText ? tryParseJsonObject(persistedStateText) : null;
-    const retainedPersonalHomeVersion = typeof persistedState?.version === 'string' && persistedState.version.trim()
+    const retainedPersonalHomeVersion = retainedPurpose?.kind === 'personal-home' && typeof persistedState?.version === 'string'
       ? persistedState.version.trim()
-      : null;
+      : '';
+    const retainedState = retainedPurpose ? {
+      purpose: retainedPurpose,
+      // The legacy unsuffixed root is shared by historical release rings.
+      ...(typeof persistedState?.channel === 'string' ? { channel: persistedState.channel } : {}),
+      ...(typeof persistedState?.mode === 'string' ? { mode: persistedState.mode } : {}),
+      ...(retainedPersonalHomeVersion ? { retainedPersonalHomeVersion } : {}),
+    } : undefined;
     const stdoutPath = join(defaults.logDir, 'server.out.log');
     const stderrPath = join(defaults.logDir, 'server.err.log');
     const backend = resolveServiceBackend({ platform: process.platform, mode }) as ServiceBackend;
@@ -2120,12 +2129,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         shimPath: join(defaults.binDir, serverBinaryName),
         statePath,
         logDir: defaults.logDir,
-        ...(persistedPurpose?.kind === 'personal-home' ? { retainedPurpose: persistedPurpose } : {}),
-        ...(persistedPurpose?.kind === 'personal-home' && retainedPersonalHomeVersion
-          ? { retainedVersion: retainedPersonalHomeVersion }
-          : {}),
+        retainedState,
       });
-      if (persistedPurpose?.kind !== 'personal-home' && existsSync(statePath)) {
+      if (!retainedState && existsSync(statePath)) {
         throw new Error('Failed to remove the Home’s state file.');
       }
     };
