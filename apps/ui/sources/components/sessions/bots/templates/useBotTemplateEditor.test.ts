@@ -207,8 +207,9 @@ describe('template pane and page Account buffer', () => {
                 instructions: roleInstructionsFromTextV1('Retain me') } } } }));
             buffer.editRelease({ version: '2.0.0', changelog: 'A careful edit' });
             buffer.editNeedAuthoring({ open: true, kind: 'mcpServers', name: 'Review helpers', endpoint: 'review-tools' });
-            redraft = { ...redraft, content: { ...redraft.content, startsAs: { ...redraft.content.startsAs, role: { ...redraft.content.startsAs.role,
-                instructions: roleInstructionsFromTextV1('Concurrent Bot redraft') } } } };
+            redraft = { ...redraft, content: { ...redraft.content, identity: { ...redraft.content.identity, description: 'Updated Bot description' },
+                startsAs: { ...redraft.content.startsAs, role: { ...redraft.content.startsAs.role,
+                    instructions: roleInstructionsFromTextV1('Concurrent Bot redraft') } } } };
             home!.boundary.replaceStoredRow({ ...stored, headerVersion: 5, bodyVersion: 5,
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify(redraft) }) });
             publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['artifact'], entityIds: [artifactId] }, 'socket');
@@ -230,7 +231,7 @@ describe('template pane and page Account buffer', () => {
         await act(async () => { await buffer.commit(page.getCurrent().save); });
         expect(buffer.getSnapshot()).toMatchObject({ status: 'conflict', errorCode: 'version_mismatch',
             draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Retain me') } } } } });
-        buffer.useRevision({ headerVersion: 5, bodyVersion: 5 });
+        buffer.useRevision({ draft: redraft, revision: { headerVersion: 5, bodyVersion: 5 } });
         const { BotTemplatePublishButton } = await import('./BotTemplatePublishButton');
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const screen = await renderMountedCurrentUiContext(React.createElement(BotTemplatePublishButton, {
@@ -240,7 +241,8 @@ describe('template pane and page Account buffer', () => {
         await expect.poll(() => ({ status: buffer.getSnapshot().status, errorCode: buffer.getSnapshot().errorCode }))
             .toEqual({ status: 'saved', errorCode: undefined });
         expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({
-            content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Retain me') } } } });
+            content: { identity: { description: 'Updated Bot description' },
+                startsAs: { role: { instructions: roleInstructionsFromTextV1('Retain me') } } } });
         await vi.waitFor(() => expect(push).toHaveBeenCalled());
         expect(push.mock.calls.at(-1)?.[0]).toMatchObject({ pathname: '/settings/plugins/publish',
             params: { templateArtifactId: artifactId, templateServerId: serverId } });

@@ -305,10 +305,14 @@ function SaveState(props: BodyProps) {
         try {
             const { draft: other, revision } = await readUiBotTemplateAuthorDraft({ serverId: props.serverId,
                 artifactId: props.artifactId, expectedAccountId: props.scope.accountId });
-            const useBase = await Modal.confirm(t('botTemplates.reviewOther'),
-                `${other.content.identity.name}\n\n${readRoleInlineInstructionsV1(other.content.startsAs.role.instructions)}\n\n${other.content.firstTask ?? ''}`,
+            // Include every changed section in the other revision, even if the author starts editing it during review.
+            const changedSections = joinHappierFacts(...Array.from(props.buffer.reviewRevision(other), key => t(key)));
+            const reviewText = [changedSections, other.content.identity.name,
+                readRoleInlineInstructionsV1(other.content.startsAs.role.instructions), other.content.firstTask]
+                .filter(Boolean).join('\n\n');
+            const useBase = await Modal.confirm(t('botTemplates.reviewOther'), reviewText,
                 { confirmText: t('botTemplates.useOtherBase') });
-            if (useBase) props.buffer.useRevision(revision);
+            if (useBase) props.buffer.useRevision({ draft: other, revision });
         } catch { await Modal.alert(t('common.error'), t('botTemplates.unavailable')); }
         finally { setReviewing(false); }
     };

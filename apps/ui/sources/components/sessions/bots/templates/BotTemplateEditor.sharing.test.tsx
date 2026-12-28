@@ -4,7 +4,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { projectBotTemplateArtifactHeaderV1, projectBotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { projectBotTemplateArtifactHeaderV1, projectBotTemplateReleaseV1, type BotTemplateDraftV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateEditor } from './BotTemplateEditor';
 import { ReviewedDocumentShareSheet } from '@/components/sharing/documents/ReviewedDocumentShareSheet';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -37,6 +37,107 @@ vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import(
 
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 afterEach(async () => { await home?.dispose(); home = undefined; });
+
+describe('reviewing a newer Bot template draft', () => {
+    it.each(['description and instructions', 'setup and name', 'overlapping edits'] as const)(
+        'recovers %s through the editor', async scenario => {
+            const draftId = '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d';
+            const serverUrl = 'https://template-draft-review.test';
+            let source: ReturnType<typeof createPlainSessionByIdResponseFixture> | undefined;
+            const sourceReads = createSessionReadBatchFetchBoundary(async input =>
+                new URL(String(input)).pathname === '/v2/sessions/source' && source ? Response.json(source) : null);
+            home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true,
+                serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
+                handleRequest: (path, init) => sourceReads(serverUrl + path, init),
+            });
+            const serverId = home.home.id;
+            source = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'source',
+                metadata: { path: '/garden', host: 'author', work: { templateDraftRef: { serverId, artifactId: draftId } } } }));
+            const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'source' },
+                releaseArtifactId: 'f77c79f3-beb6-4e4b-8e89-5f3957a48589',
+                content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, firstTask: 'Check the beds',
+                    startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset',
+                        name: 'Garden', createdAt: 1, updatedAt: 1 }),
+                    role: RoleArtifactV1Schema.parse({ name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'),
+                        runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true }), skills: [] },
+                    memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+                candidates: { skills: [], memoryRules: [] } };
+            const seed = (body: BotTemplateDraftV1, version: number) => home!.boundary.replaceStoredRow(createPlainArtifactHttpFixture({
+                id: draftId, title: body.content.identity.name, isDecrypted: true, header: projectBotTemplateArtifactHeaderV1(body),
+                body: JSON.stringify(body), access: 'owner', publicAudience: 'none',
+                headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
+            }, 'artifact-account'));
+            seed(draft, 1);
+            const { ModalProvider } = await import('@/modal');
+            const screen = await renderScreen(<ModalProvider><BotTemplateEditor artifactId={draftId} serverId={serverId} /></ModalProvider>);
+            const confirm = vi.mocked(Modal.confirm);
+            const readSaved = () => JSON.parse(home!.boundary.readPlainBody(draftId)!);
+            const content = draft.content;
+            const other = structuredClone(draft);
+            const needs = [{ key: 'calendar', name: 'Garden calendar', requirement: 'required' as const,
+                purpose: 'Track planting dates', skipConsequence: '', serviceId: 'calendar' }];
+            const overlap = scenario === 'overlapping edits';
+            const setup = scenario === 'setup and name';
+            if (setup) other.content.needs.connectedAccounts = needs;
+            else other.content.identity.description = 'Seasonal plant care';
+            if (overlap) other.content.firstTask = 'Check the greenhouse';
+            const testId = setup ? 'bot-template-name' : overlap ? 'bot-template-description' : 'bot-template-instructions';
+            const local = setup ? 'Kitchen garden' : overlap ? 'Care for herbs' : 'Grow basil';
+            const field = (id: string) => screen.find(node => node.props.testID === id && typeof node.props.onBlur === 'function');
+            const edit = async (id: string, value: string) => {
+                await act(async () => { field(id).props.onFocus(); });
+                await act(async () => { screen.changeTextByTestId(id, value); });
+            };
+            const blur = async (id: string) => { await act(async () => { field(id).props.onBlur(); }); };
+            const conflict = 'bot-template-conflict.action';
+            const review = async () => {
+                let decide!: (accepted: boolean) => void;
+                confirm.mockImplementationOnce(() => new Promise(resolve => { decide = resolve; }));
+                await screen.pressByTestIdAsync(conflict);
+                await waitForHomeGovernance(() => expect(decide).toBeDefined());
+                return decide;
+            };
+            try {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-editor')).not.toBeNull());
+                if (testId === 'bot-template-instructions') await screen.pressByTestIdAsync('bot-template-instructions-disclosure');
+                await edit(testId, local);
+                seed(other, 2);
+                await blur(testId);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(conflict)).not.toBeNull());
+                if (overlap) {
+                    const cancel = await review();
+                    await act(async () => { cancel(false); });
+                    expect(screen.findByTestId(conflict)).not.toBeNull();
+                    expect(field(testId).props.value).toBe(local);
+                    expect(readSaved()).toEqual(other);
+                }
+                const accept = await review();
+                const message = confirm.mock.calls.at(-1)?.[1];
+                expect(message).toContain(t(setup ? 'botTemplateRecipient.needs' : 'botTemplates.description'));
+                if (overlap) {
+                    expect(message).toContain(t('botTemplates.firstTask'));
+                    expect(screen.findByTestId(conflict)).not.toBeNull();
+                    expect(readSaved()).toEqual(other);
+                    await edit('bot-template-firstTask', 'Check the basil');
+                }
+                await act(async () => { accept(true); });
+                await blur(overlap ? 'bot-template-firstTask' : testId);
+                const expected = { ...other.content,
+                    identity: setup ? { ...content.identity, name: local }
+                        : overlap ? { ...content.identity, description: local } : other.content.identity,
+                    firstTask: overlap ? 'Check the basil' : other.content.firstTask,
+                    startsAs: scenario === 'description and instructions' ? { ...content.startsAs, role: {
+                        ...content.startsAs.role, instructions: roleInstructionsFromTextV1(local),
+                    } } : other.content.startsAs,
+                };
+                await waitForHomeGovernance(() => expect(readSaved().content).toEqual(expected));
+            } finally {
+                confirm.mockClear();
+                await screen.unmount();
+            }
+        },
+    );
+});
 
 describe('reviewed template release from the editor', () => {
     it('submits the selected Account once without requiring a signed-in link or another review', async () => {
