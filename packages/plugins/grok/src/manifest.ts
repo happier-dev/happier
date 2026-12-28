@@ -18,6 +18,7 @@ import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIR
 const XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
   accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['issuer', 'clientId'] } as const;
 
+const XAI_API_KEY_DIRECT_EXPORT = { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } as const;
 
 const installScript = 'curl -fsSL https://x.ai/cli/unified/install.sh | GROK_CHANNEL=stable bash';
 
@@ -75,12 +76,13 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
           }, {
             id: 'api-key', kind: 'manual', apiKey: true, title: { key: 'plugins.grok.text.xaiApiKey', fallback: 'xAI API key' },
-            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+            directExport: XAI_API_KEY_DIRECT_EXPORT,
             credentialOrigin: 'authentication', outcomeReconciliation: 'none',
             fields: [{ id: 'apiKey', title: { key: 'bundledPlugins.shared.xaiApiKey', fallback: 'xAI API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {
             id: 'native-import', kind: 'manual', title: { key: 'plugins.grok.text.importGrokLogin', fallback: 'Import Grok login' },
-            // Only the access projection, whatever kind was recorded: an imported login may carry a refresh token.
+            // The recorded kind selects the static key or the subscription's access projection.
+            directExport: XAI_API_KEY_DIRECT_EXPORT,
             accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
