@@ -405,7 +405,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
 
             const runDiscovery = async () => {
                 const printDisabledCalls: string[][] = [];
-                const listCalls: string[][] = [];
+                const stateCalls: string[][] = [];
                 const inventory = await discoverHappierServices({
                     platform: 'darwin',
                     uid: 501,
@@ -425,15 +425,15 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                                     '}',
                                 ].join('\n');
                             }
-                            if (args[0] === 'list') {
-                                listCalls.push([...args]);
-                                return `PID\tStatus\tLabel\n1234\t0\t${args[1]}\n`;
+                            if (args[0] === 'print') {
+                                stateCalls.push([...args]);
+                                return `${args[1]} = {\n\tstate = running\n\tpid = 1234\n}\n`;
                             }
                             return null;
                         },
                     },
                 });
-                return { inventory, printDisabledCalls, listCalls };
+                return { inventory, printDisabledCalls, stateCalls };
             };
 
             const first = await runDiscovery();
@@ -446,7 +446,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                 ['system', 'com.happier.cli.daemon.sys2', false, true],
                 ['user', 'happier-server-custom', true, true],
             ]);
-            expect(first.listCalls).toHaveLength(7);
+            expect(first.stateCalls).toHaveLength(7);
             expect(first.printDisabledCalls).toEqual([
                 ['print-disabled', 'gui/501'],
                 ['print-disabled', 'system'],
@@ -539,8 +539,8 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                             }
                             return 'disabled services = {}\n';
                         }
-                        if (args[0] === 'list') {
-                            return `PID\tStatus\tLabel\n99\t0\t${args[1]}\n`;
+                        if (args[0] === 'print') {
+                            return `${args[1]} = {\n\tstate = running\n\tpid = 99\n}\n`;
                         }
                         return null;
                     },
