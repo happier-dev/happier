@@ -40,22 +40,27 @@ async function readDirectory(
   }
 }
 
+export async function readGithubAssigneeChoices(
+  input: Readonly<{ route: GithubRepositoryRouteV1; repositoryId: string | null }>,
+  client: GithubApiClientV1,
+): Promise<GithubPropertyChoicesV1['assignees']> {
+  const members = await readDirectory({ ...input, directory: 'assignees' }, client);
+  return members.kind === 'unavailable' ? members : Object.freeze({
+    kind: 'available' as const,
+    choices: Object.freeze(members.choices.map(login => Object.freeze({ login }))),
+  });
+}
+
 /** Reuses the entry's admitted client: no second admission, credential read or repository fetch. */
 export async function readGithubPropertyChoices(
   input: Readonly<{ route: GithubRepositoryRouteV1; repositoryId: string | null }>,
   client: GithubApiClientV1,
 ): Promise<GithubPropertyChoicesV1> {
   const [assignees, labels] = await Promise.all([
-    readDirectory({ ...input, directory: 'assignees' }, client),
+    readGithubAssigneeChoices(input, client),
     readDirectory({ ...input, directory: 'labels' }, client),
   ]);
-  return Object.freeze({
-    assignees: assignees.kind === 'unavailable' ? assignees : Object.freeze({
-      kind: 'available' as const,
-      choices: Object.freeze(assignees.choices.map(login => Object.freeze({ login }))),
-    }),
-    labels,
-  });
+  return Object.freeze({ assignees, labels });
 }
 
 /** Reserve the real failure shape before Overview's existing status-row fitting. */

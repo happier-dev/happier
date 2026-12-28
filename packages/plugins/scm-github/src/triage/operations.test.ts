@@ -2168,6 +2168,24 @@ describe('GitHub Triage source operations', () => {
 });
 
 describe('GitHub task creation places', () => {
+  it('reads the selected repository’s current assignees only when requested', async () => {
+    const stub = createStubGithubTransport({ respond: request => ({
+      status: 200, body: new URL(request.url).pathname.endsWith('/assignees')
+        ? [{ login: 'octocat' }] : GITHUB_REPOSITORY_RESPONSE,
+    }) });
+    const input = { v: 1 as const, instance: configuredInstance({ scope: 'repository' }), scopeId: REPOSITORY_KEY };
+    const place = await listGithubCreationPlaces(input, stub.context);
+    expect(place).toMatchObject({ kind: 'page', places: [{ assigneeDirectoryScopeId: REPOSITORY_KEY }] });
+    expect(stub.requests).toHaveLength(1);
+    const opened = await listGithubCreationPlaces({ ...input, includeAssignees: true }, stub.context);
+    expect(opened).toMatchObject({ kind: 'page', places: [{
+      id: REPOSITORY_KEY, taskFieldChoices: { assigneeIds: [{ id: 'octocat', label: 'octocat' }] },
+    }] });
+    expect(stub.requests.map(request => new URL(request.url).pathname)).toEqual([
+      '/repos/' + REPOSITORY_KEY, '/repos/' + REPOSITORY_KEY, '/repos/' + REPOSITORY_KEY + '/assignees',
+    ]);
+  });
+
   it('lists named repository places before loading repository creation details', async () => {
     const stub = createStubGithubTransport({ respond: () => ({ status: 200, body: [GITHUB_REPOSITORY_RESPONSE] }) });
     const result = await listGithubCreationPlaces({ v: 1, instance: configuredInstance({ scope: 'account' }) }, stub.context);

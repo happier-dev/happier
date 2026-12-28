@@ -267,6 +267,7 @@ export default {
         { id: 'new-task', label: 'New task', icon: 'check', title: 'Put a task where it belongs.', text: 'New task opens with the place you used last: a Linear team, a Jira project, a GitHub repository, or your personal tasks in Happier.',
           points: [
             'View and manage Linear, Jira Cloud, GitHub issues, and built-in Happier tasks in one place',
+            'Choose assignees from the GitHub repository while you create an issue',
             'Edit fields, transition statuses, and post comments with explicit confirmation first',
           ],
           pic: { r11: 'issues/tasks-create', size: DESK, crop: [1627, 80, 1160, 1480], alt: 'Tasks with New task open: where does it belong, with Checkout in Linear last used, Personal tasks in Happier, GitHub repositories, Linear teams and Jira projects, beside tasks from Linear, Jira, GitHub and Happier.' }, },

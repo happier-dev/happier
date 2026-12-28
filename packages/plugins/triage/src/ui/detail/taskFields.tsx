@@ -427,11 +427,29 @@ export function TriageCreateTaskFields(props: Readonly<{
       }
     }
   }, [choosing, sourceEntries, placeReads.read, placeQuery, placeReads.pages]);
-  // A source with a directory reads it for an existing entry; before the task exists there is none to read yet.
-  const assigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
+  const assigneeScope = (child ?? chosen?.place)?.assigneeDirectoryScopeId;
+  const assigneePage = assigneeScope === undefined || chosen === undefined ? undefined
+    : placeReads.pages.get(triageTaskCreationPlacesKeyV1(chosen.source.sourceInstanceId, assigneeScope, undefined, true));
+  const readAssignees = () => {
+    if (assigneeScope !== undefined && chosenEntry?.places !== undefined) {
+      placeReads.read({ instance: chosenEntry.source.configured, operation: chosenEntry.places,
+        scopeId: assigneeScope, includeAssignees: true });
+    }
+  };
+  const assigneeChoices = assigneePage?.places.find(place => place.id === assigneeScope)?.taskFieldChoices?.assigneeIds;
+  const accountAssigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
     happier: chosen !== undefined && sameTriageSourceIdentity(chosen.source.configured.instance.source, INTERNAL_TASK_SOURCE_V1),
     ...(chosen?.kind.taskCapabilities?.fieldChoices === true ? { otherwise: { status: 'unavailable' as const,
       unavailableLabel: text('plugins.triage.tasks.assignees.afterCreate', 'Assign people once the task is created') } } : {}) });
+  const assigneeDirectory = assigneeScope === undefined ? accountAssigneeDirectory : {
+    choices: assigneeChoices ?? accountAssigneeDirectory?.choices ?? [],
+    state: {
+      status: assigneeChoices !== undefined ? 'ready' as const : assigneePage?.status === 'failed' || assigneePage?.status === 'ready'
+        ? 'unavailable' as const : 'loading' as const,
+      onOpen: readAssignees,
+      ...(assigneePage?.status === 'failed' ? { retry: readAssignees } : {}),
+    },
+  };
   const assigneeNames = useTriageAssigneeNames(assigneeLabels, assigneeDirectory);
   const candidates = React.useMemo(() => triageTaskRelationCandidatesV1(props.suggestionRows ?? []), [props.suggestionRows]);
   const allPlaces = choices.map(choice => ({ source: choice.source.configured.instance.source, sourceInstanceId: choice.source.sourceInstanceId,
@@ -525,6 +543,19 @@ export function TriageCreateTaskFields(props: Readonly<{
       const next: Record<string, unknown> = { ...previous, initialStatusId: undefined };
       if (sourceChanged) {
         for (const field of ['assigneeIds', 'labelIds', 'parent', 'scopeId', 'projectId', 'priority', 'estimate']) delete next[field];
+      } else {
+        const nextScope = (refinement ?? choice.place)?.assigneeDirectoryScopeId;
+        if (nextScope !== assigneeScope && (nextScope !== undefined || assigneeScope !== undefined)) {
+          const directory = nextScope === undefined ? undefined
+            : placeReads.pages.get(triageTaskCreationPlacesKeyV1(choice.source.sourceInstanceId, nextScope, undefined, true))
+              ?.places.find(place => place.id === nextScope)?.taskFieldChoices?.assigneeIds;
+          const eligible = new Set(directory?.map(person => person.id));
+          const retained = Array.isArray(previous.assigneeIds)
+            ? previous.assigneeIds.filter((id): id is string => typeof id === 'string' && eligible.has(id))
+            : [];
+          if (retained.length > 0) next.assigneeIds = retained;
+          else delete next.assigneeIds;
+        }
       }
       return next;
     });
@@ -811,7 +842,7 @@ export function TriageCreateTaskFields(props: Readonly<{
             placeholder={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes, or type / for blocks…')} disabled={locked}
             value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => setDraft(previous => ({ ...previous, body: value }))} />}
         </Stack>
-        {pills.length === 0 ? null : <PropertyList presentation="pills" items={pills} disabled={locked}
+        {pills.length === 0 ? null : <PropertyList key={assigneeScope === undefined ? undefined : JSON.stringify([chosen?.source.sourceInstanceId, assigneeScope])} presentation="pills" items={pills} disabled={locked}
           accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />}
         {sessionTarget === undefined ? null : <Item title={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')}
           accessory={<Toggle label={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')} value={linkSession} onChange={setLinkSession}

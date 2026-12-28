@@ -826,6 +826,60 @@ it('keeps a picked assignee named when the draft searches for someone else', asy
   expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['bob-account'] }]);
 });
 
+it('loads repository assignees on open and sends the selected ones with create after switching repositories', async () => {
+  const configured = createTriageSourceV1Fixture().configuredInstance;
+  const targetedContributions = withCreationPlaces(targetedTaskSource(configured.instance.source, 'issue', 'create',
+    false, ['title', 'assigneeIds', 'scopeId'], [], undefined, true));
+  const reads: string[] = [];
+  const saved: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'repository-assignees', mountNonce: 'draft' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{
+        configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: 'GitHub',
+      }]} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Update the guide' }}
+        onApplied={async () => undefined} onClose={() => undefined} />),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+        overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      handlers: { executeAction: ({ action, input }) => {
+        if (typeof action === 'object' && action.localId === 'list-creation-places') {
+          const request = input as { scopeId?: string; includeAssignees?: boolean };
+          const places = ['Docs', 'Mobile'].map(id => ({
+            id, label: id, kindId: 'issue', fields: { scopeId: id }, assigneeDirectoryScopeId: id,
+          }));
+          if (request.scopeId === undefined) return { kind: 'page', status: 'complete', places };
+          if (request.includeAssignees === true) reads.push(request.scopeId);
+          const login = request.scopeId === 'Docs' ? 'ada' : 'grace';
+          return { kind: 'page', status: 'complete', places: places.filter(p => p.id === request.scopeId)
+            .map(p => ({ ...p, ...(request.includeAssignees ? { taskFieldChoices: { assigneeIds: [{ id: login, label: login }] } } : {}) })) };
+        }
+        saved.push(TriageCreateTaskActionInputV1Schema.parse(input));
+        return { kind: 'refused', reason: 'unavailable' };
+      } },
+    });
+  });
+  mounted.push(fixture);
+  const press = async (role: 'button' | 'menuitemcheckbox' | 'menuitemradio', name: string) => {
+    await act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
+  };
+  await press('button', 'Docs');
+  expect(reads).toEqual([]);
+  await press('button', 'Assignees, Nobody');
+  expect(reads).toEqual(['Docs']);
+  await press('menuitemcheckbox', 'ada');
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
+  await press('menuitemradio', 'Mobile');
+  expect(reads).toEqual(['Docs']);
+  await press('button', 'Assignees, Nobody');
+  expect(reads).toEqual(['Docs', 'Mobile']);
+  await press('menuitemcheckbox', 'grace');
+  await press('button', 'Create task');
+  expect(saved.map(write => write.fields)).toEqual([{ title: 'Update the guide', scopeId: 'Mobile', assigneeIds: ['grace'] }]);
+});
+
 it('never offers a typed assignee field where the source has no people directory for a draft', async () => {
   const { fixture } = await mountAssigneeDraft({ internal: false });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
