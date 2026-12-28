@@ -4222,7 +4222,7 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement, handoffs }: { handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement, handoffs, observeSaves }: { observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>;
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
@@ -4259,10 +4259,19 @@ describe('Studio editing commands', () => {
         let packageBytes = image ? encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image] }) : undefined;
         const opened: DesignArtifactEditorOpened = {
             artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, canEdit: true,
+            ...(observeSaves ? { storageMode: observeSaves } : {}),
             ...(packageBytes ? { media: decodeDesignPackageV1(packageBytes) } : {}),
             ...(handoffs ? { storeCopy: handoffs.storeCopy } : {}),
         };
         let head = opened;
+        let savedBy: DesignArtifactEditorOpened['savedBy'];
+        const versions = new Map([[opened.revision.bodyVersion, opened]]);
+        const historical = vi.fn(async (revision: DesignArtifactEditorOpened['revision']) => {
+            const saved = versions.get(revision.bodyVersion);
+            if (!saved) throw new Error('Revision unavailable');
+            return saved;
+        });
+        let revisionListener: Parameters<NonNullable<DesignEditorMountInput['watchRevision']>>[1] | undefined;
         let rejectEdit: Error | undefined;
         const status = vi.fn();
         const confirm = vi.fn(async () => true);
@@ -4273,8 +4282,11 @@ describe('Studio editing commands', () => {
                 import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
                 if (id === 'artifact.get') {
                     if (packageBytes) options?.artifactBinaryTransfer?.opened?.('work', packageBytes);
+                    const selected = (value as { revision?: typeof head.revision }).revision;
+                    const saved = selected ? versions.get(selected.bodyVersion) : head;
+                    if (!saved) return { artifact: null };
                     return { artifact: { artifactId: 'work', header: { kind: work.kind, title: 'Pricing' }, access: 'owner',
-                        body: packageBytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : JSON.stringify(head.work), revision: head.revision } };
+                        body: packageBytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : JSON.stringify(saved.work), revision: saved.revision } };
                 }
                 if (id !== 'artifact.update') throw new Error(id);
                 const destination = value as { uploadHandle?: string; expectedRevision: typeof head.revision; body: string };
@@ -4284,7 +4296,8 @@ describe('Studio editing commands', () => {
                         uploadHandle: destination.uploadHandle })!.bytes : undefined;
                 const media = packageBytes && decodeDesignPackageV1(packageBytes);
                 const revision = { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 };
-                head = { ...head, work: JSON.parse(media?.snapshot ?? destination.body), media, revision };
+                head = { ...head, work: JSON.parse(media?.snapshot ?? destination.body), media, revision, savedBy };
+                if (observeSaves) versions.set(revision.bodyVersion, head);
                 persist();
                 return { artifactId: 'work', revision };
             } } } } as unknown as PluginAccountActionContext;
@@ -4318,6 +4331,7 @@ describe('Studio editing commands', () => {
                 head = { ...head, title: (value as { title: string }).title, revision };
                 return { artifactId: 'work', revision };
             }
+            if (observeSaves && id === DESIGN_ACTION_IDS.restore) return designActions[id].run(value, artifactBoundary);
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
             await beforeEdit?.();
             const action = designActions[DESIGN_ACTION_IDS.edit];
@@ -4355,6 +4369,10 @@ describe('Studio editing commands', () => {
         const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
             opened: head, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+            ...(observeSaves ? {
+                accountEncryptionMode: observeSaves, selfAccountId: 'owner', readHistoricalWork: historical,
+                watchRevision: async (_artifactId, listener) => { revisionListener = listener; return { dispose() {} }; },
+            } : {}),
             ...(onImplement ? { onImplement } : {}),
             ...(handoffs ? { openWorkShare: handoffs.openWorkShare, onStoreReplace() {},
                 appearanceSource: watchDesignAppearance({
@@ -4390,7 +4408,20 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
-        return { host, reload, deviceReads, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen,
+        return { host, reload, deviceReads, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, historical,
+            publishRevision: () => revisionListener?.(head.revision),
+            async saveObservedText(nodeId: string, text: string, author?: DesignArtifactEditorOpened['savedBy']) {
+                savedBy = author;
+                try {
+                    await designActions[DESIGN_ACTION_IDS.edit].run({
+                        ref: { serverId: 'home', artifactId: 'work' }, frameId, expectedRevision: head.revision,
+                        expectedFrameRevision: head.work.frames[frameId]!.frameRevision, mutationId: 'outside-' + head.revision.bodyVersion,
+                        operations: [{ op: 'set_text', nodeId, text }],
+                    }, { ...artifactBoundary, accountScope: { serverId: 'home', accountId: author?.accountId ?? 'collaborator' } });
+                } finally {
+                    savedBy = undefined;
+                }
+            },
             /** What the host pushes when the App loses the Home, and when it is connected again. */
             connection: (state: 'lost' | 'back') => presenceListener?.(state === 'lost' ? null : { v: 1, artifactId: 'work', state: 'active', viewers: [] }), nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             editFromAnotherStudio: async (operations: unknown, targetFrameId = frameId) => designActions[DESIGN_ACTION_IDS.edit].run({
@@ -5309,6 +5340,82 @@ describe('Studio editing commands', () => {
         await act(async () => band('Redo').click());
         expect(Object.keys(f.nodes()).sort()).toEqual(duplicated.sort());
         expect(f.writes()).toHaveLength(3);
+    });
+
+    const ownAgent = { kind: 'agent', accountId: 'owner', sessionId: 'side-chat' } as const;
+
+    it.each(['plain', 'e2ee'] as const)('undoes an ordinary Agent save on a %s Design before the canvas edit it followed', async mode => {
+        const f = await studio({ observeSaves: mode });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const textOnCanvas = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const original = textOnCanvas().textContent;
+        await act(async () => {
+            textOnCanvas().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            textOnCanvas().textContent = 'Typed before';
+            textOnCanvas().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(textOnCanvas().textContent).toBe('Typed before');
+        await f.saveObservedText(textId, 'Ordinary Agent save', ownAgent);
+        await act(async () => f.publishRevision());
+        expect(textOnCanvas().textContent).toBe('Ordinary Agent save');
+        expect(button('Undo').disabled).toBe(false);
+        await act(async () => button('Undo').click());
+        expect(textOnCanvas().textContent).toBe('Typed before');
+        expect(button('Redo').disabled).toBe(false);
+        await act(async () => button('Redo').click());
+        expect(textOnCanvas().textContent).toBe('Ordinary Agent save');
+        await act(async () => button('Undo').click());
+        await act(async () => button('Undo').click());
+        expect(textOnCanvas().textContent).toBe(original);
+        expect(button('Undo').disabled).toBe(true);
+        expect(f.historical).not.toHaveBeenCalled();
+    });
+
+    it('keeps coalesced ordinary Agent saves as separate steps in save order', async () => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const original = f.nodes()[textId]!;
+        await f.saveObservedText(textId, 'Agent one', ownAgent);
+        await f.saveObservedText(textId, 'Agent two', ownAgent);
+        await act(async () => f.publishRevision());
+        expect(button('Undo').disabled).toBe(false);
+        await act(async () => button('Undo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent one' });
+        await act(async () => button('Undo').click());
+        expect(f.nodes()[textId]).toEqual(original);
+        await act(async () => button('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent one' });
+        await act(async () => button('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent two' });
+        expect(f.historical).toHaveBeenCalledExactlyOnceWith({ bodyVersion: 2, headerVersion: 1 });
+    });
+
+    it.each([
+        { kind: 'person', accountId: 'collaborator' },
+        { kind: 'agent', accountId: 'collaborator', sessionId: 'another-side-chat' },
+        undefined,
+    ] as const)('keeps an outside save by %j out of ordinary Agent Undo and refuses the stale step', async author => {
+        const f = await studio({ observeSaves: 'e2ee' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        await f.saveObservedText(textId, 'Earlier outside edit', author);
+        await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(true);
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        expect(undo().disabled).toBe(false);
+        await f.saveObservedText(textId, 'Agent edit', ownAgent);
+        await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(false);
+        await f.saveObservedText(textId, 'Later outside edit', author);
+        await act(async () => f.publishRevision());
+        await act(async () => undo().click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Later outside edit' });
+        expect(f.persist).toHaveBeenCalledTimes(4);
+        expect(f.status).toHaveBeenLastCalledWith('This Design version is unavailable.');
+        expect(undo().disabled).toBe(true);
     });
 
     it('inserts a shape and a chosen image from the Insert panel through the layer edit Action', async () => {

@@ -17,7 +17,7 @@ import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
-  type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
+  type ArtifactDocumentV1Schema, type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionDetailsResultV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
@@ -150,6 +150,7 @@ export type DesignArtifactEditorOpened = Readonly<{
   artifactId: string;
   revision: ArtifactRevisionV1;
   storageMode?: 'plain' | 'e2ee';
+  savedBy?: NonNullable<ReturnType<typeof ArtifactDocumentV1Schema.parse>['provenance']>['savedBy'];
   title: string;
   /** The Project the Work is linked to (`header.projectKey`); absent for a Work linked to none. */
   projectKey?: string;
@@ -432,9 +433,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let bgRemovalTarget: PluginUiActionExecutionOptions['externalActionTarget'];
   /** A canvas from before or after a Refresh. `previous` is the checkout a draft was made on; the checkout itself has none. */
   type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous?: DesignWorkV1 } }>;
-  /** A template put into the design: Undo goes back to the version before it, as long as the design still reads `work`. */
-  type TemplateStep = Readonly<{ restore: { bodyVersion: number; work: DesignWorkV1 } }>;
-  type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh | TemplateStep;
+  /** A whole-design step can go back a version while the design still reads `work`. */
+  type RestoreStep = Readonly<{ restore: { bodyVersion: number; work: DesignWorkV1 } }>;
+  type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh | RestoreStep;
   const historyLost = (entry: EditorHistoryEntry, previous: DesignWorkV1 | undefined, opened: DesignWorkV1, acceptedFrameId?: string) =>
     'frameId' in entry && designHistoryOverlaps(entry, previous, opened, acceptedFrameId);
   const layerHistory = createDesignLayerHistory<EditorHistoryEntry>();
@@ -2276,7 +2277,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertTemplate(template: Readonly<{ id: string; label: string; frameIds?: readonly string[] }>, pageId: string | null) {
     let frameId: string | undefined;
     let before: number | undefined;
-    let step: TemplateStep | undefined;
+    let step: RestoreStep | undefined;
     await enqueue(async (snapshot, refuse) => {
       if (!repo) before = artifactBasis().revision.bodyVersion;
       const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
@@ -2288,7 +2289,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         await adoptMutation(result);
         if (isRecord(result) && Array.isArray(result.frameIds) && typeof result.frameIds[0] === 'string') frameId = result.frameIds[0];
       }
-      if (!repo) await reopen(undefined, undefined, true);
+      if (!repo) await reopen(undefined, undefined, 'own-write');
       if (before !== undefined && frameId !== undefined && committed?.frames[frameId]) {
         step = { restore: { bodyVersion: before, work: committed } };
         layerHistory.record(step);
@@ -2926,11 +2927,38 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
   }
 
-  async function reopen(accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1, ownWrite = false) {
+  async function reconcileObservedSaves(previous: DesignWorkV1, previousBodyVersion: number, opened: DesignArtifactEditorOpened) {
+    const { bodyVersion, headerVersion } = opened.revision;
+    const versions = [opened];
+    // A push can cover several saves. Recover only the contiguous retained versions leading up to this one.
+    if (input.readHistoricalWork) {
+      for (let missing = bodyVersion - 1; missing > previousBodyVersion; missing--) {
+        const saved = await input.readHistoricalWork({ headerVersion, bodyVersion: missing }).catch(() => undefined);
+        if (!root || input.signal.aborted) return;
+        if (saved?.revision.bodyVersion !== missing) break;
+        versions.push(saved);
+      }
+    }
+    let before = previous;
+    let beforeVersion = previousBodyVersion;
+    for (const saved of versions.reverse()) {
+      if (saved.revision.bodyVersion === beforeVersion + 1
+        && saved.savedBy?.kind === 'agent' && saved.savedBy.accountId === input.selfAccountId) {
+        layerHistory.record({ restore: { bodyVersion: beforeVersion, work: saved.work } });
+      } else {
+        layerHistory.invalidate(entry => historyLost(entry, before, saved.work));
+      }
+      before = saved.work;
+      beforeVersion = saved.revision.bodyVersion;
+    }
+  }
+
+  async function reopen(accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1,
+    source?: 'own-write' | 'revision-watch') {
     const active = artifactBasis();
     const previous = committed;
     function accept(snapshot: DesignWorkV1, revision: ArtifactRevisionV1) {
-      if (ownWrite && revision.bodyVersion === active.revision.bodyVersion) {
+      if (source === 'own-write' && revision.bodyVersion === active.revision.bodyVersion) {
         // This editor's own whole-design step, with nobody's change after it: the steps before it still fit.
         committed = snapshot;
         return;
@@ -2943,7 +2971,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (input.reopen) {
       const opened = await input.reopen(input.retainSavedRevision ? requested : undefined);
       if (!root || input.signal.aborted) return;
-      accept(opened.work, opened.revision);
+      if (source === 'revision-watch' && previous && input.selfAccountId && !input.readOnly
+        && (opened.canEdit ?? canEdit) && opened.revision.bodyVersion > active.revision.bodyVersion) {
+        await reconcileObservedSaves(previous, active.revision.bodyVersion, opened);
+        if (!root || input.signal.aborted) return;
+        committed = opened.work;
+      } else {
+        accept(opened.work, opened.revision);
+      }
       active.revision = opened.revision;
       active.storageMode = opened.storageMode;
       installMedia(opened.media);
@@ -3785,7 +3820,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  function replay(direction: DesignHistoryDirection, requested?: DesignLayerHistoryEntry | TemplateStep) {
+  function replay(direction: DesignHistoryDirection, requested?: DesignLayerHistoryEntry | RestoreStep) {
     const entry = layerHistory.peek(direction);
     if (!editable() || !entry || (requested && requested !== entry)) return;
     if ('checkoutRefresh' in entry) {
@@ -3814,7 +3849,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
       if (awaitingApproval(result, 'restore', refuse)) return;
       await adoptMutation(result);
-      await reopen(undefined, undefined, true);
+      await reopen(undefined, undefined, 'own-write');
       if (!committed) return;
       layerHistory.record({ restore: { bodyVersion, work: committed } }, { direction, entry });
       input.onStatus('');
@@ -4180,7 +4215,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (!behind()) return;
         if (offlineRetry) return retryWhenReachable();
         if (!input.retainSavedRevision) {
-          void enqueue(async () => { if (behind()) await reopen(); }, false, async () => {});
+          void enqueue(async () => { if (behind()) await reopen(undefined, undefined, 'revision-watch'); }, false, async () => {});
           return;
         }
         // Refine keeps its chosen drawing and compares proposals with the Home's current revision.

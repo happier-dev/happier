@@ -336,6 +336,7 @@ export async function mountDesignPage(context: RenderContext) {
             ...(typeof basis.artifact.header.projectKey === 'string' ? { projectKey: basis.artifact.header.projectKey } : {}),
             work: basis.work, media: basis.media, breakpointProjection, storageMode: basis.artifact.storageMode,
             storeCopy: basis.storeCopy,
+            savedBy: basis.artifact.provenance?.savedBy,
             canEdit: hasResourceAccessLevelV1(basis.artifact.access, 'edit'),
             ...(basis.artifact.access !== 'owner' ? { shared: true as const } : {}),
         };

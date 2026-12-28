@@ -15,9 +15,9 @@ import { designActions } from '../actions/designActions.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { openInsertPanel } from '../testkit/insertPanel.js';
-import { createPricingWork } from '../testkit/pricingWork.js';
+import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignMixFixture, parentMessageRef, revision, selection } from '../../testkit/designMixFixture.js';
 import { DesignProposalCreateResultSchema } from '../actions/designProposalContracts.js';
@@ -69,6 +69,46 @@ it.each(['comment', 'view', 'edit'] as const)('shows the effective Studio contro
     expect(canvas?.hasAttribute('data-readonly')).toBe(access !== 'edit');
     const copy = [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Copy to');
     expect(Boolean(copy)).toBe(access !== 'edit');
+});
+
+it('enables canvas Undo when a directly shared Design reopens on a save attributed to the viewer’s Agent', async () => {
+    const { root, artifact, context, discussions, work } = studioFixture(1440);
+    let revisionListener: ((event: ResourceSubscriptionEvent) => void) | undefined;
+    let current = { ...artifact, access: 'edit', ownerAccountId: 'collaborator', storageMode: 'e2ee' };
+    await act(() => mountDesignPageFixture({
+        ...context,
+        hostApi: {
+            version: () => ({ methods: ['readResource', 'watchResource'] }),
+            async executeAction(id: string) {
+                if (id === 'artifact.get') return { artifact: current };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions;
+                throw new Error(id);
+            },
+            async watchResource(resource: { hostRead: string; input: { artifactId?: string } }, listener: (event: ResourceSubscriptionEvent) => void) {
+                if (resource.hostRead === 'artifact.get' && resource.input.artifactId === artifact.artifactId) revisionListener = listener;
+                return { dispose() {} };
+            },
+            async readResource() { return { bytes: new TextEncoder().encode(JSON.stringify(current.revision)) }; },
+        },
+    }));
+    const undo = () => root.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+    expect(undo().disabled).toBe(true);
+
+    const frameId = 'pricing-page';
+    const layer = work.frames[frameId]!.layerTree.nodes[layerIdByName(work, frameId, 'Start a Team')];
+    if (layer?.kind !== 'element') throw new Error('Expected the pricing text layer');
+    const changed = editDesignWorkLayers(work, frameId, [{ op: 'set_text', nodeId: layer.children[0]!, text: 'Start here' }], 2);
+    const saved = {
+        ...current, revision: { headerVersion: 1, bodyVersion: 2 },
+        body: JSON.stringify(changed.work),
+        provenance: { savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'side-chat' } },
+    };
+    current = saved;
+    await act(async () => {
+        revisionListener!({ version: 1, subscriptionId: 'work', kind: 'invalidated', digest: `sha256:${'a'.repeat(64)}` });
+    });
+    expect(undo().disabled).toBe(false);
 });
 
 it.each(['key_not_held', 'plain_account'] as const)('handles a shared Work refusal for %s', async reason => {
