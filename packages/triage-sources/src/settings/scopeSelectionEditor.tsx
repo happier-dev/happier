@@ -49,7 +49,9 @@ export function TriageSourceScopeSelectionEditor({
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
-    setListing((previous) => ({ ...previous, pending: true, error: null }));
+    setListing((previous) => cursor === undefined
+      ? { pending: true, error: null, partial: false, nextCursor: null }
+      : { ...previous, pending: true, error: null });
     const previous = readCompletion.current;
     const pending = (async () => {
       // The shared Action hook remains single-flight until cancellation settles.
