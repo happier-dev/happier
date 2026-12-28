@@ -1587,8 +1587,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const canvasShown = layoutActive && hasPageCommands && !phoneStepOpen && (canvasPage || (detailsPaneAvailable && flowOpen));
     const explicitRunId = props.testRunId ?? props.debugRun?.runId ?? null;
     const latestRunDemanded = settingsPopoverShown || (explicitRunId === null && canvasShown);
-    const latestRunIds = React.useMemo(() => latestRunDemanded && props.currentWorkflowRef ? [props.currentWorkflowRef] : NO_WORKFLOW_IDS,
-        [props.currentWorkflowRef, latestRunDemanded]);
+    const [pickedRun, setPickedRun] = React.useState<Readonly<{ runId: string; testRunId: string | null }> | null>(null);
+    const testRunId = props.testRunId ?? null;
+    const pickedRunId = pickedRun?.testRunId === testRunId ? pickedRun.runId : null;
+    const latestRunObserved = latestRunDemanded || pickedRunId !== null;
+    const latestRunIds = React.useMemo(() => latestRunObserved && props.currentWorkflowRef ? [props.currentWorkflowRef] : NO_WORKFLOW_IDS,
+        [props.currentWorkflowRef, latestRunObserved]);
     const latestRunSummary = useWorkflowLibrarySummaries(latestRunIds,
         { ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }), demanded: latestRunDemanded });
     const sourceRuns = props.currentWorkflowRef ? latestRunSummary.summaries?.get(props.currentWorkflowRef) : undefined;
@@ -1610,9 +1614,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         });
         return choices;
     }, [latestRunId, props.debugRun?.runId, props.testRunId, sourceRuns?.recent]);
-    const [pickedRun, setPickedRun] = React.useState<Readonly<{ runId: string; testRunId: string | null }> | null>(null);
-    const testRunId = props.testRunId ?? null;
-    const pickedRunId = pickedRun?.testRunId === testRunId ? pickedRun.runId : null;
     const selectRun = React.useCallback((runId: string) => {
         setPickedRun({ runId, testRunId });
     }, [testRunId]);

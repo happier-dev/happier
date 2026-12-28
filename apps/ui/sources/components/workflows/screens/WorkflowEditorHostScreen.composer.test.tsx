@@ -2307,12 +2307,14 @@ describe('editor workflow composer', () => {
     });
 
     it.each(['debug replay', 'Last run inputs', 'Earlier run with Debug open', 'nested Earlier run with a Review edit',
-        'Earlier run with a cleared Boolean', 'reopened private test', 'compact Result fields', 'Earlier run with failed history'] as const)(
+        'Earlier run with a cleared Boolean', 'reopened private test', 'compact Result fields', 'Earlier run with failed history',
+        'Earlier run after a private Test'] as const)(
         'uses the selected step occurrence for %s', async (scenario) => {
         const useDebug = scenario === 'debug replay' || scenario === 'Earlier run with Debug open';
         const nested = scenario === 'nested Earlier run with a Review edit';
         const cleared = scenario === 'Earlier run with a cleared Boolean';
         const failedHistory = scenario === 'Earlier run with failed history';
+        const retainedRun = scenario === 'Earlier run after a private Test';
         let rejectEarlierHistory = failedHistory;
         const reopened = scenario === 'reopened private test';
         if (scenario === 'compact Result fields') viewport.width = 390;
@@ -2526,7 +2528,7 @@ describe('editor workflow composer', () => {
                     await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${earlierRunId}`));
                 }
             }
-            if (scenario === 'Last run inputs') {
+            if (scenario === 'Last run inputs' || retainedRun) {
                 const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
                 await vi.waitFor(() => expect(screen.root.findByType(WorkflowStepIoOverlay).props.runDetail?.run.id).toBe(latestRunId));
             }
@@ -2599,13 +2601,43 @@ describe('editor workflow composer', () => {
                 expect(runStart.mock.calls[0]?.[1]).toMatchObject(earlierRunProject);
                 return;
             }
-            const recordedRunId = scenario === 'Last run inputs' ? latestRunId : earlierRunId;
+            const recordedRunId = scenario === 'Last run inputs' || retainedRun ? latestRunId : earlierRunId;
             const first = await testReview(1, scenario === 'debug replay' ? undefined : branchForRun(recordedRunId), nested ? 'manual' : undefined);
             if (scenario !== 'debug replay') {
                 expect(first.inputs).toEqual({ branch: nested ? 'manual' : branchForRun(recordedRunId) });
                 expect(first.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath,
                     seed: { seededFromRunId: recordedRunId, sourceAttemptId: `test-review-${recordedRunId}` } } });
                 expect(runStart.mock.calls[0]?.[1]).toMatchObject(projectForRun(recordedRunId));
+                if (retainedRun) {
+                    const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+                    const { WorkflowEditorCanvas } = await import('../flow/WorkflowEditorCanvas');
+                    const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+                    const { updateWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+                    const overlay = () => screen.root.findByType(WorkflowStepIoOverlay);
+                    const editor = () => screen.root.findByType(WorkflowEditorBody);
+                    await vi.waitFor(() => expect(overlay().props.runDetail?.run.id).toBe(first.runId));
+                    const earlier = overlay().props.runChoices.find(run => run.id === earlierRunId);
+                    expect(earlier).toBeDefined();
+                    await act(async () => overlay().props.onSelectRun(earlier!.id));
+                    await vi.waitFor(() => expect(overlay().props.runDetail?.run.id).toBe(earlierRunId));
+                    await act(async () => {
+                        const { draftStore, onChange } = editor().props;
+                        onChange(updateWorkflowBlock(draftStore.get(), 'review', block => block.kind === 'wait'
+                            ? { ...block, document: { ...block.document, text: 'Edited review' } } : block));
+                    });
+                    await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+                    await act(async () => editor().props.onChangeView('flow'));
+                    const canvas = () => screen.root.findByType(WorkflowEditorCanvas);
+                    await vi.waitFor(() => expect(canvas().props)
+                        .toMatchObject({ runId: earlierRunId, runTitle: earlier!.title }));
+                    await screen.pressByTestIdAsync(`${canvas().props.testIDPrefix}-node-review`);
+                    await vi.waitFor(() => expect(overlay().props.runDetail?.run.id).toBe(earlierRunId));
+                    const second = await testReview(2, 'maintenance');
+                    expect(second.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath,
+                        seed: historicalSeed } });
+                    await vi.waitFor(() => expect(overlay().props.runId).toBe(second.runId));
+                    return;
+                }
                 if (nested) {
                     const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
                     const overlay = () => screen.root.findByType(WorkflowStepIoOverlay);
