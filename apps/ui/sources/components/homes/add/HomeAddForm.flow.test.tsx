@@ -418,4 +418,36 @@ describe('Add a Home as a flow sheet', () => {
     expect(primaryTitle(screen)).toBe('Check');
     await screen.unmount();
   });
+
+  it('goes on to connect to the Home when the address checked as a service is a Home', async () => {
+    vi.stubGlobal('location', { protocol: 'https:' });
+    vi.stubGlobal('fetch', network.fetch);
+    answerAsHome('https://sheet-home.example.test');
+    const { HomeAddForm } = await import('./HomeAddForm');
+    const screen = await renderScreen(
+      <AuthProvider initialCredentials={null}>
+        <ModalChromeHost>
+          {(setChrome) => (
+            <HomeAddForm
+              layout="flow"
+              testID="add-home-sheet"
+              setChrome={setChrome}
+              initialPath="other_service"
+              initialAddress="https://sheet-home.example.test"
+              onClose={vi.fn()}
+            />
+          )}
+        </ModalChromeHost>
+      </AuthProvider>,
+    );
+    await screen.pressByTestIdAsync('add-home-sheet.primary');
+    await vi.waitFor(() => expect(primaryTitle(screen)).toBe('Connect to it as a Home'));
+
+    await screen.pressByTestIdAsync('add-home-sheet.primary');
+
+    expect(screen.findByTestId('already-use-happier.pane.other-service')).toBeNull();
+    expect(screen.findByTestId('already-use-happier.pane.direct')).not.toBeNull();
+    expect(screen.findAll((node) => node.props.value === 'https://sheet-home.example.test').length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
 });

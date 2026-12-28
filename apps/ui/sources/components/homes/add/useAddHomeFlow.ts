@@ -53,6 +53,10 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
         setCompletion(null);
         setPane((current) => transitionAddHomePane(current, { kind: 'choose_path', path }));
     }, []);
+    const connectAsHome = React.useCallback((address: string) => {
+        setCompletion(null);
+        setPane((current) => transitionAddHomePane(current, { kind: 'connect_as_home', address }));
+    }, []);
     const back = React.useCallback(() => {
         setCompletion(null);
         setPane((current) => transitionAddHomePane(current, { kind: 'back' }));
@@ -106,5 +110,5 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
         await selectAllHomes({ scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
     }, []);
 
-    return { pane, paths, completion, shouldFocusNewHome, choosePath, homeConnected, back, onConnected, openConnectedHome, showAllHomes };
+    return { pane, paths, completion, shouldFocusNewHome, choosePath, connectAsHome, homeConnected, back, onConnected, openConnectedHome, showAllHomes };
 }
