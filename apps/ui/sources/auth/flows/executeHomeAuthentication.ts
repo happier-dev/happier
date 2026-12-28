@@ -20,6 +20,7 @@ import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/se
 import { acquireAccountServiceAuthTransport, type AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AuthCredentialLifecycleResult, AuthCredentialPersistenceOptions } from '@/auth/context/AuthContext';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
+import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { createHomeOAuthRequestContext, createTeamOAuthRequestContext, withHomeOAuthTransport } from '@/auth/providers/homeExternalAuthTarget';
 import { getAuthProvider } from '@/auth/providers/registry';
 import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
@@ -340,7 +341,7 @@ export async function executeHomeAuthentication(
     try {
         return await runExecutableHomeAuthentication(options, acquireHomeTransport) ?? { kind: 'handled' };
     } finally {
-        await acquired?.close();
+        if (acquired) await closeHomeAuthenticationTransport(acquired.close);
     }
 }
 
@@ -868,7 +869,7 @@ async function runExecutableHomeAuthentication(
                             payload: await response.json().catch(() => null),
                         }));
                     } finally {
-                        await acquiredHome.close();
+                        await closeHomeAuthenticationTransport(acquiredHome.close);
                     }
                 };
                 const preparedHandoff = await readPreparedHandoff();

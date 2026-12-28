@@ -46,6 +46,7 @@ import { createHomeOAuthRequestContext, withHomeOAuthTransport } from '@/auth/pr
 import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import type { CreatedAccountHome } from '@/auth/flows/enrollCreatedAccountPq';
 import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport, createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { HomeRecoveryAuthenticationFlow } from '@/components/account/auth/HomeRecoveryAuthenticationFlow';
 import { cancelAccountServiceOAuth, launchAccountServiceOAuthAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
@@ -788,7 +789,7 @@ function OAuthProviderReturnBody() {
                 if (!readHomeTransportFailure(error) && !(error instanceof ServerFetchWriteTimeoutError)) throw error;
                 await showFinalizeFailure(describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }));
             } finally {
-                await closeTransport();
+                await closeHomeAuthenticationTransport(closeTransport);
                 setBusy(false);
             }
         })();
@@ -2025,7 +2026,7 @@ function OAuthProviderReturnBody() {
                             if (result.kind !== 'failed') return;
                         }
                     }
-                } finally { await close(); }
+                } finally { await closeHomeAuthenticationTransport(close); }
             } catch {
                 // The service entry offers recovery if the original provider is unavailable.
             } finally { if (!signal.aborted) setBusy(false); }

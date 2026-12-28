@@ -14,6 +14,8 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
 import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthentication';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { withHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
+import { HappyError } from '@/utils/errors/errors';
 import { primeServerFeaturesSnapshot, probeServerFeaturesAtUrl, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { adoptHomeProfile, consumeWebServerUrlOverrideFromLocation, getAccountServiceEndpointSnapshot, getServerProfileById, readWebServerEntry, resolveHomeCarrierDescriptor, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getIrohHomeTunnelRuntime, disposeIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
@@ -512,6 +514,37 @@ describe('after signing in at an address the person chose', () => {
         expect(getServerProfileById(home.id)).toMatchObject({ source: 'account-directory', descriptorProvenance: 'advisory-only', addressSelection: { enteredUrl: OTHER } });
         expect(resolveHomeCarrierDescriptor(getServerProfileById(home.id)!)).toEqual(home.homeConnectionDescriptor);
     });
+});
+
+it.each(['success', 'typed failure'] as const)('preserves %s when a Home transport fails to close', async (outcome) => {
+    vi.stubGlobal('isTauri', true);
+    const descriptor = { ...descriptorOf({ claimed: TRUSTED, leadsTo: TRUSTED }),
+        endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }] };
+    const close = vi.fn(async () => {}).mockRejectedValueOnce(new Error('close failed'));
+    getIrohHomeTunnelRuntime({ native: {
+        ensureHomeTunnel: async () => ({ homeServerIdentityId: IDENTITY, homeEndpointId: 'a'.repeat(64), leaseId: IDENTITY,
+            runtimeOrigin: 'http://127.0.0.1:43123', carrier: 'iroh', observedPath: 'relay', startedAtMs: 1 }),
+        releaseHomeTunnel: close,
+    } });
+    answerAsHome(TRUSTED);
+    await adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'advisory' });
+    const target = resolveHomeAuthenticationTarget({ kind: 'descriptor', descriptor })!;
+    const primaryFailure = new HappyError('Sign-in refused', false, { kind: 'auth', code: 'authentication_failed' });
+    const primaryResult = { kind: 'completed' };
+    const reported = vi.spyOn(console, 'warn');
+    try {
+        const result = withHomeAuthenticationTransport(target, async ({ runtimeOrigin }) => {
+            expect(runtimeOrigin).toBe('http://127.0.0.1:43123');
+            if (outcome === 'typed failure') throw primaryFailure;
+            return primaryResult;
+        });
+        if (outcome === 'typed failure') await expect(result).rejects.toBe(primaryFailure);
+        else await expect(result).resolves.toBe(primaryResult);
+        expect(close).toHaveBeenCalledWith(IDENTITY);
+        expect(reported).toHaveBeenCalledWith('[homeAuthentication] Could not release the Home transport');
+    } finally {
+        reported.mockRestore();
+    }
 });
 
 describe('a sign-in service joined from a mail link that names no address', () => {

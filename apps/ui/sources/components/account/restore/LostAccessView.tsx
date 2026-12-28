@@ -22,6 +22,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
@@ -135,7 +136,7 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
             const url = await provider.getExternalAuthUrl(
                 { mode: 'keyed', publicKey },
                 createHomeOAuthRequestContext(target, acquired.transport)!,
-            ).finally(acquired.close);
+            ).finally(() => closeHomeAuthenticationTransport(acquired.close));
             if (!isSafeExternalAuthUrl(url)) {
                 throw new Error('unsafe_url');
             }

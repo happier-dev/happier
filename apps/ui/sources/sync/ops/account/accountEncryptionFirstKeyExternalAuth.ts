@@ -51,6 +51,7 @@ import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { resolveSavedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
 import {
     projectAuthEntryMethodCapabilities,
@@ -188,7 +189,7 @@ async function acquireFirstKeyTargetRequest(
         ...(credentials ? { credentials } : {}),
         ...(signal ? { signal } : {}),
     });
-    return { ...acquired, request };
+    return { ...acquired, request, close: () => closeHomeAuthenticationTransport(acquired.close) };
 }
 
 export function isAccountEncryptionFirstKeyCredentialPersistenceAuthorized(

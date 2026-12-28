@@ -47,7 +47,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
-import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { withHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import {
     rememberNativeEmailVerificationContinuation,
@@ -285,19 +285,12 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
 
     /** Holds the way to the Home, and its certificate when it needs one, for exactly one submission. */
     const withHomeTransport = React.useCallback(async <T,>(use: (target: EmailPasswordLoginTarget) => Promise<T>): Promise<T> => {
-        const acquired = await acquireHomeAuthenticationTransport({
-            serverIdentityId: props.target.serverIdentityId,
-            canonicalServerUrl: props.target.canonicalServerUrl,
-            savedAddress: props.target.endpointUrl,
-            certificateScope: props.credentialTarget === 'account_directory' ? 'accountService' : 'home',
-            ...(props.signal ? { signal: props.signal } : {}),
-        }, props.target);
-        try {
-            const { runtimeOrigin, homeCarrier, certificateEndpoint } = acquired.transport;
-            return await use({ ...props.target, runtimeOrigin: runtimeOrigin ?? undefined, homeCarrier, certificateEndpoint });
-        } finally {
-            await acquired.close();
-        }
+        return withHomeAuthenticationTransport(
+            props.target,
+            ({ runtimeOrigin, homeCarrier, certificateEndpoint }) => use({ ...props.target, runtimeOrigin, homeCarrier, certificateEndpoint }),
+            props.signal,
+            props.credentialTarget === 'account_directory' ? 'accountService' : 'home',
+        );
     }, [props.credentialTarget, props.signal, props.target]);
 
     const createPublicRequest = React.useCallback((target: EmailPasswordLoginTarget) => createServerFetchAtEndpoint({

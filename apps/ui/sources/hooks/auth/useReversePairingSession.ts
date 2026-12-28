@@ -3,6 +3,7 @@ import * as React from 'react';
 
 import { acquireHomeAuthenticationTransport, resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { authQRStart, type HomeQrEnrollmentTarget, type QRAuthKeyPair } from '@/auth/flows/qrStart';
+import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { authQRWait, runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
 import { buildRenderableHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { resolveReversePairingHome, type ReversePairingHomeFailure } from '@/auth/pairing/resolveReversePairingHome';
@@ -199,7 +200,7 @@ export function useReversePairingSession(params: Readonly<{
                         signal: attempt.controller.signal,
                     });
                 } finally {
-                    await discovery.close();
+                    await closeHomeAuthenticationTransport(discovery.close);
                 }
                 if (!isCurrent(attempt)) return;
                 const failure = readTargetProbeFailure(publicDiscovery);
