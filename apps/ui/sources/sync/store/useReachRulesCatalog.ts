@@ -88,8 +88,8 @@ export function useReachRulesCatalog(kind: 'skill' | 'mcp_server', itemId: strin
     const value = kind === 'skill' ? skills : mcp;
     const rules = React.useMemo<ReachRulesV1>(() => selectReachRules(kind, itemId, { skillRules: skills.value, mcp: mcp.value }),
     [kind, skills.value, mcp.value, itemId]);
-    const writable = value.status === 'ready' && !value.stale && value.revision !== 'absent'
-        && (kind === 'skill' || mcp.authority === 'active');
+    // An Account without saved rules is ready too: the first change creates its row.
+    const writable = value.status === 'ready' && !value.stale && (kind === 'skill' || mcp.authority === 'active');
     const status = writable ? 'ready' as const : value.status === 'loading' ? 'loading' as const : 'unavailable' as const;
     const acknowledgedRules = React.useMemo<ReachRulesV1>(() => kind === 'skill'
         ? selectReachRules(kind, itemId, { skillRules: acknowledgedSkills.value, mcp: null })

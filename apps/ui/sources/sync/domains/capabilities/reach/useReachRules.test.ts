@@ -115,6 +115,21 @@ describe.each(['mcp_server', 'skill'] as const)('%s reach rules authoring', kind
             items: [{ [kind === 'skill' ? 'skillId' : 'serverId']: 'server' }],
             change: { kind: 'write', write: { place: initial.target, state: 'off' } } });
     });
+    it('writes the first rule of an Account that has none saved yet', async () => {
+        const fresh = { serverId: 'reach-home', accountId: 'fresh-account' };
+        if (kind === 'mcp_server') applyMcpServerCatalogSnapshot(fresh, { status: 'ready', revision: 'absent', authority: 'active', diagnostics: [],
+            catalog: { v: 1, servers: [], bindings: [] } }, true);
+        else applyPromptLibraryCatalogSnapshot(fresh, { catalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] },
+            rawSettings: {}, sourceSettingsVersion: 0 }, true);
+        const off = { ...initial, enabled: false };
+        boundary.execute.mockResolvedValueOnce({ ok: true, result: { ok: true, revision: 1, items: [item([off], [])] } });
+        const hook = await renderHook(() => useReachRules(kind, 'server', fresh));
+        expect(hook.getCurrent().status).toBe('ready');
+        await act(async () => { expect(await hook.getCurrent().change({ kind: 'write',
+            write: { place: initial.target, state: 'off' } })).toEqual({ ok: true }); });
+        expect(boundary.execute).toHaveBeenCalledTimes(1);
+        expect(hook.getCurrent().rules).toEqual([off]);
+    });
     it('keeps an unreadable catalog unavailable rather than presenting an empty ready value', async () => {
         const hook = await renderHook(() => useReachRules(kind, 'server'));
         await act(async () => {
