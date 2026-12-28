@@ -677,7 +677,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
             const { id: endpointId, routeId, sourceInstanceId, route: { opaqueRouteId, currentCredential } } = endpoint;
             const { targetMachineId: machineId, targetMachineInstallationId: installationId, targetMaterializationId: materializationId } = endpoint;
             const target = machineId && installationId && materializationId ? { machineId, installationId, materializationId } : undefined;
-            if (endpoint.providerRepositoryHookId !== null) {
+            if (endpoint.providerRepositoryHookId !== null && readStoredSep3415DeliveryAttention(endpoint.routingPolicy) !== "terminated") {
                 const metadata = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
                 if (!metadata) {
                     throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
@@ -690,7 +690,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
                 const now = new Date();
                 const expiryMs = metadata.expiresAt ? readSep3415SubscriptionExpiryMs(metadata.expiresAt) : undefined;
                 if (metadata.expiresAt && expiryMs !== undefined && expiryMs <= now.getTime()) {
-                    if (!currentCredential || readStoredSep3415DeliveryAttention(endpoint.routingPolicy) === "terminated") {
+                    if (!currentCredential) {
                         throw new Sep3415WebhookSetupError("endpoint_unavailable");
                     }
                     const decision = decideDueSep3415Renewal({ ...metadata, expiresAt: metadata.expiresAt }, machineId);
