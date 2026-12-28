@@ -294,6 +294,32 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.getTextContent().includes('homeSetup.waitingForPhone')).toBe(true);
     });
 
+    it('gives a dense QR two pixels per module when the phone pairing panel has room', async () => {
+        const serverUrl = 'https://dense-phone.example.test';
+        const relayUrls = Array.from({ length: 13 }, (_, index) => `https://relay-${index}.example.test/${'a'.repeat(43)}`);
+        await focusHome({ descriptor: {
+            v: 1, revision: 1, homeServerIdentityId: 'srv_' + 'b'.repeat(32), canonicalServerUrl: serverUrl,
+            endpoints: [{ kind: 'https', url: serverUrl }, {
+                kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls, directAddresses: ['192.0.2.10:443', '[2001:db8:0:1:0:0:0:2]:443'],
+            }],
+            machineRelayUrls: relayUrls,
+        } });
+        const screen = await renderPhone();
+        const code = () => screen.findByTestId('add-phone-qr')?.findAll(node => typeof node.props.data === 'string')[0];
+        const link = code()?.props.data;
+        expect(typeof link).toBe('string');
+        const { createQRMatrix } = await import('@/components/qr/qrMatrix');
+        const matrix = createQRMatrix(link, code()?.props.errorCorrectionLevel);
+        expect(matrix.size).toBeGreaterThan(145);
+
+        const card = screen.findByTestId('add-phone-code-card');
+        await act(async () => card?.props.onLayout?.({ nativeEvent: { layout: { width: 400 } } }));
+        expect(Math.floor(code()?.props.size / matrix.size)).toBeGreaterThanOrEqual(2);
+        await act(async () => card?.props.onLayout?.({ nativeEvent: { layout: { width: 256 } } }));
+        expect(code()?.props.size).toBeLessThan(256);
+        expect(code()?.props.data === link).toBe(true);
+    });
+
     it('pairs against the selected saved Home without changing the focused Home', async () => {
         const background = await saveHome({ name: 'Home B' });
         const screen = await renderPhone();

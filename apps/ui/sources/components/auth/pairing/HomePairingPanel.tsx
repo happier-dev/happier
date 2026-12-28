@@ -62,7 +62,7 @@ export type HomePairingPurpose = 'phone' | 'computer';
  */
 export type HomePairingPanelLayout = 'inline' | 'modal' | 'page' | 'section';
 
-/** The paper: a 216 px code (as dense as the Add your phone page's) inside its margin. */
+/** Default paper size before layout and for computer pairing. */
 const QR_PAPER_PX = 240;
 /** Narrower than this, the text goes under the code instead of beside it. */
 const SIDE_BY_SIDE_MIN_WIDTH_PX = 560;
@@ -257,6 +257,10 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
         const actionableLink = cancelling ? null : link;
         const head = resolvePhonePanelHead(state, homeName, enrollment.primaryTranslationKey);
         const page = props.layout === 'page';
+        const codeCardInset = 2 * (theme.space.s16 + StyleSheet.hairlineWidth);
+        const paperSize = width > codeCardInset
+            ? Math.min(PHONE_QR_PAPER_MAX_PX, Math.floor(width - codeCardInset))
+            : QR_PAPER_PX;
         // The working states share one pair of steps. Terminal states use the outcome footer.
         const working = state.kind === 'making' || state.kind === 'ready' || state.kind === 'adding';
         const stepState = state.kind === 'adding' ? 'done' as const : undefined;
@@ -282,8 +286,8 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
                 ...(stepState ? { state: stepState } : {}),
                 body: (
                     <View style={styles.phoneScan}>
-                        <View testID={`${prefix}-code-card`} style={styles.codeTile}>
-                            <PairingCodeBlock testIDPrefix={prefix} state={state} homeName={homeName} />
+                        <View testID={`${prefix}-code-card`} onLayout={onLayout} style={styles.codeTile}>
+                            <PairingCodeBlock testIDPrefix={prefix} state={state} homeName={homeName} paperSize={paperSize} />
                             <View testID={`${prefix}-status`} accessibilityLiveRegion="polite" style={styles.tileStatus}>
                                 <PairingStatusLine
                                     testIDPrefix={prefix}
@@ -503,7 +507,8 @@ function PhonePanelOutcomeAction(props: Readonly<{
 const STORE_QR_PX = 72;
 
 /** Width shared by the code card and its two actions on a wide screen. */
-const PHONE_SCAN_MAX_WIDTH_PX = 320;
+const PHONE_SCAN_MAX_WIDTH_PX = 400;
+const PHONE_QR_PAPER_MAX_PX = 352;
 
 /** A store listing as a small code the phone's camera opens, with the store's name under it. */
 function StoreQr(props: Readonly<{ testID: string; store: string; qrLink: string; listingUrl: string }>) {
@@ -540,9 +545,9 @@ function pairingQrMomentSource(state: PanelState): PairingQrMomentSource {
 }
 
 /** The code on its paper, or what stands in its place while there is none. */
-function PairingCodeBlock(props: Readonly<{ testIDPrefix: string; state: PanelState; homeName: string }>) {
+function PairingCodeBlock(props: Readonly<{ testIDPrefix: string; state: PanelState; homeName: string; paperSize?: number }>) {
     const { theme } = useUnistyles();
-    const { state } = props;
+    const { state, paperSize = QR_PAPER_PX } = props;
     const moment = usePairingQrMoment(pairingQrMomentSource(state));
     const showsCode = state.kind === 'making' || state.kind === 'ready';
     const label = state.kind === 'ready'
@@ -556,11 +561,11 @@ function PairingCodeBlock(props: Readonly<{ testIDPrefix: string; state: PanelSt
             accessible={label !== undefined}
             accessibilityRole={label !== undefined ? 'image' : undefined}
             accessibilityLabel={label}
-            style={styles.codeSlot}
+            style={[styles.codeSlot, { width: paperSize, height: paperSize }]}
         >
             {moment.drawing ? (
                 <PairingQrMomentCanvas
-                    size={QR_PAPER_PX}
+                    size={paperSize}
                     scene={moment.scene}
                     theme={moment.theme}
                     reducedMotion={moment.reducedMotion}
@@ -568,7 +573,7 @@ function PairingCodeBlock(props: Readonly<{ testIDPrefix: string; state: PanelSt
                     machines={moment.machines}
                 />
             ) : state.kind === 'ready' && state.qrAvailable ? (
-                <PairingQrCode link={state.link} size={QR_PAPER_PX} />
+                <PairingQrCode link={state.link} size={paperSize} />
             ) : (
                 <View style={styles.codeStandIn}>
                     {state.kind === 'ready' ? (
@@ -897,8 +902,6 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
     },
     codeSlot: {
-        width: QR_PAPER_PX,
-        height: QR_PAPER_PX,
         flexShrink: 0,
     },
     codeStandIn: {
