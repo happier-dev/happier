@@ -27,7 +27,7 @@ export function buildCodexNativeAcpRuntimeOptions(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   exec?: Pick<ExecService, 'readEnvironment'>,
   reasoningSummaries?: CodexReasoningSummaries,
-): AgentAcpRuntimeOptions {
+) {
   if (Object.keys(request.mcpToolPolicy ?? {}).length > 0) {
     throw new PluginError({ code: 'codex_mcp_tool_policy_unsupported_transport',
       message: 'Codex ACP cannot apply native MCP tool filters. Use App Server routing for this policy.' });
@@ -78,6 +78,7 @@ export function buildCodexNativeAcpRuntimeOptions(
       args: Object.freeze(spawn.args),
       env: Object.freeze(buildCodexAcpEnvOverrides({
         baseEnv: env,
+        inheritedPath: exec?.readEnvironment?.(['PATH']).PATH,
         projectDir: request.cwd,
       })),
       timeouts: Object.freeze({ initializeMs: timeouts.initMs }),
@@ -112,7 +113,7 @@ export function buildCodexNativeAcpRuntimeOptions(
       toolNameResolver: resolveCodexAcpExplicitToolHint,
       mcp: Object.freeze({ policy: 'pass_through' as const }),
     }),
-  });
+  } satisfies AgentAcpRuntimeOptions);
 }
 
 export function resolveCodexAcpBackendTimeouts(params: Readonly<{

@@ -20,6 +20,7 @@ import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 
 import { readCodexReasoningSummaries } from '../../agentSettings/reasoningSummaries.js';
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
+import { CODEX_ACP_UNSET_ENV_KEYS } from '../acp/env.js';
 import { resolveCanonicalCodexBackendModeFromCompatInput } from '../lifecycle/backendMode.js';
 import { openCodexNativeAppServerConversation } from './appServer/native.js';
 import { prepareCodexConnectedAccountKeyRequest } from './connectedAccountKeys.js';
@@ -87,10 +88,17 @@ const openCodexAcpConversation = createAcpConversationOpener(async (request, con
   if (Object.prototype.hasOwnProperty.call(request, 'providerBinding')) {
     throw new Error('Codex Provider binding is unavailable in ACP mode.');
   }
+  const options = buildCodexNativeAcpRuntimeOptions(
+    request, context.services.exec, await readCodexReasoningSummaries(context.services.settings),
+  );
   return {
-    options: buildCodexNativeAcpRuntimeOptions(
-      request, context.services.exec, await readCodexReasoningSummaries(context.services.settings),
-    ),
+    options,
+    request: {
+      launchEnvironment: {
+        values: options.transport.env,
+        unset: [...(request.launchEnvironment?.unset ?? []), ...CODEX_ACP_UNSET_ENV_KEYS],
+      },
+    },
   };
 });
 
