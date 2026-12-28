@@ -28,10 +28,11 @@ vi.mock('@/utils/system/sentry', async (importOriginal) => ({
 }));
 
 const scope = vi.hoisted(() => ({ serverId: 'home', accountId: 'acct-1' }));
+const viewport = vi.hoisted(() => ({ width: 1440 }));
 
 vi.mock('react-native', async () => ({
   ...await vi.importActual<typeof import('react-native-web')>('react-native-web'),
-  useWindowDimensions: () => ({ width: 1440, height: 940, scale: 1, fontScale: 1 }),
+  useWindowDimensions: () => ({ width: viewport.width, height: 940, scale: 1, fontScale: 1 }),
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -160,12 +161,9 @@ async function openSideChat(
   entry: Entry,
   onScreen: SessionAddress | null,
   params: { draftId: string; path?: string } = { draftId: 'draft-1' },
+  verifyPhoneBack = false,
 ): Promise<Record<string, unknown>> {
   storage.setState({ sessions: { viewed, private: privateFolder }, machines: { 'machine-1': machine } });
-  const location = onScreen
-    ? { pathname: `/session/${onScreen.sessionId}`, params: { id: onScreen.sessionId } }
-    : { pathname: '/', params: {} };
-  setFocusedSessionId(onScreen?.sessionId ?? null, onScreen?.serverId);
   let context: React.ContextType<typeof SideChatContext> = null;
   let readCurrentSessionAddress: (() => SessionAddress | null) | undefined;
   function Capture() {
@@ -177,22 +175,28 @@ async function openSideChat(
   document.body.append(container);
   const root = createRoot(container);
   const account = await activateStorageAccountScope(scope);
+  const showScreen = (address: SessionAddress | null) => act(async () => {
+    const location = address
+      ? { pathname: `/session/${address.sessionId}`, params: { id: address.sessionId } }
+      : { pathname: '/', params: {} };
+    setFocusedSessionId(address?.sessionId ?? null, address?.serverId);
+    root.render(
+      <CurrentRouteLocationProvider value={location}>
+        <MainAppTabStateProvider>
+          <AppPaneProvider>
+            <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+              <CurrentUiContextProvider>
+                <SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot /></SideChatHost>
+              </CurrentUiContextProvider>
+            </PluginSurfaceFocusEligibilityProvider>
+          </AppPaneProvider>
+        </MainAppTabStateProvider>
+      </CurrentRouteLocationProvider>,
+    );
+  });
   try {
-    await act(async () => {
-      root.render(
-        <CurrentRouteLocationProvider value={location}>
-          <MainAppTabStateProvider>
-            <AppPaneProvider>
-              <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-                <CurrentUiContextProvider>
-                  <SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot /></SideChatHost>
-                </CurrentUiContextProvider>
-              </PluginSurfaceFocusEligibilityProvider>
-            </AppPaneProvider>
-          </MainAppTabStateProvider>
-        </CurrentRouteLocationProvider>,
-      );
-    });
+    if (verifyPhoneBack) viewport.width = 390;
+    await showScreen(onScreen);
     expect(readCurrentSessionAddress?.()).toEqual(onScreen);
     if (entry === 'Action draft') {
       await act(async () => { expect(context!.openDraft(scope, { params })).toBe(true); });
@@ -211,6 +215,17 @@ async function openSideChat(
     await act(async () => { await vi.dynamicImportSettled(); });
     const draft = container.querySelector<HTMLElement>('[data-testid="mock-side-chat-draft"]');
     expect(draft, 'the draft opened').not.toBeNull();
+    if (verifyPhoneBack) {
+      const sheet = draft!.closest<HTMLElement>('[data-testid="side-chat-sheet"]');
+      expect(sheet, 'the phone Side Chat sheet').not.toBeNull();
+      expect(getComputedStyle(sheet!).display).not.toBe('none');
+      await showScreen(null);
+      expect(readCurrentSessionAddress?.()).toBeNull();
+      expect(getComputedStyle(sheet!).display).toBe('none');
+      await showScreen(onScreen);
+      expect(sheet!.querySelector('[data-testid="mock-side-chat-draft"]') === draft).toBe(true);
+      expect(getComputedStyle(sheet!).display).not.toBe('none');
+    }
     return JSON.parse(draft!.dataset.params!);
   } finally {
     try {
@@ -218,9 +233,14 @@ async function openSideChat(
     } finally {
       account.dispose();
       container.remove();
+      viewport.width = 1440;
     }
   }
 }
+
+it('withdraws the Session’s phone Side Chat on Back to Home and restores the same draft on return', async () => {
+  await openSideChat('New Chat', { serverId: 'home', sessionId: 'viewed' }, undefined, true);
+});
 
 describe('a new Side Chat draft (owner ruling 2026-12-15)', () => {
   it.each<Entry>(['Action draft', 'New Chat'])('opened from a Session (%s) starts in that Session\'s folder on its Machine', async (entry) => {

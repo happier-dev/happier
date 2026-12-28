@@ -5,6 +5,7 @@ import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_ICON_BUTTON_SIZE, resolveFloatingWindowRect, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 
+import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { claimSideChatCurrentUiRoute } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
@@ -35,6 +36,7 @@ import { useActiveServerAccountScopeLifetime, useSessionSelector } from '@/sync/
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { isSessionRoutePathActive } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { sync } from '@/sync/sync';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -290,6 +292,7 @@ type ActiveSideChatDraft = Readonly<{
     owner: SideChatPresentation;
     seed: SeededDraft;
     frame: SideChatFrame;
+    phoneOriginSessionId?: string;
     coveredBy?: string;
     identity?: SideChatDraftIdentity;
     /** Minimized to its bar at the foot of the window; the draft stays mounted behind it. */
@@ -331,7 +334,12 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const draftCovered = activeDraft?.coveredBy !== undefined && layout.windows.some(window => window.sessionId === activeDraft.coveredBy);
     // A phone has no minimized draft: the fold is a desktop window's, and the draft returns as its sheet.
     const draftCollapsed = desktop && activeDraft?.collapsed === true;
-    const draftVisible = activeDraft !== null && !draftCovered && !draftCollapsed;
+    const phoneOriginSessionId = activeDraft?.phoneOriginSessionId;
+    const draftOffScreen = useCurrentRoutePathnameSelector(React.useCallback(
+        pathname => !desktop && phoneOriginSessionId !== undefined && !isSessionRoutePathActive(pathname, phoneOriginSessionId),
+        [desktop, phoneOriginSessionId],
+    ));
+    const draftVisible = activeDraft !== null && !draftCovered && !draftCollapsed && !draftOffScreen;
     const draftDocked = draftVisible && desktop && activeDraft.frame.placement === 'docked';
     const isWindowPresented = useEventCallback((chat: SideChat) =>
         !phoneSwitcherOpen && (desktop ? !draftDocked || chat.placement !== 'docked' || chat.collapsed : !draftVisible));
@@ -408,21 +416,22 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         }
         return result;
     }, [claimRecord, closeSwitcher, coverDraft, lifetime, presentation]);
-    const openDraft = React.useCallback((scope: ServerAccountScope, seed: SeededDraft) => {
+    const openDraft = React.useCallback((scope: ServerAccountScope, seed: SeededDraft, followSessionRoute = false) => {
         if (!presentation || !lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
         if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current !== null)) {
             focusOrigin.current = (switcherOrigin.current?.owner === presentation ? switcherOrigin.current.target : null)
                 ?? (typeof document === 'undefined'
                     ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document));
         }
-        const params = placeSideChatDraft(scope, uiContext?.readCurrentSessionAddress?.() ?? null, seed.params);
-        setDraft({ owner: presentation, seed: { ...seed, params },
-            frame: presentation.createFrame() });
+        const sessionAddress = uiContext?.readCurrentSessionAddress?.() ?? null;
+        const params = placeSideChatDraft(scope, sessionAddress, seed.params);
+        setDraft({ owner: presentation, seed: { ...seed, params }, frame: presentation.createFrame(),
+            phoneOriginSessionId: followSessionRoute && !desktopRef.current ? sessionAddress?.sessionId : undefined });
         closeSwitcher();
         return true;
     }, [closeSwitcher, lifetime, presentation, uiContext]);
     const openNew = React.useCallback((recordRef?: CurrentUiContextRecordRef) => {
-        if (lifetime) openDraft(lifetime.scope, { params: {}, recordRef });
+        if (lifetime) openDraft(lifetime.scope, { params: {}, recordRef }, recordRef === undefined);
     }, [lifetime, openDraft]);
     const restoreDraft = React.useCallback((current: ActiveSideChatDraft) => {
         const { owner, frame } = current;
@@ -579,7 +588,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         claimant: titleRowClaimant,
         launcher: titleRowClaimant === null ? null : launcherButton,
     }, [launcherButton, phoneLauncher, titleRow.claim, titleRowClaimant]);
-    const draftWithdrawn = draftCovered || phoneSwitcherOpen || draftCollapsed;
+    const draftWithdrawn = draftCovered || phoneSwitcherOpen || draftCollapsed || draftOffScreen;
     const draftContent = activeDraft && lifetime ? <React.Suspense fallback={null}>
         <SideChatDraft scope={lifetime.scope} params={activeDraft.seed.params} recordPin={activeDraft.seed.recordRef}
             onCreated={handoffNew} onComposerAgentChange={reportDraftAgent} withdrawn={draftWithdrawn} />
@@ -1252,7 +1261,7 @@ const SideChatPhoneBar = React.memo(function SideChatPhoneBar({ header }: { head
 const SideChatPhoneFrame = React.memo(function SideChatPhoneFrame(props: React.PropsWithChildren<{
     height: number;
     composerBottomSheetHeight: number;
-    /** Present but stepped aside while another expanded overlay (the phone switcher) is up. */
+    /** Hidden with its contents still mounted. */
     withdrawn?: boolean;
     /** Dragging down from the medium detent; a sheet without it settles back. */
     onMinimize?: () => void;
