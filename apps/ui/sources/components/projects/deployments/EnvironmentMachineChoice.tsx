@@ -137,7 +137,7 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
       next = await prepareMachineSetupSoftwareApplyInput({ executeAction: frontDoor,
         context: { surface: 'ui', serverId, expectedAccountId: current.lifetime.scope.accountId, signal: controller.signal },
         homeId, machineId: current.machineId, targets: [{ homeId, machineId: current.machineId }], selectedMachineId: current.machineId,
-        currentPlan: current.result.plan, setup: current.setup, isCurrent });
+        currentPlan: current.result.plan, setup: current.setup, intent: 'edit', isCurrent });
     } catch (error) { next = readHostReadinessFailure(error); }
     if (isCurrent()) setReviewState({ current, pending: false, prepared: next });
   };
