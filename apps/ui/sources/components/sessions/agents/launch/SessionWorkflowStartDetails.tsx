@@ -1,6 +1,8 @@
 import * as React from 'react';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
-import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionMachineDisplayIdentity, useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { WorkflowStartDetailsBody } from '@/components/workflows/run/WorkflowStartDetails';
@@ -47,6 +49,10 @@ function SessionWorkflowStartDetailsForAccount(props: Readonly<{
     const homeId = serverId ?? lifetime?.scope.serverId ?? null;
     // The Session's Machine is named by the same owner as the Run form's, so both Starts say it the same way.
     const machineName = useExecutionRunMachineName(useSessionViewShellSession(sessionId, serverId), homeId, project?.machineId).name;
+    const machineIdentity = useSessionMachineDisplayIdentity(project === null ? sessionId : '', homeId);
+    const presence = useMachinePresenceSummary(homeId, project === null ? machineIdentity.machineId : null, lifetime);
+    const placementUnavailable = presence.reachability === 'unreachable'
+        ? resolveMachineAvailabilityReasonCopy('machine_offline', presence.name) : null;
     const machineHomeDir = useServerScopedMachine(homeId, project?.machineId, readMachineHomeDir);
     const [retainedDraft] = React.useState(() => lifetime
         ? getSessionComposerDraftSnapshot(lifetime.scope, { kind: 'session', sessionId })?.composer.text.value ?? '' : '');
@@ -56,7 +62,8 @@ function SessionWorkflowStartDetailsForAccount(props: Readonly<{
         project={project} originSession={originSession} retainedDraft={retainedDraft}
         onStarted={(result, homeId) => input.callbacks.replaceTab?.(input.tab.key,
             createWorkflowRunPeekDetailsTab({ runId: result.run.id, serverId: homeId, title: input.tab.title }),
-            { intent: input.tab.isPreview ? 'preview' : 'pinned' })}>
+            { intent: input.tab.isPreview ? 'preview' : 'pinned' })}
+        placementUnavailable={placementUnavailable}>
         {/* A Session's workflow runs where the Session does: said once, read-only, as the Run form says it (A2). */}
         <WorkflowProjectTargetControl target={project} machineName={machineName} machineHomeDir={machineHomeDir}
             testIDPrefix="session-workflow-start" />

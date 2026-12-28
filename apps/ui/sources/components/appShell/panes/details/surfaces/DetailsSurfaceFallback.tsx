@@ -33,6 +33,7 @@ function fallbackCopy(status: Exclude<DetailsSurfaceFallbackStatus, 'pending'>, 
 export function DetailsSurfaceFallback(props: Readonly<{
     status: DetailsSurfaceFallbackStatus;
     reason?: string | null;
+    explanation?: string | null;
     onRetry?: () => void;
 }>): React.ReactElement {
     if (props.status === 'pending') {
@@ -47,7 +48,7 @@ export function DetailsSurfaceFallback(props: Readonly<{
             testID={`details-surface-fallback-${props.status}`}
             kind={copy.kind}
             title={copy.title}
-            reason={destinationReason ?? copy.explanation}
+            reason={props.explanation ?? destinationReason ?? copy.explanation}
             diagnosticCode={props.reason}
             action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined}
         />

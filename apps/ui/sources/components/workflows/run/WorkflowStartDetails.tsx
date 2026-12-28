@@ -84,6 +84,7 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
 export function WorkflowStartDetailsBody(props: StartParams & Readonly<{
     source: WorkflowStartSource;
     retainedDraft?: string;
+    placementUnavailable?: string | null;
     /** The person's press opened this body: start at once when nothing is to be chosen. */
     startWhenNothingToChoose?: boolean;
     children?: React.ReactNode;
@@ -100,6 +101,7 @@ export function WorkflowStartDetailsBody(props: StartParams & Readonly<{
 function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
     source: WorkflowStartSource;
     retainedDraft?: string;
+    placementUnavailable?: string | null;
     startWhenNothingToChoose?: boolean;
     children?: React.ReactNode;
 }>) {
@@ -134,7 +136,8 @@ function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
             ) : <>
                 {/* A host that must be placed first (a Discussion's Where) keeps its control, on the Start's own edge, while nothing can start. */}
                 {props.children ? <View style={[columnStyle, styles.fallbackPlacement]}>{props.children}</View> : null}
-                <DetailsSurfaceFallback status={read.failed || lifetime === null ? 'missing' : 'pending'}
+                <DetailsSurfaceFallback status={read.failed || lifetime === null ? 'missing' : props.placementUnavailable ? 'stale' : 'pending'}
+                    explanation={!read.failed && lifetime ? props.placementUnavailable : undefined}
                     reason={read.reason}
                     {...(read.failed ? { onRetry: read.retry } : {})} />
             </>}

@@ -161,6 +161,7 @@ let executeStart: ((request: StartRequest) => Promise<unknown>) | null = null;
 let delayedRead: Promise<Response> | null = null;
 let artifactReadStatus: number | null = null;
 let startRefusal: Readonly<{ errorCode: string; error: string }> | null = null;
+let startMachinePresence: 'unresolved' | 'offline' | null = null;
 let refusedMachine: ReturnType<typeof createPlainSharedMachineRowFixture> | null = null;
 const plugin = {
   workflow: 'plugin:example.recipe/check',
@@ -328,6 +329,7 @@ beforeEach(async () => {
   artifactReadStatus = null;
   startRefusal = null;
   refusedMachine = null;
+  startMachinePresence = null;
   machineRpc.mockReset();
   machineRpc.mockResolvedValue({
     protocolVersion: 1,
@@ -368,6 +370,18 @@ beforeEach(async () => {
       },
     ],
     route: async (request) => {
+      if (startMachinePresence !== null) {
+        const row = { ...runAction.projectMachineRow({ headers: request.headers }),
+          active: false, activeAt: Date.now() - 3_600_000 };
+        const machine = startMachinePresence === 'offline' ? row : null;
+        if (request.method === 'GET' && request.path === '/v1/machines') return Response.json(machine ? [machine] : []);
+        if (request.method === 'GET' && request.path === '/v1/machines/machine-1') {
+          return machine ? Response.json({ machine }) : Response.json({ error: 'not_found' }, { status: 404 });
+        }
+        if (request.method === 'POST' && request.path === '/v1/machines/read-batch') {
+          return createMachineReadBatchResponseFixture(request.body, id => id === row.id ? machine : null);
+        }
+      }
       if (refusedMachine && request.method === 'GET') {
         if (request.path === '/v1/machines') {
           return Response.json([runAction.projectMachineRow({ headers: request.headers }), refusedMachine]);
@@ -1799,6 +1813,72 @@ describe('WorkflowStartPicker plugin workflows', () => {
       startBuiltinWorkflow: vi.fn(), startPluginWorkflow: vi.fn(), startWorkflow: vi.fn(),
     };
   }
+  it.each(['Work', 'Run'] as const)('reports an answered offline Machine and resumes the same Start from %s', async entry => {
+    const { Dimensions } = await import('react-native');
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1250, height: 900, scale: 3, fontScale: 1 });
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+    const { DetailsSurfaceFallback } = await import('@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback');
+    const { useSessionWorkflowRunChip } = await import('@/components/sessions/agents/launch/useSessionWorkflowRunChip');
+    const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const session = createSessionFixture({ serverId: lifetime.scope.serverId });
+    const machine = storage.getState().machines['machine-1']!;
+    storage.setState({ sessions: { [session.id]: session }, machines: {}, machineListByServerId: {}, machineListStatusByServerId: {} });
+    startMachinePresence = 'unresolved';
+    writeExistingSessionDraft({ scope: lifetime.scope, sessionId: session.id,
+      patch: { text: 'Plan the next release.' }, materializationIntent: 'userEdit' });
+    const Wrapper = ({ children }: React.PropsWithChildren) => <SessionViewerSourceAccountScopeProvider accountLifetime={lifetime}>
+      {withPanes({ children })}
+    </SessionViewerSourceAccountScopeProvider>;
+    const panel = 'builtin:plan-with-a-panel';
+    let placePicker!: (picker: React.ReactNode) => void;
+    let runChip!: ReturnType<typeof useSessionWorkflowRunChip>;
+    function SessionActions() {
+      const [picker, setPicker] = React.useState<React.ReactNode>(null);
+      placePicker = setPicker;
+      runChip = useSessionWorkflowRunChip({ sessionId: session.id, serverId: lifetime.scope.serverId });
+      const startWorkflow = useSessionBuiltinWorkflowStart({ sessionId: session.id, serverId: lifetime.scope.serverId });
+      return <>{entry === 'Work' ? <SessionAgentsLaunchMenu launcher={{ ...workLauncher(), startWorkflow }} /> : null}{picker}</>;
+    }
+    const screen = await renderScreen(<SessionActions />, { wrapper: Wrapper });
+    // The test renderer does not paint the native portal. Place its real content
+    // under the same providers so the picker and its Start step share the pane.
+    await act(async () => {
+      if (entry === 'Work') screen.findByType(DropdownMenu).props.onOpenChange(true);
+    });
+    if (entry === 'Work') {
+      await act(async () => { screen.findByType(DropdownMenu).props.onSelect('run-workflow'); });
+      const menu = screen.findByType<typeof DropdownMenu>(DropdownMenu).props;
+      if (!menu.renderContent) throw new Error('Expected Workflow picker');
+      await act(async () => placePicker(menu.renderContent!({ maxHeight: 600, maxWidth: 400, placement: 'bottom',
+        presentation: 'sheet', requestClose: () => menu.onOpenChange(false) })));
+    } else {
+      const renderContent = runChip.collapsedContentPopover?.renderContent;
+      if (!renderContent) throw new Error('Expected Workflow picker');
+      await act(async () => placePicker(renderContent({ requestClose: () => {}, maxHeight: 480, presentation: 'sheet' })));
+    }
+    await screen.pressByTestIdAsync(`workflow-choice:${panel}`);
+    const hosts = (testID: string) => findAllHostTestInstances(screen.root, node => node.props.testID === testID);
+    const statuses = () => screen.root.findAllByType(DetailsSurfaceFallback).map(node => node.props.status);
+    await vi.waitFor(() => expect(statuses(), screen.getTextContent()).toContain('pending'));
+    expect(statuses()).not.toContain('stale');
+    startMachinePresence = 'offline';
+    await act(async () => publishMachineInventoryForTest(lifetime.scope, [{ ...machine, active: false, activeAt: Date.now() - 3_600_000 }]));
+    await vi.waitFor(() => expect(statuses(), screen.getTextContent()).toContain('stale'));
+    expect(statuses()).not.toContain('pending');
+    expect(starts()).toEqual([]);
+
+    startMachinePresence = null;
+    await act(async () => publishMachineInventoryForTest(lifetime.scope, [{ ...machine, active: true, activeAt: Date.now() }]));
+    await vi.waitFor(() => expect(hosts('workflow-run-inputs-run')[0]?.props.accessibilityState.disabled).toBe(false));
+    await pressTestInstanceAsync(hosts('workflow-run-inputs-run')[0]!);
+    await vi.waitFor(() => expect(starts()).toHaveLength(1));
+    expect(starts()[0]).toMatchObject({
+      input: { source: { kind: 'catalog', workflow: panel } },
+      invocation: { defaultSessionId: session.id },
+    });
+  });
   it('offers the contribution through the shared Work chooser and selects its reference', async () => {
     installPluginProjection();
     const launcher = workLauncher();
