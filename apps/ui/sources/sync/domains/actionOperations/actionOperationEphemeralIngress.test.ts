@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
+import { createElement } from 'react';
+import { act, renderScreen } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -120,6 +123,108 @@ describe('normalizeActionOperationEphemeralIngress', () => {
             await disconnectActiveServerConnection();
             await updateEffectiveHomeViewState(current => ({ ...current, groups: [], activeTargetKind: 'server',
                 activeTargetId: homes.homes.focused!.id }), { scope: 'device' });
+            await homes.dispose(); bridge.dispose(); actionOperationStore.reset(); installDisconnectedServerSocketBoundary();
+        }
+    });
+    it('clears only a forgotten Home from the Inbox and drops its pending Machine reply', async () => {
+        const secondaryUrl = 'https://forgotten-operation.test';
+        const focusedUrl = 'https://kept-operation.test';
+        const secondaryAccount = 'forgotten-account';
+        const focusedAccount = 'kept-account';
+        const machineId = 'machine-1';
+        const failure = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'failed-script', revision: 3, actionId: 'projects.script.run', state: 'failed',
+            scope: { accountId: secondaryAccount, machineId }, title: 'Run Script', createdAt: 1, startedAt: 2, settledAt: 7,
+            cancellation: 'supported', error: { errorCode: 'project_command_step_failed', error: 'Command failed' },
+            domainRef: { kind: 'projectCommand', purpose: 'script', serverId: 'source-home', machineId,
+                workspaceRefId: 'target', cwd: '/target', terminalId: 'terminal', exitCode: 7,
+                sourceWorkspace: { serverId: 'source-home', machineId, workspaceId: 'source', rootPath: '/source' },
+                script: { name: 'check', source: { kind: 'command', command: 'check' } } },
+        });
+        const lateFailure = { ...failure, operationId: 'late-script' };
+        const readStarted = createDeferred<void>();
+        const releaseRead = createDeferred<void>();
+        let secondarySocket: Socket | undefined;
+        installDisconnectedServerSocketBoundary((socket, serverUrl) => {
+            configureConnectedServerSocketBoundary(socket);
+            if (serverUrl === secondaryUrl) secondarySocket = socket;
+            socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, request: SocketRpcRequestPayload) => {
+                if (event === SOCKET_RPC_EVENTS.CALL && request.method === `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`) {
+                    readStarted.resolve();
+                    await releaseRead.promise;
+                    return { ok: true, result: { kind: 'found', operation: lateFailure } };
+                }
+                if (event === SOCKET_RPC_EVENTS.CALL && request.method.endsWith(ACTION_OPERATION_RPC_METHODS_V2.list)) {
+                    return { ok: true, result: { items: [], nextCursor: null } };
+                }
+                throw new Error(`Unexpected socket request: ${event} ${request.method}`);
+            });
+        });
+        const bridge = await loadSyncSingletonForTests();
+        const homes = await serveAccountHomes({ homes: [
+            { key: 'secondary', serverUrl: secondaryUrl, accountId: secondaryAccount },
+            { key: 'focused', serverUrl: focusedUrl, accountId: focusedAccount },
+        ], route: request => {
+            if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (!request.accountId) return undefined;
+            const machine = createPlainMachineRowFixture({ id: machineId, accountId: request.accountId });
+            if (request.path === '/v1/machines') return Response.json([machine]);
+            if (request.path === `/v1/machines/${machineId}`) return Response.json({ machine });
+            return undefined;
+        } });
+        const { secondary, focused } = homes.homes;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+        const { updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { removeServerProfileUiAction } = await import('@/components/serverProfiles/removeServerProfileUiAction');
+        const { ActionOperationRuntime } = await import('./actionOperationRuntime');
+        const { actionOperationStore } = await import('./actionOperationStore');
+        const { actionOperationSelectors } = await import('./actionOperationSelectors');
+        const inbox = () => actionOperationSelectors.selectInbox(actionOperationStore.getSnapshot())
+            .map(({ operation, reason }) => [operation.serverId, operation.snapshot.operationId, reason]);
+        const focusedEntry = [focused!.id, failure.operationId, 'failed'];
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const credentials = await TokenStorage.getCredentialsForServerUrl(focusedUrl);
+            if (!credentials) throw new Error('Focused Home credential fixture missing');
+            await restoreConnectionToActiveServer(credentials);
+            await updateEffectiveHomeViewState(current => ({ ...current,
+                groups: [{ id: 'operation-homes', name: 'Operation Homes', serverIds: [focused!.id, secondary!.id] }],
+                activeTargetKind: 'group', activeTargetId: 'operation-homes',
+            }), { scope: 'device' });
+            screen = await renderScreen(createElement(ActionOperationRuntime));
+            startConcurrentSessionCacheSync();
+            await vi.waitFor(() => expect(secondarySocket?.listeners('ephemeral').length).toBeGreaterThan(0));
+            const ingress = secondarySocket!;
+            actionOperationStore.mergeSnapshots({ serverId: secondary!.id, snapshots: [failure] });
+            actionOperationStore.mergeSnapshots({ serverId: focused!.id, snapshots: [
+                { ...failure, scope: { accountId: focusedAccount, machineId } },
+            ] });
+            expect(inbox()).toHaveLength(2);
+            expect(inbox()).toEqual(expect.arrayContaining([focusedEntry, [secondary!.id, failure.operationId, 'failed']]));
+
+            for (const listener of ingress.listeners('ephemeral')) listener({
+                type: 'action-operation-updated', machineId, content: { t: 'plain', v: lateFailure },
+            });
+            await vi.waitFor(() => expect(readStarted.promise).resolves.toBeUndefined());
+            await act(async () => {
+                expect(await removeServerProfileUiAction({ profileId: secondary!.profileId, serverUrl: secondaryUrl,
+                    thisComputer: 'disconnected' })).toEqual({ kind: 'completed' });
+            });
+            expect(await TokenStorage.getCredentialsForServerUrl(focusedUrl)).toEqual(credentials);
+            releaseRead.resolve();
+            await flushHookEffects();
+            expect([...actionOperationStore.getSnapshot().operationsByKey.values()]
+                .some(operation => operation.snapshot.operationId === lateFailure.operationId)).toBe(false);
+            expect(inbox()).toEqual([focusedEntry]);
+        } finally {
+            releaseRead.resolve();
+            stopConcurrentSessionCacheSync();
+            await screen?.unmount();
+            await disconnectActiveServerConnection();
+            await updateEffectiveHomeViewState(current => ({ ...current, groups: [], activeTargetKind: 'server',
+                activeTargetId: focused!.id }), { scope: 'device' });
             await homes.dispose(); bridge.dispose(); actionOperationStore.reset(); installDisconnectedServerSocketBoundary();
         }
     });

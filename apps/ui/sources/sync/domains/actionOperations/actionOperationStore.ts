@@ -104,7 +104,8 @@ export type ActionOperationStore = Readonly<{
     }>): void;
     retainAccountMachines(input: Readonly<{
         serverId: string;
-        accountId: string;
+        /** Null applies the retention to every Account on this Home. */
+        accountId: string | null;
         machineIds: ReadonlySet<string>;
     }>): void;
     setMachineObservation(address: ActionOperationMachineAddress, observation: ActionOperationObservation): void;
@@ -557,7 +558,8 @@ export function createActionOperationStore(): ActionOperationStore {
         retainAccountMachines(input) {
             const serverId = normalizeActionOperationServerId(input.serverId);
             if (!serverId) return;
-            hydrateScope({ serverId, accountId: input.accountId });
+            const scope = { serverId, accountId: input.accountId };
+            if (input.accountId !== null) hydrateScope({ serverId, accountId: input.accountId });
             let operationsByKey: Map<string, QualifiedActionOperation> | null = null;
             let seenAtByOperationKey: Map<string, Readonly<{ seenAt: number; revision: number }>> | null = null;
             let unavailableOperationKeys: Set<string> | null = null;
@@ -565,7 +567,7 @@ export function createActionOperationStore(): ActionOperationStore {
             let dismissedRecentOperationKeys: Set<string> | null = null;
             let displayTitleByOperationKey: Map<string, string> | null = null;
             const changedOperationKeys = new Set<string>();
-            for (const key of persistence.prune({ serverId, accountId: input.accountId }, machineId => input.machineIds.has(machineId))) {
+            for (const key of persistence.prune(scope, machineId => input.machineIds.has(machineId))) {
                 seenAtByOperationKey ??= new Map(state.seenAtByOperationKey);
                 seenAtByOperationKey.delete(key);
                 dismissedRecentOperationKeys ??= new Set(state.dismissedRecentOperationKeys);
@@ -573,7 +575,8 @@ export function createActionOperationStore(): ActionOperationStore {
             }
             for (const [currentOperationKey, operation] of state.operationsByKey) {
                 const snapshot = operation.snapshot;
-                if (operation.serverId !== serverId || snapshot.scope.accountId !== input.accountId || input.machineIds.has(snapshot.scope.machineId)) continue;
+                if (operation.serverId !== serverId || (scope.accountId !== null && snapshot.scope.accountId !== scope.accountId)
+                    || input.machineIds.has(snapshot.scope.machineId)) continue;
                 operationsByKey ??= new Map(state.operationsByKey);
                 operationsByKey.delete(currentOperationKey);
                 changedOperationKeys.add(currentOperationKey);
