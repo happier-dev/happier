@@ -281,7 +281,7 @@ function project(value: unknown, position: number): ProjectedRecord | null {
     if (value.type === 'message' && isExternalSessionSystemRole(value.role)) return null;
     return unsupported();
   }
-  const body = textContent(tool ? value.output : value.content);
+  const body = textContent(tool && isRecord(value.output) ? [value.output] : tool ? value.output : value.content);
   if (!body.text) return body.partial ? unsupported() : null;
   const item: AgentExternalSessionTranscriptItem = { id, createdAtMs, messageRole: role === 'user' ? 'user' : tool ? 'event' : 'agent',
     ...(role === 'user' ? { userProjection: 'source_fact' as const } : {}),

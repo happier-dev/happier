@@ -61,6 +61,32 @@ describe('CodeBuddy native conversation reader', () => {
     });
   });
 
+  it('follows a native Read result with a singleton text block and the next answer', async () => {
+    const t = await setup();
+    const initial = await t.page(undefined, 20);
+    if (!initial.ok || !initial.value.tailCursor) throw new Error('Expected the original CodeBuddy tail');
+    // CodeBuddy's real file puts one text block directly in output.
+    const text = '   1→sample content\n<system-reminder>Fixture reminder</system-reminder>';
+    await appendFile(t.file, [
+      { id: 'read-result', parentId: 'result1', type: 'function_call_result', name: 'Read',
+        callId: 'call_read_sample', output: { type: 'text', text } },
+      { id: 'later-answer', parentId: 'read-result', type: 'message', role: 'assistant',
+        content: [{ type: 'output_text', text: 'SAYMSGAANSWER.' }] },
+    ].map(row => JSON.stringify(row) + '\n').join(''));
+
+    for (const result of [await t.page(undefined, 20), await t.contribution.readAfterTranscript({
+      ...t.invocation, source: t.source, remoteSessionId: 'fixture-session', maxItems: 20, cursor: initial.value.tailCursor,
+    })]) {
+      expect(result).toMatchObject({ ok: true, value: { items: expect.arrayContaining([
+        expect.objectContaining({ id: 'read-result', raw: expect.objectContaining({ content: {
+          type: 'acp', agentId: 'codebuddy', data: { type: 'tool-result', id: 'read-result', callId: 'call_read_sample', output: text },
+        } }) }),
+        expect.objectContaining({ id: 'later-answer', messageRole: 'agent' }),
+      ]) } });
+      expect(JSON.stringify(result)).not.toContain('unsupported_native_record');
+    }
+  });
+
   it.each([true, false])('fits a partial native row on a one-item page (readable: %s)', async readable => {
     const t = await setup();
     const content = [...(readable ? [{ type: 'output_text', text: 'Readable answer' }] : []), { type: 'unknown' }];
