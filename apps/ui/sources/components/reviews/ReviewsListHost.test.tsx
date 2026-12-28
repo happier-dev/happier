@@ -116,6 +116,9 @@ describe('reviewRowFact', () => {
         expect(reviewRowFact(row({ state: 'running', counts: { total: 0, needsDecision: 0 } }))).toBeNull();
     });
     it('marks a failed Review as failed, with its state word and the semantic failure glyph (DESIGN-REVIEWS-OPUS-1128 D)', async () => {
+        expect(reviewRowFact(row({ state: 'failed', counts: { total: 1, needsDecision: 1 } },
+            { needsYou: true, pendingDecisions: true }))).toEqual(
+            { label: t('reviewWalkthrough.detail.glanceToDecide', { count: 1 }), tone: 'attention' });
         const failed = row({ state: 'failed', counts: { total: 0, needsDecision: 0 } });
         expect(reviewRowFact(failed)).toEqual(
             { label: t('reviewWalkthrough.collection.stateFailed'), tone: 'danger', saysState: true });

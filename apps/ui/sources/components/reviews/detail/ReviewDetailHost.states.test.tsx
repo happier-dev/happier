@@ -37,6 +37,7 @@ async function renderReview(
     onPrincipalResolve?: (body: unknown) => void;
     metadataResponse?: () => Response;
     round?: Readonly<Record<string, unknown>>;
+    earlierRound?: Readonly<Record<string, unknown>>;
     presentation?: 'embedded';
   }>,
 ) {
@@ -74,6 +75,7 @@ async function renderReview(
     body: JSON.stringify({
       v: 1,
       rounds: [
+        ...(params.earlierRound ? [params.earlierRound] : []),
         {
           ordinal: 1,
           state: params.state,
@@ -249,16 +251,34 @@ it('shows the saved finding alongside the failed Review verdict', async () => {
   } finally { await screen.unmount(); }
 });
 
-it('says in words why a round without a usable result failed, and leads to its run', async () => {
+it('shows why the selected round failed despite an earlier pending finding and leads to its run', async () => {
   const { router } = await import('expo-router');
   const { createWorkflowRunRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
-  const screen = await renderReview({ reviewId: 'failed-invalid-output', state: 'failed', comments: [], round: {
-    runs: [{ kind: 'workflow', runId: 'review-workflow-run' }],
-    reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed',
-      reason: { run: 'failed', errorCode: 'invalid_output' } }],
-  } });
+  const reviewId = 'failed-invalid-output';
+  const finding = buildReviewCommentFixture({ id: 'earlier-pending', reviewId, accountId: 'alice', roundOrdinal: 1,
+    findingIdentity: 'a'.repeat(64), finding: { id: 'f1', title: 'Validate input before use', summary: 'Reject invalid input.',
+      severity: 'high', category: 'correctness' } });
+  const screen = await renderReview({
+    reviewId, state: 'failed', comments: [finding],
+    earlierRound: { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['step-1-reviewer-1'], runs: [] },
+    round: {
+      ordinal: 2, startedAt: 3, finishedAt: 4,
+      runs: [{ kind: 'workflow', runId: 'review-workflow-run' }],
+      reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed',
+        reason: { run: 'failed', errorCode: 'invalid_output' } }],
+    },
+    metadataResponse: () => Response.json({
+      review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+        state: 'failed', currentRoundOrdinal: 2, startedAt: 1, finishedAt: 4, createdAt: 1, updatedAt: 4,
+        counts: { total: 1, needsDecision: 1 } },
+      human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal: 2,
+        reason: 'review_needs_you', needsYou: true, requestedVerdict: false, pendingDecisions: true, canSubmitVerdict: false } },
+    }),
+  });
   try {
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.startFailure.cause.invalid_output')));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(finding.finding?.title));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed'));
+    expect(screen.getTextContent()).toContain(t('session.startFailure.cause.invalid_output'));
     expect(screen.getTextContent()).not.toContain('invalid_output');
     await screen.pressByTestIdAsync('review-detail:failed-run');
     expect(vi.mocked(router.push)).toHaveBeenCalledWith(

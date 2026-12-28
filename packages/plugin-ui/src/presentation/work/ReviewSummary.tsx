@@ -66,7 +66,7 @@ export function projectHappierReviewGlance(
   if (state === 'running' && words.running) return review?.needsYou?.requestedVerdict
     ? { sentence: words.requestedFromYou, tone: 'attention', facts: [] }
     : { sentence: words.running, tone: 'quiet', facts: [], live: true };
-  const fact = review ? projectHappierReviewFact(review, words) : null;
+  const fact = review && round?.state !== 'failed' ? projectHappierReviewFact(review, words) : null;
   const facts = round?.summary ? [round.summary] : [];
   const total = review?.counts.total ?? 0;
   if (fact?.tone === 'attention') return { sentence: fact.label, tone: 'attention',
