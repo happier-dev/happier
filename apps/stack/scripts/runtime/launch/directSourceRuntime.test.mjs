@@ -137,7 +137,12 @@ test('a direct Home and daemon wait while the generated files are behind the lan
   const wait = options => waitForGeneratedFiles({ ...sourceRuntimeOptions,
     logger: { log: line => said.push(line), warn: line => said.push(line) }, sayAfterMs: 0, ...options });
 
-  await behind('["deploy: missing field"]');
+  await mkdir(fixture.path('packages/plugins/deploy'), { recursive: true });
+  await writeFile(fixture.path('packages/plugins/deploy/manifest.ts'), '');
+  for (const args of [['add', 'packages/plugins'], ['commit', '-qm', 'feat(deploy): add a field\n\nLane: SOMEBODY']]) {
+    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  }
+  await behind('["@happier-dev/plugins-deploy target: missing field"]');
   await wait();
   assert.deepEqual(said, [], 'a checkout without the shared note has no generator to wait for');
 
@@ -150,12 +155,12 @@ test('a direct Home and daemon wait while the generated files are behind the lan
     preflightDevServerRestart({ serverDir: fixture.path('apps/server'), serverComponentName: 'happier-server-light',
       serverEnv: env, sourceRuntimeOptions }).then(() => settled.push('home')),
     prepareDevDaemonSourceRuntime({ sourceRuntimeOptions, env }, { logger: { log() {} } }).then(() => settled.push('daemon'))];
-  while (!(await readFile(note, 'utf8')).includes('deploy: missing field')) await new Promise(resolve => setTimeout(resolve, 20));
+  while (!/deploy target: missing field\).*feat\(deploy\): add a field \(Lane: SOMEBODY\)/u.test(await readFile(note, 'utf8'))) await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(settled, []);
   await behind('[]');
   await Promise.all(waits);
   assert.equal(await readFile(note, 'utf8'), '# Now\n- a line of somebody else\n');
-  assert.equal(said.filter(line => line.includes('deploy: missing field')).length, 1);
+  assert.equal(said.filter(line => line.includes('deploy target: missing field')).length, 1);
 
   await writeFile(fixture.path(check), 'throw new Error("cannot load");');
   await wait();

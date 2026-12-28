@@ -21,7 +21,7 @@ export function readBundledManifestFindings(): string[] {
     for (const { id, surfaces, personOnly } of manifest.contributes.actions ?? []) {
       const ui = surfaces.includes('ui');
       const agent = surfaces.includes('agent');
-      const action = `${manifest.id}:${id}`;
+      const action = `${packageName} ${manifest.id}:${id}`;
       if (ui && !agent && personOnly !== true) findings.push(`${action} lacks agent access`);
       if ((ui || agent) && !surfaces.includes('plugin')) findings.push(`${action} lacks plugin access`);
       if (personOnly === true && (!ui || agent)) findings.push(`${action} has a conflicting person-only declaration`);

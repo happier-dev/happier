@@ -123,7 +123,10 @@ export async function waitForGeneratedFiles({ repoDir, stackBaseDir, env = proce
       if (!waiting) logger.log(`[local] ${behind}; waiting for the generator, what runs stays up`);
       waiting = true;
       if (Date.now() - startedAt >= sayAfterMs) {
-        writeOwnLine(note, mark, `not started anew since ${new Date(startedAt).toISOString().slice(11, 16)}Z: ${behind}`);
+        const plugin = /^@happier-dev\/plugins-(\S+)/u.exec(findings[0])?.[1];
+        const landing = plugin && (await runCapture('git', ['log', '-1', '--no-merges', '--format=%h %s (Lane: %(trailers:key=Lane,valueonly,separator=%x2C))',
+          '--', `packages/plugins/${plugin}`], { cwd: repoDir, env, signal }).catch(() => '')).trim();
+        writeOwnLine(note, mark, `not started anew since ${new Date(startedAt).toISOString().slice(11, 16)}Z: ${behind}${landing ? `. Last landing in that plugin: ${landing}` : ''}`);
       }
       await delay(retryMs, undefined, { signal }).catch(() => signal.throwIfAborted());
     }
