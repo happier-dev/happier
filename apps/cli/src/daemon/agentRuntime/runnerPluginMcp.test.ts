@@ -1,10 +1,13 @@
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBundledPluginEnablement } from '@/plugins/projection/registry/builtIn/enablement';
 import { BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { logger } from '@/ui/logger';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readClaudeMcpConfigServers } from '../../../../../packages/plugins/claude/src/agent/mcp/configServers';
 import { readOpenCodeMcpConfigServers } from '../../../../../packages/plugins/opencode/src/agent/mcp/discovery';
@@ -26,6 +29,49 @@ it('preserves the daemon preparation refusal and typed response cause when the f
   });
   await expect(runner.port.prepare({ catalog: { v: 1, servers: [], bindings: [] }, directory: tmpdir() }))
     .rejects.toMatchObject({ code: 'plugin_mcp_preparation_unavailable', data: { failureCause } });
+});
+
+it.each(['prepare', 'materialize'] as const)('preserves the typed MCP %s refusal and retires the preparation', async stage => {
+  const failure = new PluginError({ code: 'plugin_mcp_preparation_unavailable', message: 'Plugin refused' });
+  const closeFailure = new Error('Endpoint close failed');
+  const closeOtherEndpoint = vi.fn();
+  const release = vi.fn(async () => { if (stage === 'prepare') throw closeFailure; });
+  const warning = vi.spyOn(logger, 'warn');
+  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'session-1' };
+  const registry = {
+    contributes: createResolvedContributionRegistry({}),
+    projectMcpServerItems: async () => { if (stage === 'prepare') throw failure; return []; },
+    materializePluginMcpServers: async ({ addDisposable }) => {
+      addDisposable({ dispose() { throw closeFailure; } });
+      addDisposable({ dispose: closeOtherEndpoint });
+      throw failure;
+    },
+  } satisfies Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'projectMcpServerItems' | 'materializePluginMcpServers'>;
+  const spawnResourceCleanupByKey = new Map();
+  const owner = createDaemonRunnerPluginMcp({
+    acquireRegistry: async () => ({ registry: registry as ResolvedExecutablePluginRuntimeRegistry, source: 'active', durableRevision: 1, release }),
+    trackedSessions: new Map([[tracked.trackingKey, tracked]]),
+    spawnResourceCleanupByKey,
+    signal: new AbortController().signal,
+    readAllowNativeAccountState: async () => true,
+  });
+  const context = { sessionId: 'session-1', agentId: 'claude', trackedSession: tracked, isCurrent: async () => true };
+  const preparationId = randomUUID();
+  try {
+    const preparation = owner.dispatch({ kind: 'mcp.plugin.prepare', preparationId, directory: tmpdir(), catalog: { bindings: [] } }, context);
+    if (stage === 'prepare') {
+      await expect(preparation).rejects.toBe(failure);
+    } else {
+      await preparation;
+      await expect(owner.dispatch({ kind: 'mcp.plugin.materialize', preparationId, servers: [] }, context)).rejects.toBe(failure);
+      expect(closeOtherEndpoint).toHaveBeenCalledOnce();
+    }
+    expect(release).toHaveBeenCalledOnce();
+    expect(spawnResourceCleanupByKey.has(tracked.trackingKey)).toBe(false);
+    await expect(owner.dispatch({ kind: 'mcp.plugin.close', preparationId }, context)).resolves.toEqual({ kind: 'mcp.plugin.closed' });
+    expect(release).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('Plugin MCP cleanup failed'), expect.objectContaining({ errorClass: 'Error' }));
+  } finally { warning.mockRestore(); }
 });
 
 it('lends the declared OAuth resource only to its live Session preparation', async () => {
