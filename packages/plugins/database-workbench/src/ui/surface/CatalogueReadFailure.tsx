@@ -4,7 +4,7 @@ import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
 
 /** A database read that failed, with the App's words for its error under what this screen could not do. */
 export function CatalogueReadFailure({ error, refresh, title, layout = 'line' }: Readonly<{
-  error: unknown; refresh: () => void; title?: string; layout?: 'line' | 'centered';
+  error: unknown; refresh?: () => void; title?: string; layout?: 'line' | 'centered';
 }>) {
   const translate = usePluginTranslation();
   const execution = useMemo(() => projectPluginActionRejectionV1(error, translate), [error, translate]);

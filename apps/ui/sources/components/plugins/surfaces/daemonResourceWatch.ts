@@ -67,7 +67,7 @@ type ActiveWatch = {
 type WatchOpenResult =
     | Readonly<{ ok: true; digest?: PluginSurfaceResourceDigest; initialContent?: PluginUiResourceContentV1;
         initialActionResult?: PluginUiJsonValueV1 }>
-    | Readonly<{ ok: false; terminal: boolean; reason: string; staleOccurrence?: true;
+    | Readonly<{ ok: false; terminal: boolean; reason: string; diagnostic?: string; staleOccurrence?: true;
         metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'details'> }>;
 
 /**
@@ -106,6 +106,7 @@ type ContextualResourceWatchOwner = Readonly<{
         readAuthority?: PluginUiReadAuthorityReferenceV1['readAuthority'];
         actionRead?: ActionReadWatch;
         hostResource?: Parameters<typeof machinePluginUiHostResourceFollow>[1]['resource'];
+        allowOrdinaryResource?: boolean;
         selectedInvocation?: MachinePluginUiSelectedResourceInvocation;
         deliver: (event: PluginUiResourceSubscriptionEventV1) => void;
         onRefused?: (code: string) => void;
@@ -551,7 +552,9 @@ export function createContextualResourceWatchOwner(input: Readonly<{
             // Re-establishing an id retires the predecessor first, so one
             // client never runs two pumps for one Resource subscription.
             retire(params.subscriptionId);
-            if (input.resource.store && params.input === undefined && !params.readAuthority && !params.actionRead && !params.hostResource) {
+            const allowOrdinaryResource = params.allowOrdinaryResource !== false;
+            if (allowOrdinaryResource && input.resource.store && params.input === undefined
+                && !params.readAuthority && !params.actionRead && !params.hostResource) {
                 let entry;
                 try { entry = input.resource.store.getEntry({ pluginId: pluginBinding().callerPluginId, localId: params.resourceId }); }
                 catch (error) {
@@ -619,6 +622,9 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                     lastDigest: null, closed: false };
                 watches.set(params.subscriptionId, watch);
                 return followHost(watch, native.data, params.signal);
+            }
+            if (!allowOrdinaryResource) {
+                return { ok: false, terminal: true, reason: 'unavailable', diagnostic: 'plugin_resource_transport_unavailable' };
             }
             let opened: WatchOpenResult;
             try {

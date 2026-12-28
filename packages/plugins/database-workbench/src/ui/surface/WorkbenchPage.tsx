@@ -381,9 +381,8 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   const machineOffline = useDatabaseMachineOffline(machine?.serverId, machine?.machineId);
   const error = linked.status === 'loading' ? undefined : linked.error;
   const refusal = linked.status === 'ready' ? linked.refusal : undefined;
-  const recovery = useWorkbenchReadRecovery(target, refusal ?? workbenchReadRefusal(error), () => {
-    if (linked.status !== 'loading') linked.retry();
-  });
+  const retry = linked.status === 'loading' ? undefined : linked.retry;
+  const recovery = useWorkbenchReadRecovery(target, refusal ?? workbenchReadRefusal(error), retry);
   const name = workbenchTargetName(target, display) ?? t('plugins.database.rail.unnamed', 'This database');
   if (forgotten === workbenchTargetKey(target)) return <ForgottenConnection name={name} />;
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
@@ -392,9 +391,9 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
     readState = <LoadingState layout="line" rows={1} />;
   } else if (linked.status === 'unavailable' || refusal || error !== undefined) {
     // An offline Machine settles before anything the database could answer, so it is the page's one state (lab dbFind/offline).
-    if (machineOffline && target.kind === 'worktree') {
+    if (machineOffline && target.kind === 'worktree' && retry) {
       const offline = (railNamesIt: boolean) => <MachineOfflineState hostApi={context.hostApi} target={target}
-        name={workbenchTargetName(target, display)} titled={!railNamesIt} retry={linked.retry} />;
+        name={workbenchTargetName(target, display)} titled={!railNamesIt} retry={retry} />;
       readState = filePreview ? offline(true)
         : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={offline} />;
     } else {
@@ -406,7 +405,8 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
       readState = recovery.fullPage ? recovery.render({ display })
         : beside(railNamesIt => {
           const state = recovery.render({ display, railNamesIt })
-            ?? <CatalogueReadFailure error={refusal ?? error} refresh={linked.retry} />;
+            ?? <CatalogueReadFailure error={refusal ?? error} refresh={retry}
+              title={retry ? undefined : t('plugins.database.oneTimeForgotten.title', 'Connect this database again')} />;
           // The owner can still stop sharing or remove a connection the database refuses.
           return target.kind === 'connection' && !filePreview && (root || place.mode === 'overview')
             ? <ScrollArea><Stack gap="xlarge">{state}

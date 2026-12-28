@@ -103,7 +103,7 @@ type LinkedWorkbenchReady = { status: 'ready'; descriptor: DatabaseDescriptorV1;
 
 type LinkedWorkbench =
   | { status: 'loading' }
-  | (LinkedWorkbenchFailure & { retry(): void })
+  | (LinkedWorkbenchFailure & { retry?(): void })
   | (LinkedWorkbenchReady & { client: WorkbenchClient; retry(): void; reopening: boolean;
     openedAttempt?: number; refusal?: PluginError });
 
@@ -134,7 +134,7 @@ export function useLinkedWorkbench(
   const current = settled?.client === client ? settled : undefined;
   const mounted = current?.result.status === 'ready' ? current.result : undefined;
   const reopening = mounted !== undefined && current?.attempt !== attempt;
-  // The form settles and releases the handoff on a refusal. Retain that result until a new attempt.
+  // The form releases the address on refusal. Only a fresh form submission can supply a new handoff.
   const refusedOneTimeAttempt = oneTimeTarget && current?.attempt === attempt && current.result.status === 'unavailable';
   // A saved connection opens without waiting for the page's Machine, so only one that failed asks again on its return.
   const seenReturns = React.useRef(machineReturns);
@@ -182,5 +182,5 @@ export function useLinkedWorkbench(
     client, retry, reopening, openedAttempt: current.result.error === undefined ? current.attempt : undefined };
   if (!current || current.attempt !== attempt
     || (!refusedOneTimeAttempt && (pending || current.revision !== revision))) return { status: 'loading' };
-  return { ...current.result, retry };
+  return refusedOneTimeAttempt ? current.result : { ...current.result, retry };
 }

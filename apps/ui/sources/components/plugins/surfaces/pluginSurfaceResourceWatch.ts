@@ -351,9 +351,6 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
             const signal = mergedSignal.signal;
             try {
                 if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
-                if (!selectedInvocation && !readAuthority.success && !hostReference.success && input.canWatchPluginResources?.() === false) {
-                    return errorPayload('unavailable', 'plugin_resource_transport_unavailable');
-                }
                 // One issued watch retains its owner across awaits. A binding
                 // update can retire it, never redirect it.
                 const admittedOwner = owner;
@@ -371,6 +368,10 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                 const opened = await admittedOwner.open({
                     subscriptionId,
                     resourceId: reference.localId,
+                    // Signed host reads are admitted by the watch owner. Only ordinary Resource
+                    // watches use the selected Machine's projected Resource capability.
+                    ...(!selectedInvocation && !readAuthority.success && !hostReference.success && input.canWatchPluginResources
+                        ? { allowOrdinaryResource: input.canWatchPluginResources() } : {}),
                     ...(selectedResource ? { hostResource: selectedResource, selectedInvocation }
                         : parsed.data.input === undefined ? {} : { input: parsed.data.input }),
                     ...(readAuthority.success ? { readAuthority: readAuthority.data.readAuthority } : {}),
@@ -378,7 +379,7 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                     ...(signal === undefined ? {} : { signal }),
                 });
                 if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
-                if (!opened.ok) return createPluginSurfaceHostApiError(opened.reason, [opened.reason], undefined,
+                if (!opened.ok) return createPluginSurfaceHostApiError(opened.reason, [opened.diagnostic ?? opened.reason], undefined,
                     { ...opened.metadata, retryable: !opened.terminal });
                 if (input.isCurrent?.() === false) {
                     admittedOwner.retire(subscriptionId);

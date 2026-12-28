@@ -192,7 +192,10 @@ export async function openDatabaseConnection(input: Readonly<{
         const cause = postgresqlFailureCause(error);
         if (cause.source !== 'engine') throw error;
         const code = 'database_connection_refused';
-        throw new PluginError({ code, message: 'The database refused the connection.', failureCause: {
+        const message = cause.code.startsWith('28')
+            ? 'The database refused the connection, so check the connection’s login and database name before trying again.'
+            : 'The database refused the connection.';
+        throw new PluginError({ code, message, failureCause: {
             phase: 'database.connection.open', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorCode: cause.code,
         } });
     }

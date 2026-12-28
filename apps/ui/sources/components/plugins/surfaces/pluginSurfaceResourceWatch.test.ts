@@ -136,6 +136,53 @@ it('holds one admitted connection stream across an idle minute and cancels it on
     } finally { store.dispose(); vi.useRealTimers(); }
 });
 
+it('admits the signed Connect once watch when the mounted surface lacks aggregate Resource capability', async () => {
+    const target = { kind: 'connection', ownerAccountId: 'account-a', connectionId: 'once:fixture' };
+    const input = { operation: 'describe', target };
+    const context: PluginResourceContextV1 = { kind: 'surface', mountInstanceKey: 'workbench', launchInput: {} };
+    const pending = new TextEncoder().encode(JSON.stringify({ oneTimeConnectionPending: true }));
+    const baseline = { contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(pending)}` as const,
+        bytesBase64: encodeBase64(pending) };
+    const transport: PluginSurfaceResourceWatchTransport = {
+        open: async () => { throw new Error('Expected the signed database Resource transport'); },
+        next: async () => { throw new Error('The signed watch pushes its events'); },
+        close: async () => {},
+        async follow(_machine, request) {
+            expect(request.resource).toMatchObject({ hostRead: 'database.connection',
+                input: { input }, binding: { expectedCallerOccurrenceId: 'database-occurrence' } });
+            request.onEvent({ version: 1, subscriptionId: request.subscriptionId, kind: 'pages', pages: [baseline] });
+            request.onOpen(baseline.digest);
+            return new Promise(resolve => {
+                request.signal.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+            });
+        },
+    };
+    const surface = createPluginSurfaceContextFixture({ mount: { kind: 'destination', container: 'appPage',
+        destination: { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'database-workbench' } }, target: { kind: 'app' } });
+    const mounted = createBoundPluginSurfaceController({
+        facts: { ...surfaceContext, pluginId: DATABASE_PLUGIN_ID_V1, contributionId: 'database-workbench', sessionId: undefined, placement: 'appSurface',
+            machineId: 'machine-1', occurrenceId: 'database-occurrence', serverId: 'server-1',
+            accountLifetime: CURRENT_ACCOUNT_LIFETIME, interactionEnabled: true, daemonInteractionEnabled: true,
+            resourceContext: context, resourceCapability: { readable: false, dynamic: false } },
+        binding: { watchResource: transport },
+    });
+    const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: mounted.surfaceContext,
+        handleRequest: mounted.hostApi.handleRequest, installedMethods: mounted.hostApi.installedMethods });
+    try {
+        expect(mounted.canInteractWithDaemon()).toBe(true);
+        const subscription = await adapter.api.watchResource(DATABASE_CONNECTION_RESOURCE_ID_V1, () => {}, { input });
+        try {
+            expect(subscription.initialSnapshot?.bytes).toEqual(pending);
+        } finally {
+            subscription.dispose();
+        }
+        await expect(adapter.api.watchResource('ordinary-resource', () => {}, { input }))
+            .rejects.toMatchObject({ diagnostics: expect.arrayContaining([expect.objectContaining({
+                code: 'plugin_resource_transport_unavailable',
+            })]) });
+    } finally { adapter.dispose(); mounted.dispose(); }
+});
+
 it('replays the admitted Telemetry trend page after a Resource stream reconnect', async () => {
     const action = parseQualifiedPluginActionId(TELEMETRY_EVENTS_TREND_ACTION_ID_V1);
     if (!action) throw new Error('Expected the qualified Telemetry trend Action');

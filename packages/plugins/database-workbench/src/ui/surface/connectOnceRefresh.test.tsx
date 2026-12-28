@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -15,7 +17,9 @@ import { Button } from '@happier-dev/plugin-ui';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { contributedActionFailureResult } from '../../../../../../apps/cli/src/plugins/runtime/invocation/actions/contributedActionFailure';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
+import { computerOwnerEngines } from '../../computerFiles.testkit.js';
 import { plugin } from '../../manifest.js';
 import { builtinDatabaseCapabilities } from '../../capabilities.js';
 import { renderSurface as databasesPanel } from './DatabasesPanel.js';
@@ -36,6 +40,7 @@ const surfaceContext = createSurfaceContextFixture({
 });
 const sql = 'SELECT 73142 AS connect_once_result';
 const address = 'postgresql://fixture:synthetic@db.test/postgres';
+const transportRefusalReason = 'The selected computer could not open a database connection.';
 
 function postgresFixture(extension: { installed: boolean }): DatabaseEnginesServiceV1 {
   const basis = { bindingKey: 'fixture', databaseIdentity: 'postgres', selectionKey: 'statements' };
@@ -108,20 +113,62 @@ function sharedScope(): PluginEphemeralSharedScope {
   };
 }
 
+const refusalCanary = 'private-connect-once-fixture';
+const databaseRefusals = {
+  'wrong login': { code: 'database_connection_refused', nativeCode: '28P01',
+    title: 'Connect this database again',
+    reason: 'The database refused the connection, so check the connection’s login and database name before trying again.' },
+  'stopped server': { code: 'database_target_unavailable', nativeCode: 'ECONNREFUSED',
+    title: 'The database isn’t answering', reason: 'Check that it’s running and reachable, then try again.' },
+} as const;
+
+async function startRefusingPostgres(refusal: keyof typeof databaseRefusals) {
+  // A real pg.Client reads the PostgreSQL ErrorResponse. Include a private
+  // value in the server's text to catch leaks through the Action or logger.
+  const body = Buffer.from(`SFATAL\0C28P01\0Mrejected ${refusalCanary}\0\0`);
+  const packet = Buffer.alloc(body.length + 5);
+  packet[0] = 0x45;
+  packet.writeInt32BE(body.length + 4, 1);
+  body.copy(packet, 5);
+  const server = createServer(socket => socket.once('data', () => socket.end(packet)));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const bound = server.address();
+  if (!bound || typeof bound === 'string') throw new Error('Expected a TCP listener');
+  if (refusal === 'stopped server') {
+    server.close();
+    await once(server, 'close');
+  }
+  return {
+    address: `postgresql://fixture:${refusalCanary}@127.0.0.1:${bound.port}/postgres`,
+    async dispose() {
+      if (!server.listening) return;
+      server.close();
+      await once(server, 'close');
+    },
+  };
+}
+
 it.each([
   { mode: 'already enabled', container: 'servicesPanel', initialMachine: 'ready' },
   { mode: 'enabled from Insights', container: 'rightSidebarTab', initialMachine: 'pending' },
   { mode: 'already enabled', container: 'rightSidebarTab', initialMachine: 'unavailable' },
   { mode: 'enabled externally', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'wrong login', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'stopped server', container: 'servicesPanel', initialMachine: 'ready' },
 ] as const)(
   'keeps Connect once from $container with Machine initially $initialMachine and statistics $mode', async ({ mode, container, initialMachine }) => {
     const extension = { installed: mode === 'already enabled' };
-    const databaseEngines = postgresFixture(extension);
+    const nativeRefusal = mode === 'wrong login' || mode === 'stopped server' ? mode : null;
+    const databaseEngines = nativeRefusal ? computerOwnerEngines : postgresFixture(extension);
     type Producer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
     const subscriptions = new Map<string, Producer>();
     const retired: Promise<void>[] = [];
     let disclosed = false;
-    const inspectOutput = (...values: unknown[]) => { disclosed ||= JSON.stringify(values).includes(address); };
+    const inspectOutput = (...values: unknown[]) => {
+      const serialized = JSON.stringify(values);
+      disclosed ||= serialized.includes(address) || serialized.includes(refusalCanary);
+    };
     const logger: PluginServices['logger'] = { debug: inspectOutput, info: inspectOutput, warn: inspectOutput,
       error: inspectOutput, diagnostic: inspectOutput };
     const refuseSecret = async (): Promise<never> => { throw new Error('Connect once does not use Saved Secrets'); };
@@ -146,13 +193,23 @@ it.each([
     const adapter = () => createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: adapterScope });
     let credentialHandoffs = 0;
     let actionFailure = '';
+    let actionNativeFailure: string | null | undefined;
     const results: DatabaseOperationResultV1[] = [];
     const execute = async (action: PluginReference, input: unknown, signal: AbortSignal) => {
       const operation = DatabaseOperationInputV1Schema.safeParse(input);
       if (operation.success && operation.data.oneTimeConnection) credentialHandoffs++;
       const result = await daemon.invokeAction(typeof action === 'string' ? action : action.localId, projectNativeJsonValueForTransport(input), { ...person, signal }).catch((error: unknown) => {
         actionFailure = isPluginError(error) ? error.code : 'unclassified';
-        throw error;
+        if (!isPluginError(error)) throw error;
+        const wireFailure = projectNativeJsonValueForTransport(contributedActionFailureResult.project({
+          errorCode: error.code, error: error.message, data: error.data,
+        }));
+        inspectOutput(wireFailure);
+        const failure = contributedActionFailureResult.read(wireFailure);
+        if (!failure) throw new Error('Expected the daemon Action refusal');
+        const { failureCause } = failure.data;
+        actionNativeFailure = failureCause && 'nativeErrorCode' in failureCause ? failureCause.nativeErrorCode : undefined;
+        throw new PluginError({ ...failure.data, code: failure.errorCode, message: failure.error });
       });
       inspectOutput(result);
       if (operation.success) results.push(DatabaseOperationResultV1Schema.parse(result));
@@ -245,6 +302,15 @@ it.each([
           readResource: () => content(),
           executeAction: ({ action, input, signal }) => execute(action, input, signal),
           actionControl: controls.handler,
+          presentActionFailure: ({ failure }) => {
+            inspectOutput(failure);
+            return {
+              reason: failure.errorCode === 'plugin_resource_transport_unavailable' ? transportRefusalReason
+                : failure.message ?? failure.error ?? failure.errorCode,
+              nextStep: null,
+              technicalDetails: [],
+            };
+          },
           replacePageLocation: ({ subPath: path }) => path,
           deviceState: request => ({ status: 'ready', value: request.key?.includes('database-console') ? { sql, history: [] } : null }),
           setUnsavedChanges: async () => {},
@@ -255,25 +321,52 @@ it.each([
       return page;
     };
     let page: PluginUiTestkit | undefined;
+    let endpoint: Awaited<ReturnType<typeof startRefusingPostgres>> | undefined;
     try {
+      if (nativeRefusal) endpoint = await startRefusingPostgres(nativeRefusal);
       await form.press(await form.findByRole('button', { name: 'Connect a database' }));
       await form.press(await form.getByRole('radio', { name: 'A database server, once, Its address, forgotten when you close it' }));
       const field = document.querySelector<HTMLInputElement>('input[aria-label="Connection string"]')!;
       await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, address);
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, endpoint?.address ?? address);
         field.dispatchEvent(new Event('input', { bubbles: true }));
       });
       await form.press(await form.getByRole('button', { name: 'Connect once' }));
       await vi.waitFor(() => expect(route).toBeDefined());
       page = await mountPage(route!, 'initial');
       const retryButton = { name: 'Try again' };
-      if (initialMachine === 'unavailable') await page.findByRole('button', retryButton);
+      if (nativeRefusal) {
+        const { code, nativeCode, title, reason } = databaseRefusals[nativeRefusal];
+        await vi.waitFor(() => {
+          expect(actionFailure).toBe(code);
+          expect(actionNativeFailure).toBe(nativeCode);
+        });
+        await vi.waitFor(async () => {
+          expect(await page?.queryByText(title)).toBeTruthy();
+          expect(await page?.queryByText(reason)).toBeTruthy();
+          expect(await page?.queryByText('Connect this database again')).toBeTruthy();
+        });
+        expect(await page.queryByRole('button', retryButton)).toBeUndefined();
+        expect(credentialHandoffs).toBe(1);
+        expect(route).not.toContain(refusalCanary);
+        expect(disclosed).toBe(false);
+        return;
+      }
+      if (initialMachine === 'unavailable') {
+        await vi.waitFor(async () => expect(await page?.queryByText(transportRefusalReason)).toBeTruthy());
+      }
       if (!machineReady) {
         machineReady = true;
         await page.updateSurface({ ...surfaceContext, machineConnectionPending: false, machineExecutionReady: true });
       }
       if (initialMachine === 'unavailable') {
-        expect(await page.queryByRole('button', retryButton), 'Machine readmission keeps the original transport refusal').toBeDefined();
+        const misleadingRetry = await page.queryByRole('button', retryButton);
+        if (misleadingRetry) await page.press(misleadingRetry);
+        await vi.waitFor(async () => {
+          expect(await page?.queryByText(transportRefusalReason), 'The page keeps the original transport refusal').toBeTruthy();
+          expect(await page?.queryByText('Connect this database again')).toBeTruthy();
+        });
+        expect(await page.queryByRole('button', retryButton)).toBeUndefined();
         const firstRoute = route;
         await form.press(await form.getByRole('button', { name: 'Connect once' }));
         await vi.waitFor(() => expect(route).not.toBe(firstRoute));
@@ -334,6 +427,7 @@ it.each([
       await form.dispose();
       await Promise.all(retired);
       await daemon.dispose();
+      await endpoint?.dispose();
     }
   },
 );
