@@ -51,6 +51,31 @@ describe('isWorkspacePathSelectedForTransfer', () => {
     return root;
   };
 
+  it.skipIf(process.platform !== 'linux')('reports a case-variant Git admin conflict before promoting a copy', async () => {
+    const sourcePath = await createGitRoot();
+    const root = await mkdtemp(join(tmpdir(), 'workspace-copy-admin-case-'));
+    roots.push(sourcePath, root);
+    const targetPath = join(root, 'target');
+    await mkdir(join(sourcePath, '.github'));
+    await writeFile(join(sourcePath, '.github', 'config'), 'ordinary file');
+    await mkdir(join(sourcePath, '.GIT'));
+    await writeFile(join(sourcePath, '.GIT', 'config'), 'case-variant file');
+
+    const copy = () => materializeLocalWorkspaceSyncSeed({
+      operationId: 'git-admin-case', sourcePath, targetPath, activeServerDir: root,
+      workspaceTransfer: { includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] }, registry,
+    });
+    try {
+      await expect(copy()).rejects.toThrow('.GIT/config');
+      await expect(readFile(join(targetPath, '.github', 'config'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(join(sourcePath, '.GIT'), { recursive: true, force: true });
+    }
+    const copied = await copy();
+    await copied.commit();
+    await expect(readFile(join(targetPath, '.github', 'config'), 'utf8')).resolves.toBe('ordinary file');
+  });
+
   it('copies explicit re-includes and selects them even after they are deleted in a plain folder', async () => {
     const root = await mkdtemp(join(tmpdir(), 'workspace-copy-includes-'));
     roots.push(root);

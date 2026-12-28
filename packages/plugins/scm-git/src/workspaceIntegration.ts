@@ -63,8 +63,7 @@ function normalizeRelativePath(relativePath: string): string {
 export function classifyGitPortableWorkspacePath(
     input: ScmWorkspaceIntegrationPortableWorkspacePathInput,
 ): 'portable' | 'non_portable' | 'unknown' {
-    const normalizedRelativePath = normalizeRelativePath(resolveScmWorkspaceIntegrationPortableWorkspacePathRelativePath(input));
-    if (normalizedRelativePath === '.git' || normalizedRelativePath.startsWith('.git/')) {
+    if (isGitAdministrativeWorkspacePath({ relativePath: resolveScmWorkspaceIntegrationPortableWorkspacePathRelativePath(input) })) {
         return 'non_portable';
     }
 
