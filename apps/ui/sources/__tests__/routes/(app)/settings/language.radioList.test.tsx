@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
 import 'fake-indexeddb/auto';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { getCurrentAuth, InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -20,6 +21,7 @@ const shared = vi.hoisted(() => ({
     confirm: vi.fn(async () => true),
     alert: vi.fn(),
     reloadApp: vi.fn(),
+    waitForItalian: undefined as Promise<void> | undefined,
 }));
 
 // Only the locale file transport is faked (a network fetch on the web): Japanese cannot be fetched, the rest load.
@@ -27,6 +29,7 @@ vi.mock('@/text/localeBundleLoaders', async (importOriginal) => {
     const real = await importOriginal<typeof import('@/text/localeBundleLoaders')>();
     return { loadLocaleBundle: async (language: Parameters<typeof real.loadLocaleBundle>[0]) => {
         if (language === 'ja') throw new Error('Failed to fetch dynamically imported module');
+        if (language === 'it') await shared.waitForItalian;
         return real.loadLocaleBundle(language);
     } };
 });
@@ -136,6 +139,33 @@ describe('Language settings', () => {
         expect(account!.persistedSettings.preferredLanguage).toBe('fr');
     });
 
+    it('keeps the last language when an earlier choice finishes loading later', async () => {
+        const { default: LanguageSettingsScreen } = await import('@/app/(app)/settings/language');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const screen = await renderSettingsView(React.createElement(LanguageSettingsScreen));
+        const italian = createDeferred<void>();
+        shared.waitForItalian = italian.promise;
+        const option = (language: string) => screen.findAllByType(Item)
+            .find(node => node.props.testID === `settings-language-option-${language}`);
+        let earlierPress: Promise<unknown> | undefined;
+        await React.act(async () => { earlierPress = Promise.resolve(option('it')!.props.onPress()); });
+        try {
+            await screen.pressByTestIdAsync('settings-language-option-fr');
+            await vi.waitFor(() => expect(account!.persistedSettings.preferredLanguage).toBe('fr'));
+        } finally {
+            await React.act(async () => {
+                italian.resolve();
+                await earlierPress;
+            });
+            shared.waitForItalian = undefined;
+        }
+
+        expect(account!.persistedSettings.preferredLanguage).toBe('fr');
+        expect(storage.getState().settings.preferredLanguage).toBe('fr');
+        expect(option('fr')?.props.accessibilityChecked).toBe(true);
+        expect(shared.reloadApp).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the current language and the saved choice, and says so, when the new language cannot be loaded', async () => {
         const { default: LanguageSettingsScreen } = await import('@/app/(app)/settings/language');
         const screen = await renderSettingsView(React.createElement(LanguageSettingsScreen));
@@ -146,5 +176,9 @@ describe('Language settings', () => {
         expect(shared.reloadApp).not.toHaveBeenCalled();
         expect(account!.persistedSettings.preferredLanguage).toBe('de');
         expect(storage.getState().settings.preferredLanguage).toBe('de');
+
+        await screen.pressByTestIdAsync('settings-language-option-fr');
+        await vi.waitFor(() => expect(account!.persistedSettings.preferredLanguage).toBe('fr'));
+        expect(shared.reloadApp).toHaveBeenCalledTimes(1);
     });
 });
