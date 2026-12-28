@@ -1530,7 +1530,10 @@ describe('WorkflowStartPicker plugin workflows', () => {
       await vi.waitFor(() => expect(screen.findByTestId(picker)).not.toBeNull());
       await screen.pressByTestIdAsync(picker);
       const code = `start-as-row:preset:${DEFAULT_SESSION_PRESET_ID}`;
-      await vi.waitFor(() => expect(screen.getTextContent()).toContain('GLM-4.7'));
+      await vi.waitFor(() => {
+        const row = screen.findHostByTestId(code);
+        expect(row ? screen.getTextContent(row) : '').toContain('GLM-4.7');
+      });
       await screen.pressByTestIdAsync(code);
       await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
       await screen.pressByTestIdAsync('executable-participant-picker-done');
