@@ -542,10 +542,8 @@
       "`happier`",
       "`happier codex`",
       "`happier opencode`",
-      "`happier antigravity`",
       "happier codex",
-      "happier opencode",
-      "happier antigravity"
+      "happier opencode"
     ]
   },
   "terminalFeature.TERMINAL_MOVES.app-first.body": {
