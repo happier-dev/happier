@@ -2309,7 +2309,7 @@ export function createClaudeAgentSdkTurnOperations(
         : null;
 
     const launchAuth = resolveClaudeRuntimeAuthEnvDiagnostic(params.launchEnv);
-    const hasPersonalApiKey = launchAuth.hasAnthropicApiKey && !claudeSubscriptionRuntimeAuthSelection
+    const canUsePersonalApiKey = !claudeSubscriptionRuntimeAuthSelection
         && !launchAuth.hasClaudeCodeOauthToken && !launchAuth.hasAnthropicOauthToken && !launchAuth.hasClaudeCodeSetupToken;
 
     function publishSdkTurnCheckpoint(
@@ -2571,10 +2571,15 @@ export function createClaudeAgentSdkTurnOperations(
                     if (cause) publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'provider-continuation-released',
                         sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(), continuationId: cause.continuationId }));
                 }
-                const retryCredential = currentProviderModel ? 'bound_provider' : hasPersonalApiKey ? 'personal_api_key' : null;
-                const providerRetryAuthFailure = retryCredential && readForegroundTurnId()
-                    ? readClaudeAgentSdkRetryAuthFailure(message, retryCredential)
-                    : undefined;
+                let providerRetryAuthFailure;
+                if (systemSubtype === 'api_retry' && readForegroundTurnId()) {
+                    const apiKeySource = turnQuery.readSessionApiKeySource();
+                    const hasPersonalApiKey = canUsePersonalApiKey && (apiKeySource === 'ANTHROPIC_API_KEY'
+                        || (apiKeySource === null && launchAuth.hasAnthropicApiKey));
+                    const retryCredential = currentProviderModel ? 'bound_provider' : !hasPersonalApiKey ? null
+                        : launchAuth.hasAnthropicApiKey ? 'personal_environment' : 'personal_settings';
+                    providerRetryAuthFailure = readClaudeAgentSdkRetryAuthFailure(message, retryCredential);
+                }
                 const retryProgress = providerRetryAuthFailure ? null
                     : projectRetryProgress(message, readForegroundTurnId(), readRuntimeEventSessionId());
                 if (retryProgress) publishRuntimeEvent(ClaudeProviderEventSchema.parse(retryProgress));

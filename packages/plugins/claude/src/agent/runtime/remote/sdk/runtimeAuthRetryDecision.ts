@@ -64,17 +64,19 @@ export function readClaudeAgentSdkRuntimeRetry(message: unknown): Readonly<{
 }
 
 /** A rejected Provider credential or personal API key cannot recover through Claude's backoff. */
-export function readClaudeAgentSdkRetryAuthFailure(message: SDKMessage, credential: 'bound_provider' | 'personal_api_key') {
-    if (message.type !== 'system' || message.subtype !== 'api_retry'
+export function readClaudeAgentSdkRetryAuthFailure(message: SDKMessage, credential: 'bound_provider' | 'personal_environment' | 'personal_settings' | null) {
+    if (!credential || message.type !== 'system' || message.subtype !== 'api_retry'
         || !isClaudePrimaryNativeActivity(message)) return undefined;
     const failure = readClaudeSignInFailure(message, true);
     if (failure?.failureCause.httpStatus !== 401) return undefined;
     if (credential === 'bound_provider') return failure;
-    // The retry carries only the status. Claude prints this explanation on its final error.
-    const messageText = 'Invalid API key \u00b7 Fix external API key';
+    // Claude reports the same source when settings override a key from the process environment.
+    const messageText = credential === 'personal_environment'
+        ? 'Claude refused your API key. Check ANTHROPIC_API_KEY in your environment and any override in Claude settings.'
+        : 'Claude refused your API key. Check ANTHROPIC_API_KEY in Claude settings or the environment Claude inherits.';
     return {
         ...failure, source: 'agent_session_error' as const, sanitizedPreview: messageText,
-        failureCause: { ...failure.failureCause, providerErrorMessage: messageText },
+        failureCause: { ...failure.failureCause, phase: 'turn' as const, providerErrorMessage: messageText },
     };
 }
 

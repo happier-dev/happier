@@ -439,7 +439,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private promptSubmissionClosed: Error | null = null;
     private promptTransportAttempted = false;
     private promptTransportSettled = false;
-    private receivedSessionInit = false;
+    private sessionApiKeySource: 'pending' | 'ANTHROPIC_API_KEY' | 'other' | null = 'pending';
     private removePromptTransportAbortListener: (() => void) | null = null;
     private cleanupSpawnArtifacts: (() => Promise<void>) | null = null;
     private resolvePromptTransportOutcome!: (outcome: ClaudeSdkPromptTransportOutcome) => void;
@@ -477,6 +477,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
 
     async awaitInitialization(): Promise<void> {
         await this.handlePromise;
+    }
+
+    readSessionApiKeySource() {
+        return this.sessionApiKeySource === 'pending' ? null : this.sessionApiKeySource;
     }
 
     settleForegroundResult(message: SDKMessage) {
@@ -751,7 +755,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 this.exitResult = result;
                 const startupFailure = initializing;
                 // The transport can acknowledge before the Agent initializes its Session.
-                const clientStartup = startupFailure || !this.receivedSessionInit;
+                const clientStartup = startupFailure || this.sessionApiKeySource === 'pending';
                 await cleanup().catch(() => undefined);
                 const failure = formatProcessExitFailure(result, clientStartup, Boolean(options.resume));
                 this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
@@ -888,10 +892,14 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             return;
         }
         if (!isSdkMessage(record)) return;
-        const firstSessionInit = !this.receivedSessionInit && record.type === 'system' && record.subtype === 'init';
-        if (firstSessionInit) this.receivedSessionInit = true;
+        const firstSessionInit = this.sessionApiKeySource === 'pending' && record.type === 'system' && record.subtype === 'init';
+        if (firstSessionInit) {
+            const source = record.apiKeySource;
+            this.sessionApiKeySource = source === 'ANTHROPIC_API_KEY' ? source
+                : typeof source === 'string' ? 'other' : null;
+        }
         // Claude exits right after this result; the exit reports the missing conversation with its own code.
-        if (this.config.options?.resume && !this.receivedSessionInit && isMissingConversationResult(record)) return;
+        if (this.config.options?.resume && this.sessionApiKeySource === 'pending' && isMissingConversationResult(record)) return;
         this.promptSettlement.observeMessage(record);
         // Preserve protocol observations; runtime projection owns visibility and distinguishes
         // stdout acknowledgments from ordered native transcript facts.
