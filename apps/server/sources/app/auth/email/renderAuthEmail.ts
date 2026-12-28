@@ -208,7 +208,10 @@ export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<Rend
         }
         case "invitation": {
             const cid = "invitation-qr@happier";
-            const content = await QRCode.toBuffer(message.joinUrl, { type: "png", errorCorrectionLevel: "M", scale: 6 });
+            // A Home reached only at its own network addresses names all of them, which can be more than a QR code holds.
+            // The link and its button still open the invitation, so the message goes out without the picture.
+            const content = await QRCode.toBuffer(message.joinUrl, { type: "png", errorCorrectionLevel: "M", scale: 6 })
+                .catch(() => null);
             const document = renderDocument({
                 heading: message.teamName ? `Join ${message.teamName}` : `Join ${message.homeName}`,
                 paragraphs: [
@@ -225,13 +228,15 @@ export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<Rend
                     `This invitation expires on ${formatAuthEmailUtcTimestampV1(message.expiresAt)}.`,
                 ],
                 action: { label: "Preview invitation", url: message.joinUrl },
-                qrContentId: cid,
+                ...(content ? { qrContentId: cid } : {}),
                 closing: ["Opening this link previews the invitation. You join only after choosing to accept it."],
             });
             return {
                 subject: message.teamName ? `Invitation to ${message.teamName}` : `Invitation to ${message.homeName}`,
                 ...document,
-                attachments: [{ filename: "invitation.png", contentType: "image/png", contentDisposition: "inline", cid, content }],
+                ...(content ? { attachments: [{
+                    filename: "invitation.png", contentType: "image/png", contentDisposition: "inline", cid, content,
+                }] } : {}),
             };
         }
     }
