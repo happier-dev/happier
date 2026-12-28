@@ -176,7 +176,10 @@ function SchemaDirectory(
   }, [measured, translate]);
   if (page.status === 'unavailable') {
     return (
-      <CatalogueReadFailure error={page.error} refresh={page.refresh} />
+      <>
+        <CatalogueReadFailure error={page.error} refresh={page.refresh} />
+        <CataloguePagination kind="tables" previousPage={page.previousPage} />
+      </>
     );
   }
   return (

@@ -290,7 +290,10 @@ export function InsightsSchemaSelection(props: Readonly<{
   const schema = relations.schemas.find(item => item.name === chosen)?.name ?? relations.schemas[0]?.name;
   if (relations.status === 'unavailable') {
     return (
-      <CatalogueReadFailure error={relations.error} refresh={relations.refresh} />
+      <>
+        <CatalogueReadFailure error={relations.error} refresh={relations.refresh} />
+        <CataloguePagination kind="schemas" previousPage={relations.previousPage} />
+      </>
     );
   }
   return (
@@ -349,8 +352,11 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
   return (
     <Stack gap="xlarge">
       {tableObservation?.status === 'unavailable' ? <InsightsSetup observation={tableObservation} />
-        : tables.status === 'unavailable' ? <CatalogueReadFailure layout="centered" error={tables.error} refresh={tables.refresh}
-          title={translate('plugins.database.insights.tablesFailed', 'Table statistics could not be read')} /> : <TablesCollection rows={tableRows} vacuums={vacuums} loading={tables.status === 'loading'}
+        : tables.status === 'unavailable' ? <>
+          <CatalogueReadFailure layout="centered" error={tables.error} refresh={tables.refresh}
+            title={translate('plugins.database.insights.tablesFailed', 'Table statistics could not be read')} />
+          <CataloguePagination kind="tables" previousPage={tables.previousPage} />
+        </> : <TablesCollection rows={tableRows} vacuums={vacuums} loading={tables.status === 'loading'}
           footer={<CataloguePagination kind="tables" previousPage={tables.previousPage} nextPage={tables.nextPage} />}
           {...(props.onOpenTable ? { onOpenTable: props.onOpenTable } : {})} />}
       {tableObservation?.status !== 'unavailable' && tables.status !== 'unavailable' ? <UnusedIndexes rows={indexRows} /> : null}

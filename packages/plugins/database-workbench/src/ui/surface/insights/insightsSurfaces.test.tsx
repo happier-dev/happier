@@ -1992,6 +1992,7 @@ describe('Database Insights surfaces', () => {
 
   it('reaches all 150 tables in a schema with one table stats read per new page', async () => {
     const execute = daemon(statements);
+    let failPage = true;
     const reads: { group: string; offset: number }[] = [];
     const actions: unknown[] = [];
     const page = await createPluginUiTestkit({
@@ -2009,6 +2010,9 @@ describe('Database Insights surfaces', () => {
           if (call.action !== databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1) || !request || !window) return execute(call);
           if (request.group !== 'tables' && request.group !== 'indexes') return execute(call);
           reads.push({ group: request.group, offset: window.offset });
+          if (failPage && request.group === 'tables' && window.offset === 50) {
+            return { ok: false, status: 'failed', code: 'database_connection_unavailable' };
+          }
           const next = window.offset + window.rows;
           return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: {
             v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'billing_dev' },
@@ -2026,12 +2030,18 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
       expect(await page.getByText('scale_table_1')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Next tables' }));
+      expect(await page.getByRole('button', { name: 'Try again' })).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Previous tables' }));
+      expect(await page.getByText('scale_table_1')).toBeTruthy();
+      failPage = false;
+      await page.press(await page.getByRole('button', { name: 'Next tables' }));
+      await page.press(await page.getByRole('button', { name: 'Try again' }));
       expect(await page.getByText('scale_table_51')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Next tables' }));
       expect(await page.getByText('scale_table_101')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Previous tables' }));
       expect(await page.getByText('scale_table_51')).toBeTruthy();
-      expect(reads.filter(read => read.group === 'tables').map(read => read.offset)).toEqual([0, 50, 100]);
+      expect(reads.filter(read => read.group === 'tables').map(read => read.offset)).toEqual([0, 50, 50, 100]);
       expect(reads.filter(read => read.group === 'indexes')).toHaveLength(1);
       const before = actions.length;
       await page.press(await page.getByRole('button', { name: 'Refresh' }));

@@ -1915,6 +1915,7 @@ describe('Database workbench surfaces', () => {
       reads.push(request.input);
       const input = request.input as { search?: string; page: { after?: { schema: string; name: string } } };
       if (!input.search) return base(request);
+      if (input.page.after) return { ok: false, status: 'failed', code: 'database_connection_unavailable' };
       const first = { schema: 'sales', name: 'invoices' };
       return projectNativeJsonValueForTransport({ ok: true, operation: 'relations.list',
         relations: [{ relation: input.page.after ? { schema: 'warehouse', name: 'invoice_history' } : first, kind: 'table' }],
@@ -1947,8 +1948,11 @@ describe('Database workbench surfaces', () => {
       expect(reads[0]).not.toHaveProperty('schema');
       expect(await fixture.getByText('sales')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Next tables' }));
-      expect(await fixture.getByText('invoice_history')).toBeTruthy();
+      await settle(20);
       expect(reads[1]).toMatchObject({ search: 'I', page: { after: { schema: 'sales', name: 'invoices' } } });
+      expect(await fixture.getByRole('button', { name: 'Try again' })).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Previous tables' }));
+      expect(await fixture.getByText('sales')).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
 
@@ -2273,7 +2277,7 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it.each(['rail', 'directory'])('reaches later catalogue pages from the %s', async (surface) => {
+  it.each(['rail', 'directory'])('returns from a failed later catalogue page in the %s', async (surface) => {
     const base = daemonAnswers([descriptor]);
     const after = { schema: 'public', name: 'first_table' };
     const reads: (typeof after | undefined)[] = [];
@@ -2282,8 +2286,9 @@ describe('Database workbench surfaces', () => {
       // This fixture is the daemon Action boundary; the real host has already admitted its input.
       const input = request.input as { page: { after?: typeof after } };
       reads.push(input.page.after);
+      if (input.page.after) return { ok: false, status: 'failed', code: 'database_connection_unavailable' };
       return projectNativeJsonValueForTransport({ ok: true, operation: 'relations.list',
-        relations: [{ relation: { schema: 'public', name: input.page.after ? 'later_table' : 'first_table' }, kind: 'table', estimatedRows: '2' }],
+        relations: [{ relation: { schema: 'public', name: 'first_table' }, kind: 'table', estimatedRows: '2' }],
         completeness: input.page.after ? { complete: true } : { complete: false, reason: 'page', continuation: {
           kind: 'catalog', operation: 'relations.list', target: descriptor.target, schema: 'public', after } } });
     };
@@ -2300,7 +2305,7 @@ describe('Database workbench surfaces', () => {
       expect(reads).toEqual([undefined]);
       await fixture.press(await fixture.getByRole('button', { name: 'Next tables' }));
       await settle(20);
-      expect(await fixture.getByText('later_table')).toBeTruthy();
+      expect(await fixture.getByRole('button', { name: 'Try again' })).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Previous tables' }));
       await settle(20);
       expect(await fixture.getByText('first_table')).toBeTruthy();

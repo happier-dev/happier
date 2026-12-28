@@ -361,7 +361,10 @@ function renderRelationCatalogue(
     return <LoadingState layout="line" rows={4} rowShape="compact" />;
   if (status === 'unavailable') {
     return (
-      <CatalogueReadFailure error={error} refresh={refresh} />
+      <>
+        <CatalogueReadFailure error={error} refresh={refresh} />
+        <CataloguePagination kind="tables" previousPage={previousPage} />
+      </>
     );
   }
   return (
