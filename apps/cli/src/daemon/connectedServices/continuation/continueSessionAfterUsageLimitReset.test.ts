@@ -598,7 +598,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
         ['another person\u2019s', guestAccountId, 'default', sharedModes, 'default'],
         ['the owner\u2019s', ownerAccountId, 'yolo', { models: null, permissionModes: ['read-only'] }, 'read-only'],
       ] as const)('goes on in the mode of the message that asked for %s work', async (_case, accountId, ceiling, limits, mode) => {
-        const asked = { ...admittedInput(accountId, ceiling, { ...limits, permissionModes: [...limits.permissionModes] }), localId: 'background-run' };
+        const asked = { ...admittedInput(accountId, ceiling, { ...limits, permissionModes: limits.permissionModes && [...limits.permissionModes] }), localId: 'background-run' };
         const input = stoppedWithoutMessage({ actionRequestAttributionV1: requestOf({ serverId: homeId, accountId }) }, [], {}, asked);
         expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
         expect(readSessionInputRequest(sentOn().record.meta, 'stored')).toMatchObject({ permission: { requestedPermissionCeiling: mode } });

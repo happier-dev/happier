@@ -225,7 +225,8 @@ import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/execu
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { readProcessIdentityByPid } from '../processIdentity';
 import { hashProcessCommand } from '../sessionRegistry';
-import { legacyPidSessionTrackingKey, trackedSessionsForProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey, trackedSessionsForProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // Genuine descriptor/directory OS boundaries remain real until a fixture selects
 // procfs; wrapped exports permit that fixture under native ESM namespaces.
@@ -20279,20 +20280,28 @@ describe('startDaemonSessionControlRuntime', () => {
                 };
                 const signedIn = credentialStore();
                 const rotated = credentialStore();
+                const unavailable = createUnavailablePluginServices();
+                const invocation = {
+                    plugin: { id: service.pluginId, version: '1.0.0' },
+                    contribution: { id: service.localId, qualifiedId: serviceId },
+                    surface: 'cli' as const, invokedAtMs: 1, signal,
+                    services: { ...unavailable, http: { ...unavailable.http, request } },
+                };
                 const initial = await oauth.complete({
                     code: 'fixture-code', callbackUrl: 'https://example.test/callback', state: 'fixture-state', pkceVerifier: 'fixture-verifier',
                 }, {
-                    attempt: { kind: 'connect', attemptId: accountId },
-                    signal, attemptCredentials: signedIn.store, services: { http: { request } },
-                } as Parameters<typeof oauth.complete>[1]);
+                    ...invocation, service, attempt: { kind: 'connect', attemptId: accountId },
+                    configuration: { target: { kind: 'service', service, modeId: authenticationModeId },
+                        revision: 'fixture-configuration', values: {}, async getSecret() { return null; } },
+                    attemptCredentials: signedIn.store,
+                });
                 if (initial.status !== 'connected') throw new Error('Claude sign-in fixture was refused');
                 const result = accountId === accountA ? initial : await refresh({
-                    account: ref, signal, credentials: signedIn.store, stagedCredentials: rotated.store,
+                    ...invocation, account: ref, credentials: signedIn.store, stagedCredentials: rotated.store,
                     operation: { operationId: 'fixture-refresh', configurationRevision: 'fixture-configuration' },
                     configuration: { target: { kind: 'account', account: ref, modeId: authenticationModeId },
                         revision: 'fixture-configuration', values: {}, async getSecret() { return null; } },
-                    services: { http: { request } },
-                } as Parameters<typeof refresh>[0]);
+                });
                 if (result.status !== 'connected') throw new Error('Claude refresh fixture was refused');
                 const metadata = { scopes: result.scopes, providerIdentity: result.providerIdentity };
                 const values = accountId === accountA ? signedIn.values : rotated.values;
@@ -20651,7 +20660,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 ? pool.accountId === null ? null : { account: { service, accountId: pool.accountId }, displayName: 'Anthropic',
                     group: { groupId, generation: pool.generation } }
                 : target.kind === 'account' ? { account: target.account, displayName: 'Anthropic' } : null,
-            materializeAccount: async ({ request, account, observeMaterializationSecretValues }) => {
+            materializeAccount: async ({ request, account, observeMaterializationSecretValues }): Promise<ConnectedAccountMaterialization> => {
                 const value = fixtureKey(account.accountId);
                 observeMaterializationSecretValues?.([value]);
                 if (homeSignInMove && request.kind === 'files') {

@@ -66,7 +66,7 @@ describe('pool members served by the recovered account', () => {
       ...snapshot,
       meters: [...snapshot.meters, {
         meterId: 'credits', label: 'Credits', used: null, limit: null, unit: 'credits',
-        utilizationPct: null, remaining: 25, resetsAt: null, status: 'ok',
+        utilizationPct: null, remaining: 25, resetsAt: null, status: 'ok', details: {},
       }],
     };
     expect(usableMembers(withCredit, ['seven_day_fable'])).toEqual(['backup']);

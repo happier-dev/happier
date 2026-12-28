@@ -926,7 +926,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     ...(unrelated && change === 'unrelated model allowance' ? { modelFamilies: ['unrelated-model'] } : {}),
                     details: { limitCategory: 'usage_limit', providerLimitId: meterId } },
                     ...(creditOnly ? [{ meterId: 'credits', label: 'Credits', used: null, limit: null,
-                        unit: 'credits' as const, utilizationPct: null, remaining: creditRemaining, resetsAt: null, status: 'ok' as const }] : [])],
+                        unit: 'credits' as const, utilizationPct: null, remaining: creditRemaining, resetsAt: null, status: 'ok' as const, details: {} }] : [])],
             }, { sources: [
                 { serviceId, profileId, bindingKind: 'profile' },
                 { serviceId, profileId, bindingKind: 'group_member', groupId, groupGeneration: currentGroup.generation },
@@ -1056,7 +1056,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 expect(scheduler.read(sessionId)).toMatchObject({ status: 'recovered' });
                 await vi.advanceTimersByTimeAsync(3 * 24 * 60 * 60_000);
                 backupHasCredit = false;
-                const refusal = request(currentGroup.activeConnectedAccountId ?? 'no account');
+                const refusal = request(currentGroup.activeConnectedAccountId ?? 'no account', 'Later turn');
                 if (!refusal) throw new Error('Expected the active account to refuse the later turn');
                 await recoverAfterRequest(refusal);
                 await vi.advanceTimersByTimeAsync(180_000);
@@ -1076,7 +1076,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 if (wake === 'resume') {
                     await checkRuntimeAuthUsageLimitRecovery({ scheduler, sessionId, attemptId: waiting.attemptId });
                 } else {
-                    const refusal = request(currentGroup.activeConnectedAccountId ?? 'no account');
+                    const refusal = request(currentGroup.activeConnectedAccountId ?? 'no account', 'New message');
                     if (!refusal) throw new Error('Expected the new message to be refused');
                     await recoverAfterRequest(refusal);
                 }
