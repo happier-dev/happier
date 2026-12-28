@@ -223,11 +223,11 @@ describe('plugin SDK public installable examples', () => {
     expect(projectsTasks.manifest.contributes.accountCollections).toEqual(expect.arrayContaining([
       expect.objectContaining({
         id: 'projects',
-        serverReadable: ['title'],
+        serverReadable: ['id'],
       }),
       expect.objectContaining({
         id: 'tasks',
-        serverReadable: ['title', 'status', 'dueAt', 'projectId'],
+        serverReadable: ['id', 'status', 'dueAt', 'projectId'],
         indexes: [expect.objectContaining({
           id: 'byProjectAndStatus',
           fields: [
@@ -246,7 +246,7 @@ describe('plugin SDK public installable examples', () => {
           ],
           order: 'asc',
           pageSize: 50,
-          projectedFields: ['title', 'status', 'dueAt'],
+          projectedFields: ['id', 'status', 'dueAt'],
         })],
       }),
     ]));
@@ -275,7 +275,7 @@ describe('plugin SDK public installable examples', () => {
           parameters: { projectId: 'project-a' },
         },
         projection: {
-          titleField: { field: 'title', kind: 'string' },
+          titleField: { field: 'id', kind: 'string' },
           detailField: { field: 'dueAt', kind: 'instant' },
           statusField: { field: 'status', kind: 'string' },
         },
@@ -318,12 +318,12 @@ describe('plugin SDK public installable examples', () => {
         pageSize: 50,
         projectedFields: [
           { field: 'dueAt', kind: 'instant' },
+          { field: 'id', kind: 'string' },
           { field: 'status', kind: 'string' },
-          { field: 'title', kind: 'string' },
         ],
       },
       projection: {
-        titleField: { field: 'title', kind: 'string' },
+        titleField: { field: 'id', kind: 'string' },
         detailField: { field: 'dueAt', kind: 'instant' },
         statusField: { field: 'status', kind: 'string' },
       },
