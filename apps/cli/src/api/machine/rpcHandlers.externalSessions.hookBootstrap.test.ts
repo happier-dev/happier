@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { AGENT_EXTERNAL_SESSION_HOOK_LIMITS } from '@happier-dev/plugin-sdk/sessions/external';
 import { AccountSettingsSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import axios from 'axios';
 import { afterAll, expect, it, vi } from 'vitest';
 
 import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -136,25 +137,23 @@ it.each([
     const turnId = randomUUID();
     const sendStop = async (secret: string) => {
       const now = Date.now();
-      const response = await fetch(`http://127.0.0.1:${port}${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}`, {
-        method: 'POST',
+      const response = await axios.post(`http://127.0.0.1:${port}${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}`, {
+        eventId: stop.eventId,
+        observedAtMs: now,
+        forwardingStartedAtMs: now,
+        nativePayload: {
+          hook_event_name: 'Stop',
+          session_id: nativeSessionId,
+          turn_id: turnId,
+          stop_hook_active: false,
+          transcript_path: join(root, 'rollout.jsonl'),
+          last_assistant_message: 'Fixture reply',
+        },
+      }, {
         headers: { 'Content-Type': 'application/json', 'x-happier-hook-secret': secret, Connection: 'close' },
         signal: AbortSignal.timeout(AGENT_EXTERNAL_SESSION_HOOK_LIMITS.totalHookDeadlineMs),
-        body: JSON.stringify({
-          eventId: stop.eventId,
-          observedAtMs: now,
-          forwardingStartedAtMs: now,
-          nativePayload: {
-            hook_event_name: 'Stop',
-            session_id: nativeSessionId,
-            turn_id: turnId,
-            stop_hook_active: false,
-            transcript_path: join(root, 'rollout.jsonl'),
-            last_assistant_message: 'Fixture reply',
-          },
-        }),
+        validateStatus: () => true,
       });
-      await response.text();
       return response.status;
     };
     expect(await sendStop(token)).toBe(200);

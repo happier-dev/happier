@@ -569,6 +569,7 @@ describe('first-party Agent link identities and host owner metadata', () => {
       if (path === `/session/${remoteSessionId}/message`) return turns.slice(-Number(url.searchParams.get('limit') ?? turns.length));
       if (path.startsWith(`/session/${remoteSessionId}/message/`)) return turns.find(turn => path.endsWith(`/${turn.info.id}`));
       if (path === '/session/status') return {};
+      return undefined;
     });
     try {
       const requests: string[] = [];

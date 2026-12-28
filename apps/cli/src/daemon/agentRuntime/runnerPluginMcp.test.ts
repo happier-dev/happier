@@ -17,6 +17,7 @@ import { createDaemonRunnerPluginMcp } from './runnerPluginMcp';
 import { createRunnerPluginMcpPort } from '@/agent/runtime/session/process/runnerPluginMcp';
 import { RunnerPluginMcpOperationSchema } from '@/agent/runtime/session/process/runnerPluginMcpProtocol';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 
 it('preserves the daemon preparation refusal and typed response cause when the follow-up close also fails', async () => {
@@ -38,18 +39,21 @@ it.each(['prepare', 'materialize'] as const)('preserves the typed MCP %s refusal
   const release = vi.fn(async () => { if (stage === 'prepare') throw closeFailure; });
   const warning = vi.spyOn(logger, 'warn');
   const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'session-1' };
+  const admittedRuntime = await createAdmittedPluginRuntimeFixture({
+    runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) },
+  });
   const registry = {
-    contributes: createResolvedContributionRegistry({}),
+    ...admittedRuntime.registry,
     projectMcpServerItems: async () => { if (stage === 'prepare') throw failure; return []; },
     materializePluginMcpServers: async ({ addDisposable }) => {
       addDisposable({ dispose() { throw closeFailure; } });
       addDisposable({ dispose: closeOtherEndpoint });
       throw failure;
     },
-  } satisfies Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'projectMcpServerItems' | 'materializePluginMcpServers'>;
+  } satisfies ResolvedExecutablePluginRuntimeRegistry;
   const spawnResourceCleanupByKey = new Map();
   const owner = createDaemonRunnerPluginMcp({
-    acquireRegistry: async () => ({ registry: registry as ResolvedExecutablePluginRuntimeRegistry, source: 'active', durableRevision: 1, release }),
+    acquireRegistry: async () => ({ registry, source: 'active', durableRevision: 1, release }),
     trackedSessions: new Map([[tracked.trackingKey, tracked]]),
     spawnResourceCleanupByKey,
     signal: new AbortController().signal,
@@ -71,7 +75,11 @@ it.each(['prepare', 'materialize'] as const)('preserves the typed MCP %s refusal
     await expect(owner.dispatch({ kind: 'mcp.plugin.close', preparationId }, context)).resolves.toEqual({ kind: 'mcp.plugin.closed' });
     expect(release).toHaveBeenCalledOnce();
     expect(warning).toHaveBeenCalledWith(expect.stringContaining('Plugin MCP cleanup failed'), expect.objectContaining({ errorClass: 'Error' }));
-  } finally { warning.mockRestore(); }
+  } finally {
+    warning.mockRestore();
+    await owner.dispose();
+    await admittedRuntime.dispose();
+  }
 });
 
 it('lends the declared OAuth resource only to its live Session preparation', async () => {

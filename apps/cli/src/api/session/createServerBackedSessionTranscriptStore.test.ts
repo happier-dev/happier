@@ -123,7 +123,7 @@ describe('createServerBackedSessionTranscriptStore', () => {
     });
     const tail = await store.readAfter({ cursor: 'tail' });
     expect(tail).toMatchObject({ items: [], nextCursor: '4' });
-    follow.onChange({ kind: 'revision', messageId: 'answer-row' });
+    follow.onChange({ kind: 'revision', messageId: 'answer-row', seq: 4 });
     const result = await store.readAfter({ cursor: tail.nextCursor });
     expect(normalizeTranscriptHistoryResult(result, 'compact', { includeMeta: false, includeStructuredPayload: false })
       .messages).toMatchObject([{ seq: 4, text: 'Completed answer' }]);

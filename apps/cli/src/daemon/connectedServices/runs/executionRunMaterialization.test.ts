@@ -314,7 +314,8 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             await retainExecutionRunState(state);
             await writeExecutionRunMarker({
                 runId, pid: process.pid, happySessionId: state.sessionId, callId: state.callId,
-                sidechainId: state.sidechainId, intent: state.intent, backendTarget: state.backendTarget,
+                sidechainId: state.sidechainId, intent: state.intent,
+                backendTarget: { kind: 'backend', backendId: state.backendId },
                 status: state.status, startedAtMs: state.startedAtMs, updatedAtMs: 2,
                 executionRunConnectedServicesCleanupReceiptV1: receipt,
             });

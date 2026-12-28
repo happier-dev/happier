@@ -33,7 +33,7 @@ function createTranscriptApi(params?: Readonly<{
     updateAgentState?: Parameters<typeof createSessionClientTranscriptApi>[0]['updateAgentState'];
     getAgentStateRequestStore?: () => AgentStateRequestStore | null;
 }>) {
-    const enqueueCommittedTranscriptMessage = vi.fn(params?.enqueueCommittedTranscriptMessage
+    const enqueueCommittedTranscriptMessage = vi.fn<Parameters<typeof createSessionClientTranscriptApi>[0]['enqueueCommittedTranscriptMessage']>(params?.enqueueCommittedTranscriptMessage
         ?? (async () => ({ persisted: true, delivered: false })));
     const admitSessionUserMessage = params?.admitSessionUserMessage ?? vi.fn(async ({ localId }) => ({
         status: 'accepted' as const,
@@ -112,8 +112,9 @@ describe('createSessionClientTranscriptApi hook dispatch', () => {
         try {
             await api.enqueueAgentMessageCommitted('codex', { type: 'message', message: prefix }, { ...opts, updatedAt: 2 });
             const opening = enqueueCommittedTranscriptMessage.mock.calls[0]?.[0].message;
-            expect(opening?.t).toBe('plain');
-            if (opening?.t !== 'plain') throw new Error('Expected the durable opening revision');
+            if (!opening || typeof opening === 'string' || opening.t !== 'plain') {
+                throw new Error('Expected the plain durable opening revision');
+            }
             assembler.noteTranscriptStreamSegmentDurableRevision({
                 ...identity, updatedAt: 2, record: RawRecordSchema.parse(opening.v),
             });
@@ -123,7 +124,9 @@ describe('createSessionClientTranscriptApi hook dispatch', () => {
             });
             const append = enqueueCommittedTranscriptMessage.mock.calls[1]?.[0].append;
             expect(append?.baseLength).toBe(visiblePrefix.length);
-            if (append?.content.t !== 'plain') throw new Error('Expected a durable append fragment');
+            if (!append || typeof append.content === 'string' || append.content.t !== 'plain') {
+                throw new Error('Expected a plain durable append fragment');
+            }
             expect(readTranscriptStreamSegmentText(assembler.applyTranscriptStreamSegmentDurableAppend({
                 ...identity, updatedAt: 3, base: { updatedAt: append.baseUpdatedAt, length: append.baseLength },
                 record: RawRecordSchema.parse(append.content.v),

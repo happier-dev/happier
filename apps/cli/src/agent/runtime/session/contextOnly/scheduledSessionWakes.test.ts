@@ -175,7 +175,8 @@ it('publishes the Home’s final refusal and retires the wake across reconnect a
   const signal = new AbortController().signal;
   await expect(wakes.waitForDue(signal)).resolves.toBe(true);
   const refusal = { status: 'rejected', code: 'session_access_forbidden',
-    failureCause: { phase: 'session.input.authorization', errorCode: 'session_access_forbidden' } } as const;
+    failureCause: { phase: 'session.message.send', errorClass: 'Error', errorCode: 'session_access_forbidden',
+      nativeErrorReason: 'session_shared_view_only', httpStatus: null } } as const;
   const admit = vi.fn(async (_input: { localId: string }) => refusal);
   await wakes.flushDue(admit, signal);
   expect(publishRefusal).toHaveBeenCalledExactlyOnceWith(admit.mock.calls[0]?.[0].localId, refusal);

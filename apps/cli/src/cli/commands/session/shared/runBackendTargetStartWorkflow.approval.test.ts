@@ -1,11 +1,10 @@
 import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
-import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import {
   ExternalActionRequestEnvelopeV1Schema,
   ExternalActionResponseEnvelopeV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { ApprovalRequestV2Schema, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { accountSettingsParse, ApprovalRequestV2Schema, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { z } from 'zod';
 
 import { reloadConfiguration } from '@/configuration';
@@ -30,9 +29,9 @@ it.each([
   const apiToken = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);
   const ownerToken = ['e30', Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url'), 'signature'].join('.');
   const backend = 'agent:pi';
-  const settings = { actionsSettingsV1: normalizeActionsSettingsV1({
+  const settings = accountSettingsParse({ actionsSettingsV1: {
     v: 1, actions: { [startAction]: { approvalRequiredSurfaces: ['cli'] } },
-  }) };
+  } });
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
   const homeDir = await createTempDir('happier-start-approval-');
   const app = Fastify();

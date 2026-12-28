@@ -1653,6 +1653,7 @@ describe('runner Agent session runtime source', () => {
             await expect(source!.prepareManagedProviderBinding!({
                 sessionId: 'session-1', cwd: '/repo', environment: {},
                 signal: new AbortController().signal, session: { id: 'session-1', current: {} as never },
+                readActiveTurnAdmissionWitness: () => null,
             })).rejects.toBe(refused);
             expect(gatewayPort).toBeGreaterThan(0);
             expect(warning).toHaveBeenCalledWith(

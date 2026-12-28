@@ -36,13 +36,13 @@ describe('ephemeral transcript local acceptance', () => {
         const release = registerTranscriptSecret(fixture);
         const emit = vi.fn();
         const port = createPort({ socket: { connected: true, emit },
-            buildOutboundSessionMessagePayload: content => buildOutboundSessionMessagePayload({ mode: 'plain' }, content),
+            buildOutboundSessionMessagePayload: content => buildOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, content),
         });
         try {
             const prefix = `start ${fixture}`;
-            sendAgentMessageEphemeralViaPort(port, 'codex', { type: 'message', message: prefix }, { localId: 'segment' });
+            sendAgentMessageEphemeralViaPort(port, 'codex', { type: 'message', message: prefix }, { localId: 'segment', createdAt: 1 });
             expect(sendAgentMessageEphemeralDeltaViaPort(port, 'codex', { type: 'message', message: ' end' }, {
-                localId: 'segment', tick: 2, baseLength: prefix.length,
+                localId: 'segment', createdAt: 1, tick: 2, baseLength: prefix.length,
                 snapshotBody: { type: 'message', message: `${prefix} end` },
             })).toMatchObject({ accepted: true });
             expect(emit.mock.calls[0]?.[1]).toMatchObject({ message: { content: { v: {

@@ -245,8 +245,10 @@ describe('installed source handoff preflight', () => {
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3) return { ok: true };
       throw new Error(`Unexpected Machine RPC ${input.method}`);
     };
-    const manager = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode,
-      ...(signedOwner ? { encryptionKey: machineKey, encryptionVariant: 'dataKey' as const } : {}),
+    const manager = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source',
+      ...(signedOwner
+        ? { encryptionMode: 'e2ee' as const, encryptionKey: machineKey, encryptionVariant: 'dataKey' as const }
+        : { encryptionMode: 'plain' as const }),
       authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
     const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'home',
       readCredentials: signedOwner ? async () => encryptedCredentials : readCredentials, callMachine,

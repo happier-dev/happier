@@ -53,7 +53,7 @@ describe('createTmuxTerminalHostAdapter', () => {
       });
       const adapter = createTmuxTerminalHostAdapter({ tmux: utility });
       const handle = await adapter.createOrAttachHost({
-        sessionName: 'session-a', workingDirectory: process.cwd(), spawnArgv: argv, spawnEnv: {},
+        sessionName: 'session-a', workingDirectory: process.cwd(), spawnArgv: argv, spawnEnv: {}, isolatedEnv: false,
       });
       await expect(adapter.captureProcessObservations?.(handle)).resolves.toEqual([{ pid: native.pid, argv }]);
       expect(utility.executeTmuxCommand).toHaveBeenCalledWith(['has-session', '-t', '=session-a:@7']);

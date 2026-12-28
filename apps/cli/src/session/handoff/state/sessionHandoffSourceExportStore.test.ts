@@ -27,6 +27,7 @@ describe('sessionHandoffSourceExportStore', () => {
       const store = createSessionHandoffSourceExportStore({ activeServerDir });
       const result = store.writeWorkspaceSeedFiles({ handoffId: 'failed-seed', transferId: 'envelope', seed: {
         blobTransferIds: ['failed', 'surviving'],
+        emptyAfterUnreadableSkips: false,
         payloadSource: { ...createBufferTransferPayloadSource(Buffer.from('{}')), dispose: async () => {
           releases.push('envelope');
           throw new Error('Seed staging cleanup failed');
@@ -68,6 +69,7 @@ describe('sessionHandoffSourceExportStore', () => {
       const digest = createTransferManifestHash(blob);
       const { files } = await store.writeWorkspaceSeedFiles({ handoffId: 'native-seed', transferId: 'envelope', seed: {
         blobTransferIds: ['blob'],
+        emptyAfterUnreadableSkips: false,
         payloadSource: createBufferTransferPayloadSource(Buffer.from('{}')),
         onDemandScope: {
           allowTransferId: transferId => transferId === 'blob',

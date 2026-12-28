@@ -99,6 +99,7 @@ describe('Runner pinned Execution Run snapshot', () => {
               prepared.delete(id);
               return { ok: true, result: { kind: 'execution_run.provider.released' } };
             }
+            return undefined;
           };
           const result = providerResult() ?? await snapshots.dispatch(parsed, {
             sessionId, runner, retainedAgent,
@@ -213,6 +214,7 @@ describe('Runner pinned Execution Run snapshot', () => {
       expect(provider.environment).toEqual({ FIXTURE_PROVIDER: 'first daemon' });
       await prepareReviewRound();
       expect(acquisitions).toHaveLength(acquisitionsBefore + 2);
+      if (!provider.cleanupOnExit) throw new Error('Expected the prepared Provider release callback');
       await provider.cleanupOnExit();
       const releaseCount = releases.length;
       await abandoned.release?.();

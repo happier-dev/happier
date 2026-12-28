@@ -225,13 +225,14 @@ describe('daemon Agent preconditions', () => {
       deadlineAtMs: Number.MAX_SAFE_INTEGER, maxSerializedBytes: 65_536,
     });
     if (!takeover.ok) throw new Error(takeover.code);
+    const { runtimeDescriptorV1 } = takeover.value;
     async function launch(folder: string, version: number, environmentVariables?: Readonly<Record<string, string>>) {
       const rawSettings = { ohMyPiAgentDir: folder };
       setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
         settingsVersion: version, loadedAtMs: version, settingsSecretsReadKeys: [] });
       return await resolveSpawnChildEnvironment({
         happyHomeDir: root, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'ohMyPi',
-        options: { directory: root, resume: providerSessionId, runtimeDescriptorV1: takeover.value.runtimeDescriptorV1,
+        options: { directory: root, resume: providerSessionId, runtimeDescriptorV1,
           backendTarget: { kind: 'backend', backendId: 'ohMyPi', sourceKind: 'built_in' } },
         processEnv: { HOME: root, USERPROFILE: root, PATH: root, HAPPIER_OHMYPI_PATH: executable },
         profileEnvironmentVariables: environmentVariables ?? {}, daemonSpawnHooks: null, nativeAccountSettings: rawSettings,

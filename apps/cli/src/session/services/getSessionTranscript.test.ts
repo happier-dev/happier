@@ -195,7 +195,7 @@ describe('getSessionTranscript', () => {
       }, callId) };
     };
     transport.connect = () => createApiSessionSocketStub({ emitWithAck: handler, emit: (event, [payload, reply]) => {
-      if (typeof reply === 'function') void handler(event, payload).then(reply);
+      if (typeof reply === 'function') void handler(event, payload).then(result => reply(result));
     } });
     const beforeExitCode = process.exitCode;
     const output = captureConsoleJsonOutput();

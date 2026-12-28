@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { ExecutionRunStartRequestSchema, type SessionExecutionRunBrokerAuthorityResponseV1 } from '@happier-dev/protocol';
+import type { SessionExecutionRunBrokerAuthorityResponseV1 } from '@happier-dev/protocol';
 
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
@@ -141,30 +141,24 @@ describe('Execution Run direct Team connected-service material', () => {
       runtimeOptions: { pluginIds: [CODEX_AGENT.pluginId] },
     });
     bridge = new ExecutionRunHostBridge({
-      parentProvider: 'codex' as never,
+      parentProvider: 'codex',
       cwd,
       sendAcp: async () => {},
       runtimeAccountId: 'own-account',
       getNowMs: () => 1_700_000_000_000,
     });
     try {
-      const request = ExecutionRunStartRequestSchema.parse({
+      const request = {
+        sessionId,
+        ...(workflowRunId ? { workflowRunId } : {}),
         intent: 'agent',
         instructions: 'Open the selected Team account.',
         modelId: 'default',
-        backendTarget: { kind: 'builtInAgent', agentId: 'codex' as never },
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         permissionMode: 'default',
         retentionPolicy: 'resumable',
         runClass: 'long_lived',
         ioMode: 'request_response',
-        teamCredentialBindings: [{
-          v: 1,
-          teamId: 'test-team',
-          slot: directUse.slot,
-          resourceId: directUse.resourceId,
-          expectedResourceRevision: 1,
-          deliveryMode: 'direct',
-        }],
         connectedServices: {
           v: 2,
           bindingsByServiceId: {
@@ -176,8 +170,8 @@ describe('Execution Run direct Team connected-service material', () => {
             },
           },
         },
-      });
-      const started = await bridge.start({ ...request, sessionId, ...(workflowRunId ? { workflowRunId } : {}) });
+      } satisfies Parameters<typeof bridge.start>[0];
+      const started = await bridge.start(request);
       await Promise.race([
         materialization.promise,
         bridge.waitForTerminal(started.runId).then(() => {

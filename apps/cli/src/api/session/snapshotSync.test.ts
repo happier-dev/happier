@@ -159,6 +159,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
             currentAgentStateVersion: 0,
         });
 
+        if (!res) throw new Error('Expected the plaintext Session snapshot');
         expect(res.metadata).toEqual({
             metadata: { path: '/tmp', host: 'localhost' },
             metadataVersion: 2,
@@ -195,6 +196,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentAgentStateVersion: 0,
     });
 
+    if (!res) throw new Error('Expected the Session snapshot with malformed content');
     expect(res.metadata).toBeUndefined();
     expect(res.agentState).toBeUndefined();
     expect(res.pendingQueueState).toEqual({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 });
@@ -402,6 +404,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentMetadata: createTestMetadata({ path: '/cached-private-path' }),
       currentAgentState: { controlledByUser: true },
     });
+    if (!result) throw new Error('Expected the owner Session snapshot');
     expect(result.metadataTuple?.value).toMatchObject({
       metadata: { ...ownerMetadata, summary: { text: 'Safe title', updatedAt: 10 } },
       agentState: { controlledByUser: false },
@@ -502,6 +505,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentAgentStateVersion: 999,
     });
 
+    if (!res) throw new Error('Expected the Session snapshot with the new pending queue version');
     expect(res.pendingQueueState).toEqual({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 9 });
   });
 
@@ -672,6 +676,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentAgentState: null,
     });
 
+    if (!res) throw new Error('Expected the authoritative Session snapshot');
     expect(res.metadata).toEqual({
       metadata: serverMetadata,
       metadataVersion: 4,

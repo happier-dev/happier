@@ -1505,7 +1505,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     const start = vi.fn(createUnusedExecutionRunBridge().start);
     const executor = createExecutionRunRpcActionExecutor({
       manager: { ...createUnusedExecutionRunBridge(), start },
-      context: { sessionId: null, cwd: '/workspace', resolveAccountSettings: async () => (await readSnapshot()).settings },
+      context: { sessionId: null, cwd: '/workspace', resolveAccountSettings: async () => (await readSnapshot())?.settings ?? null },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       isExecutionRunsEnabled: () => true,
     });

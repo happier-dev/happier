@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 
 import { createPublicAcpSession } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
-import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { createStablePluginExecService, issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { isPidAlive } from '@/testkit/process/spawn';
@@ -70,7 +70,13 @@ it.skipIf(process.platform === 'win32')('retires a held ACP Run and its child wh
         });
         const resolveTerminal = vi.fn();
         // The controller's turn is already cancelled. Only its retirement inputs are exercised here.
-        const controller = { kind: 'backend', backend, admittedLiveInterventions: [], resolveTerminal } as ExecutionRunController;
+        const controller: ExecutionRunBackendController = {
+            kind: 'backend', controllerOccurrenceId: 'held-run', backend, backendSupportsResume: false, runtimeId: null,
+            buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null, cancelled: true,
+            turnCount: 0, turnEpoch: 0, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+            admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+            pendingHostBarrier: Promise.resolve(), terminalPromise: Promise.resolve(), resolveTerminal,
+        };
         const controllers = new Map([['held-run', controller]]);
         let settlement: Promise<void> | undefined;
         try {

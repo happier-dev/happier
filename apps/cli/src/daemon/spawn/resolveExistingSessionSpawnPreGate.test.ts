@@ -407,7 +407,7 @@ describe('pending fresh runner admission before its webhook', () => {
     const sessions = new Map([[tracked.trackingKey, tracked]]);
     const awaiters = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
     const resolvers = new Map<SessionTrackingKey, (result: SpawnSessionResult) => void>();
-    const timeouts = new Map<SessionTrackingKey, ReturnType<typeof setTimeout>>();
+    const timeouts: Parameters<typeof waitForSessionWebhook>[0]['spawnWebhookTimeoutByKey'] = new Map();
     const completion = waitForSessionWebhook({
       trackingKey: tracked.trackingKey, pid: process.pid, trackedSessionsByKey: sessions, spawnAwaiterByKey: awaiters,
       spawnResultResolverByKey: resolvers, spawnWebhookTimeoutByKey: timeouts,
