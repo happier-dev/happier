@@ -15,7 +15,7 @@ import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 const lastLook = createPersistentUiState<DatabaseStatsCounterSampleV1 | undefined>('database-statements-last-look-v1', value => {
     const parsed = DatabaseStatsCounterSampleV1Schema.safeParse(value);
     return parsed.success ? parsed.data : undefined;
-});
+}, { syncWebKeys: true });
 
 type StatementsObservation = Extract<DatabaseStatsObservationV1, { status: 'available'; group: 'statements' }>
     | Extract<DatabaseStatsObservationV1, { status: 'unavailable' }>;

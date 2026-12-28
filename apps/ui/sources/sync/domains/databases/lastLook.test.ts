@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DatabaseStatsObservationV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
-import { getPersistenceStorage, clearPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { getPersistenceStorage, clearPersistenceStorage, getPersistenceStorageWebKey } from '@/sync/domains/state/persistenceStorage';
 import { createDatabaseStatsLastLook } from './lastLook';
 
 const target: DatabaseTargetV1 = {
@@ -19,6 +19,37 @@ const observation = (calls: string, observedAtMs: number): Extract<DatabaseStats
 afterEach(() => { vi.restoreAllMocks(); clearPersistenceStorage(); });
 
 describe('device-local database last look', () => {
+    it('compares a reopened view with the newer sibling-tab visit for its Account', async () => {
+        const tab = Object.assign(new EventTarget(), { localStorage: {} });
+        vi.stubGlobal('window', tab);
+        vi.stubGlobal('document', {});
+        const otherScope = { ...scope, accountId: 'other' };
+        const device = getPersistenceStorage();
+        createDatabaseStatsLastLook(scope, target).observe(observation('10', 1000), ['shown']);
+        const key = device.getAllKeys().find(key => key.startsWith('ui-state:database-statements-last-look-v1:'));
+        expect(key).toBeDefined();
+        createDatabaseStatsLastLook(otherScope, target).observe(observation('20', 2000), ['shown']);
+
+        // Give the sibling its own module-local cache over the same backing storage.
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: tab.localStorage }));
+        vi.resetModules();
+        const sibling = await import('./lastLook');
+        expect(sibling.createDatabaseStatsLastLook(scope, target).observe(observation('30', 3000), ['shown']).persistenceError)
+            .toBeNull();
+
+        vi.stubGlobal('window', tab);
+        tab.dispatchEvent(Object.assign(new Event('storage'), {
+            key: getPersistenceStorageWebKey(key!), storageArea: tab.localStorage,
+        }));
+        expect({
+            reopened: createDatabaseStatsLastLook(scope, target).observe(observation('50', 5000), ['shown']).comparison,
+            otherAccount: createDatabaseStatsLastLook(otherScope, target).observe(observation('60', 6000), ['shown']).comparison,
+        }).toMatchObject({
+            reopened: { status: 'available', fromMs: 3000, rows: [{ key: 'shown', calls: '20' }] },
+            otherAccount: { status: 'available', fromMs: 2000, rows: [{ key: 'shown', calls: '40' }] },
+        });
+    });
+
     it('holds the preceding-open baseline, writes only shown tuples once and uses the next open rather than refresh as last look', () => {
         const writes = vi.spyOn(getPersistenceStorage(), 'set');
         const first = createDatabaseStatsLastLook(scope, target);
