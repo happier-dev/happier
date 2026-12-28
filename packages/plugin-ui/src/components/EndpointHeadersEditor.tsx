@@ -44,7 +44,7 @@ export type EndpointHeadersEditorProps = Readonly<{
   copy: EndpointHeadersEditorCopy;
   disabled?: boolean;
   /** The layer's next entries, or null to remove them all (the layer then inherits every value). */
-  onChange: (next: Record<string, string> | null) => void;
+  onChange: (next: Record<string, string> | null) => void | Promise<boolean>;
   /** The hairline under the folded row; an enclosing group injects it. */
   showDivider?: boolean;
 }>;
@@ -80,7 +80,7 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
       // A draft has only its own changes; a saved layer says which layer holds them.
       ? props.layer === 'draft' ? copy.changedCount(changedCount) : `${copy.set} · ${copy.changedCount(changedCount)}`
       : copy.inherited;
-  const commit = (name: string, draft: string): string | void => {
+  const commit = (name: string, draft: string): string | void | Promise<boolean> => {
     const value = draft.trim();
     if (!providerPublicHeaderValuesAreSendable({ [name]: value })) {
       setInvalidHeader(name);
@@ -90,7 +90,10 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
     const next: Record<string, string> = { ...values };
     if (value === '' || value === inherited[name]) delete next[name];
     else next[name] = value;
-    if ((values?.[name] ?? null) !== (next[name] ?? null)) props.onChange(Object.keys(next).length > 0 ? next : null);
+    if ((values?.[name] ?? null) !== (next[name] ?? null)) {
+      const saved = props.onChange(Object.keys(next).length > 0 ? next : null);
+      if (saved instanceof Promise) return saved;
+    }
     return next[name] ?? inherited[name] ?? '';
   };
   return (

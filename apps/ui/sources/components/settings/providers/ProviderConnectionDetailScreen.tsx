@@ -1935,7 +1935,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                         machineSelected={machineId !== null}
                         keySaved={connection !== null && hasSavedProviderConnectionKeyV1(connection)}
                         onSetOverride={setEndpointOverride}
-                        onSetHeaders={(input) => { void endpointConfiguration.patch(input); }}
+                        onSetHeaders={endpointConfiguration.patch}
                         localizeText={(value) => localizePluginText(contributionAuthorPluginId, value)}
                     /> : null}
                 </>

@@ -4377,6 +4377,54 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
         expect(prompt).not.toHaveBeenCalled();
     });
+    it.each(['account', 'machine'] as const)('retries an unchanged %s header after declining the edit', async (scope) => {
+        await account.home.requireUiApproval(account.serverId, 'providers.connections.endpoint.set');
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
+            name: 'Acme', baseUrl: 'https://acme.test/v1', requiresApiKey: false, catalog: 'manual' });
+        const endpointId = template.endpointTemplates[0]!.id;
+        state.connection = connection({ revision: 3, endpoints: [{
+            endpointTemplateId: endpointId, protocol: 'openai-chat', baseUrl: 'https://acme.test/v1',
+            defaultBaseUrl: 'https://acme.test/v1', accountOverrideBaseUrl: null,
+            machineOverrideBaseUrl: null, effectiveSource: 'template', defaultPublicHeaders: { 'x-request-policy': 'low' },
+        }] });
+        const stored = installDetailCatalog({ saved: ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
+            source: { kind: 'custom', template }, role: 'named', displayName: 'Acme', displayNameMode: 'custom',
+            revision: 3, createdAt: 1, updatedAt: 1 }) });
+        const decision = createDeferred<boolean>();
+        confirm.mockImplementationOnce(() => decision.promise).mockResolvedValueOnce(true);
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+        await openAdvanced(screen);
+        const editorId = `provider-connection-endpoint.${endpointId}.${scope}`;
+        await screen.pressByTestIdAsync(`${editorId}.headers.header`);
+        const fieldId = `${editorId}.header.x-request-policy`;
+        const field = () => screen.findAllByTestId(fieldId).find((node) =>
+            typeof node.props.onChangeText === 'function' && typeof node.props.onSubmitEditing === 'function');
+        expect(field()?.props.value).toBe('low');
+        await act(async () => { field()!.props.onChangeText('high'); });
+        await act(async () => { field()!.props.onSubmitEditing(); });
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
+        await act(async () => { decision.resolve(false); });
+        expect(stored.writes).toBe(0);
+        expect(run).not.toHaveBeenCalled();
+        expect(field()?.props.value).toBe('high');
+
+        await act(async () => { field()!.props.onSubmitEditing(); });
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledTimes(2));
+        const edit = { endpointTemplateId: endpointId, publicHeaders: { 'x-request-policy': 'high' } };
+        if (scope === 'account') {
+            await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+            expect(stored.catalog.connections[0]?.endpointOverrides).toEqual([edit]);
+            expect(run).not.toHaveBeenCalled();
+        } else {
+            await waitForHomeGovernance(() => expect(run).toHaveBeenCalledOnce());
+            expect(run).toHaveBeenCalledWith(expect.objectContaining({
+                ...edit, action: 'setEndpointOverride', connectionId: 'pc_a', scope: 'machine', machineId: 'machine-a',
+                expectedRevision: 3,
+            }), `endpoint:machine:${endpointId}`);
+            expect(stored.writes).toBe(0);
+        }
+    });
+
     it('renames the connection through its update write, with the owner validation inline', async () => {
         state.connection = connection({ displayName: 'Acme', revision: 3 });
         const stored = installDetailCatalog();

@@ -167,9 +167,10 @@ export type TextFieldProps = Readonly<{
    * draft (reported through `onChange`) and calls this once when focus leaves
    * or on submit, only when the draft differs from `value`. Return the text to
    * show afterwards (a clamped number, the saved value when refused), or
-   * nothing to keep the draft.
+   * nothing to keep the draft. Return a promise for a saved edit, resolving
+   * to false if it was declined and the draft can be submitted again.
    */
-  onCommit?: (draft: string) => string | void;
+  onCommit?: (draft: string) => string | void | Promise<boolean>;
   /** `field` with `onCommit`: `integer` and `decimal` keep the draft to digits and open a number keyboard. */
   kind?: 'text' | 'integer' | 'decimal';
   /** A number that may be left empty ("not set"); otherwise an emptied number returns to `value`. */
@@ -292,7 +293,7 @@ function TextFieldControl(props: Omit<TextFieldProps, 'dictation'>): ReactElemen
 
 /** A page field that keeps a local draft and saves it on leaving, through the shared draft owner. */
 function CommittingFieldTextField(props: Omit<TextFieldProps, 'dictation' | 'labelKey' | 'placeholderKey' | 'focusTarget' | 'presentation'> & Readonly<{
-  onCommit: (draft: string) => string | void;
+  onCommit: (draft: string) => string | void | Promise<boolean>;
   kind: HappierFieldValueKind;
   fieldColors: NonNullable<HappierTextFieldProps['fieldColors']>;
   controlRef: HappierTextFieldProps['controlRef'];
