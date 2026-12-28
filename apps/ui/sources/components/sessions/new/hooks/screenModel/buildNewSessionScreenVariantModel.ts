@@ -126,6 +126,7 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
                 hostedByHome: params.sessionIsolation?.hostedByHome,
                 creationReviewSummary,
                 requesterIsolation: params.requesterIsolation,
+                sessionIsolation: params.sessionIsolation,
                 managedRun,
                 ...(managedProgressBadge ? { statusBadges: [...(params.wizardFooterProps.statusBadges ?? []), managedProgressBadge] } : {}),
             },

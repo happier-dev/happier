@@ -12,6 +12,15 @@ export function cloudComputerName(source: Pick<CloudComputerSource, 'team'>): st
     return source.team ? t('cloudComputers.forTeam', { team: source.team.name }) : t('cloudComputers.title');
 }
 
+/**
+ * Who can get into a cloud computer the Home provides and, on an encrypted Account, that this device stays open until
+ * the start. The picker explains it for its group; a composer says both in short about the one it is about to start.
+ */
+export function cloudComputerDisclosure(input: Readonly<{ home: string; encrypted: boolean; place: 'composer' | 'picker'; several?: boolean }>): string {
+    return [t(input.several ? 'cloudComputers.operatorNoteMany' : 'cloudComputers.operatorNote', { home: input.home }),
+        ...(input.encrypted ? [t(input.place === 'composer' ? 'cloudComputers.keepDeviceOpen' : 'cloudComputers.encryptedStartNote')] : [])].join(' ');
+}
+
 /** The group's one row while its first read runs, or after it failed. */
 export function buildCloudComputerReadRow(homeId: string, read: 'pending' | 'failed', onRetry: () => void): ManagedMachineSelectionOffer {
     return { homeId, kind: 'cloud', id: `managed-machine:${homeId}:cloud:${read}`, read,
@@ -51,8 +60,7 @@ export function buildCloudComputerOffers(params: Readonly<{
     const only = sources.length === 1;
     const runningOn = (source: CloudComputerSource) => (params.running ?? []).filter(computer => computer.teamId === source.team?.id);
     // The operator and encrypted-start disclosure belong to the offer group.
-    const note = [t(only ? 'cloudComputers.operatorNote' : 'cloudComputers.operatorNoteMany', { home: homeName }),
-        ...(offer.encrypted ? [t('cloudComputers.encryptedStartNote')] : []),
+    const note = [cloudComputerDisclosure({ home: homeName, encrypted: offer.encrypted, place: 'picker', several: !only }),
         ...(sources.some(countsHours) ? [t('cloudComputers.hoursNote')] : []),
         ...(sources.some(source => countsHours(source) && !cloudComputerHoursUsedUp(source) && runningOn(source).length > 0) ? [t('cloudComputers.heldWhileOn')] : [])].join(' ');
     const mode = offer.encrypted ? 'e2ee' : 'plain';

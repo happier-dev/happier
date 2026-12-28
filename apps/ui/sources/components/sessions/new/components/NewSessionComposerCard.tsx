@@ -18,6 +18,7 @@ import { useComposerAvailablePanelHeight } from '@/components/sessions/keyboardA
 import { computeNewSessionComposerCardMaxHeight, computeNewSessionComposerPanelMaxHeight } from '@/components/sessions/agentInput/inputMaxHeight';
 import { NewSessionProviderLaunchError } from '@/components/sessions/new/components/NewSessionProviderLaunchError';
 import { SessionIsolationOutcomeLine } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
+import { CloudComputerStartNote } from '@/components/sessions/new/placement/CloudComputerStartNote';
 import { describeSessionIsolationOutcome } from '@/components/sessions/new/placement/sessionIsolationOutcome';
 import { NewSessionRequesterFolderHint } from '@/components/sessions/new/components/NewSessionRequesterFolderHint';
 import { NewSessionCreationReviewLine } from '@/components/sessions/new/components/NewSessionCreationReviewLine';
@@ -182,6 +183,8 @@ export function NewSessionComposerCard(input: Readonly<{
                 override: isolation.projectFilesOverride,
                 onChange: isolation.onProjectFilesChange } } : {})} />
     ) : null;
+    // A chosen workflow starts the same computer, so this line stays when the outcome line goes.
+    const placementLines = <>{isolationOutcome}<CloudComputerStartNote isolation={props.sessionIsolation} /></>;
     React.useLayoutEffect(() => {
         input.onWorkflowSelectionChange?.(workflowSelected);
     }, [input.onWorkflowSelectionChange, workflowSelected]);
@@ -255,7 +258,7 @@ export function NewSessionComposerCard(input: Readonly<{
                             subtitle={<OrganizationPolicyManagedLine lock={props.permissionModeLock} />}
                             showChevron={false}
                         /> : null}
-                        {sideChat ? isolationOutcome : null}
+                        {sideChat ? placementLines : null}
                         {/* The atmosphere's band and hero follow the composer itself; a docked host seats its own
                             band on the card too (`composerPanelRef`). */}
                         <View testID="new-session-composer-band" ref={atmosphereBoundary?.ref} onLayout={atmosphereBoundary?.onLayout}>
@@ -384,7 +387,7 @@ export function NewSessionComposerCard(input: Readonly<{
                             : {})}
                         />}
                         </View>
-                        {sideChat ? null : isolationOutcome}
+                        {sideChat ? null : placementLines}
                         {props.composerBottomContent}
                         {props.composerDocument?.afterComposer}
                     </PluginContextualResourceStoreProvider>

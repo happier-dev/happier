@@ -96,6 +96,7 @@ import {
 import { NewSessionManagedRunSlot } from '@/components/sessions/new/components/NewSessionManagedRunSlot';
 import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
 import { NewSessionProviderLaunchError } from '@/components/sessions/new/components/NewSessionProviderLaunchError';
+import { CloudComputerStartNote } from '@/components/sessions/new/placement/CloudComputerStartNote';
 import { NewSessionRequesterFolderHint } from '@/components/sessions/new/components/NewSessionRequesterFolderHint';
 import { NewSessionCreationReviewLine } from '@/components/sessions/new/components/NewSessionCreationReviewLine';
 import { NewSessionLaunchApprovalNotice, type NewSessionLaunchApprovalNoticeState } from '@/components/sessions/new/components/NewSessionLaunchApprovalNotice';
@@ -286,6 +287,8 @@ export interface NewSessionWizardFooterProps {
     creationReviewSummary?: string | null;
     /** The requester's own folders on someone else's machine (MEMBER-WORKSPACE): read state and its hint. */
     requesterIsolation?: ReturnType<typeof import('@/hooks/machine/useMachineOwnIsolationStatus').useMachineOwnIsolationStatus>;
+    /** Where the draft runs: a new cloud computer says under the composer who can read it. */
+    sessionIsolation?: NewSessionSimplePanelProps['sessionIsolation'];
     submitAccessibilityLabel?: React.ComponentProps<typeof AgentInput>['submitAccessibilityLabel'];
     emptyAutocompleteKinds: React.ComponentProps<typeof AgentInput>['autocompleteKinds'];
     emptyAutocompleteSuggestions: React.ComponentProps<typeof AgentInput>['autocompleteSuggestions'];
@@ -920,6 +923,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                             onEnvVarsClick: undefined,
                                         } : {})}
                                         />
+                                        <CloudComputerStartNote isolation={props.footer.sessionIsolation} />
                                         {props.footer.composerBottomContent}
                                         {props.footer.composerDocument?.afterComposer}
                                     </PluginContextualResourceStoreProvider>
