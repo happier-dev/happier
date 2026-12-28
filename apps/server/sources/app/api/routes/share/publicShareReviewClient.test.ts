@@ -250,9 +250,13 @@ describe('public share guest review client', () => {
         expect(new Headers(init?.headers).get(PUBLIC_SHARE_GUEST_SECRET_HEADER)).toBeNull();
     });
 
-    it('presents closed failures for a turned-off link, a revoked link and an unreachable Home', async () => {
+    it('distinguishes turned-off comments, a revoked link, a missing comment and an unreachable Home', async () => {
         const review = encryptedReview();
-        const responses = [json({ error: 'public_share_comments_disabled' }, 403), json({ error: 'not_found' }, 404)];
+        const responses = [
+            json({ error: 'public_share_comments_disabled' }, 403),
+            json({ error: 'public_share_unavailable' }, 404),
+            json({ error: 'discussion_not_found' }, 404),
+        ];
         const fetch = vi.fn<BrowserFetch>(async () => {
             const next = responses.shift();
             if (!next) throw new TypeError('offline');
@@ -261,6 +265,7 @@ describe('public share guest review client', () => {
         const reviews = client(review, fetch);
         expect(await reviews.post({ text: 'Hi', name: 'Ada' })).toEqual({ ok: false, failure: 'comments_disabled' });
         expect(await reviews.remove('a')).toEqual({ ok: false, failure: 'unavailable' });
+        expect(await reviews.remove('b')).toEqual({ ok: false, failure: 'comment_missing' });
         expect(await reviews.list()).toEqual({ ok: false, failure: 'network_error' });
     });
 

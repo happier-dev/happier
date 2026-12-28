@@ -8,11 +8,12 @@ import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicSh
 const GUEST_NAME_KEY = 'happier.publicShare.guestName';
 export const PUBLIC_SHARE_UNAVAILABLE_COPY = 'This link is no longer available.';
 const FAILURE_COPY: Readonly<Record<PublicShareReviewFailure, string>> = {
+    comment_missing: 'That comment is no longer available.',
     comments_disabled: 'The owner turned off new comments on this link.',
-    rate_limited: 'Too many requests. Wait a moment and try again.',
+    rate_limited: 'Too many requests. Wait a moment.',
     unavailable: PUBLIC_SHARE_UNAVAILABLE_COPY,
-    network_error: 'Happier could not be reached. Try again.',
-    invalid: 'That did not work. Try again.',
+    network_error: 'Happier could not be reached.',
+    invalid: 'That did not work.',
 };
 
 function modeLine(review: PublicShareReviewOpenV1): string {
@@ -64,6 +65,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let writing: Promise<boolean> | null = null;
     let refreshing: Promise<void> | null = null;
     let notice: string | null = null;
+    let retryRead = false;
     const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
     let listRenderAbort: AbortController | null = null;
     const disposePanel = () => {
@@ -117,6 +119,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const mode = element('p', { 'data-comments-mode': '' });
     const list = element('div', { 'data-comments-list': '', role: 'list' });
     const status = element('p', { 'data-comments-status': '', role: 'status' });
+    const statusText = element('span');
+    const retry = button('Try again', () => { void refresh(); });
+    status.append(statusText);
     const footer = element('div', { 'data-comments-footer': '' });
 
     // The composer stays mounted across list renders so a draft is never lost.
@@ -202,9 +207,11 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     function closeReactorList() {
         panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.close();
     }
-    function fail(failure: PublicShareReviewFailure) {
+    function fail(failure: PublicShareReviewFailure, offerReadRetry = false) {
         notice = FAILURE_COPY[failure];
-        if (failure !== 'comments_disabled' && failure !== 'unavailable') return;
+        const reviewEnded = failure === 'comments_disabled' || failure === 'unavailable';
+        retryRead = offerReadRetry && !reviewEnded;
+        if (!reviewEnded) return;
         closeReactorList();
         review = null;
         comments = [];
@@ -219,7 +226,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         reacting = null;
     }
     async function failWrite(failure: PublicShareReviewFailure) {
-        if (failure !== 'comments_disabled' && failure !== 'unavailable') {
+        if (failure !== 'comment_missing' && failure !== 'comments_disabled' && failure !== 'unavailable') {
             fail(failure);
             return;
         }
@@ -232,7 +239,17 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             acceptNewest(result.value, lastReview);
             notice = FAILURE_COPY[failure];
         } else {
-            fail(result.failure === 'comments_disabled' || result.failure === 'unavailable' ? result.failure : failure);
+            loaded = true;
+            if (failure === 'unavailable' && result.failure !== 'comments_disabled') {
+                fail(failure);
+            } else {
+                // Restore the admitted rows without reviving reads started before the refused write.
+                review = lastReview && {
+                    ...lastReview,
+                    commentMode: failure === 'comments_disabled' ? 'view_only' : lastReview.commentMode,
+                };
+                fail(result.failure, true);
+            }
         }
     }
     async function act(work: () => Promise<boolean>, refreshAfterSuccess = false) {
@@ -240,6 +257,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const readWasPending = refreshing !== null;
         const commentsBeforeWrite = comments;
         notice = null;
+        retryRead = false;
         writing = work();
         try {
             render();
@@ -490,10 +508,11 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     function discardMissingDrafts(previousPage?: readonly PublicShareGuestComment[]) {
         const admitted = new Set(comments.map(comment => comment.id));
-        // A partial read can withdraw a known foreign row after narrowing, but an
-        // omitted own row may still be admitted on an earlier page.
-        const previouslyVisible = previousPage && new Set(previousPage.filter(comment => !comment.mine).map(comment => comment.id));
-        const isMissing = (id: string) => !admitted.has(id) && (!previouslyVisible || previouslyVisible.has(id));
+        // After narrowing, only known other-guest rows lose draft eligibility on a
+        // partial read. Our comments and owner answers may be admitted on an earlier page.
+        const excluded = previousPage && new Set(previousPage
+            .filter(comment => !comment.mine && comment.author === 'guest').map(comment => comment.id));
+        const isMissing = (id: string) => !admitted.has(id) && (!excluded || excluded.has(id));
         for (const id of editDrafts.keys()) {
             if (isMissing(id)) discardEdit(id);
         }
@@ -551,7 +570,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         } else if (review) footer.replaceChildren(element('p', { 'data-comments-note': '' }, `${modeLine(review)} Ask the owner if you want to add one.`));
         else footer.replaceChildren();
         anchors?.setPickingEnabled?.(canPost());
-        status.textContent = notice ?? '';
+        const retryHint = notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.invalid || notice === FAILURE_COPY.rate_limited;
+        statusText.textContent = notice ? notice + (retryRead ? ' ' : retryHint ? ' Try again.' : '') : '';
+        if (retryRead && retry.parentNode !== status) status.append(retry);
+        else if (!retryRead && retry.parentNode === status) retry.remove();
         status.hidden = !notice;
         updatePost();
         publishPins(all);
@@ -627,7 +649,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!comments.some(comment => comment.id === selected)) selected = null;
         }
         review = newest.review;
-        if (notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
+        if (retryRead || notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.comment_missing
+            || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
+        retryRead = false;
     }
 
     /** Refresh the loaded range after a tab return, a write that superseded a read, or a paging policy change. */
@@ -649,8 +673,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, restart) : first;
             if (!result || !isCurrent()) return;
             if (!result.ok) {
-                if (result.failure !== 'unavailable' && result.failure !== 'comments_disabled') return;
-                fail(result.failure);
+                if (!retryRead && result.failure !== 'unavailable' && result.failure !== 'comments_disabled') return;
+                fail(result.failure, retryRead);
             } else {
                 acceptNewest(result.value, previous);
             }

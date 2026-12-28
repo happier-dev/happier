@@ -65,7 +65,7 @@ export type PublicShareGuestComment = Readonly<{
     opened: Readonly<{ name: string; text: string; pin: PublicShareReviewPin | null; parts?: readonly GuestCommentPart[] }> | null;
     reactions: readonly PublicShareGuestCommentReaction[];
 }>;
-export type PublicShareReviewFailure = 'comments_disabled' | 'rate_limited' | 'unavailable' | 'network_error' | 'invalid';
+export type PublicShareReviewFailure = 'comment_missing' | 'comments_disabled' | 'rate_limited' | 'unavailable' | 'network_error' | 'invalid';
 export type PublicShareReviewResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: PublicShareReviewFailure }>;
 export type PublicShareReviewPage = Readonly<{
     review: PublicShareReviewOpenV1; comments: readonly PublicShareGuestComment[]; nextBeforeSeq: number | null;
@@ -114,6 +114,7 @@ export function createPublicShareReviewClient(input: Readonly<{
         try { raw = await response.json(); } catch { /* An empty or broken body is judged by its status below. */ }
         if (response.ok) return { ok: true as const, raw };
         const code = raw !== null && typeof raw === 'object' && 'error' in raw ? (raw as { error: unknown }).error : null;
+        if (code === 'discussion_not_found') return { ok: false as const, failure: 'comment_missing' as const };
         return {
             ok: false as const,
             failure: code === 'public_share_comments_disabled'

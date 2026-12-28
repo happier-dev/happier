@@ -901,10 +901,15 @@ it.each([
   { draft: "reply", change: "narrowed" },
   { draft: "edit", change: "narrowed-own" },
   { draft: "reply", change: "narrowed-own" },
+  { draft: "reply", change: "narrowed-owner-answer" },
 ] as const)("reconciles an older $draft draft after the $change review read", async ({ draft, change }) => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
-  const older = { ...plainComment("older", "Older topic", 1), mine: change !== "narrowed" };
+  const older = {
+    ...plainComment("older", "Older topic", 1),
+    mine: change !== "narrowed" && change !== "narrowed-owner-answer",
+    ...(change === "narrowed-owner-answer" ? { author: "owner", replyTo: "my-original-comment" } : {}),
+  };
   const latest = Array.from({ length: 30 }, (_, index) => ({
     ...plainComment(`latest-${index}`, `Recent topic ${index}`, index + 2),
     mine: !change.startsWith("narrowed") || index > 0,
@@ -914,7 +919,8 @@ it.each([
   const initialReview = { ...openReview, commentVisibility: change.startsWith("narrowed") ? "everyone" as const : "own_and_replies" as const };
   const narrowed = { ...openReview, commentVisibility: "own_and_replies" as const };
   let review = initialReview;
-  let earlier = [older];
+  let earlier = change === "narrowed-owner-answer"
+    ? [older, plainComment("my-original-comment", "My original comment", 0)] : [older];
   let newest = latest;
   let latestCursor: number | null = 2;
   const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
@@ -925,7 +931,8 @@ it.each([
     }
     if (init?.method === "PATCH") return Response.json({ success: true });
     const paging = new URL(String(url)).searchParams.has("beforeSeq");
-    return Response.json({ ...review, comments: paging ? earlier : newest, nextBeforeSeq: paging ? null : latestCursor });
+    const rows = paging && change === "narrowed-owner-answer" && review === initialReview ? [older] : earlier;
+    return Response.json({ ...review, comments: paging ? rows : newest, nextBeforeSeq: paging ? null : latestCursor });
   });
   const thread = () => panel.querySelector<HTMLElement>('[data-comment-thread="older"]');
   const field = () => thread()?.querySelector<HTMLTextAreaElement>("textarea");
@@ -952,7 +959,15 @@ it.each([
     await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThan(readsBeforeRefresh));
     if (change !== "unchanged") await vi.waitFor(() => expect(thread()).toBeNull());
 
-    if (change === "narrowed-own") {
+    if (change === "narrowed-owner-answer") {
+      expect(panel.textContent).not.toContain("Older topic");
+      expect(panel.textContent).not.toContain("Recent topic 0");
+      clickButton(panel, "Load earlier comments");
+      const original = () => panel.querySelector<HTMLElement>('[data-comment-thread="my-original-comment"]');
+      await vi.waitFor(() => expect(original()?.textContent).toContain("Older topic"));
+      expect(original()?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.value).toBe("Keep this draft");
+      expect(panel.textContent).not.toContain("Recent topic 0");
+    } else if (change === "narrowed-own") {
       expect(panel.querySelector('[data-comment-thread="latest-0"]')).toBeNull();
       if (draft === "reply") {
         // The policy can change again before this Guest returns to the older page.
@@ -1082,6 +1097,81 @@ it("keeps the next edit when an earlier one finishes, and says the panel is open
     controller.abort();
   }
 });
+
+it.each([
+  "recovered", "unreachable", "withdrawn", "comments off", "withdrawn with failed read", "comments off with failed read",
+] as const)(
+  "reconciles an unavailable reaction target when the correcting read is %s", async outcome => {
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    const source = plainComment("a", "Reply source", 1);
+    const removed = plainComment("b", "Removed reaction target", 2);
+    const page = (...comments: ReturnType<typeof plainComment>[]) => Response.json({
+      ...openReview, guestActorId: "guest-actor", nextBeforeSeq: null, comments,
+    });
+    const correction = () => {
+      switch (outcome) {
+        case "recovered": return page(source);
+        case "unreachable":
+        case "withdrawn with failed read":
+        case "comments off with failed read": return new Response(null, { status: 503 });
+        case "withdrawn": return Response.json({ error: "public_share_unavailable" }, { status: 404 });
+        case "comments off": return Response.json({ error: "public_share_comments_disabled" }, { status: 403 });
+      }
+    };
+    const writeRefusal = outcome === "withdrawn with failed read"
+      ? Response.json({ error: "public_share_unavailable" }, { status: 404 })
+      : outcome === "comments off with failed read"
+        ? Response.json({ error: "public_share_comments_disabled" }, { status: 403 })
+        : Response.json({ error: "discussion_not_found" }, { status: 404 });
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(page(removed, source))
+      .mockResolvedValueOnce(writeRefusal)
+      .mockResolvedValueOnce(correction())
+      .mockResolvedValueOnce(page(source));
+    const field = () => panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]');
+    const status = () => panel.querySelector("[data-comments-status]")?.textContent;
+    try {
+      mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+        encrypted: false, storage: null, signal: controller.signal });
+      await vi.waitFor(() => expect(panel.textContent).toContain("Removed reaction target"));
+      clickButton(threadFor(panel, "Reply source"), "Reply");
+      field()!.value = "Keep my reply";
+      field()!.dispatchEvent(new Event("input", { bubbles: true }));
+      panel.querySelector<HTMLButtonElement>('[data-comment-react="b"]')!.click();
+      panel.querySelector<HTMLButtonElement>("[data-reaction-add]")!.click();
+
+      await vi.waitFor(() => expect(status()).toBeTruthy());
+      expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "PUT", "GET"]);
+      if (outcome === "withdrawn" || outcome === "withdrawn with failed read" || outcome === "comments off") {
+        expect(status()).toBe(outcome === "comments off" ? "The owner turned off new comments on this link." : "This link is no longer available.");
+        expect(field()).toBeNull();
+        expect(panel.querySelector("[data-comments-composer]")).toBeNull();
+        expect(panel.textContent).not.toContain("Reply source");
+        expect(panel.textContent).not.toContain("Removed reaction target");
+        return;
+      }
+      expect(field()?.value).toBe("Keep my reply");
+      expect(status()).not.toContain("This link is no longer available.");
+      if (outcome === "recovered") {
+        expect(status()).toBe("That comment is no longer available.");
+        document.dispatchEvent(new Event("visibilitychange"));
+      } else {
+        if (outcome === "comments off with failed read") {
+          expect(panel.querySelector("[data-comments-composer]")).toBeNull();
+          expect(panel.querySelector("[data-comment-react]")).toBeNull();
+        }
+        expect(status()?.match(/try again/gi)).toHaveLength(1);
+        clickButton(panel, "Try again");
+      }
+      await vi.waitFor(() => expect(status()).toBe(""));
+      expect(panel.textContent).not.toContain("Removed reaction target");
+      expect(field()?.value).toBe("Keep my reply");
+    } finally {
+      controller.abort();
+    }
+  },
+);
 
 it("uses the same unavailable copy when a real next-action client receives public_share_unavailable", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>()
