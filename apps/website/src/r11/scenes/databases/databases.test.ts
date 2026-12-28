@@ -18,3 +18,20 @@ it('reads completely before a script runs', () => {
     for (const text of ['5 orders. The first is Café Linden, at 06:30.', 'Priya ordered twice:', 'Refused.', 'Every row has its double.', 'Integrity checked', 'orders_customer_id_idx']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
+
+it('opens the glass only for whoever that database lets through', () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {} }));
+    document.body.innerHTML = renderEditorialHtml('databases', databases);
+    const section = document.getElementById('agent-access-sim')!;
+    databases.sections.find((s: { id: string }) => s.id === 'agent-access-sim').mount(section);
+    const said = () => Object.fromEntries([...section.querySelectorAll('.gl > ul > li')].map((li) => [li.querySelector('.gl__who b')!.textContent, li.querySelector('.gl__v b')!.textContent]));
+    const pick = (name: string) => [...section.querySelectorAll<HTMLButtonElement>('.gl__k button')].find((b) => b.textContent === name)!.click();
+    pick('Production');
+    expect(said()).toEqual({ Priya: 'Can edit', 'Claude Code': 'Read only', Jonas: 'Read only', 'Release captain': 'Read only' });
+    pick('Staging');
+    expect(said()).toEqual({ Priya: 'Can edit', 'Claude Code': 'Asks first', Jonas: 'Can edit', 'Release captain': 'Asks first' });
+    // No approval on the laptop, yet a Bot still can't do more than the person it works for.
+    pick('Your laptop');
+    expect(said()).toEqual({ Priya: 'Can edit', 'Claude Code': 'Can edit', Jonas: 'Read only', 'Release captain': 'Read only' });
+});
