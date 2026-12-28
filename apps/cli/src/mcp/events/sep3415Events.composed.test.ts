@@ -863,6 +863,53 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it.each(['accepts', 'refuses'] as const)('reports a gap that arrives while the Home %s the acknowledgement of an earlier one', async (answer) => {
+    let clock = 0;
+    let handlers: Sep3415EventStreamHandlers | undefined;
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    const manager = createSep3415EventObserverManager({
+      now: () => ++clock,
+      resolveTransport: () => ({
+        listEvents: async () => ({ events: [] }),
+        openEventStream: async (_request, current) => {
+          handlers = current;
+          return { close: async () => {} };
+        },
+      }),
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence: async () => {},
+      onStatus: (status) => { statuses.push(status); },
+    });
+    const signal = new AbortController().signal;
+    try {
+      await manager.reconcileSubscriptions([{ subscriptionId: 'sub-gaps', serverId: 'srv-gaps', eventName: 'issue.created', mode: 'stream' }]);
+      handlers!.onTruncated?.('cur-2');
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ code: 'historyGap' }));
+      const first = statuses.at(-1)!.observedAt!;
+      const acknowledged = manager.acknowledgeHistoryGap('sub-gaps', signal, async () => {
+        await Promise.resolve();
+        handlers!.onTruncated?.('cur-3');
+        if (answer === 'refuses') throw new Error('home_unavailable');
+      });
+      if (answer === 'accepts') await expect(acknowledged).resolves.toEqual({ kind: 'baselined' });
+      else await expect(acknowledged).rejects.toThrow('home_unavailable');
+      await handlers!.onHeartbeat?.({ cursor: 'cur-4' });
+
+      const last = statuses.at(-1)!;
+      expect(last).toMatchObject({ state: 'attention', code: 'historyGap' });
+      if (answer === 'accepts') expect(last.observedAt).toBeGreaterThan(first);
+      else expect(last.observedAt).toBe(first);
+
+      await manager.acknowledgeHistoryGap('sub-gaps', signal, async () => {});
+      statuses.length = 0;
+      handlers!.onRecoverableError?.({ code: 'late', message: 'late' });
+      await vi.waitFor(() => expect(statuses).toHaveLength(1));
+      expect(statuses[0]!.code).toBe('recoverableEventError');
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('skips an admitted poll replay after reconnect and preserves history-gap recovery', async () => {
     let replayPolls = 0;
     let firstPoll = true;

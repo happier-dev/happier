@@ -899,6 +899,7 @@ export function createSep3415EventObserverManager(
     let historyGapAt: number | null = null;
     let pendingGapStatus: Promise<void> | undefined;
     let acknowledgement: Promise<void> | undefined;
+    let gapDuringAcknowledgement: number | null = null;
     function reportStatus(
       status: Omit<Sep3415ObserverStatusEvent, 'subscriptionId' | 'sourceIdentity' | 'observedAt'>,
       awaitDelivery = false,
@@ -936,6 +937,10 @@ export function createSep3415EventObserverManager(
     function reportHistoryGap() {
       // The provider may resume delivering retained events while the person
       // still needs to acknowledge the missing history.
+      if (acknowledgement) {
+        gapDuringAcknowledgement ??= now();
+        return;
+      }
       historyGapAt ??= now();
       return reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor });
     }
@@ -1365,6 +1370,12 @@ export function createSep3415EventObserverManager(
           return { kind: 'baselined' };
         } finally {
           acknowledgement = undefined;
+          // The answer settles only the gap it was asked about.
+          if (gapDuringAcknowledgement !== null) {
+            historyGapAt ??= gapDuringAcknowledgement;
+            gapDuringAcknowledgement = null;
+            void reportHistoryGap();
+          }
         }
       },
       async stop() {
