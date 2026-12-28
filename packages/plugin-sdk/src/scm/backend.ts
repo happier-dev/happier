@@ -655,6 +655,11 @@ export type WorkspaceIntegrationHandlers = Readonly<{
     ) => PortableWorkspacePathClassification;
 }>;
 
+export type BackendRuntimeWorktreesEnrichmentResponse = ScmWorktreesEnrichmentResponse & Readonly<{
+    /** Host only: registered checkouts confirmed missing during the retention read. */
+    gitMissingWorktreePaths?: readonly string[];
+}>;
+
 export type BackendRuntimeHandlers = Readonly<{
     detection?: Readonly<{
         /** Retained-worktree inspection may resolve an orphan to its live repository anchor. */
@@ -675,7 +680,7 @@ export type BackendRuntimeHandlers = Readonly<{
                 /** Host only: statuses already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by requested path. */
                 gitWorktreeChangeStatuses?: ReadonlyMap<string, string>;
             }>
-        ) => Promise<ScmWorktreesEnrichmentResponse> | ScmWorktreesEnrichmentResponse;
+        ) => Promise<BackendRuntimeWorktreesEnrichmentResponse> | BackendRuntimeWorktreesEnrichmentResponse;
         diffFile?: (
             input: BackendRuntimeHandlerInput<ScmDiffFileRequest>
         ) => Promise<ScmDiffFileResponse> | ScmDiffFileResponse;

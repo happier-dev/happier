@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -90,6 +90,52 @@ const host = createHostScmCommandRunner({
 const isFingerprint = ({ args }: ScmCommandInput) => args.includes('status') && args.includes('--porcelain=v2') && args.includes('--untracked-files=all');
 
 describe('Storage worktree read launches', () => {
+    it('can review a main checkout with a missing dependent and fingerprints it again once it returns', async () => {
+        const fixture = await realpath(await mkdtemp(join(tmpdir(), 'happier-storage-dependent-')));
+        roots.push(fixture);
+        const root = join(fixture, 'main');
+        const parent = join(fixture, 'linked-parent');
+        const linked = join(parent, 'linked');
+        const moved = join(parent, 'moved');
+        await Promise.all([mkdir(root), mkdir(parent)]);
+        git(root, 'init', '-b', 'main');
+        git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'Initial');
+        git(root, 'worktree', 'add', '-b', 'linked', linked);
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' },
+            qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration,
+        })]);
+        const readMain = async () => (await runWithScmCommandRunner(host, () => readStorageWorktrees({
+            cwds: [root], registry,
+        }))).find(worktree => worktree.path === root);
+
+        await rename(linked, moved);
+        const missing = await readMain();
+        expect(missing?.facts?.retention?.losses?.dependentWorktrees).toEqual([linked]);
+        expect(missing?.fingerprint).toMatch(/^sha256:/u);
+
+        await rename(moved, linked);
+        await writeFile(join(linked, 'local.txt'), 'local change');
+        const present = await readMain();
+        expect(present?.fingerprint).toMatch(/^sha256:/u);
+        expect(present?.fingerprint).not.toBe(missing?.fingerprint);
+        expect(present?.facts?.retention?.losses?.changes).toContainEqual({
+            worktreePath: linked, path: 'local.txt', untracked: true,
+        });
+
+        if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+            await chmod(parent, 0o000);
+            try {
+                const unreadable = await readMain();
+                expect(unreadable?.isMain).toBe(true);
+                expect(unreadable?.facts?.retention).toBeUndefined();
+            } finally {
+                await chmod(parent, 0o700);
+            }
+        }
+    });
+
     it.each([2, 20])('lists the detached-only commits once in the main checkout losses across %i worktrees', async worktreeCount => {
         const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-storage-detached-')));
         roots.push(root);

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import type { ScmBackendRegistry } from '@/scm/registry';
-import { SCM_WORKTREES_ENRICHMENT_MAX_PATHS, type ScmStatusSnapshotRequest, type ScmStatusSnapshotResponse, type ScmWorkingSnapshot,
-    type ScmWorktreesEnrichmentResponse } from '@happier-dev/protocol/scm';
+import { SCM_WORKTREES_ENRICHMENT_MAX_PATHS, type ScmStatusSnapshotRequest, type ScmStatusSnapshotResponse,
+    type ScmWorkingSnapshot, type ScmWorktreeEnrichmentEntry } from '@happier-dev/protocol/scm';
+import type { BackendRuntimeWorktreesEnrichmentResponse } from '@happier-dev/plugin-sdk/scm/backend';
 import { createScmProjectKey } from '@/scm/resolveScmSelection';
 import { runScmRoute } from '@/scm/rpc/dispatch';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
@@ -160,17 +161,21 @@ export async function readStorageWorktrees(input: Readonly<{
                 if (status !== undefined) listedStatuses.set(worktree.path, status);
             });
             const pullRequestStates = new Map<string, StorageWorktree['pullRequestState']>();
-            const enriched = await runScmRoute<{ cwd: string }, ScmWorktreesEnrichmentResponse>({
+            const enriched = await runScmRoute<{ cwd: string }, BackendRuntimeWorktreesEnrichmentResponse>({
                 request: { cwd: repositoryRoot }, workingDirectory: repositoryRoot, registry,
                 onNonRepository: () => ({ success: false, worktrees: [] }),
                 runWithBackend: async ({ context, selection }) => {
-                    const facts: NonNullable<StorageWorktree['facts']>[] = [];
+                    const facts: ScmWorktreeEnrichmentEntry[] = [];
+                    let gitMissingWorktreePaths: readonly string[] | undefined;
                     const requested = [...new Set([...registered.map(worktree => worktree.path), ...candidates])];
                     for (let offset = 0; offset < requested.length; offset += SCM_WORKTREES_ENRICHMENT_MAX_PATHS) {
                         const response = await selection.backend.worktreesEnrichment?.({ context, request: {
                             cwd: repositoryRoot, worktreePaths: requested.slice(offset, offset + SCM_WORKTREES_ENRICHMENT_MAX_PATHS),
                         }, gitWorktreeChangeStatuses: listedStatuses });
-                        if (response?.success && response.worktrees) facts.push(...response.worktrees);
+                        if (response?.success) {
+                            facts.push(...(response.worktrees ?? []));
+                            gitMissingWorktreePaths ??= response.gitMissingWorktreePaths;
+                        }
                     }
                     const upstreams = new Map(facts.map(entry => [entry.path, entry.upstream]));
                     const statuses = await selection.backend.workspaceIntegration?.readWorktreePullRequestStatuses?.({ context, snapshot,
@@ -184,7 +189,7 @@ export async function readStorageWorktrees(input: Readonly<{
                     for (const { path, pullRequestStatus } of statuses ?? []) {
                         pullRequestStates.set(path, readStorageWorktreePullRequestState(pullRequestStatus));
                     }
-                    return { success: true, worktrees: facts };
+                    return { success: true, worktrees: facts, gitMissingWorktreePaths };
                 },
             });
             const factsByPath = new Map((enriched.worktrees ?? []).map(facts => [facts.path, facts] as const));
@@ -194,15 +199,16 @@ export async function readStorageWorktrees(input: Readonly<{
                     fingerprint: facts.retention.fingerprint, retentionKind: 'orphan',
                     retentionSupported: result.snapshot.capabilities.worktreeRetention === true });
             }
+            const gitMissingWorktreePaths = new Set(enriched.gitMissingWorktreePaths);
             let main: StorageWorktree | undefined;
             await runBounded(registered, STORAGE_WORKTREE_SCAN_CONCURRENCY, async worktree => {
-                const fingerprint = await readFingerprint(worktree.path);
+                const fingerprint = gitMissingWorktreePaths.has(worktree.path) ? undefined : await readFingerprint(worktree.path);
                 const facts = factsByPath.get(worktree.path);
-                const hidden = fingerprint.kind === 'available' ? fingerprint.statusHiddenPaths?.length ?? 0 : 0;
+                const hidden = fingerprint?.kind === 'available' ? fingerprint.statusHiddenPaths?.length ?? 0 : 0;
                 const entry: StorageWorktree = { path: worktree.path, repositoryRoot, isMain: worktree.isMain,
                     facts: facts && hidden ? { ...facts, changeCount: (facts.changeCount ?? 0) + hidden } : facts, pullRequestState: pullRequestStates.get(worktree.path),
                     retentionSupported: snapshot.capabilities.worktreeRetention === true,
-                    ...(fingerprint.kind === 'available' ? { fingerprint: fingerprint.fingerprint } : {}),
+                    ...(fingerprint?.kind === 'available' ? { fingerprint: fingerprint.fingerprint } : {}),
                 };
                 worktrees.set(worktree.path, entry);
                 if (worktree.isMain && main === undefined) main = entry;
@@ -212,7 +218,8 @@ export async function readStorageWorktrees(input: Readonly<{
             const mainFacts = main?.facts;
             const retention = mainFacts?.retention;
             if (main && mainFacts && retention?.kind === 'main') {
-                const dependentFingerprints = await mapWithConcurrency(retention.losses?.dependentWorktrees ?? [],
+                const readableDependents = (retention.losses?.dependentWorktrees ?? []).filter(path => !gitMissingWorktreePaths.has(path));
+                const dependentFingerprints = await mapWithConcurrency(readableDependents,
                     STORAGE_WORKTREE_SCAN_CONCURRENCY, async path => [path, await readFingerprint(path)] as const);
                 const fingerprint = main.fingerprint && dependentFingerprints.every(([, value]) => value.kind === 'available')
                     ? `sha256:${createHash('sha256').update(JSON.stringify([main.fingerprint, retention.fingerprint, dependentFingerprints])).digest('hex')}` : undefined;

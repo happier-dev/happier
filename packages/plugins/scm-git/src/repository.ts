@@ -1,10 +1,9 @@
-import { readCurrentBackendRuntimeServices, readUntrackedFileStats } from '@happier-dev/plugin-sdk/scm/backend';
+import { readCurrentBackendRuntimeServices, readUntrackedFileStats, type BackendRuntimeWorktreesEnrichmentResponse } from '@happier-dev/plugin-sdk/scm/backend';
 import type { ScmRepoDetection, ScmBackendContext } from './types.js';
 import type {
   ScmStatusSnapshotRequest,
   ScmStatusSnapshotResponse,
   ScmWorktreesEnrichmentRequest,
-  ScmWorktreesEnrichmentResponse,
 } from '@happier-dev/plugin-sdk/scm';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
@@ -439,7 +438,7 @@ export async function getGitWorktreesEnrichment(input: {
     request: Pick<ScmWorktreesEnrichmentRequest, 'worktreePaths'>;
     /** Statuses the host already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by requested path. */
     gitWorktreeChangeStatuses?: ReadonlyMap<string, string>;
-}): Promise<ScmWorktreesEnrichmentResponse> {
+}): Promise<BackendRuntimeWorktreesEnrichmentResponse> {
     const paths = input.request.worktreePaths ?? [];
     if (paths.length === 0) {
         return { success: true, worktrees: [] };
@@ -519,17 +518,22 @@ export async function getGitWorktreesEnrichment(input: {
     const integrations: GitBranchIntegrationObservations = new Map();
     const entries = await readWorktreeStatusEnrichmentForPaths({ worktreePaths: allowedPaths, readIdentities, completeStatuses, integrations,
         listedStatuses, readBranchConfig: readGitWorktreeBranchConfigForOperation(input.context) });
-    await Promise.all(entries.map(async entry => {
+    const missingByEntry = await Promise.all(entries.map(async entry => {
         const retention = await readGitRetentionFacts(entry.path, repoRoot, {
             repository: repositoryIdentity,
             orphanBackReference: orphanBackRefByPath.get(entry.path) ?? null,
             integrations,
             completeStatuses,
         });
-        if (retention) entry.retention = retention;
+        if (!retention) return undefined;
+        const { gitMissingWorktreePaths, ...retentionFacts } = retention;
+        entry.retention = retentionFacts;
+        return gitMissingWorktreePaths;
     }));
+    const gitMissingWorktreePaths = input.gitWorktreeChangeStatuses && missingByEntry.find(paths => paths !== undefined);
     return {
         success: true,
         worktrees: entries,
+        ...(gitMissingWorktreePaths ? { gitMissingWorktreePaths } : {}),
     };
 }

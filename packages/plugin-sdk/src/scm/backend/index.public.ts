@@ -10,6 +10,7 @@ export type { BackendRuntimeHandlerInput } from '../backend.js';
 export type { BackendRuntimeHandlers } from '../backend.js';
 export type { BackendRuntimeRegistration } from '../backend.js';
 export type { BackendRuntimeServices } from '../backend.js';
+export type { BackendRuntimeWorktreesEnrichmentResponse } from '../backend.js';
 export type { CheckoutMaterializationRequest } from '../backend.js';
 export type { CreatableWorkspaceCheckoutKind } from '../backend.js';
 export type { PortableWorkspacePathClassification } from '../backend.js';

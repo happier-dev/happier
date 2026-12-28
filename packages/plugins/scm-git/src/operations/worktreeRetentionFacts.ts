@@ -3,6 +3,7 @@ import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { basename, dirname, join } from 'node:path';
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
+import type { BackendRuntimeWorktreesEnrichmentResponse } from '@happier-dev/plugin-sdk/scm/backend';
 import { inspectGitCheckoutIdentity, resolveGitAdminPath, type GitCheckoutIdentity } from '../checkoutIdentity.js';
 import { runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
@@ -13,7 +14,8 @@ import { parseGitWorktreeListPorcelain, parseGitWorktreeListRecords } from '../w
 import { readGitWorktreeDefaultRefResolver } from '../worktreeDefaultRef.js';
 import { observeGitBranchIntegrations, readGitCommitReach, type GitBranchIntegrationObservations } from './branchIntegration.js';
 
-type Retention = NonNullable<ScmWorktreeEnrichmentEntry['retention']>;
+type Retention = NonNullable<ScmWorktreeEnrichmentEntry['retention']>
+    & Pick<BackendRuntimeWorktreesEnrichmentResponse, 'gitMissingWorktreePaths'>;
 
 /** Storage discovery uses the same orphan proof as retirement, without repairing registration. */
 export async function resolveGitRetainedWorktreeRepository(path: string): Promise<string | null> {
@@ -285,11 +287,15 @@ export async function readGitRetentionFacts(
         return { kind: 'ready' as const, stdout: status.stdout };
     });
     const statuses: string[] = [];
+    const gitMissingWorktreePaths: string[] = [];
     for (let index = 0; index < worktrees.length; index += 1) {
         const check = worktreeChecks[index]!;
         if (check.kind === 'failed') return undefined;
-        if (check.kind === 'missing') continue;
         const worktree = worktrees[index]!;
+        if (check.kind === 'missing') {
+            gitMissingWorktreePaths.push(worktree.path);
+            continue;
+        }
         statuses.push(worktree.path, check.stdout);
         const changes = parseGitStatusPorcelainV2Z(check.stdout);
         for (const { path: changed } of changes.files) losses.changes.push({ path: changed, untracked: false, worktreePath: worktree.path });
@@ -297,5 +303,6 @@ export async function readGitRetentionFacts(
     }
     losses.dependentWorktrees.sort();
     return { kind: 'main', commonDirPath: identity.commonDirPath, losses,
+        ...(gitMissingWorktreePaths.length > 0 ? { gitMissingWorktreePaths } : {}),
         fingerprint: `sha256:${createHash('sha256').update(JSON.stringify([refs.stdout, stashes.stdout, listed.stdout, statuses])).digest('hex')}` };
 }
