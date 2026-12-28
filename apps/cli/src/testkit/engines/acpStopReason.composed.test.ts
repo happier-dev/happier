@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry.testkit';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
-import { withCustomAcpEngine } from './acp';
+import { withCustomAcpEngine, withRecordedCopilotEngine, withRecordedKimiEngine, withRecordedQwenEngine } from './acp';
+import deniedTurns from './recordings/acp-denied-turns.json';
 import { createRunParentSession, openSession, startRun } from './host';
 
 describe.each([
@@ -181,3 +182,56 @@ describe.each([
     } finally { await conversation.dispose(); }
   }));
 });
+
+// Real ACP turns captured with the loopback model. The replay waits for the recorded permission reply.
+describe.each([
+  { name: 'Copilot', withEngine: withRecordedCopilotEngine(() => deniedTurns.copilot) },
+  { name: 'Qwen', withEngine: withRecordedQwenEngine(() => deniedTurns.qwen) },
+])('$name ends after the person says No', ({ withEngine }) => {
+  it.each(['Session', 'kept Run', 'one-task Run'] as const)('settles a %s after its pre-tool narration', surface =>
+    withEngine(async engine => {
+      const conversation = surface === 'Session'
+        ? await openSession(engine, 'Inspect the workspace.')
+        : await startRun(engine, 'Inspect the workspace.', surface === 'one-task Run'
+          ? { bounded: true, workflowRunId: 'workflow-refused-tool' }
+          : {});
+      try {
+        await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+        await conversation.answer('denied');
+        if (surface === 'Session') {
+          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        } else if (surface === 'kept Run') {
+          expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+        } else {
+          expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
+          if (!('readRun' in conversation)) throw new Error('Expected the Workflow Run');
+          const run = conversation.readRun()!;
+          const input = run.inputTurns!.last!;
+          const result = await observeWorkflowDetachedExecutionRunInput({
+            runId: run.runId, localInputId: input.inputIds[0]!, get: conversation.readRunResponse,
+          });
+          expect(result).toMatchObject({ kind: 'failed', code: 'execution_run_tool_refused' });
+          expect(result).not.toHaveProperty('result');
+        }
+      } finally { await conversation.dispose(); }
+    }));
+});
+
+it.each([{}, { bounded: true }] as const)('fails a read-only Copilot Run that stops at a refused edit (%j)', options =>
+  withRecordedCopilotEngine(() => deniedTurns.copilotReadOnly)(async engine => {
+    const run = await startRun(engine, 'Inspect the workspace.', { ...options, permissionMode: 'read_only' });
+    try {
+      expect(await run.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining('This Run is read-only') });
+      expect(run.openAsks).toBe(0);
+      expect(run.readRun()?.inputTurns?.last).toMatchObject({ state: 'failed', error: { code: 'execution_run_tool_refused' } });
+    } finally { await run.dispose(); }
+  }));
+
+it('completes when Kimi gives an answer after the refusal', () =>
+  withRecordedKimiEngine(() => deniedTurns.kimiContinued)(async engine => {
+    const run = await startRun(engine, 'Inspect the workspace.', { bounded: true, permissionMode: 'read_only' });
+    try {
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      expect(run.readRun()?.inputTurns?.last?.result).toMatchObject({ kind: 'text', value: expect.stringContaining('SAYLAST.') });
+    } finally { await run.dispose(); }
+  }));

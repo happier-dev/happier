@@ -6154,11 +6154,12 @@ Action request identity. An uncertain Send is never replayed automatically.
 
 Some Agents end their turn at the first refused tool and report it as complete.
 The Run permission scope keeps the tool it refused last; a tool allowed later in
-the turn clears it. When the turn completes on that refusal without any assistant
-text, `refusedToolTurnEnd.ts` fails it with `execution_run_tool_refused`, and the
-Run error's `refusedTool` carries the tool's name and whether the Run is
-read-only. A one-time Run fails; a kept Run fails that turn and takes the next
-message. An empty answer without a refusal stays a success. The Session socket
+the turn clears it. A later successful tool result can also show that the Agent
+continued. When the turn completes at the refusal without an assistant answer
+after it, `refusedToolTurnEnd.ts` fails it with `execution_run_tool_refused`, and
+the Run error's `refusedTool` carries the tool's name and read-only status.
+A one-time Run fails. A kept Run can take the next message after the failed turn,
+and marks the turn stopped when the person chose No. An empty answer without a refusal stays a success. The Session socket
 carries only the code, never the tool's name. The conversation of a kept Run gets
 one row that names the refused tool; its `runtimeRefusedToolV1` lets the App word
 it in the reader's language, and the Run's page then leaves out its own line.

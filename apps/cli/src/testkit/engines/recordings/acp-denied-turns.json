@@ -1,0 +1,39 @@
+{
+  "copilot": [
+    {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "SAYFIRST."}, "messageId": "native-e77829e3"}},
+    {"update": {"sessionUpdate": "tool_call", "toolCallId": "call_3seltkma7j", "title": "echo made > made.txt && cat made.txt", "kind": "execute", "status": "pending", "rawInput": {"command": "echo made > made.txt && cat made.txt", "description": "Write a file"}}},
+    {"permission": {"toolCall": {"toolCallId": "call_3seltkma7j", "title": "echo made > made.txt && cat made.txt", "kind": "execute", "status": "pending", "rawInput": {"command": "echo made > made.txt && cat made.txt", "commands": []}}, "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"}, {"optionId": "reject_once", "kind": "reject_once", "name": "Deny"}]}, "expectedOptionId": "reject_once"},
+    {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_3seltkma7j", "status": "failed", "rawOutput": {"message": "The user rejected this tool call.", "code": "rejected"}}},
+    {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Info: Operation cancelled by user"}}},
+    {"stopReason": "end_turn"}
+  ],
+  "qwen": [
+    {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "SAYFIRST."}}},
+    {"update": {"sessionUpdate": "tool_call", "toolCallId": "call_qu3d3grenu", "status": "pending", "title": "Shell", "content": [], "locations": [], "kind": "execute", "rawInput": {}, "_meta": {"toolName": "run_shell_command", "provenance": "builtin", "phase": "preparing"}}},
+    {"permission": {"options": [{"optionId": "proceed_once", "name": "Allow", "kind": "allow_once"}, {"optionId": "proceed_once_and_switch_to_default", "name": "Switch to Default Mode and allow once (recommended)", "kind": "allow_once"}, {"optionId": "cancel", "name": "Reject", "kind": "reject_once"}], "toolCall": {"toolCallId": "call_qu3d3grenu", "status": "pending", "title": "echo made > made.txt && cat made.txt (Write a file)", "content": [{"type": "content", "content": {"type": "text", "text": "Auto Mode couldn't classify this action (Classifier stage 1 unavailable). Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.", "_meta": {"autoModeFallback": {"reason": "classifier_unavailable", "detail": "Classifier stage 1 unavailable"}}}}], "locations": [], "kind": "execute", "rawInput": {"command": "echo made > made.txt && cat made.txt", "description": "Write a file", "is_background": false}, "_meta": {"toolName": "run_shell_command"}}}, "expectedOptionId": "cancel"},
+    {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_qu3d3grenu", "status": "failed", "content": [{"type": "content", "content": {"type": "text", "text": "Tool \"run_shell_command\" was canceled by the user."}}], "_meta": {"toolName": "run_shell_command", "provenance": "builtin"}}},
+    {"stopReason": "end_turn"}
+  ],
+  "copilotReadOnly": [
+    {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "SAYREAD."}, "messageId": "native-64098c8e"}},
+    {"update": {"sessionUpdate": "tool_call", "toolCallId": "call_u9pgdmc5km", "title": "Viewing /workspace/sample.txt", "kind": "read", "status": "pending", "rawInput": {"path": "/workspace/sample.txt"}, "locations": [{"path": "/workspace/sample.txt"}]}},
+    {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_u9pgdmc5km", "status": "completed", "rawOutput": {"content": "sample content\n", "detailedContent": "\ndiff --git a/workspace/sample.txt b/workspace/sample.txt\nindex 0000000..0000000 100644\n--- a/workspace/sample.txt\n+++ b/workspace/sample.txt\n@@ -1,2 +1,2 @@\n sample content\n \n"}}},
+    {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "SAYLOOK."}, "messageId": "native-48f2f855"}},
+    {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "SAYWRITE."}, "messageId": "native-5ad996b7"}},
+    {"update": {"sessionUpdate": "tool_call", "toolCallId": "call_7pzwsawz56", "title": "Creating /workspace/made.txt", "kind": "edit", "status": "pending", "rawInput": {"path": "/workspace/made.txt", "file_text": "x\n"}, "locations": [{"path": "/workspace/made.txt"}], "content": [{"type": "diff", "path": "/workspace/made.txt", "oldText": "", "newText": "x\n"}]}},
+    {"permission": {"toolCall": {"toolCallId": "call_7pzwsawz56", "title": "Create file", "kind": "edit", "status": "pending", "rawInput": {"fileName": "/workspace/made.txt", "diff": "\ndiff --git a/workspace/made.txt b/workspace/made.txt\ncreate file mode 100644\nindex 0000000..0000000\n--- a/dev/null\n+++ b/workspace/made.txt\n@@ -1,0 +1,1 @@\n+x\n"}, "locations": [{"path": "/workspace/made.txt"}]}, "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"}, {"optionId": "allow_always", "kind": "allow_always", "name": "Always allow"}, {"optionId": "reject_once", "kind": "reject_once", "name": "Deny"}]}, "expectedOptionId": "reject_once"},
+    {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_7pzwsawz56", "status": "failed", "rawOutput": {"message": "The user rejected this tool call.", "code": "rejected"}}},
+    {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Info: Operation cancelled by user"}}},
+    {"stopReason": "end_turn"}
+  ],
+  "kimiContinued": [
+    {"update": {"sessionUpdate": "agent_message_chunk", "messageId": "msg_0_4", "content": {"type": "text", "text": "SAYRUN."}}},
+    {"update": {"sessionUpdate": "tool_call", "toolCallId": "0:toolu_icwza57ppt", "title": "Bash", "kind": "execute", "status": "pending", "content": [{"type": "content", "content": {"type": "text", "text": ""}}]}},
+    {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "0:toolu_icwza57ppt", "status": "in_progress", "content": [{"type": "content", "content": {"type": "text", "text": "{\"command\":\"echo x > made2.txt\"}"}}]}},
+    {"permission": {"options": [{"optionId": "approve_once", "name": "Approve once", "kind": "allow_once"}, {"optionId": "approve_always", "name": "Approve for this session", "kind": "allow_always"}, {"optionId": "reject", "name": "Reject", "kind": "reject_once"}], "toolCall": {"toolCallId": "0:toolu_icwza57ppt", "title": "Bash", "content": [{"type": "content", "content": {"type": "text", "text": "echo x > made2.txt"}}, {"type": "content", "content": {"type": "text", "text": "Working directory\n/workspace"}}, {"type": "content", "content": {"type": "text", "text": "Requesting approval to Running: echo x > made2.txt"}}]}}, "expectedOptionId": "reject"},
+    {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "0:toolu_icwza57ppt", "title": "Running: echo x > made2.txt", "kind": "execute", "status": "in_progress", "rawInput": {"command": "echo x > made2.txt"}, "content": [{"type": "content", "content": {"type": "text", "text": "{\"command\":\"echo x > made2.txt\"}"}}]}},
+    {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "0:toolu_icwza57ppt", "status": "failed", "content": [{"type": "content", "content": {"type": "text", "text": "Tool \"Bash\" was not run because the user rejected the approval request."}}], "rawOutput": "Tool \"Bash\" was not run because the user rejected the approval request."}},
+    {"update": {"sessionUpdate": "agent_message_chunk", "messageId": "msg_0_5", "content": {"type": "text", "text": "SAYLAST."}}},
+    {"stopReason": "end_turn"}
+  ]
+}

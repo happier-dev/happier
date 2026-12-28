@@ -44,7 +44,7 @@ import type { SimulatedEngine, VendorPrompt, WithSimulatedEngine } from './types
 
 type AcpPromptRecording = readonly (
   | { update: object }
-  | { permission: Readonly<{ toolCall: object; options: readonly object[] }> }
+  | { permission: Readonly<{ toolCall: object; options: readonly object[] }>; expectedOptionId?: string }
   | { stopReason: string }
 )[];
 
@@ -168,7 +168,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           const id = `recorded-permission-${++calls}`;
           const answer = new Promise<Message['result']>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
           write(socket, { id, method: 'session/request_permission', params: { sessionId, ...frame.permission } });
-          if ((await answer.catch(() => undefined))?.outcome?.optionId !== 'once') return;
+          if ((await answer.catch(() => undefined))?.outcome?.optionId !== (frame.expectedOptionId ?? 'once')) return;
         } else if ('update' in frame) {
           update(frame.update);
         } else {
@@ -361,12 +361,12 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             prompts.push({ text,
               model: choices.model!, effort: choices.effort ?? null, conversation: params.sessionId, resumed, ...(mode ? { mode } : {}) });
             if (answerLost) { answerLost = false; live = null; socket.destroy(); return; }
+            if (wire.quietStart && turnId === 0) continue;
+            if (wire.journal === 'kimi') journal(params.sessionId, { type: 'turn.prompt', agentId: 'main', turnId, origin: { kind: 'user' } });
             if (wire.recordPrompt) {
               void replayPrompt(wire.recordPrompt(launchEnv, mode, text));
               continue;
             }
-            if (wire.quietStart && turnId === 0) continue;
-            if (wire.journal === 'kimi') journal(params.sessionId, { type: 'turn.prompt', agentId: 'main', turnId, origin: { kind: 'user' } });
             if (wire.emptyReplyFails || wire.journal === 'kimi' || wire.steering === 'prompt') {
               update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: promptText(params.prompt) } });
             }
@@ -659,8 +659,12 @@ export const withRecordedCopilotEngine = (recordPrompt: NonNullable<AcpWire['rec
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime, { modes: ['auto-medium', 'normal'] });
 export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'] });
+export const withRecordedKimiEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
+  acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], recordPrompt });
 export const withQuietKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], quietStart: true });
 export const withQwenEngine = acpEngine('qwen', createQwenAgentRuntime);
+export const withRecordedQwenEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
+  acpEngine('qwen', createQwenAgentRuntime, { recordPrompt });
 export const withKiroEngine = acpEngine('kiro', createKiroAgentRuntime, { steering: 'kiro' });
 export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime);
 export const withCodeBuddyEngine = acpEngine('codebuddy', createCodeBuddyAgentRuntime);

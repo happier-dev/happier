@@ -12,11 +12,9 @@ export function createRefusedToolTurnEndReader(params: Readonly<{
     readOnly: boolean;
     retained: boolean;
 }>): (event: AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1) => RefusedToolTurnEnd | null {
-    let answered = false;
     let answeredAfterRefusal: RefusedRunTool | null = null;
     const noteAssistantText = (text: string) => {
         if (!text.trim()) return;
-        answered = true;
         answeredAfterRefusal = params.readRefusedTool?.() ?? null;
     };
     /** The refusal after which another tool still worked. */
@@ -43,13 +41,13 @@ export function createRefusedToolTurnEndReader(params: Readonly<{
                 const endedOnRefusal = refused && refused !== passedRefusal;
                 const endedWithoutProviderFailure = event.kind === 'turn-complete'
                     || (event.kind === 'turn-failed' && event.diagnostic.code === ACP_EMPTY_PROVIDER_RESPONSE);
+                const unanswered = refused !== answeredAfterRefusal;
                 const stopped = endedOnRefusal && params.retained && refused.personRefused
-                    && refused !== answeredAfterRefusal && (endedWithoutProviderFailure || event.kind === 'turn-cancelled');
+                    && unanswered && (endedWithoutProviderFailure || event.kind === 'turn-cancelled');
                 const providerStoppedOnRefusal = event.kind === 'turn-cancelled'
                     && (event.cause === 'providerCancelled' || event.cause === 'providerInterrupted')
-                    && !refused?.personRefused && refused !== answeredAfterRefusal;
-                const failed = endedOnRefusal && ((endedWithoutProviderFailure && !answered) || providerStoppedOnRefusal);
-                answered = false;
+                    && !refused?.personRefused && unanswered;
+                const failed = endedOnRefusal && ((endedWithoutProviderFailure && unanswered) || providerStoppedOnRefusal);
                 answeredAfterRefusal = null;
                 passedRefusal = null;
                 if (stopped) return { kind: 'stopped_by_person' };
