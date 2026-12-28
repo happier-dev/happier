@@ -455,7 +455,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineVercel.region.sin1": "Сингапур",
   "machineVercel.region.syd1": "Сидней, Австралия",
   "machineVercel.region.yul1": "Монреаль, Канада",
-  "machineVercel.retentionDescription": "Значение 0 отключает срок действия. Сохранённые снимки оплачиваются и после остановки песочницы.",
+  "machineVercel.retentionDescription": "Укажите 0 для хранения без срока действия или задайте срок не менее 24 часов. Сохранённые снимки оплачиваются и после остановки песочницы.",
   "machineVercel.signIn": "Войти через Vercel",
   "machineVercel.signInTeamIdDescription": "Оставьте пустым, чтобы выбрать команду после входа.",
   "machineVercel.snapshotExpiration": "Срок хранения снимков",

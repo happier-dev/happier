@@ -455,7 +455,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineVercel.region.sin1": "新加坡",
   "machineVercel.region.syd1": "澳洲雪梨",
   "machineVercel.region.yul1": "加拿大蒙特婁",
-  "machineVercel.retentionDescription": "設為 0 表示永不過期。沙箱停止後，保留的快照仍會產生費用。",
+  "machineVercel.retentionDescription": "設為 0 表示永不過期。若要設定有效期限，至少須設為 24 小時。沙箱停止後，保留的快照仍會產生費用。",
   "machineVercel.signIn": "使用 Vercel 登入",
   "machineVercel.signInTeamIdDescription": "留空，登入後從你的團隊中選擇。",
   "machineVercel.snapshotExpiration": "快照保留時間",

@@ -455,7 +455,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineVercel.region.sin1": "Singapur",
   "machineVercel.region.syd1": "Sydney, Australia",
   "machineVercel.region.yul1": "Montreal, Kanada",
-  "machineVercel.retentionDescription": "Wartość 0 wyłącza wygasanie. Zachowane migawki są płatne także po zatrzymaniu środowiska.",
+  "machineVercel.retentionDescription": "Ustaw 0, aby migawki nie wygasały, lub podaj okres co najmniej 24 godzin. Zachowane migawki są płatne także po zatrzymaniu środowiska.",
   "machineVercel.signIn": "Zaloguj się przez Vercel",
   "machineVercel.signInTeamIdDescription": "Pozostaw puste, aby po zalogowaniu wybrać jeden ze swoich zespołów.",
   "machineVercel.snapshotExpiration": "Przechowywanie migawek",

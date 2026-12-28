@@ -455,7 +455,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineVercel.region.sin1": "Singapur",
   "machineVercel.region.syd1": "Sydney, Australien",
   "machineVercel.region.yul1": "Montréal, Kanada",
-  "machineVercel.retentionDescription": "0 bedeutet kein Ablaufdatum. Aufbewahrte Snapshots werden auch nach dem Stoppen berechnet.",
+  "machineVercel.retentionDescription": "0 bedeutet kein Ablaufdatum. Für eine begrenzte Aufbewahrung sind mindestens 24 Stunden erforderlich. Aufbewahrte Snapshots werden auch nach dem Stoppen berechnet.",
   "machineVercel.signIn": "Mit Vercel anmelden",
   "machineVercel.signInTeamIdDescription": "Leer lassen, um nach der Anmeldung aus deinen Teams zu wählen.",
   "machineVercel.snapshotExpiration": "Snapshot-Aufbewahrung",
