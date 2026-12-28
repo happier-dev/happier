@@ -3,9 +3,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { useUnistyles } from 'react-native-unistyles';
-import { isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedHomeOwnedControlV1, isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isHomeMadeMachineOfAccount } from '@happier-dev/protocol/machines/managed/homeCreationV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1, type ManagedGuestDiagnosticsV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -33,6 +33,8 @@ import { useServerScopedMachine, useMachineListForServer } from '@/sync/domains/
 import { useProfile, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
 import { canReconnectManagedDeleteConnection } from '@happier-dev/cli-common/machines/managed';
+import { readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
+import { canInspectManagedMachineWithoutProvider } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { useOpenManagedMachineApprovalIds } from '@/hooks/inbox/useOpenManagedMachineStartApprovalId';
 import { resolveActionTitle } from '@/text/actionTitles';
@@ -52,6 +54,9 @@ import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { getMachineDisplayName, isMachineDisplayHydrating, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
+import { machineCollectionHref } from '../collection/machineCollectionModel';
+import { showManagedGetTheAppModal } from './ManagedGetTheAppModal';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { t } from '@/text';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
@@ -624,6 +629,30 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         fireAndForget(runConfirmed('machines.managed.controller.update', { ...target, expectedIntentRevision: machine.intentRevision,
             controller, reviewedPendingEffects: true }), { tag: 'ManagedMachineSections.move' });
     };
+    // Controller and Home work keep their own transport. Qualify only the provider work this host would run.
+    const withProviderHandoff = (row: ManagedMachineReadSnapshotV1,
+        actionId: typeof MANAGED_DELETE_ACTION_ID_V1 | typeof MANAGED_INSPECT_ACTION_ID_V1, dispatch: () => void) => {
+        const provisioner = row.reviewedFacts?.provisioner;
+        const needsProvider = actionId === MANAGED_INSPECT_ACTION_ID_V1
+            ? row.homeStop !== true && !canInspectManagedMachineWithoutProvider(row)
+            : row.allocation !== 'confirmed-absent' && !isManagedHomeOwnedControlV1(row, actionId, {});
+        const serverUrl = provisioner && !row.controller && needsProvider ? getServerProfileById(props.serverId)?.serverUrl : undefined;
+        if (!provisioner || !serverUrl) {
+            dispatch();
+            return;
+        }
+        const interest = interestRef.current;
+        fireAndForget((async () => {
+            const host = await readRuntimeFetchHost(serverUrl);
+            if (!binding?.isCurrent() || !props.current || !interest || interest.signal.aborted || pendingRef.current) return;
+            if (readMachineProvisionerHostAvailability({ host, provisioner }).available) {
+                dispatch();
+                return;
+            }
+            showManagedGetTheAppModal({ machineHref: machineCollectionHref({ kind: 'managed',
+                managedId: row.id, enrolledMachineId: row.enrolledMachineId, serverId: props.serverId }) });
+        })(), { tag: 'ManagedMachineSections.providerHost' });
+    };
     // One Action serves Check now and Read log; the purpose says which button shows the work.
     const inspect = (onInspected?: (machine: ManagedMachineReadSnapshotV1) => void) => {
         setInspectPurpose('check');
@@ -648,12 +677,14 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const reviewDependencies = (row: ManagedMachineReadSnapshotV1 = machine) => {
         if (pendingDeleteApprovalId) { openApproval(pendingDeleteApprovalId); return; }
         if (!canDelete) return;
-        setDeleteReview(null);
-        fireAndForget(run('machines.managed.references.get', target, result => {
-            const review = qualifyManagedMachineDeleteReview(row, result);
-            if (!review || !props.binding?.scope) { setError('managed_response_invalid'); return; }
-            setDeleteReview({ key: deleteReviewKeyOf(row), review, answers: readManagedMachineDeleteSubject(props.binding.scope, row) });
-        }), { tag: 'ManagedMachineSections.dependencies' });
+        withProviderHandoff(row, MANAGED_DELETE_ACTION_ID_V1, () => {
+            setDeleteReview(null);
+            fireAndForget(run('machines.managed.references.get', target, result => {
+                const review = qualifyManagedMachineDeleteReview(row, result);
+                if (!review || !props.binding?.scope) { setError('managed_response_invalid'); return; }
+                setDeleteReview({ key: deleteReviewKeyOf(row), review, answers: readManagedMachineDeleteSubject(props.binding.scope, row) });
+            }), { tag: 'ManagedMachineSections.dependencies' });
+        });
     };
     const deleteReviewed = async () => {
         const scope = props.binding?.scope;
@@ -1096,7 +1127,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             checking={pending === 'machines.managed.inspect' && inspectPurpose === 'check'}
             starting={pending === 'machines.managed.power.set'}
             providerAvailable={creationContext.providerAvailable}
-            mark={includedHours ? <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.row} /> : provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row)} controller={creationContext.controller} handlers={{ ...(props.current && !resourceConfirmedAbsent ? { checkNow: () => inspect() } : {}),
+            mark={includedHours ? <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.row} /> : provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row)} controller={creationContext.controller} handlers={{ ...(props.current && !resourceConfirmedAbsent ? { checkNow: () => withProviderHandoff(machine, MANAGED_INSPECT_ACTION_ID_V1, () => inspect()) } : {}),
             ...(offerStartOnRow ? { start: startAction.onPress } : {}),
             ...(startApprovalId && asleepWithStorage ? { review: () => openApproval(startApprovalId) } : {}),
             ...(canCancelCreation && canRecoverCreation ? { cancel: cancelCreation } : {}),

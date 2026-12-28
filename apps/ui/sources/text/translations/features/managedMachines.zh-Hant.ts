@@ -189,6 +189,7 @@ export const managedMachines: ManagedMachinesTranslations = {
                 title: "在 Happier App 中繼續",
                 body: ({ provider }: { provider: string }) => `無法從瀏覽器連線到 ${provider}。手機或電腦上的 Happier App 會用你的帳號建立它。`,
                 cloudBody: "無法從瀏覽器連線到這些服務。手機或電腦上的 Happier App 會用你的帳號建立它。",
+                machineBody: "這個瀏覽器無法連線到這台電腦的供應商。",
                 scan: "用手機掃描，在 Happier 中開啟此頁面。",
                 openInApp: "在 Happier 中開啟",
                 noAppYet: "還沒有 App？可免費取得。",

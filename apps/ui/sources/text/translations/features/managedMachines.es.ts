@@ -189,6 +189,7 @@ export const managedMachines: ManagedMachinesTranslations = {
                 title: "Continúa en la app de Happier",
                 body: ({ provider }: { provider: string }) => `${provider} no es accesible desde un navegador. La app de Happier en tu teléfono o computadora la crea con tu cuenta.`,
                 cloudBody: "Estos servicios no son accesibles desde un navegador. La app de Happier en tu teléfono o computadora crea la máquina con tu cuenta.",
+                machineBody: "Este navegador no puede comunicarse con el proveedor de este ordenador.",
                 scan: "Escanea con tu teléfono para abrir esta página en Happier.",
                 openInApp: "Abrir en Happier",
                 noAppYet: "¿Aún no tienes la app? Es gratis.",

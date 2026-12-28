@@ -204,6 +204,7 @@ export const managedMachinesEn = {
                 title: "Continue in the Happier app",
                 body: ({ provider }: { provider: string }) => `${provider} can’t be reached from a browser. The Happier app on your phone or computer creates it with your account.`,
                 cloudBody: "These services can’t be reached from a browser. The Happier app on your phone or computer creates them with your account.",
+                machineBody: "This browser can’t reach the provider for this computer.",
                 scan: "Scan with your phone to open this page in Happier.",
                 openInApp: "Open in Happier",
                 noAppYet: "No app yet? Get it free.",

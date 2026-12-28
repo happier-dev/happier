@@ -21,19 +21,21 @@ const QR_PAPER_PX = 168;
 const MODAL_WIDTH_PX = 440;
 /** Create one on Add a machine: the same page, opened in the app by its universal link. */
 const ADD_CREATE_PATH = '/settings/machines/add?path=create';
-const ADD_CREATE_APP_LINK = `${HAPPIER_APP_LINK_ORIGIN}${ADD_CREATE_PATH}`;
+type ManagedAppHandoff = Readonly<{ provider?: string; machineHref?: string }>;
 
 export function ManagedGetTheAppContent(
-  props: CustomModalInjectedProps & Readonly<{ provider?: string }>,
+  props: CustomModalInjectedProps & ManagedAppHandoff,
 ) {
   // A phone's browser can't scan its own screen: it opens this page in the installed app by the same
   // universal link the code carries, and offers the stores for a phone without the app yet.
   const phone = isPhoneHardware();
+  const appLink = `${HAPPIER_APP_LINK_ORIGIN}${props.machineHref ?? ADD_CREATE_PATH}`;
   return (
     <View style={styles.body} testID="managed-get-the-app">
       <Text variant="body" style={styles.lead}>
-        {props.provider ? t('managedMachines.add.handoff.body', { provider: props.provider })
-          : t('managedMachines.add.handoff.cloudBody')}
+        {props.machineHref ? t('managedMachines.add.handoff.machineBody')
+          : props.provider ? t('managedMachines.add.handoff.body', { provider: props.provider })
+            : t('managedMachines.add.handoff.cloudBody')}
       </Text>
       {phone ? (
         <>
@@ -41,7 +43,7 @@ export function ManagedGetTheAppContent(
             testID="managed-get-the-app.open"
             title={t('managedMachines.add.handoff.openInApp')}
             onPress={() => {
-              void requestOpenExternalUrl(ADD_CREATE_APP_LINK);
+              void requestOpenExternalUrl(appLink);
             }}
           />
           <View style={styles.code}>
@@ -75,7 +77,7 @@ export function ManagedGetTheAppContent(
           <View style={styles.code}>
             <PairingQrCode
               testID="managed-get-the-app.qr"
-              link={ADD_CREATE_APP_LINK}
+              link={appLink}
               size={QR_PAPER_PX}
             />
             <Text variant="meta" style={styles.caption}>
@@ -100,12 +102,12 @@ export function ManagedGetTheAppContent(
 /**
  * Web's hand-off for a provider the browser cannot reach (58d AF8): navigation only. On a computer a code
  * opens this page in the phone app and the desktop download sits beside it; on a phone the same link opens
- * it in the app, with the stores beneath. No request runs and nothing is created.
+ * it in the app, with the stores beneath.
  */
-export function showManagedGetTheAppModal(provider?: string): void {
+export function showManagedGetTheAppModal(handoff?: string | Readonly<{ machineHref: string }>): void {
   Modal.show({
     component: ManagedGetTheAppContent,
-    props: { provider },
+    props: typeof handoff === 'object' ? handoff : { provider: handoff },
     chrome: {
       kind: 'card',
       title: t('managedMachines.add.handoff.title'),

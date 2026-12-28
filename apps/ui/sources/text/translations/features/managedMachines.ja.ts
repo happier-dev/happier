@@ -189,6 +189,7 @@ export const managedMachines: ManagedMachinesTranslations = {
                 title: "Happier アプリで続ける",
                 body: ({ provider }: { provider: string }) => `${provider} にはブラウザから接続できません。スマートフォンまたはコンピュータの Happier アプリが、あなたのアカウントで作成します。`,
                 cloudBody: "これらのサービスにはブラウザから接続できません。スマートフォンまたはコンピュータの Happier アプリが、あなたのアカウントで作成します。",
+                machineBody: "このブラウザからは、このコンピューターのプロバイダーに接続できません。",
                 scan: "スマートフォンでスキャンすると、このページが Happier で開きます。",
                 openInApp: "Happier で開く",
                 noAppYet: "まだアプリがない場合は無料で入手できます。",

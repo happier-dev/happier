@@ -28,7 +28,8 @@ import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resolveServerProfileScopeIdForIdentifier, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
-import { resetRuntimeFetch, setRuntimeFetch as installRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetRuntimeFetch, runtimeFetch, setRuntimeFetch as installRuntimeFetch } from '@/utils/system/runtimeFetch';
+import * as desktopHttpTransport from '@/utils/platform/tauri/transferFetch';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ManagedMachineDetail } from './ManagedMachineDetail';
@@ -2013,6 +2014,108 @@ describe('managed Machine detail', () => {
             expect(screen.tree.findByType(ManagedCreationProgress).props.machine.resource).toEqual(machine.resource);
         } finally { await screen.unmount(); }
     });
+    it.each(['browser', 'installed app', 'managing computer', 'browser-reachable provider', 'Home-owned computer'] as const)(
+        'routes Check now and Delete from the detail page with %s', async host => {
+        const profile = await upsertAndActivateServer({ serverUrl: 'https://managed-provider-handoff.test', scope: 'tab' });
+        const homeId = 'srv_managed_provider_handoff';
+        await setServerProfileIdentityForUrl(profile.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id }, {
+            token: createAccountTokenForTests('owner', { currentAccount: true }),
+        });
+        const controller = host === 'managing computer' ? { machineId: 'native-manager', installationId: 'native-installation' } : undefined;
+        if (controller) {
+            const serverId = resolveServerProfileScopeIdForIdentifier(profile.id) || profile.id;
+            await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: controller.machineId,
+                installationId: controller.installationId, active: true, activeAt: Date.now(), updatedAt: Date.now(),
+                access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })]);
+        }
+        const { PLUGIN_MANIFEST: manifest } = host === 'browser-reachable provider'
+            ? await import('../../../../../../../packages/plugins/machine-vercel/src/manifest')
+            : await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
+        const provisioner = manifest.contributes.machineProvisioners![0]!;
+        const provider = { pluginId: manifest.id, localId: provisioner.id };
+        const launch = { provider, schemaVersion: provisioner.schemaVersion, name: 'Rented computer', choices: {} };
+        const machine = ManagedMachineFullV1Schema.parse({
+            id: 'rented', homeId, custodianAccountId: 'owner', launch, controller, allocation: 'bound', creationState: 'active',
+            ...(host === 'Home-owned computer' ? { homeStop: true } : {}),
+            resource: { contributionRef: provider, schemaVersion: provisioner.schemaVersion, value: { [provisioner.resourceIdPath!]: 'native-id' } },
+            desired: 'delete', desiredWhen: 'now', intentRevision: 4, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            cleanup: { disposition: 'pending', reason: 'delete_requested' },
+            observation: { availability: 'unavailable', observedAt: 1, reason: 'bootstrap.incomplete' },
+            reviewedFacts: { launch, controller, optionStatus: 'current', billing: provisioner.billing, prerequisites: [],
+                retentionCapabilities: provisioner.retention, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, provisioner },
+        });
+        const nativeRequests: string[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            if (url.pathname === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            const qualification = controller && staticRetentionQualification(machine, url, init);
+            if (qualification) return qualification;
+            const actionId = 'machines.managed.inspect';
+            if (url.pathname === `/v1/actions/${actionId}`) {
+                const request = readNativeControllerRequest(init);
+                expect(request.target).toEqual({ kind: 'machine', machineId: controller?.machineId });
+                nativeRequests.push(actionId);
+                return Response.json({ v: 1, requestId: request.requestId, actionId,
+                    execution: { ok: true, result: { machine } } });
+            }
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('handoff');
+        const realExecute = createFrontDoorActionExecute(createDefaultActionExecutor());
+        const executeAction = Object.assign(vi.fn(realExecute), { confirmed: vi.fn(realExecute.confirmed), prepare: realExecute.prepare });
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={profile.id} executeAction={executeAction} />);
+        try {
+            const checkIds = ['managed-machine.progress:checkNow', 'managed-machine.observation-check', 'managed-machine.installation-check'];
+            const checkId = await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                const id = checkIds.find(candidate => screen.findByTestId(candidate));
+                expect(id, screen.getTextContent()).toBeDefined();
+                expect(screen.findByTestId('managed-machine.delete')).not.toBeNull();
+                return id!;
+            });
+            // Supply the installed app's HTTP adapter without replacing dispatch or Account storage.
+            const desktopTransport = host === 'installed app'
+                ? vi.spyOn(desktopHttpTransport, 'resolveTauriRuntimeFetch').mockResolvedValue(runtimeFetch)
+                : undefined;
+            onTestFinished(() => desktopTransport?.mockRestore());
+            executeAction.mockClear();
+            await screen.pressByTestIdAsync(checkId);
+            if (host === 'browser') {
+                await flushHookEffects();
+            } else {
+                await waitForHomeGovernance(async () => {
+                    await flushHookEffects();
+                    expect(executeAction.mock.calls.some(([id]) => id === 'machines.managed.inspect')).toBe(true);
+                    expect(screen.findByTestId('managed-machine.delete')).not.toBeNull();
+                });
+            }
+            await screen.pressByTestIdAsync('managed-machine.delete');
+            await flushHookEffects();
+            if (host === 'browser') {
+                expect.soft(executeAction.mock.calls.filter(([id]) => id === 'machines.managed.inspect'
+                    || id === 'machines.managed.references.get')).toEqual([]);
+                const machineHref = `/settings/machines/managed/${machine.id}?serverId=${encodeURIComponent(homeId)}`;
+                expect(show.mock.calls).toEqual(Array.from({ length: 2 }, () => [expect.objectContaining({
+                    props: { machineHref }, chrome: expect.objectContaining({ title: t('managedMachines.add.handoff.title') }),
+                })]));
+                expect(screen.findByTestId('managed-machine.control-error')).toBeNull();
+            } else {
+                await waitForHomeGovernance(async () => {
+                    await flushHookEffects();
+                    expect(executeAction.mock.calls.some(([id]) => id === 'machines.managed.references.get')).toBe(true);
+                });
+                expect(show).not.toHaveBeenCalled();
+                if (controller) expect(nativeRequests).toEqual(['machines.managed.inspect']);
+            }
+        } finally {
+            show.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('shows a refused workspace check beside Check now, before the managing computer', async () => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-workspace-check.test', scope: 'tab' });
         const homeId = 'srv_managed_workspace_check';
