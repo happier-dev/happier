@@ -20,6 +20,7 @@ import type {
   ExternalSessionStagingSourceObservation,
 } from '@/session/external/staging/operationPrivateStaging';
 import { garbageCollectUncommittedSessionMedia } from '@/session/media/garbageCollect';
+import { logger } from '@/ui/logger';
 import {
   ExternalSessionOperationRecordAdmissionError,
   ExternalSessionOperationRecordReadError,
@@ -727,6 +728,7 @@ export function createExternalSessionMaterializeActionExecutor(
     accountScope: ExternalSessionOperationAccountScope | undefined =
       dependencies.accountScope,
     admissionContext?: ExternalSessionMaterializeAccountAdmission,
+    onCommitted?: (record: ExternalSessionOperationRecordV1) => void,
   ): ReturnType<typeof mutateRecordAtRevision> => {
     let changed = false;
     const result = await mutateRecordAtRevision(
@@ -740,7 +742,9 @@ export function createExternalSessionMaterializeActionExecutor(
       },
       accountScope,
     );
-    if (!result.ok || !changed) return result;
+    if (!result.ok) return result;
+    onCommitted?.(result.record);
+    if (!changed) return result;
     try {
       const acknowledged = await publishCommittedProgress(result.record, {}, admissionContext ?? sourceAdmissionForRecord(result.record, accountScope));
       return { ok: true as const, record: acknowledged };
@@ -2574,6 +2578,7 @@ export function createExternalSessionMaterializeActionExecutor(
           ? success(current)
           : await finalizeCancellation(current.operationId, accountScope, accountAdmission);
       }
+      let activeCancellation: AbortController | undefined;
       const requested = await mutateCommittedRecordAtRevision(
         current.operationId,
         // Stop names this exact operation, not one transient progress revision.
@@ -2606,7 +2611,18 @@ export function createExternalSessionMaterializeActionExecutor(
         },
         accountScope,
         accountAdmission,
-      );
+        (record) => {
+          if (record.status === 'cancel_requested') {
+            activeCancellation = activeCancellationByOperationId.get(record.operationId);
+            activeCancellation?.abort(new MaterializeCancellationRequestedError());
+          }
+        },
+      ).catch((error: unknown) => {
+        if (!activeCancellation || !(error instanceof ExternalSessionOperationProgressPublishError)) throw error;
+        // The importer has accepted the stop signal. Settlement owns the next progress update.
+        logger.warn('[external_session.operation_cancel_projection]', error.cause);
+        return { ok: true as const, record: error.committedRecord };
+      });
       if (!requested.ok) {
         return failure(
           requested.code,
@@ -2618,17 +2634,12 @@ export function createExternalSessionMaterializeActionExecutor(
       if (requested.record.request.sessionId !== parsed.data.sessionId) {
         return failure('operation_not_found', 'Materialization operation was not found.');
       }
-      if (requested.record.status === 'cancelled') return success(requested.record);
+      if (activeCancellation || requested.record.status === 'cancelled') return success(requested.record);
       if (requested.record.status !== 'cancel_requested') {
         return failure(
           discardingOperationIds.has(current.operationId) ? 'operation_conflict' : 'not_allowed',
           'Materialization cannot be cancelled safely from its current phase.',
         );
-      }
-      const activeCancellation = activeCancellationByOperationId.get(current.operationId);
-      if (activeCancellation) {
-        activeCancellation.abort(new MaterializeCancellationRequestedError());
-        return success(requested.record);
       }
       return await finalizeCancellation(current.operationId, accountScope, accountAdmission);
     },

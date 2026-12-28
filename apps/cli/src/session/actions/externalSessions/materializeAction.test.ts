@@ -66,6 +66,7 @@ import {
   readExternalSessionOperationStoredEntry,
   resolveExternalSessionOperationAccountScope,
   resolveExternalSessionOperationRecordsDirectory,
+  withExternalSessionOperationSessionAdmissionLock,
   writeExternalSessionOperationRecord,
 } from './operationRecordStore';
 import { recoverExternalSessionTakeoverPrecommitAdmission } from './takeoverPrecommitAdmissionRecovery';
@@ -5570,6 +5571,7 @@ describe('external session materialize action', () => {
     ['discard initial', false, false],
     ['discard after takeover Resume', false, false],
     ['discard during takeover final catch-up', false, false],
+    ['discard while Cancel progress is publishing', false, false],
     ['resume catch-up', true, false],
     ['resume catch-up before begin settles', true, true],
   ] as const)('settles Cancel and can %s', async (recovery, isCatchUp, cancelBeforeBegin) => {
@@ -5614,8 +5616,15 @@ describe('external session materialize action', () => {
     let releasePreparation!: () => void;
     const preparationReleased = new Promise<void>((resolve) => { releasePreparation = resolve; });
     const duringFinalCatchUp = recovery === 'discard during takeover final catch-up';
+    const delayCancelProjection = recovery === 'discard while Cancel progress is publishing';
+    let cancelProjectionHeld!: () => void;
+    const cancelProjectionStarted = new Promise<void>((resolve) => { cancelProjectionHeld = resolve; });
+    let releaseCancelProjection!: () => void;
+    const cancelProjectionReleased = new Promise<void>((resolve) => { releaseCancelProjection = resolve; });
+    let acknowledgeCancellation!: () => void;
+    const cancellationCheckpointRead = new Promise<void>((resolve) => { acknowledgeCancellation = resolve; });
     const expectedPhase = duringFinalCatchUp ? 'final_catch_up' : 'importing';
-    const pausedTakeover = resumeDuringValidation || duringFinalCatchUp
+    const pausedTakeover = resumeDuringValidation || duringFinalCatchUp || delayCancelProjection
       ? persistedTakeoverValidatingRecord()
       : null;
     const semanticRequest = pausedTakeover?.request ?? {
@@ -5683,6 +5692,17 @@ describe('external session materialize action', () => {
           };
         },
       } : {}),
+      ...(delayCancelProjection ? {
+        publishProgress: async ({ progress }) => {
+          if (progress.status !== 'cancel_requested') return;
+          // The production publisher holds this lock while awaiting Home.
+          await withExternalSessionOperationSessionAdmissionLock(activeServerDir, semanticRequest.sessionId, async () => {
+            cancelProjectionHeld();
+            await cancelProjectionReleased;
+            throw new Error('Home progress update was interrupted.');
+          });
+        },
+      } : {}),
       sendHistoricalCommand: async (command) => {
         const authority = inspectAuthorityResponse(command, priorStorage);
         if (authority) return authority;
@@ -5693,7 +5713,10 @@ describe('external session materialize action', () => {
             beginInterrupted = true;
             throw new Error('Historical import transport stopped before opening the job.');
           }
-          if (command.kind === 'resume') resumedJobIds.push(command.claim.operationId);
+          if (command.kind === 'resume') {
+            resumedJobIds.push(command.claim.operationId);
+            if (delayCancelProjection) acknowledgeCancellation();
+          }
           return {
             v: 1,
             kind: 'ready',
@@ -5810,7 +5833,7 @@ describe('external session materialize action', () => {
           ok: false, error: { code: 'operation_conflict' },
         });
       }
-      const cancellationResponse = await executeExternalSessionOperationContinuation({
+      const cancellationRequest = executeExternalSessionOperationContinuation({
         actionId: 'sessions.external.operation.cancel',
         raw: cancellationReference,
         ...(observedRecord ? { record: observedRecord } : {}),
@@ -5820,13 +5843,29 @@ describe('external session materialize action', () => {
         externalLinkedTakeoverPhaseRunner: null,
         takeoverAdmission: null,
       });
+      if (delayCancelProjection) {
+        try {
+          await cancelProjectionStarted;
+          releaseImport();
+          await Promise.race([
+            cancellationCheckpointRead,
+            runningPromise.then(() => { throw new Error('Import settled before reconciling its cancelled checkpoint.'); }),
+          ]);
+        } finally {
+          releaseCancelProjection();
+          await cancellationRequest;
+        }
+      }
+      const cancellationResponse = await cancellationRequest;
       if (!cancellationResponse.ok) throw new Error('Expected Cancel to reach the import.');
       const cancellation = cancellationResponse.result;
       expect(cancellation).toMatchObject({
         ok: true,
         progress: { operationId: reference.operationId, status: 'cancel_requested' },
       });
-      await expect(executor.cancel(cancellationReference)).resolves.toEqual(cancellation);
+      if (!delayCancelProjection) {
+        await expect(executor.cancel(cancellationReference)).resolves.toEqual(cancellation);
+      }
     } finally {
       releaseImport();
     }
