@@ -17,6 +17,9 @@ describe('buildSshCommand', () => {
       remoteCommand: ['true'],
       knownHostsPath: '/tmp/happier-known-hosts',
       auth: { mode: 'password', password },
+      connectTimeoutSec: 15,
+      serverAliveIntervalSec: 20,
+      serverAliveCountMax: 2,
     });
     if (password === '') {
       expect(build).toThrow('password is required for password auth');
