@@ -242,9 +242,9 @@ describe('Machine MCP Test pipeline', () => {
     const address = remote.address();
     if (!address || typeof address === 'string') throw new Error('fixture address unavailable');
     try {
-      const connection = { id: 'server', name: 'fixture', transport: 'http',
+      const connection: McpServerCatalogEntryV1 = { id: 'server', name: 'fixture', transport: 'http',
         remote: { url: `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}/mcp`, headers: {} },
-        env: tls ? { NODE_EXTRA_CA_CERTS: { t: 'literal', v: tls.caCertificatePath } } : {}, createdAt: 1, updatedAt: 1 } satisfies McpServerCatalogEntryV1;
+        env: tls ? { NODE_EXTRA_CA_CERTS: { t: 'literal', v: tls.caCertificatePath } } : {}, createdAt: 1, updatedAt: 1 };
       const onlyHere = { id: 'here', serverId: 'server', target: { t: 'machine' as const, machineId: 'm1' },
         enabled: true, createdAt: 1, updatedAt: 1 };
       const unsaved = register(false, process.env, { ...catalog, servers: [], bindings: [] });
