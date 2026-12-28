@@ -3064,6 +3064,7 @@ export const ca: TranslationStructure = {
         continuationNotSupported: "Aquí no es pot continuar l’aprovació. Obre Happier per continuar.",
         conflictFailure: "Ha canviat després de revisar-ho, així que no s’ha aplicat res. Revisa la versió actual i torna-ho a provar.",
         databaseConflictFailure: "Les dades han canviat després de revisar-ho. Mira les dades actuals i torna-ho a provar.",
+        databaseAgentReadOnly: "Els agents només poden llegir aquesta base de dades, així que no s’ha canviat res. Pots permetre els canvis a la configuració d’accés dels agents de la base de dades.",
         transientFailureTitle: 'Servidor ocupat',
         transientFailure: "El servidor estava ocupat, així que no s'ha canviat res. Torna-ho a provar.",
         trayPosition: ({ index, total }: { index: number; total: number }) => `Sol·licitud ${index} de ${total}`,

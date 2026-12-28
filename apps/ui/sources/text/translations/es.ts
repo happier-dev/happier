@@ -3228,6 +3228,7 @@ export const es: TranslationStructure = {
     continuationNotSupported: "Aquí no puedes continuar con la aprobación. Abre Happier para continuar.",
     conflictFailure: "Cambió después de revisarse, así que no se aplicó nada. Revisa la versión actual e inténtalo de nuevo.",
     databaseConflictFailure: "Los datos cambiaron después de revisarse. Mira los datos actuales e inténtalo de nuevo.",
+    databaseAgentReadOnly: "Los agentes solo pueden leer esta base de datos, así que no se cambió nada. Puedes permitir cambios en el ajuste de acceso de los agentes de la base de datos.",
     transientFailureTitle: 'Servidor ocupado',
     transientFailure: "El servidor estaba ocupado, así que no se cambió nada. Inténtalo de nuevo.",
     trayPosition: ({ index, total }: { index: number; total: number }) => `Solicitud ${index} de ${total}`,

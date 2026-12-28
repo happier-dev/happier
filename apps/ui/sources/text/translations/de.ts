@@ -2824,6 +2824,7 @@ export const de: TranslationStructure = {
         continuationNotSupported: "Hier kannst du die Genehmigung nicht fortsetzen. Öffne Happier, um fortzufahren.",
         conflictFailure: "Es hat sich nach der Prüfung geändert, daher wurde nichts angewendet. Prüfe die aktuelle Version und versuche es erneut.",
         databaseConflictFailure: "Die Daten haben sich nach der Prüfung geändert. Sieh dir die aktuellen Daten an und versuche es erneut.",
+        databaseAgentReadOnly: "Agenten können diese Datenbank nur lesen. Deshalb wurde nichts geändert. In der Agenten-Einstellung der Datenbank lassen sich Änderungen erlauben.",
         transientFailureTitle: 'Server ausgelastet',
         transientFailure: "Der Server war ausgelastet, daher wurde nichts geändert. Versuche es erneut.",
         trayPosition: ({ index, total }: { index: number; total: number }) => `Anfrage ${index} von ${total}`,

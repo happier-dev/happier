@@ -1899,6 +1899,7 @@ const enApprovals = {
   continuationNotSupported: "You can’t continue the approval here. Open Happier to continue.",
   conflictFailure: "It changed after this was reviewed, so nothing was applied. Review the current version and try again.",
   databaseConflictFailure: "The data changed after this was reviewed. Check the current data and try again.",
+  databaseAgentReadOnly: "Agents can only read this database, so nothing was changed. A person can allow changes with the database’s Agents setting.",
   transientFailureTitle: 'Server busy',
   transientFailure: "The server was busy, so nothing was changed. Try again.",
   trayPosition: ({ index, total }: { index: number; total: number }) => `Request ${index} of ${total}`,

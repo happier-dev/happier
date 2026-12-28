@@ -1,3 +1,4 @@
+import { DatabaseAccessRefusalV1Schema, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
@@ -285,11 +286,21 @@ function readReplacedAuthorSentence(failure: PluginUiActionFailureV1, options?: 
     return authored === getTranslationValue(pluginFailureTextKey(options!.pluginId!, failure.errorCode), DEFAULT_LANGUAGE) ? null : authored;
 }
 
+const databaseAccessRefusalKeys = {
+    database_editing_off: 'plugins.database.failure.database_editing_off',
+    database_not_an_editor: 'plugins.database.failure.database_not_an_editor',
+    database_agent_access_none: 'plugins.database.access.agentsOff',
+    database_agent_access_read_only: 'approvals.databaseAgentReadOnly',
+    database_statistics_manage_required: 'plugins.database.failure.database_statistics_manage_required',
+} as const satisfies Record<DatabaseAccessRefusalV1, string>;
+
 function readFailureMessage(value: unknown, options?: FailurePresentationOptions): string | null {
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
     if (!record) return null;
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    const databaseRefusal = DatabaseAccessRefusalV1Schema.safeParse(code);
+    if (databaseRefusal.success) return t(databaseAccessRefusalKeys[databaseRefusal.data]);
     const authorship = describeSavedContentAuthorshipRefusal(code, record.details);
     if (authorship) return authorship;
     if (code === 'invalid_skill_name' && options?.detailsAudience !== 'recipient') {
@@ -683,8 +694,6 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'account_mode_mismatch' || code === 'recipient_mode_unsupported') return t('secrets.catalog.status.recipient_mode_unsupported');
     const managedRefusal = typeof code === 'string' ? describeManagedAcquisitionRefusal(code, record.details) : null;
     if (managedRefusal) return managedRefusal;
-    if (code === 'database_editing_off') return t('plugins.database.access.editingOff');
-    if (code === 'database_not_an_editor') return t('plugins.database.access.viewOnly');
     switch (code) {
         case 'read_role_invalid':
         case 'target_mismatch':

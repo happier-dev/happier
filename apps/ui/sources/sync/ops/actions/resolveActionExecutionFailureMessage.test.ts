@@ -369,8 +369,8 @@ describe('Action failure presentation', () => {
     });
 
     it.each([
-        ['database_editing_off', 'plugins.database.access.editingOff'],
-        ['database_not_an_editor', 'plugins.database.access.viewOnly'],
+        ['database_editing_off', 'plugins.database.failure.database_editing_off'],
+        ['database_not_an_editor', 'plugins.database.failure.database_not_an_editor'],
     ] as const)('explains code-only Database Workbench refusal %s', (errorCode, reasonKey) => {
         expect(presentActionExecutionFailure({ ok: false, errorCode, error: errorCode })).toMatchObject({
             reason: t(reasonKey),

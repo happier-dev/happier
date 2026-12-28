@@ -3044,6 +3044,7 @@ export const it: TranslationStructure = {
     continuationNotSupported: "Qui non puoi proseguire con l’approvazione. Apri Happier per continuare.",
     conflictFailure: "È cambiato dopo la revisione, quindi non è stato applicato nulla. Controlla la versione attuale e riprova.",
     databaseConflictFailure: "I dati sono cambiati dopo la revisione. Controlla i dati attuali e riprova.",
+    databaseAgentReadOnly: "Gli agenti possono solo leggere questo database, quindi non è stato modificato nulla. Puoi consentire le modifiche nelle impostazioni di accesso degli agenti del database.",
     transientFailureTitle: 'Server occupato',
     transientFailure: "Il server era occupato, quindi non è stato modificato nulla. Riprova.",
     trayPosition: ({ index, total }: { index: number; total: number }) => `Richiesta ${index} di ${total}`,

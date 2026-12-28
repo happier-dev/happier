@@ -3063,6 +3063,7 @@ export const ru: TranslationStructure = {
     continuationNotSupported: "Здесь нельзя продолжить подтверждение. Открой Happier, чтобы продолжить.",
     conflictFailure: "После проверки это изменилось, поэтому ничего не применено. Посмотрите текущую версию и попробуйте снова.",
     databaseConflictFailure: "После проверки данные изменились. Посмотрите текущие данные и попробуйте снова.",
+    databaseAgentReadOnly: "Агенты могут только читать эту базу данных, поэтому ничего не изменилось. Разрешить изменения можно в настройке доступа агентов к базе данных.",
     transientFailureTitle: 'Сервер занят',
     transientFailure: "Сервер был занят, поэтому ничего не изменилось. Повторите попытку.",
     trayPosition: ({ index, total }: { index: number; total: number }) => `Запрос ${index} из ${total}`,

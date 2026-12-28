@@ -3208,6 +3208,7 @@ export const ja: TranslationStructure = {
     continuationNotSupported: "ここからは承認を続けられません。続けるには Happier を開いてください。",
     conflictFailure: "レビュー後に変更されたため、何も適用されませんでした。現在のバージョンを確認して、もう一度お試しください。",
     databaseConflictFailure: "レビュー後にデータが変更されました。現在のデータを確認して、もう一度お試しください。",
+    databaseAgentReadOnly: "エージェントはこのデータベースを読み取ることしかできないため、変更は行われませんでした。データベースのエージェント設定で変更を許可できます。",
     transientFailureTitle: 'サーバーがビジー状態です',
     transientFailure: "サーバーがビジー状態だったため、何も変更されていません。もう一度お試しください。",
     trayPosition: ({ index, total }: { index: number; total: number }) => `リクエスト ${index}/${total}`,

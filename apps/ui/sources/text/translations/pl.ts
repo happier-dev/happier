@@ -3062,6 +3062,7 @@ export const pl: TranslationStructure = {
     continuationNotSupported: "Tutaj nie możesz kontynuować zatwierdzania. Otwórz Happier, aby kontynuować.",
     conflictFailure: "To zmieniło się po sprawdzeniu, więc nic nie zastosowano. Sprawdź aktualną wersję i spróbuj ponownie.",
     databaseConflictFailure: "Dane zmieniły się po sprawdzeniu. Sprawdź aktualne dane i spróbuj ponownie.",
+    databaseAgentReadOnly: "Agenci mogą tylko odczytywać tę bazę danych, więc nic się nie zmieniło. Możesz zezwolić na zmiany w ustawieniu dostępu agentów do bazy danych.",
     transientFailureTitle: 'Serwer zajęty',
     transientFailure: "Serwer był zajęty, więc nic nie zostało zmienione. Spróbuj ponownie.",
     trayPosition: ({ index, total }: { index: number; total: number }) => `Prośba ${index} z ${total}`,

@@ -3042,6 +3042,7 @@ export const zhHans: TranslationStructure = {
     continuationNotSupported: "此处无法继续审批。请打开 Happier 以继续。",
     conflictFailure: "审核之后它已发生变化，因此未应用任何内容。请查看当前版本后重试。",
     databaseConflictFailure: "审核之后数据已发生变化。请查看当前数据后重试。",
+    databaseAgentReadOnly: "智能体只能读取此数据库，因此未做任何更改。你可以在数据库的智能体访问设置中允许更改。",
     transientFailureTitle: '服务器正忙',
     transientFailure: "服务器正忙，因此未做任何更改。请重试。",
     trayPosition: ({ index, total }: { index: number; total: number }) => `第 ${index} 个请求，共 ${total} 个`,

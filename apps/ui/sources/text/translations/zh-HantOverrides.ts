@@ -2334,6 +2334,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     continuationNotSupported: "這裡無法繼續核准。請開啟 Happier 以繼續。",
     conflictFailure: "審閱後它已變更，因此未套用任何內容。請查看目前版本後重試。",
     databaseConflictFailure: "審閱後資料已變更。請查看目前資料後重試。",
+    databaseAgentReadOnly: "代理程式只能讀取此資料庫，因此未做任何變更。你可以在資料庫的代理程式存取設定中允許變更。",
     transientFailureTitle: '伺服器忙碌中',
     transientFailure: "伺服器忙碌中，因此未做任何變更。請重試。",
     trayPosition: ({ index, total }: { index: number; total: number }) => `第 ${index} 個請求，共 ${total} 個`,
