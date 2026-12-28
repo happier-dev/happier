@@ -124,7 +124,7 @@ function useOpenedWorkflowRunResult(input: Readonly<{
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         setRead({ identity, status: 'pending' });
-        void createWorkflowRunDetailActions({ accountLifetime: lifetime }).getRun(input.runId, controller.signal).then(detail => {
+        void createWorkflowRunDetailActions({ accountLifetime: lifetime }).getRun(input.runId, controller.signal, { includeUsage: false }).then(detail => {
             if (cancelled || !lifetime.isCurrent()) return;
             publishOpenedWorkflowRunDetail(detail, lifetime.scope);
             setRead({ identity, status: 'loaded' });

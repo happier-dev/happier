@@ -863,9 +863,13 @@ function mergeOpenedRunDetails(
         if (detail === undefined) continue;
         const key = workflowRunStoreKey(id, scope);
         const stored = (next ?? previous)[key];
-        if (stored && (detail.run.revision < stored.run.revision || sameStrictJsonValue(stored, detail))) continue;
+        if (stored && detail.run.revision < stored.run.revision) continue;
+        const opened = stored?.run.revision === detail.run.revision && stored.usage !== undefined && detail.usage === undefined
+            ? { ...detail, usage: stored.usage }
+            : detail;
+        if (stored && sameStrictJsonValue(stored, opened)) continue;
         next ??= { ...previous };
-        next[key] = detail;
+        next[key] = opened;
         changedKeys.push(key);
     }
     return next ? markChangedStorageKeys(next, previous, changedKeys) : previous;

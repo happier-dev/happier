@@ -31,6 +31,8 @@ import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/
 const http = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(http);
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { createWorkflowRunDetailActions } = await import('@/sync/domains/workflows/workflowRunDetailActions');
+const { publishOpenedWorkflowRunDetail } = await import('@/sync/engine/workflows/refreshWorkflowRun');
 const { workflowRunRowFromSummary, workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -123,15 +125,32 @@ async function initializeRun(triggerId?: string) {
         finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: resultText },
             producerInvocation: { recordId: 'chosen-output' } } }));
     const stored = { run: summary, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope };
-    const serve = (options: { summary?: WorkflowRunSummaryV1; refuse?: boolean; respondAfter?: Promise<void>; noResult?: boolean } = {}) => {
+    const serve = (options: { summary?: WorkflowRunSummaryV1; refuse?: boolean; respondAfter?: Promise<void>; noResult?: boolean; withUsageProgress?: boolean } = {}) => {
         const run = options.summary ?? summary;
+        const progressRows = options.withUsageProgress ? Array.from({ length: 1 }, (_, i) => {
+            const sequence = String(i + 1);
+            const index = createWorkflowInvocationIndexFixture({ id: `review-invocation-${i}`, runId: run.id,
+                sequence, parentRecordId: 'habit-root', memberOrdinal: String(i), contentRevision: '1', lifecycle: 'completed' });
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+                invocationPath: { blockId: `review-${i}`, scope: [] }, blockKind: 'step', attempt: index.attempt,
+                logicalInvocationRecordId: index.id, execution: { kind: 'detached_run', runId: `review-run-${i}`,
+                    localInputId: `review-input-${i}`, runtimeSelection: {} }, usage: { inputTokens: 100, outputTokens: 10 } });
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,
+                    recordId: index.id, sequence, parentRecordId: index.parentRecordId,
+                    memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress }));
+            return { index, contentEnvelope };
+        }) : [];
         http.answer(id, route, { select: (input) => {
             if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Missing Workflow operation');
             if (input.operation === 'get') return options.refuse
                 ? { status: 503, body: { error: 'content_unavailable' } }
-                : { body: options.noResult ? { ...stored, resultEnvelope: null } : stored, respondAfter: options.respondAfter };
+                : { body: { ...stored, run, ...(options.noResult ? { resultEnvelope: null } : {}) }, respondAfter: options.respondAfter };
             if (input.operation === 'run-key.census') return { body: keyCensus };
-            if (input.operation === 'invocations.list') return { body: { invocations: [], parentRevision: run.revision } };
+            if (input.operation === 'invocations.list') return { body: {
+                invocations: progressRows.map(row => row.index), parentRevision: run.revision,
+                progressEnvelopesByInvocationId: Object.fromEntries(progressRows.map(row => [row.index.id, row.contentEnvelope])),
+            } };
             if (input.operation === 'list') {
                 if (triggerId && (!('request' in input) || input.request === null || typeof input.request !== 'object'
                     || !('triggerId' in input.request) || input.request.triggerId !== triggerId)) {
@@ -563,9 +582,16 @@ describe('opened habit History result', () => {
         }
     });
     it('reads the exact selected Run result only when demanded and publishes it to the existing body owner', async () => {
-        const { home, detail } = await initializeRun();
+        const { home, summary, serve, detail } = await initializeRun();
+        serve({ withUsageProgress: true, noResult: true });
         await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} />);
         expect(http.requestsFor(route)).toEqual([]);
+        const full = await createWorkflowRunDetailActions().getRun(summary.id);
+        expect(full.usage).toEqual({ inputTokens: 100, outputTokens: 10 });
+        // The Run screen can publish usage before History finishes opening the same revision.
+        await act(async () => publishOpenedWorkflowRunDetail(full, { serverId: home.id, accountId: summary.ownerAccountId }));
+        serve({ withUsageProgress: true });
+        const requestCount = http.requestsFor(route).length;
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
             {...{ includeResult: true }} />);
         // The real Action executor loads asynchronously; await its observable result.
@@ -574,9 +600,18 @@ describe('opened habit History result', () => {
         });
         expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')])
             .toMatchObject({ result: detail.result, finalOutputInvocationId: 'chosen-output' });
-        expect(http.requestsFor(route).filter(request => request.input && typeof request.input === 'object'
-            && 'operation' in request.input && request.input.operation === 'get').map(request => request.input))
-            .toEqual([{ operation: 'get', runId: 'habit-run', includeUsage: true }]);
+        const requests = http.requestsFor(route).slice(requestCount).map(request => request.input);
+        expect(requests).toEqual([{ operation: 'get', runId: 'habit-run' }]);
+        const stored = () => storage.getState().workflowRunDetailsById[workflowRunStoreKey(summary.id)];
+        expect(stored()?.usage).toEqual(full.usage);
+
+        const newer = { ...summary, revision: summary.revision + 1 };
+        serve({ summary: newer });
+        await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(newer, null)]));
+        await waitForHomeGovernance(() => {
+            expect(stored()?.run.revision).toBe(newer.revision);
+            expect(stored()?.usage).toBeUndefined();
+        });
     });
 
     it('keeps the Run status line when the Run has no final output, never the editor\'s "no final output selected"', async () => {
@@ -650,7 +685,7 @@ describe('opened habit History result', () => {
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
             {...{ includeResult: true }} />);
         await waitForHomeGovernance(() => {
-            expect(http.requestsFor(route).map(request => request.input)).toEqual([{ operation: 'get', runId: 'habit-run', includeUsage: true }]);
+            expect(http.requestsFor(route).map(request => request.input)).toEqual([{ operation: 'get', runId: 'habit-run' }]);
         });
         await act(async () => {
             storage.setState({ profileScope: { serverId: home.id, accountId: 'other-account' }, workflowRunsById: {} });
