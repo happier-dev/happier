@@ -33,15 +33,14 @@ export const BoardSessionFilterControl = React.memo(function BoardSessionFilterC
     const selected = filters.homeServerIds;
     const options = useSessionListFilterEditorOptions(mounted, selected);
 
-    const save = React.useCallback((next: SessionListViewFilters) => dispatch({
+    const saveStored = React.useCallback((filter: SessionListFilterV1) => dispatch({
         kind: 'update',
         boardId: board.id,
-        patch: {
-            source: {
-                filter: toStoredSessionListFilter(next),
-            },
-        },
+        patch: { source: { filter } },
     }), [board.id, dispatch]);
+    const save = React.useCallback((next: SessionListViewFilters) => {
+        saveStored(toStoredSessionListFilter(next, { stored: props.filter, displayed: filters }));
+    }, [filters, props.filter, saveStored]);
     const latestFilters = React.useRef(filters);
     latestFilters.current = filters;
 
@@ -63,7 +62,7 @@ export const BoardSessionFilterControl = React.memo(function BoardSessionFilterC
             }}
             setIncludeInactive={NO_OP}
             setSource={(source) => save({ ...latestFilters.current, source })}
-            resetFilters={() => save(fromStoredSessionListFilter(normalizeSessionListFilterV1(), mounted))}
+            resetFilters={() => saveStored(normalizeSessionListFilterV1())}
         />
     );
 });
