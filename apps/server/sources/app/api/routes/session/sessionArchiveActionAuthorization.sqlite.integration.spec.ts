@@ -197,7 +197,7 @@ it.each([
         tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}', active: false } });
     await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
         sessionId: caller.id, data: 'installed-resume-source' } });
-    const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
+    const authentication = createPresentUserSessionAccessAuthentication({ env: { NODE_ENV: 'test' } });
     expect(await setSessionManager({ accountId: fixture.account.id, sessionId: child.id,
         managerSessionId: caller.id, expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
     let publisher: string | null = fixture.machine.id;
@@ -416,7 +416,7 @@ it.each([
     if (target === 'child') {
         expect(await setSessionManager({ accountId: fixture.account.id, sessionId: child.id,
             managerSessionId: caller.id, expectedManagerSessionId: null,
-            authentication: createPresentUserSessionAccessAuthentication({ env: {} }) })).toMatchObject({ ok: true });
+            authentication: createPresentUserSessionAccessAuthentication({ env: { NODE_ENV: 'test' } }) })).toMatchObject({ ok: true });
     }
     await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
         sessionId: caller.id, data: 'installed-lifecycle-source' } });
@@ -573,7 +573,7 @@ it.each(['plain', 'e2ee'] as const)('settles hostless waiting Turns on Archive w
         expect((await invoke(account.id, 'unarchive')).statusCode).toBe(200);
         expect(projectQuestions(null)).toEqual([]);
         expect(await applySessionTurnMutation({ actorUserId: account.id,
-            authentication: createPresentUserSessionAccessAuthentication({ env: {} }),
+            authentication: createPresentUserSessionAccessAuthentication({ env: { NODE_ENV: 'test' } }),
             mutation: { v: 1, sessionId: session.id, turnId: 'waiting-turn', mutationId: 'late-complete',
                 action: 'complete', observedAt: Date.now() },
         })).toMatchObject({ ok: true, didApply: false, reason: 'terminal-turn' });
