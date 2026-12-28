@@ -101,6 +101,8 @@ function streamReply(response: ServerResponse, model: string, text: string, clau
 
 export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert: Buffer }) {
   const accountByToken = new Map<string, string>();
+  const exhaustedApiKeys = new Set<string>();
+  const modelGates = new Map<string, { input: string; arrived: () => void; released: Promise<void> }[]>();
   const quotaResets = new Map<string, number>();
   const turns: Array<{ account: string; input: string; status: number }> = [];
   const requests: Array<{ path: string; account: string | undefined; status: number }> = [];
@@ -134,7 +136,23 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
         : messages ?? '');
       const usesTools = (Array.isArray(body.tools) && body.tools.length > 0) ||
         (Array.isArray(messages) && messages.map(record).some(message => message.type === 'additional_tools'));
-      if (usesTools) turns.push({ account, input, status: limited ? 429 : 200 });
+      if (usesTools) {
+        const gate = modelGates.get(account)?.find(gate => input.includes(gate.input));
+        if (gate) {
+          gate.arrived();
+          await gate.released;
+        }
+      }
+      const reset = quotaResets.get(account) ?? now;
+      const limited = reset > now;
+      const exhausted = exhaustedApiKeys.has(account);
+      if (usesTools) turns.push({ account, input, status: limited || exhausted ? 429 : 200 });
+      if (exhausted) return json(response, 429, {
+        error: {
+          message: 'You exceeded your current quota, please check your plan and billing details.',
+          type: 'insufficient_quota', param: null, code: 'insufficient_quota',
+        },
+      });
       if (limited) {
         if (claude) return json(response, 429, {
           type: 'error', error: { type: 'rate_limit_error', message: "This request would exceed your account's rate limit. Please try again later." },
@@ -206,6 +224,15 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
     turns,
     addAccount(account: string, accessToken: string) { accountByToken.set(accessToken, account); },
     limit(account: string, resetAtMs: number) { quotaResets.set(account, Math.floor(resetAtMs / 1000)); },
+    exhaustApiKey(account: string) { exhaustedApiKeys.add(account); },
+    holdModelResponse(account: string, input: string) {
+      const arrived = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      const gates = modelGates.get(account) ?? [];
+      gates.push({ input, arrived: arrived.resolve, released: released.promise });
+      modelGates.set(account, gates);
+      return { arrived: arrived.promise, release: released.resolve };
+    },
     close() {
       server.closeAllConnections();
       return new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

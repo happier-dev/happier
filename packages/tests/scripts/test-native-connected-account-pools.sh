@@ -12,7 +12,7 @@ for tool in unshare bwrap ip openssl node; do
 done
 bwrap_help=$(bwrap --help)
 [[ $bwrap_help == *--overlay-src* ]] || skip 'requires bubblewrap with overlay mounts'
-unshare --user --map-root-user --net bwrap --unshare-user --unshare-pid \
+unshare --user --map-root-user --net --cgroup bwrap --unshare-user --unshare-pid \
   --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 /usr/bin/true \
   2>/dev/null || skip 'user and network namespaces or bubblewrap are unavailable'
 
@@ -39,7 +39,7 @@ codex=$(realpath -- "$codex")
 node=$(realpath -- "$(command -v node)")
 
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+trap 'chmod -R u+rwX -- "$work"; rm -rf -- "$work"' EXIT
 mkdir "$work"/{etc,upper,overlay}
 hosts=(api.anthropic.com console.anthropic.com platform.claude.com claude.ai mcp-proxy.anthropic.com
        statsig.anthropic.com api.openai.com chatgpt.com auth.openai.com ab.chatgpt.com)
@@ -59,6 +59,13 @@ mounts=(--ro-bind "$assets/node_modules" "$root/node_modules"
         --ro-bind "$assets/apps/server/generated" "$root/apps/server/generated"
         --ro-bind "$assets/$custody" "$root/$custody"
         --ro-bind "$assets/$native" "$root/$native")
+# Worker checkouts link external packages into the prepared dependency cache.
+# Mount only that installation, and create Vite's mount points in the worker's own checkout.
+if [[ -L $assets/node_modules/.installed ]]; then
+  installation=$(realpath -- "$assets/node_modules/.installed")
+  mounts+=(--ro-bind "$installation" "$installation")
+  mkdir -p "$assets/packages/tests/node_modules/.vite-temp" "$assets/node_modules/.vite"
+fi
 while IFS= read -r -d '' directory; do
   relative=${directory#"$assets"/}
   if [[ -d $root/${relative%/node_modules} ]]; then
@@ -78,7 +85,14 @@ done
 mask=()
 [[ ! -d $root/.project ]] || mask+=(--tmpfs "$root/.project")
 
-unshare --user --map-root-user --net --kill-child bash -eu -c '
+# The cgroup namespace keeps the worker's resource limits while presenting a
+# self-contained host to the boxed daemon, which has no host systemd bus.
+vite_mounts=()
+for relative in packages/tests/node_modules/.vite-temp node_modules/.vite; do
+  [[ ! -d $assets/$relative ]] || vite_mounts+=(--tmpfs "$root/$relative")
+done
+
+unshare --user --map-root-user --net --cgroup --kill-child bash -eu -c '
   ip link set lo up
   ip addr add 160.79.104.10/32 dev lo
   echo 0 > /proc/sys/net/ipv4/ip_unprivileged_port_start
@@ -93,10 +107,10 @@ unshare --user --map-root-user --net --kill-child bash -eu -c '
   --ro-bind "$work/etc/vendor.key" /fixture/tls/vendor.key --ro-bind "$work/etc/vendor.pem" /fixture/tls/vendor.pem \
   --ro-bind "$work/etc/ca.pem" /fixture/tls/ca.pem \
   --overlay-src "$root" --overlay "$work/upper" "$work/overlay" "$root" "${mounts[@]}" "${programs[@]}" "${mask[@]}" \
-  --tmpfs "$root/packages/tests/node_modules/.vite-temp" --tmpfs "$root/node_modules/.vite" \
+  "${vite_mounts[@]}" \
   --chdir "$root/packages/tests" --clearenv --setenv HOME /home/box --setenv TERM dumb --setenv LANG C.UTF-8 \
   --setenv PATH "/fixture/bin:$root/node_modules/.bin:/usr/bin:/bin" \
-  --setenv NODE_EXTRA_CA_CERTS /fixture/tls/ca.pem --setenv SSL_CERT_FILE /etc/ssl/certs/ca-certificates.crt \
+  --setenv VITEST_FS_MODULE_CACHE 0 --setenv NODE_EXTRA_CA_CERTS /fixture/tls/ca.pem --setenv SSL_CERT_FILE /etc/ssl/certs/ca-certificates.crt \
   --setenv HAPPIER_E2E_POOL_VENDOR_TLS_DIR /fixture/tls --setenv HAPPIER_E2E_LOGS_DIR /fixture/logs \
   --setenv HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR /tmp/server-light-templates \
   --setenv HAPPIER_CLI_TEST_SKIP_BUILD 1 --setenv HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE 1 \
@@ -131,5 +145,5 @@ await prepareCachedDataDir({
 JS
     )
     exec node ../../node_modules/vitest/vitest.mjs run --config vitest.core.slow.config.ts \
-      suites/core-e2e/connectedServices.nativePools.slow.e2e.test.ts
-  '
+      suites/core-e2e/connectedServices.nativePools.slow.e2e.test.ts "$@"
+  ' _ "$@"
