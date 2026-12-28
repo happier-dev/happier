@@ -679,6 +679,7 @@ export type StartedCodexAppServerRemoteHarness = Readonly<{
   fakeAppServerPath: string;
   readySession: SessionV2;
   waitForProviderStartup: () => Promise<void>;
+  stopSession: () => Promise<void>;
   stopRuntime: () => Promise<void>;
   stop: () => Promise<void>;
 }>;
@@ -800,11 +801,12 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     stderrPath: resolve(join(params.testDir, 'cli.stderr.log')),
   });
 
+  const stopSession = () => proc.stop();
   let runtimeStopped = false;
   const stopRuntime = async (): Promise<void> => {
     if (runtimeStopped) return;
     runtimeStopped = true;
-    await proc.stop().catch(() => {});
+    await stopSession().catch(() => {});
     await daemon.stop();
   };
 
@@ -836,6 +838,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
         return (await readFakeCodexAppServerRequestLog(requestLogPath)).some(request => request.method === 'initialize');
       }, { timeoutMs: resolveDaemonStartupPhaseTimeoutMs(cliEnv, undefined), failFast: true,
         context: 'native Codex provider initialize request' }),
+      stopSession,
       stopRuntime,
       stop,
     };
