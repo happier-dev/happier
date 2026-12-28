@@ -1302,11 +1302,8 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             // different scrollHeight snapshot.
             return held?.kind === 'end';
         }
-        // Item targets match ANCHOR holds only: they are armed exclusively by a
-        // COMPLETED landing (jump/restore success paths), so their presence means
-        // the landing owner exists. Index holds are armed by the unmounted-target
-        // scrollToIndex BOOTSTRAP of the same jump — treating those as live would
-        // make the jump defer to its own bootstrap and never write the landing.
+        // A web anchor hold owns an entry placement or maintains a completed landing.
+        // An index hold can belong to a jump that still needs to write its own landing.
         if (held?.kind !== 'anchor') return false;
         if (Date.now() > held.identityExpiresAtMs) return false;
         if (target.itemId !== undefined && held.anchor.itemId !== target.itemId) return false;
@@ -1420,11 +1417,6 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             viewOffset,
             viewPosition,
         });
-        if (entryAnchor) {
-            // This command is the entry transaction's one bootstrap request. Prevent layout
-            // callbacks from dispatching another materialization request for the same identity.
-            completedKeyedIdentityMaterializationRef.current = true;
-        }
         heldIntentSettleUntilRef.current = Date.now() + LEGEND_HELD_INTENT_SETTLE_MS;
         lastHeldIntentCorrectionRef.current = null;
         cancelScheduledHeldIntentSettle();

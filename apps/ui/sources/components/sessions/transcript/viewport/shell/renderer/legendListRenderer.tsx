@@ -1404,6 +1404,10 @@ function LegendListTranscriptRendererInner<TItem>(
         }
         const index = data.findIndex((item, index) => props.keyExtractor(item, resolveSourceIndex(index)) === snapshot.anchor.itemId);
         if (index < 0) return;
+        if (isWebFrame) {
+            holdWebEntryAnchor({ ...snapshot.anchor, reason: 'entry-restore' });
+            return;
+        }
         // Remount and reveal consume the same keyed placement owner. The library may
         // still be reconciling its hidden-window measurements when reveal is observed.
         holdIndexTarget(index, snapshot.anchor.itemOffsetPx, 0, {
@@ -1420,7 +1424,7 @@ function LegendListTranscriptRendererInner<TItem>(
             return;
         }
         requestHeldIntentSettle({ deferFirstVerification: true });
-    }, [data, holdIndexTarget, props.keyExtractor, requestHeldIntentSettle, resolveSourceIndex, scrollRendererToEnd]);
+    }, [data, holdIndexTarget, holdWebEntryAnchor, isWebFrame, props.keyExtractor, requestHeldIntentSettle, resolveSourceIndex, scrollRendererToEnd]);
     useCommittedTranscriptRef(restoreRetainedViewportRef, restoreRetainedViewport);
     React.useLayoutEffect(() => {
         if (!retainedEntry?.anchor || retainedEntryIndex < 0 || restoredEntryRef.current === retainedEntry) return;
@@ -1569,15 +1573,16 @@ function LegendListTranscriptRendererInner<TItem>(
         },
         scrollToIndex: (params) => {
             invalidateNativePhysicalViewportCapture();
-            invalidateUserInertiaContinuation();
             const { context, ...legendParams } = params;
+            const entryAnchor = context?.kind === 'entry-placement' ? context.anchor : undefined;
+            if (isWebFrame && entryAnchor) {
+                // The keyed hold materializes the row once the DOM can reach it.
+                holdWebEntryAnchor(entryAnchor);
+                return;
+            }
+            invalidateUserInertiaContinuation();
             const legendIndex = toLegendIndex(params.index, dataLength, projectChronologicalIndex);
-            holdIndexTarget(
-                legendIndex,
-                params.viewOffset ?? 0,
-                params.viewPosition ?? 0,
-                context?.kind === 'entry-placement' ? context.anchor : undefined,
-            );
+            holdIndexTarget(legendIndex, params.viewOffset ?? 0, params.viewPosition ?? 0, entryAnchor);
             pendingViewportCauseRef.current = 'command';
             settleLegendScroll(legendListRef.current?.scrollToIndex({
                 ...legendParams,
@@ -1590,7 +1595,7 @@ function LegendListTranscriptRendererInner<TItem>(
             pendingViewportCauseRef.current = 'command';
             settleLegendScroll(legendListRef.current?.scrollToOffset(params));
         },
-    }), [advanceMovementEpoch, armVisibleAnchorHold, beginExplicitJumpTakeover, dataLength, hasActiveEntryPlacement, hasLiveWebHold, holdIndexTarget, holdWebEntryAnchor, invalidateNativePhysicalViewportCapture, invalidateUserInertiaContinuation, notifyViewportInput, observeInitialPresentationSettlement, observeNativePhysicalViewport, projectChronologicalIndex, readVisibleSourceIndexRange, readWebScrollMetrics, requestHeldIntentSettle, revalidateViewportAfterReveal, scrollRendererToEnd]);
+    }), [advanceMovementEpoch, armVisibleAnchorHold, beginExplicitJumpTakeover, dataLength, hasActiveEntryPlacement, hasLiveWebHold, holdIndexTarget, holdWebEntryAnchor, invalidateNativePhysicalViewportCapture, invalidateUserInertiaContinuation, isWebFrame, notifyViewportInput, observeInitialPresentationSettlement, observeNativePhysicalViewport, projectChronologicalIndex, readVisibleSourceIndexRange, readWebScrollMetrics, requestHeldIntentSettle, revalidateViewportAfterReveal, scrollRendererToEnd]);
 
     const revealNativeItem = React.useCallback((index: number, node: View) => {
         if (isWebFrame || !nativeItemRevealRef.current.onReveal) return;
