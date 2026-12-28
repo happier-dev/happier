@@ -2319,7 +2319,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   // The refused fork never minted a root. Its request identifies this one admitted child.
                   const childRequestId = input.requestId ?? requestId;
                   const prepared = await prepareScopedReplayFork({ source: transport, input, credentials,
-                    executionTarget: { serverId: approvalServerId, machineId: targetMachineId }, requestId: childRequestId,
+                    executionTarget: { serverId: context.serverIdentityId ?? approvalServerId, machineId: targetMachineId }, requestId: childRequestId,
                     settings: policy.getAccountSettings?.() ?? undefined, signal });
                   if (!prepared.ok) return prepared;
                   const executor = await resolveExecutor(credentials, undefined, { serverIdentityId: context.serverIdentityId,

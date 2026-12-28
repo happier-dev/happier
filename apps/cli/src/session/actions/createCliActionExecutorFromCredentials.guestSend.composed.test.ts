@@ -12,7 +12,9 @@ import {
   ExternalActionRequestEnvelopeSchema,
   prepareExternalActionResponseEnvelopeV1,
 } from '@happier-dev/protocol/actions';
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { readActionApprovalScopeAdmissionV1 } from '../../../../../packages/protocol/src/actions/executor/approvalScope';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -293,9 +295,18 @@ it.each([
             const child = openExternalActionRequestV2({ envelope, binding, material: opened.material,
               projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
             expect(child?.input).toMatchObject({ configuration: { options: { reasoning_effort: { value: 'high', updatedAtMs: 5 } } } });
+            if (!child) throw new Error('Expected the addressed installation to open the child start');
+            const receiverProfileId = 'owner-home-profile';
+            const admission = await readActionApprovalScopeAdmissionV1({
+              actionId: 'session.spawn_new', spec: getActionSpec('session.spawn_new'), input: child.input,
+              context: { surface: 'cli', serverId: receiverProfileId, serverIdentityId: binding.serverIdentityId },
+              deps: {}, phase: 'prepare',
+              isSameHome: (left, right) => areServerProfileIdentifiersEquivalent(left, right, identifier =>
+                identifier === receiverProfileId || identifier === binding.serverIdentityId ? binding.serverIdentityId : undefined),
+            });
             return { status: 200, data: prepareExternalActionResponseV2({ request: envelope, binding, material: opened.material,
               executedMachineId: machineId, randomBytes: tweetnacl.randomBytes,
-              execution: { ok: true, result: { type: 'success', disposition: 'created',
+              execution: 'ok' in admission ? admission : { ok: true, result: { type: 'success', disposition: 'created',
                 sessionId: opened.restrictedSessionBirth.sessionId, executionTarget: { serverId: serverIdentityId, machineId },
                 organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } },
             }).response };
