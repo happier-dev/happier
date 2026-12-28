@@ -362,6 +362,26 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(await readFiredTurnIds(trigger.id)).toEqual(["turn-1", "turn-7"]);
     });
 
+    it("keeps a reached context level while the changed-files condition alternates", async () => {
+        const current = await createSourceSession();
+        const trigger = await createLifecycleTrigger({
+            ...current, events: ["contextNearLimit"],
+            filter: { v: 1, all: [
+                { field: "/contextUsagePercent", op: "gte", value: 80 },
+                { field: "/changedFiles", op: "eq", value: true },
+            ] },
+        });
+        await finishTurn(current, current.turnId, { contextUsagePercent: 70, changedFiles: true });
+        await finishTurn(current, "first-crossing", { contextUsagePercent: 85, changedFiles: true });
+        for (const [index, changedFiles] of [false, true, false, true].entries()) {
+            await finishTurn(current, `steady-${index}`, { contextUsagePercent: 85, changedFiles });
+        }
+        expect(await readFiredTurnIds(trigger.id)).toEqual(["first-crossing"]);
+        await finishTurn(current, "below-level", { contextUsagePercent: 70, changedFiles: true });
+        await finishTurn(current, "second-crossing", { contextUsagePercent: 85, changedFiles: true });
+        expect(await readFiredTurnIds(trigger.id)).toEqual(["first-crossing", "second-crossing"]);
+    });
+
     it("starts for what a finished turn did to a pull request", async () => {
         const current = await createSourceSession();
         const any = await createLifecycleTrigger({ ...current, events: ["sessionPrUpdated"] });

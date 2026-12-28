@@ -136,7 +136,6 @@ async function keepNewlyMatchingRowsInTx(
     tx: Tx,
     signal: TurnSignalOccurrence,
     rows: readonly SessionLifecycleCandidateRow[],
-    launchProfileDigest: string | null | undefined,
 ): Promise<readonly SessionLifecycleCandidateRow[]> {
     if (rows.length === 0) return rows;
     const previousTurn = await tx.sessionTurn.findFirst({
@@ -153,11 +152,13 @@ async function keepNewlyMatchingRowsInTx(
         orderBy: [{ startedAt: "desc" }, { id: "desc" }],
         select: { automationLifecycleFactsJson: true },
     });
-    const previousFacts = parseStoredAutomationLifecycleFacts(previousTurn?.automationLifecycleFactsJson);
-    if (typeof previousFacts?.contextUsagePercent !== "number") return rows;
-    const facts = { ...previousFacts, ...(launchProfileDigest ? { launchProfileId: launchProfileDigest } : {}) };
-    return rows.filter(row => !matchesAutomationSessionLifecycleFilter(
-        decodeAutomationSessionLifecycleConfiguration(row).definition.filter, facts));
+    const contextUsagePercent = parseStoredAutomationLifecycleFacts(previousTurn?.automationLifecycleFactsJson)?.contextUsagePercent;
+    if (typeof contextUsagePercent !== "number") return rows;
+    return rows.filter(row => {
+        const { filter } = decodeAutomationSessionLifecycleConfiguration(row).definition;
+        const level = filter?.all.filter(clause => clause.field === "/contextUsagePercent") ?? [];
+        return !matchesAutomationSessionLifecycleFilter({ v: 1, all: level }, { contextUsagePercent });
+    });
 }
 
 /**
@@ -276,7 +277,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
         for (const signal of turnSignals) {
             const selecting = rows.filter(row => selectsLifecycleEvent(row, signal.event));
             const signalRows = signal.event === "contextNearLimit"
-                ? await keepNewlyMatchingRowsInTx(params.tx, signal, selecting, params.sourceSession.launchProfileDigest) : selecting;
+                ? await keepNewlyMatchingRowsInTx(params.tx, signal, selecting) : selecting;
             if (signalRows.length > 0) signals.push({ occurrence: signal, rows: signalRows });
         }
         const causeChain = admitPrimary || signals.length > 0
