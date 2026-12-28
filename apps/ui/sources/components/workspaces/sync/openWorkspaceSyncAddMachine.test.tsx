@@ -413,6 +413,50 @@ describe('Project Add machine modal', () => {
         expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toHaveLength(0);
     });
 
+    it.each(['machine-a', 'machine-b'])('retries the unanswered root when %s becomes reachable', async failedMachineId => {
+        const { clearMachineRequestReachabilityForMachine, recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const incumbent = daemonRpc.getMockImplementation()!;
+        let canReadRoot = false;
+        daemonRpc.mockImplementation(request => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST
+            && (request.payload as { requesterAvailability?: true }).requesterAvailability && request.machineId === failedMachineId && !canReadRoot
+            ? { error: 'Computer could not answer', errorCode: 'machine_unreachable' }
+            : incumbent(request));
+        owner.openWorkspaceSyncAddMachine(source(), vi.fn());
+        const modal = await renderOpenedModal();
+        await chooseTarget(modal.screen);
+        const rootRequests = () => callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST)
+            .filter(request => (request.payload as { requesterAvailability?: true }).requesterAvailability);
+        await act(async () => { await vi.waitFor(() => expect(rootRequests()).toHaveLength(2)); });
+        expect(modal.submit().props.disabled).toBe(true);
+        const failed = { serverId: workspace.serverId, accountId: workspace.accountId, machineId: failedMachineId };
+        const other = { ...failed, machineId: failedMachineId === 'machine-a' ? 'machine-b' : 'machine-a' };
+        await act(async () => {
+            recordMachineRequestFailed(failed);
+            recordMachineRequestFailed(other);
+            canReadRoot = true;
+            clearMachineRequestReachabilityForMachine(other, other.machineId);
+        });
+        expect(modal.submit().props.disabled).toBe(true);
+        expect(rootRequests()).toHaveLength(2);
+        await act(async () => { clearMachineRequestReachabilityForMachine(failed, failedMachineId); });
+        await vi.waitFor(() => expect(modal.submit().props.disabled).toBe(false));
+        expect(rootRequests().slice(2).map(request => request.machineId)).toEqual([failedMachineId]);
+        await modal.screen.unmount();
+
+        canReadRoot = false;
+        const reopened = await renderOpenedModal();
+        await chooseTarget(reopened.screen);
+        await act(async () => { await vi.waitFor(() => expect(rootRequests()).toHaveLength(5)); });
+        expect(reopened.submit().props.disabled).toBe(true);
+        await reopened.screen.unmount();
+        await act(async () => {
+            recordMachineRequestFailed(failed);
+            canReadRoot = true;
+            clearMachineRequestReachabilityForMachine(failed, failedMachineId);
+        });
+        expect(rootRequests()).toHaveLength(5);
+    });
+
     it('offers Add Machine for a cold destination using the native owner directories', async () => {
         const incumbent = daemonRpc.getMockImplementation()!;
         daemonRpc.mockImplementation(request => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST
