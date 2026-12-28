@@ -104,6 +104,52 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
     } finally { await plugin.dispose(); }
   });
 
+  it.each(['current', 'renamed', 'transferred'] as const)('saves labels with one preflight and one confirmation for a %s issue', async (location) => {
+    const target = location === 'current' ? route : 'octo-org/updated-app';
+    const targetNumber = location === 'transferred' ? '42' : issueNumber;
+    const targetPath = `/repos/${target}/issues/${targetNumber}`;
+    const oldPath = `/repos/${route}/issues/${issueNumber}`;
+    let labels: { name: string }[] = [];
+    const transport = createStubGithubTransport({ respond: (request) => {
+      const path = new URL(request.url).pathname.toLowerCase();
+      if (request.method === 'GET' && path === oldPath && location !== 'current') {
+        return { status: 301, headers: { Location: `https://api.github.com${targetPath}` } };
+      }
+      if (request.method === 'GET' && path === targetPath) {
+        return { status: 200, body: { ...GITHUB_ISSUE_RESPONSE, number: Number(targetNumber), labels,
+          repository_url: `https://api.github.com/repos/${target}`, html_url: `https://github.com/${target}/issues/${targetNumber}` } };
+      }
+      if (request.method === 'GET' && path === `/repos/${target}`) {
+        return { status: 200, body: { ...GITHUB_REPOSITORY_RESPONSE, name: target.split('/')[1], full_name: target } };
+      }
+      if (request.method === 'POST' && path === `${targetPath}/labels`) {
+        labels = (readRecordedJsonBody(request) as { labels: string[] }).labels.map((name) => ({ name }));
+        return { status: 200, body: labels };
+      }
+      return undefined;
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    try {
+      const result = await plugin.invokeAction('github/issue/edit', {
+        v: 1, instance, localRef, lastKnownLocator: locator, fields: { labelIds: ['bug'] },
+      });
+      const requests = transport.requests.map(({ method, url }) => `${method} ${new URL(url).pathname.toLowerCase()}`);
+      if (location === 'transferred') {
+        expect(result).toMatchObject({ kind: 'failed', failure: { code: 'github_entry_not_observed' } });
+        expect(requests.every((request) => request.startsWith('GET '))).toBe(true);
+        return;
+      }
+      expect(result).toMatchObject({ kind: 'applied', observation: { locator: { routingToken: target } } });
+      expect(labels).toEqual([{ name: 'bug' }]);
+      expect(requests.filter((request) => request.endsWith(targetPath) || !request.startsWith('GET '))).toEqual([
+        `GET ${targetPath}`, `POST ${targetPath}/labels`, `GET ${targetPath}`,
+      ]);
+      if (location === 'renamed') expect(requests.filter((request) => request === `GET ${oldPath}`)).toHaveLength(1);
+    } finally { await plugin.dispose(); }
+  });
+
   it('refuses create in a readable repository excluded from the configured selection', async () => {
     const issue = { ...GITHUB_ISSUE_RESPONSE, repository_url: `https://api.github.com/repos/${route}`,
       html_url: `https://github.com/${route}/issues/${issueNumber}`, title: 'Created task', assignees: [], labels: [] };

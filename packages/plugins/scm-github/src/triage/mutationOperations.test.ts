@@ -4368,6 +4368,9 @@ function issueBody(shape: IssueShape = {}): Readonly<Record<string, unknown>> {
   const state = shape.state ?? 'open';
   return Object.freeze({
     ...GITHUB_ISSUE_RESPONSE,
+    url: `https://api.github.com${ISSUE_PATH}`,
+    repository_url: `https://api.github.com/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`,
+    html_url: `https://github.com/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/issues/7`,
     number: 7,
     state,
     state_reason: shape.stateReason ?? null,
