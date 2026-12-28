@@ -1139,6 +1139,67 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
         expect(registeredUrls).toEqual(['https://offline-a.example.test/v1/push-tokens']);
     });
 
+    it.each([
+        { optOut: 'none', expected: ['POST'] },
+        { optOut: 'live', expected: ['POST', 'DELETE'] },
+        { optOut: 'scoped', expected: ['POST', 'DELETE'] },
+    ] as const)('uses newer live consent on an inactive Home with opt-out via $optOut', async ({ optOut, expected }) => {
+        vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({ status: PermissionStatus.GRANTED, expires: 'never', granted: true, canAskAgain: false });
+        vi.mocked(Notifications.getExpoPushTokenAsync).mockResolvedValue({ type: 'expo', data: 'ExponentPushToken[newer-consent]' });
+        const homeA = await serverProfiles.upsertServerProfile({ serverUrl: 'https://focused-consent.example.test', name: 'A' });
+        const homeB = await serverProfiles.upsertServerProfile({ serverUrl: 'https://inactive-consent.example.test', name: 'B' });
+        const credentialsB = { token: tokenForAccount('inactive-consent-account') } satisfies AuthCredentials;
+        await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id }, credentialsB);
+        await serverProfiles.setActiveServerId(homeA.id, { scope: 'device' });
+
+        const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+        const scopeB = createAccountSettingsScope(homeB.id, 'inactive-consent-account');
+        if (!scopeB) throw new Error('Expected an inactive Home Account scope');
+        const disabled = {
+            ...settingsDefaults,
+            attentionDeliveryPolicyV1: {
+                ...DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
+                channels: {
+                    expo_push: { ...DEFAULT_ATTENTION_DELIVERY_POLICY_V1.channels.expo_push, enabled: false },
+                },
+            },
+        };
+        saveAccountSettings(scopeB, disabled, 3);
+
+        const postStarted = createDeferred<void>();
+        const releasePost = createDeferred<void>();
+        const mutations: Array<string | undefined> = [];
+        let liveOptOut = false;
+        runtimeFetchMock.mockImplementation(async ({ url, init }: { url: string; init?: RequestInit }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (pathname === '/v2/account/settings') {
+                return liveOptOut
+                    ? Response.json({ content: { t: 'plain', v: disabled }, version: 5 })
+                    : Response.json({ content: { t: 'plain', v: {} }, version: 4 });
+            }
+            if (url.startsWith(homeB.serverUrl) && pathname.startsWith('/v1/push-tokens')) {
+                mutations.push(init?.method);
+                if (init?.method === 'POST') {
+                    postStarted.resolve();
+                    await releasePost.promise;
+                }
+            }
+            return Response.json({ success: true });
+        });
+
+        const run = registerPushTokenIfAvailable({ credentials: null, log: { log: vi.fn() } });
+        const started = await Promise.race([postStarted.promise.then(() => true), run.then(() => false)]);
+        if (started) {
+            if (optOut === 'scoped') saveAccountSettings(scopeB, disabled, 5);
+            if (optOut === 'live') liveOptOut = true;
+        }
+        releasePost.resolve();
+        await run;
+        expect(mutations).toEqual(expected);
+    });
+
     it('makes one registration attempt per Home and never re-registers a failed Home with caller credentials', async () => {
         vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({ status: PermissionStatus.GRANTED, expires: 'never', granted: true, canAskAgain: false } as never);
         vi.mocked(Notifications.getExpoPushTokenAsync).mockResolvedValue({ type: 'expo', data: 'ExponentPushToken[single-decision]' } as never);

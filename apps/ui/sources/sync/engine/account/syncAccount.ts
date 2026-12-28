@@ -113,13 +113,33 @@ function areCredentialsCurrent(
     return true;
 }
 
+type HomeNotificationSettings = Readonly<{ settings: unknown; version: number | null }>;
+
+function resolveHomeNotificationSettings(
+    scope: AccountSettingsScope | null,
+    observed: HomeNotificationSettings | null,
+): HomeNotificationSettings | null {
+    if (!scope) return observed;
+    try {
+        const cached = loadAccountSettings(scope);
+        // Keep the live answer on ties. A newer synchronized projection can
+        // carry a Home edit that arrived while a registration was in flight.
+        if (cached.version !== null && (observed?.version == null || cached.version > observed.version)) {
+            return cached;
+        }
+    } catch {
+        // Keep the observed value when the scoped projection is unavailable.
+    }
+    return observed;
+}
+
 async function isPushRegistrationStillCurrent(params: Readonly<{
     profile: ServerProfile;
     profileScopeId: string;
     credentials: AuthCredentials;
     settingsScope: AccountSettingsScope | null;
     readScopedActiveAccountSettings: (scope: AccountSettingsScope | null) => unknown | undefined;
-    knownAccountSettings: unknown | null;
+    knownAccountSettings: HomeNotificationSettings | null;
 }>): Promise<boolean> {
     const currentProfile = listServerProfiles().find((candidate) => (
         areServerProfileIdentifiersEquivalent(resolveServerProfileScopeId(candidate), params.profileScopeId)
@@ -131,49 +151,18 @@ async function isPushRegistrationStillCurrent(params: Readonly<{
         { serverId: resolveServerProfileScopeId(currentProfile) },
     ).catch(() => null);
     if (!currentCredentials || !areCredentialsCurrent(params.credentials, currentCredentials)) return false;
-    let isProfileCurrentlyActive = false;
-    try {
-        isProfileCurrentlyActive = areServerProfileIdentifiersEquivalent(
-            params.profileScopeId,
-            String(getActiveServerSnapshot().serverId ?? ''),
-        );
-    } catch {
-        isProfileCurrentlyActive = false;
-    }
-    const activeSettings = isProfileCurrentlyActive
-        ? params.readScopedActiveAccountSettings(params.settingsScope)
-        : undefined;
-    if (activeSettings !== undefined) return isExpoPushNotificationChannelEnabled(activeSettings);
-    // An explicit exact-Home reread that is unavailable cannot be replaced by
-    // an older persisted projection after the registration mutation.
+    const activeSettings = params.readScopedActiveAccountSettings(params.settingsScope);
+    if (activeSettings != null) return isExpoPushNotificationChannelEnabled(activeSettings);
     if (params.knownAccountSettings === null) return false;
-    try {
-        const scope = params.settingsScope;
-        if (!scope) return isExpoPushNotificationChannelEnabled(params.knownAccountSettings);
-        const cached = loadAccountSettings(scope);
-        if (!isProfileCurrentlyActive && cached.version !== null) {
-            return isExpoPushNotificationChannelEnabled(cached.settings);
-        }
-    } catch {
-        // Fall through to the exact-Home value resolved by this reconciliation.
-    }
-    return isExpoPushNotificationChannelEnabled(params.knownAccountSettings);
+    const current = resolveHomeNotificationSettings(params.settingsScope, params.knownAccountSettings);
+    return isExpoPushNotificationChannelEnabled(current?.settings);
 }
 
-/**
- * Resolve one Home's notification consent.
- *
- * The Home's live Account Settings are authoritative and are read through an
- * explicit Home-targeted request (never the active-server transport). Only
- * when that live read is unavailable — offline, unsupported, or a fail-closed
- * unreadable envelope — does the Home's canonical persisted scoped projection
- * apply as the last-known value. Null means neither source is available and
- * therefore cannot authorize a registration mutation for that Home.
- */
-export async function fetchHomeNotificationSettings(
+/** Read one Home's notification consent through its explicit transport. */
+async function readLiveHomeNotificationSettings(
     home: HomeNotificationSettingsTarget,
     credentials: AuthCredentials,
-): Promise<unknown | null> {
+): Promise<HomeNotificationSettings | null> {
     // Live first: this Home answers for its own Account Settings through an
     // explicit Home-targeted request. The mode comes from that Home's endpoint;
     // it is never inferred from the credential or the envelope, and an E2EE
@@ -200,16 +189,7 @@ export async function fetchHomeNotificationSettings(
             encryption,
             accountMode,
         });
-        return baseline.raw ?? {};
-    } catch {
-        // Live read unavailable: fall through to the last-known scoped value.
-    }
-    try {
-        const serverId = resolveServerProfileScopeId(home);
-        const scope = createAccountSettingsScope(serverId, parseToken(credentials.token));
-        if (!scope) return null;
-        const cached = loadAccountSettings(scope);
-        return cached.version === null ? null : cached.settings;
+        return { settings: baseline.raw ?? {}, version: baseline.version };
     } catch {
         return null;
     }
@@ -673,7 +653,6 @@ export async function registerPushTokenIfAvailable(params: {
         ? () => ({ settings: params.getAccountSettings?.(), scope: null })
         : readAccountSettingsProjectionFromStore;
     const readLocalSettings = params.getLocalSettings ?? readLocalSettingsFromStore;
-    const getHomeAccountSettings = params.getHomeAccountSettings ?? fetchHomeNotificationSettings;
     const permission = await readPushPermission();
     if (!permission.ok) {
         log.log(`Push notification runtime unavailable (${permission.reason}); skipping push token registration`);
@@ -776,6 +755,7 @@ export async function registerPushTokenIfAvailable(params: {
                 settingsScope = null;
             }
             const readScopedActiveAccountSettings = (expectedScope: AccountSettingsScope | null): unknown | undefined => {
+                if (!areServerProfileIdentifiersEquivalent(profileScopeId, getActiveServerSnapshot().serverId)) return undefined;
                 const projection = readAccountSettingsProjection();
                 // Explicit test callers predate scoped storage and supply the
                 // focused Home projection directly. Production projections are
@@ -795,36 +775,35 @@ export async function registerPushTokenIfAvailable(params: {
                 return;
             }
             try {
-                // Focused settings include the user's synchronous local write even while its
-                // server flush is pending. Other Homes have no active local writer, so they
-                // continue through their explicit scoped read/cache owner.
-                let homeSettings: unknown = readScopedActiveAccountSettings(settingsScope);
-                if (!isActiveProfile || homeSettings == null) {
-                    try {
-                        homeSettings = await getHomeAccountSettings({
-                            id: profile.id,
-                            serverUrl: transport.canonicalServerUrl,
-                            serverIdentityId: profile.serverIdentityId,
-                            legacyServerIds: profile.legacyServerIds,
-                            ...homeTransportFields(transport),
-                        }, serverCredentials);
-                    } catch {
-                        homeSettings = undefined;
+                const homeTarget = {
+                    id: profile.id,
+                    serverUrl: transport.canonicalServerUrl,
+                    serverIdentityId: profile.serverIdentityId,
+                    legacyServerIds: profile.legacyServerIds,
+                    ...homeTransportFields(transport),
+                };
+                const readCurrentHomeSettings = async (): Promise<HomeNotificationSettings | null> => {
+                    // A focused edit is available synchronously before its server flush.
+                    const activeSettings = readScopedActiveAccountSettings(settingsScope);
+                    if (activeSettings != null) return { settings: activeSettings, version: null };
+                    if (params.getHomeAccountSettings) {
+                        const settings = await params.getHomeAccountSettings(homeTarget, serverCredentials).catch(() => null);
+                        return settings == null ? null : resolveHomeNotificationSettings(settingsScope, { settings, version: null });
                     }
-                }
-                if (homeSettings == null) {
-                    homeSettings = readScopedActiveAccountSettings(settingsScope);
-                    if (homeSettings == null) {
-                        // An unavailable live read with no exact scoped projection
-                        // is not permission. Leave any existing registration alone,
-                        // retain cleanup custody, and continue the other Homes.
-                        didEnabledRegistrationFail = true;
-                        log.log(`Push notification consent unavailable for Home ${profile.serverUrl}; skipping this reconciliation cycle`);
-                        return;
-                    }
+                    const observed = await readLiveHomeNotificationSettings(homeTarget, serverCredentials);
+                    const newlyFocusedSettings = readScopedActiveAccountSettings(settingsScope);
+                    if (newlyFocusedSettings != null) return { settings: newlyFocusedSettings, version: null };
+                    return resolveHomeNotificationSettings(settingsScope, observed);
+                };
+                const homeSettings = await readCurrentHomeSettings();
+                if (homeSettings === null) {
+                    // Leave any existing registration alone when exact-Home consent is unavailable.
+                    didEnabledRegistrationFail = true;
+                    log.log(`Push notification consent unavailable for Home ${profile.serverUrl}; skipping this reconciliation cycle`);
+                    return;
                 }
 
-                if (!isExpoPushNotificationChannelEnabled(homeSettings)) {
+                if (!isExpoPushNotificationChannelEnabled(homeSettings.settings)) {
                     confirmedRegistrations.delete(profileScopeId);
                     log.log(`Push notifications disabled for Home ${profile.serverUrl}; skipping push token registration`);
                     const cleanedCurrentToken = await deletePushTokenThroughHomeTransport({
@@ -858,21 +837,6 @@ export async function registerPushTokenIfAvailable(params: {
                         credentials: serverCredentials,
                         settingsScope,
                         readScopedActiveAccountSettings,
-                    };
-                    const readCurrentHomeSettings = async (): Promise<unknown | null> => {
-                        const activeSettings = readScopedActiveAccountSettings(settingsScope);
-                        if (activeSettings != null) return activeSettings;
-                        try {
-                            return (await getHomeAccountSettings({
-                                id: profile.id,
-                                serverUrl: transport.canonicalServerUrl,
-                                serverIdentityId: profile.serverIdentityId,
-                                legacyServerIds: profile.legacyServerIds,
-                                ...homeTransportFields(transport),
-                            }, serverCredentials)) ?? null;
-                        } catch {
-                            return null;
-                        }
                     };
                     if (!await isPushRegistrationStillCurrent({
                         ...registrationBasis,
@@ -981,13 +945,13 @@ export async function registerPushTokenIfAvailable(params: {
                         remoteAlertsEnabled,
                         ...(pushHomeIdentity ? { homeServerIdentityId: pushHomeIdentity } : {}),
                         accountId: settingsScope?.accountId ?? '',
-                        accountSettings: currentHomeSettings,
+                        accountSettings: currentHomeSettings?.settings,
                         accountConsentKnown: true,
                         localSettings: readLocalSettings(),
                         readCurrentPolicyInputs: async () => {
                             const accountSettings = await readCurrentHomeSettings();
                             if (accountSettings == null) return null;
-                            return { accountSettings, localSettings: readLocalSettings() };
+                            return { accountSettings: accountSettings.settings, localSettings: readLocalSettings() };
                         },
                         scheduleReconciliation: () => schedulePushTokenReconciliationForHome(profileScopeId),
                         ...(alreadyRegistered ? { registrationProjection: projection } : {}),
