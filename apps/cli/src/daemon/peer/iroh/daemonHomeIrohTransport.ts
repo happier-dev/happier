@@ -516,11 +516,14 @@ async function prepareDaemonHomeIrohTransportOnce(
     const isAnnounced = usesSavedOrigin || runtimeKey === originKey;
     // A handover of the saved route keeps the announced route available on reconnect.
     const savedOrigin = isAnnounced && savedKey !== originKey ? savedPairingOrigin : undefined;
-    const named = usesSavedOrigin
-      || Boolean(savedOrigin
-        && savedKey !== createServerAddressComparableKey(descriptor.canonicalServerUrl)
-        && matchesServerProfileAddress({ serverUrl: savedOrigin }, process.env.HAPPIER_SERVER_URL ?? ''));
-    const preferSavedOrigin = named || Boolean(savedOrigin && hasConfiguredHomeCertificateForUrl(savedOrigin));
+    const namesSavedOrigin = Boolean(savedOrigin
+      && matchesServerProfileAddress({ serverUrl: savedOrigin }, process.env.HAPPIER_SERVER_URL ?? ''));
+    const namesCanonicalOrigin = namesSavedOrigin && savedKey === createServerAddressComparableKey(descriptor.canonicalServerUrl);
+    const named = usesSavedOrigin || (namesSavedOrigin && !namesCanonicalOrigin);
+    const preferSavedOrigin = named || Boolean(savedOrigin && (
+      hasConfiguredHomeCertificateForUrl(savedOrigin)
+        || (!namesCanonicalOrigin && readExplicitServerTlsOrigin(savedOrigin))
+    ));
     const directOrigin = usesSavedOrigin ? declaredRoute : runtimeOrigin;
     if (savedOrigin && preferSavedOrigin && await verifySavedOrigin(savedOrigin, named)) return savedOrigin;
     try {

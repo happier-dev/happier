@@ -89,11 +89,36 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
   }
 }
 
-export function readServerSelectionCertificate(
+export function createServerSelectionCertificateReader(
   persisted: PersistedServerSettings | null,
   activeServerId: string,
-): unknown {
-  return persisted?.servers[activeServerId]?.clientCertificate;
+  apiServerUrl: string,
+  useOtherSavedOrigins: boolean,
+): (targetUrl: string) => unknown {
+  const active = persisted?.servers[activeServerId];
+  const association = active?.clientCertificate;
+  const activeOrigin = association === undefined ? undefined
+    : readDeclaredHomeCertificateOrigin(association) ?? readHomeHttpsOrigin(apiServerUrl);
+  const savedByOrigin = new Map<string, unknown>();
+  if (persisted && active && useOtherSavedOrigins) {
+    // Resolve the original sign-in address without applying the announced route.
+    // Removing that address's certificate must leave it without a personal binding.
+    const signInOrigin = readHomeHttpsOrigin(resolveServerProfileApiUrl({
+      serverUrl: active.pairingServerUrl ?? active.serverUrl,
+      localServerUrl: active.localServerUrl,
+    }));
+    for (const profile of Object.values(persisted.servers)) {
+      if (profile === active) continue;
+      const origin = readDeclaredHomeCertificateOrigin(profile.clientCertificate);
+      if (!origin || origin === activeOrigin || origin === signInOrigin) continue;
+      savedByOrigin.set(origin, savedByOrigin.has(origin) ? undefined : profile.clientCertificate);
+    }
+  }
+  return targetUrl => {
+    const origin = readHomeHttpsOrigin(targetUrl);
+    if (!origin) return undefined;
+    return origin === activeOrigin ? association : savedByOrigin.get(origin);
+  };
 }
 
 function normalizeServerUrl(url: string): string {

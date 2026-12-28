@@ -226,7 +226,7 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
         accountId = readiness?.credentials?.token ? readAccountIdFromToken(readiness.credentials.token) : null;
       }
       console.log(chalk.green('✓ Daemon is running'));
-      console.log(`  Connected to ${formatRelayAccountIdentity({
+      console.log(`  Configured Home: ${formatRelayAccountIdentity({
         serverUrl,
         accountLabel,
         accountId,

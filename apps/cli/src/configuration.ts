@@ -22,12 +22,12 @@ import { resolveCliHappyHomeDir } from './configuration/resolveCliHappyHomeDir'
 import { ensurePrivateDirectoryPreservingTraversalSync } from './utils/fs/protectedLocalState'
 import {
   readActiveServerFromSettingsFile,
-  readServerSelectionCertificate,
+  createServerSelectionCertificateReader,
   resolveServerSelection,
   type RecoveryHomeAddress,
 } from './configuration/serverSelection'
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
-import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { getOrganizationPolicyLock, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { loadCliOrganizationPolicy } from './configuration/organizationPolicy';
 import { SessionRuntimeConfiguration } from './configuration/sessionRuntimeConfiguration';
 import { readHostedSessionScope } from './agent/runtime/lifecycle/hostedSessionScope';
@@ -73,7 +73,7 @@ class Configuration extends SessionRuntimeConfiguration {
   public readonly serverUrl: string
   /** Configured profile route. Runtime requests use resolveServerHttpBaseUrl() instead. */
   public readonly apiServerUrl: string
-  public readonly homeClientCertificate: unknown;
+  public readonly readHomeClientCertificateForUrl: (targetUrl: string) => unknown;
   public readonly recoveryHomeAddressOverride: RecoveryHomeAddress | undefined;
   public readonly unboundHomeAddress: boolean;
   public readonly activeHomeIsSaved: boolean;
@@ -184,7 +184,10 @@ class Configuration extends SessionRuntimeConfiguration {
     this.webappUrl = resolved.webappUrl
     this.activeServerId = sanitizeServerIdForFilesystem(resolved.activeServerId, 'cloud')
     this.activeHomeIsSaved = !!persisted && Object.hasOwn(persisted.servers, this.activeServerId);
-    this.homeClientCertificate = readServerSelectionCertificate(persisted, this.activeServerId);
+    this.readHomeClientCertificateForUrl = createServerSelectionCertificateReader(
+      persisted, this.activeServerId, this.apiServerUrl,
+      !this.unboundHomeAddress && !getOrganizationPolicyLock(this.organizationPolicy, 'home'),
+    );
 
     this.activeServerDir = join(this.serversDir, this.activeServerId)
     this.legacyPrivateKeyFile = join(this.happyHomeDir, 'access.key')

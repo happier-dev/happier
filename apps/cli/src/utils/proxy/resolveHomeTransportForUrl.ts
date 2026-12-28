@@ -16,7 +16,6 @@ import {
   assertHomeClientCertificateValidity,
   ConfiguredHomeGatewayRefusal,
   HomeClientCertificateUnavailableError,
-  readDeclaredHomeCertificateOrigin,
   readHomeHttpsOrigin,
   parseHomeClientCertificateFiles,
   readHomeClientCertificateFileRevisions,
@@ -76,33 +75,36 @@ function readHomeProxyUrl(resolution: ProxyResolution, protectedHome: boolean): 
   return undefined;
 }
 
-let activeCertificate: {
+type CertificateRoute = {
   association: unknown;
   identity: Promise<HomeIdentity>;
   revisions: ReturnType<typeof readHomeClientCertificateFileRevisions>;
   routes: Map<string | undefined, ReturnType<typeof resolveHomeTransportForUrl>>;
-} | undefined;
+};
 
-function hasScopedHomeCertificateFiles(targetUrl: string): boolean {
-  const association = configuration.homeClientCertificate;
-  if (association === undefined) return false;
-  const targetOrigin = readHomeHttpsOrigin(targetUrl);
-  if (!targetOrigin) return false;
-  const declaredOrigin = readDeclaredHomeCertificateOrigin(association) ?? readHomeHttpsOrigin(configuration.apiServerUrl);
-  return declaredOrigin === targetOrigin;
+const activeCertificates = new Map<string, CertificateRoute>();
+let readLastCertificate: typeof configuration.readHomeClientCertificateForUrl | undefined;
+
+function retireCertificate(origin: string, entry: CertificateRoute): void {
+  for (const transport of entry.routes.values()) {
+    void transport.close().catch(() => process.emitWarning('Failed to release a Home certificate connection.'));
+  }
+  entry.routes.clear();
+  activeCertificates.delete(origin);
 }
 
 function readManagedReference(
   targetUrl: string,
   scope: CertificateScope,
-  personalFiles = scope === 'home' && hasScopedHomeCertificateFiles(targetUrl),
+  personalFiles = scope === 'home' && configuration.readHomeClientCertificateForUrl(targetUrl) !== undefined,
 ): string | undefined {
   const selector = getOrganizationPolicyClientCertificateSelector(configuration.organizationPolicy, scope, targetUrl);
   return selector && (selector.locked || !personalFiles) ? selector.reference : undefined;
 }
 
 export function hasConfiguredHomeCertificateForUrl(targetUrl: string): boolean {
-  return hasScopedHomeCertificateFiles(targetUrl) || readManagedReference(targetUrl, 'home') !== undefined;
+  return configuration.readHomeClientCertificateForUrl(targetUrl) !== undefined
+    || readManagedReference(targetUrl, 'home', false) !== undefined;
 }
 
 /** The caller already established that this response lacks the Home's own mark. */
@@ -154,51 +156,56 @@ export async function resolveConfiguredHomeTransportForUrl(
   env = process.env,
   recheckManaged = false,
 ) {
+  const readCertificate = configuration.readHomeClientCertificateForUrl;
+  if (readCertificate !== readLastCertificate) {
+    readLastCertificate = readCertificate;
+    for (const [origin, entry] of activeCertificates) {
+      if (entry.association !== readCertificate(origin)) retireCertificate(origin, entry);
+    }
+  }
+
   const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'home', { signal, env, recheck: recheckManaged });
   if (managed) {
-    if (activeCertificate && hasScopedHomeCertificateFiles(targetUrl)) {
-      retireCertificateRoutes(activeCertificate.routes);
-      activeCertificate = undefined;
-    }
+    const origin = readHomeHttpsOrigin(targetUrl);
+    const entry = origin && activeCertificates.get(origin);
+    if (origin && entry) retireCertificate(origin, entry);
     return managed;
   }
-  const association = configuration.homeClientCertificate;
-  if (association === undefined) {
-    if (activeCertificate) retireCertificateRoutes(activeCertificate.routes);
-    activeCertificate = undefined;
-  }
-  if (!hasScopedHomeCertificateFiles(targetUrl)) return undefined;
+  const association = readCertificate(targetUrl);
   const files = parseHomeClientCertificateFiles(association);
   if (!files) return undefined;
-  let held = activeCertificate?.association === association ? activeCertificate : undefined;
+  const { origin } = files;
+  let held = activeCertificates.get(origin);
   let revisions: ReturnType<typeof readHomeClientCertificateFileRevisions> | undefined;
   if (held) {
     // A renewal replaces these files while Sessions run, and an open socket may outlive the old certificate.
     revisions = readHomeClientCertificateFileRevisions(files);
     const [previous, current] = await Promise.all([held.revisions, revisions]);
     signal?.throwIfAborted();
-    if (activeCertificate !== held) return resolveConfiguredHomeTransportForUrl(targetUrl, signal, env);
+    if (activeCertificates.get(origin) !== held) return resolveConfiguredHomeTransportForUrl(targetUrl, signal, env, recheckManaged);
     if (previous.some((value, index) => {
       const observed = current[index];
       return !value || !observed || !sameFileRevision(value, observed);
     })) held = undefined;
   }
   if (!held) {
-    const previous = activeCertificate;
+    const previous = activeCertificates.get(origin);
+    if (previous) retireCertificate(origin, previous);
     const observedRevisions = revisions ?? readHomeClientCertificateFileRevisions(files);
-    held = activeCertificate = {
+    held = {
       association,
       // Sample before reading so a replacement cannot label old PEM bytes with new file revisions.
       identity: observedRevisions.then(() => readHomeClientCertificateIdentity(files)),
       revisions: observedRevisions,
       routes: new Map(),
     };
-    if (previous) retireCertificateRoutes(previous.routes);
+    activeCertificates.set(origin, held);
   }
   const entry = held;
   try {
     const identity = await entry.identity;
     signal?.throwIfAborted();
+    if (activeCertificates.get(origin) !== entry) return resolveConfiguredHomeTransportForUrl(targetUrl, signal, env, recheckManaged);
     assertHomeClientCertificateValidity(identity);
     const target = new URL(targetUrl);
     if (target.protocol === 'wss:') target.protocol = 'https:';
@@ -216,9 +223,8 @@ export async function resolveConfiguredHomeTransportForUrl(
     }
     return transport;
   } catch (error) {
-    if (error instanceof HomeClientCertificateUnavailableError && activeCertificate === entry) {
-      activeCertificate = undefined;
-      retireCertificateRoutes(entry.routes);
+    if (error instanceof HomeClientCertificateUnavailableError && activeCertificates.get(origin) === entry) {
+      retireCertificate(origin, entry);
     }
     throw error;
   }
@@ -257,17 +263,10 @@ export async function resolveHomeSocketTransport(targetUrl: string, env: NodeJS.
   return { agent: resolveHomeTransportForUrl({ targetUrl, env }).socketAgent };
 }
 
-function retireCertificateRoutes(routes: NonNullable<typeof activeCertificate>['routes']): void {
-  for (const transport of routes.values()) {
-    void transport.close().catch(() => process.emitWarning('Failed to release a Home certificate connection.'));
-  }
-  routes.clear();
-}
-
 export function closeIdleHomeConnections(targetUrl: string): void {
   const target = new URL(targetUrl);
   closeIdleHomeHttpAgentSockets(target);
-  for (const route of activeCertificate?.routes.values() ?? []) route.closeIdle(target.origin);
+  for (const route of activeCertificates.get(target.origin)?.routes.values() ?? []) route.closeIdle(target.origin);
 }
 
 async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckManaged: boolean, fresh = false) {

@@ -193,16 +193,16 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
       actions: [{ ...action, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Client certificate' } }],
     });
   }));
-  const previous = configuration.homeClientCertificate;
+  const binding = vi.spyOn(configuration, 'readHomeClientCertificateForUrl')
+    .mockImplementation(url => url === gateway ? { origin: gateway } : undefined);
   try {
-    Object.defineProperty(configuration, 'homeClientCertificate', { value: { origin: gateway } });
     await expect(readCliHomeCertificateMethods(selected)).resolves.toEqual({
       methods: ['certificate-enroll'], automatic: 'certificate-enroll',
     });
-    Object.defineProperty(configuration, 'homeClientCertificate', { value: undefined });
+    binding.mockReturnValue(undefined);
     await expect(readCliHomeCertificateMethods(selected)).resolves.toEqual({ methods: ['certificate-enroll'], automatic: null });
   } finally {
-    Object.defineProperty(configuration, 'homeClientCertificate', { value: previous });
+    binding.mockRestore();
   }
 });
 

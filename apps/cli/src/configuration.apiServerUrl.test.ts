@@ -41,7 +41,7 @@ describe('configuration apiServerUrl', () => {
       runtime.reloadConfiguration();
 
       expect(runtime.configuration.activeServerId).toBe(profile.id);
-      expect(runtime.configuration.homeClientCertificate).toEqual(binding);
+      expect(runtime.configuration.readHomeClientCertificateForUrl(origin)).toEqual(binding);
     });
   });
 

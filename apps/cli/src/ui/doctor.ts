@@ -224,7 +224,7 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             // Name which relay and account this daemon serves, so a "connected but no machine"
             // state on another Home or account is explained by this one line.
             const readiness = await resolveActiveServerAuthReadiness().catch(() => null)
-            console.log(`  Connected to ${formatRelayAccountIdentity({
+            console.log(`  Configured Home: ${formatRelayAccountIdentity({
                 serverUrl: configuration.publicServerUrl || configuration.serverUrl,
                 accountLabel: readiness?.accountLabel ?? null,
                 accountId: readiness?.credentials?.token ? readAccountIdFromToken(readiness.credentials.token) : null,

@@ -352,9 +352,10 @@ describe('daemon saved sign-in route', () => {
       });
       try {
         expect(transport.carrier).toBe('iroh');
-        expect(fetchBoundary.mock.calls.slice(0, 2).map(([url]) => url)).toEqual([
-          announced + '/v1/features', address + '/v1/features',
-        ]);
+        const candidates = failure === 'different Home' ? [announced, address] : [address, announced];
+        expect(fetchBoundary.mock.calls.slice(0, 2).map(([url]) => url)).toEqual(
+          candidates.map(origin => origin + '/v1/features'),
+        );
         expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([nativeOrigin + '/v1/auth/ping']);
       } finally {
         await transport.release();

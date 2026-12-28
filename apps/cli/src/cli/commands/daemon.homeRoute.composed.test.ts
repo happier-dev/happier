@@ -120,6 +120,8 @@ it.each(['standard', 'iroh'] as const)('uses the unregistered daemon publication
         output.lines.length = 0;
         await runDoctorDaemon();
         for (const text of [status, output.text()]) {
+          expect.soft(text).toContain(`Configured Home: ${new URL(origin).host}`);
+          expect.soft(text).not.toContain('Connected to');
           expect(text).toContain('not registered');
           expect(text).toContain(`Home connection: ${carrier === 'iroh' ? 'Iroh' : 'Standard'}`);
         }
