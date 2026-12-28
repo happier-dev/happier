@@ -145,7 +145,8 @@ details; this list is the overview.
   Workflow renewed that you never made.
 - **A Deploy you press yourself uses the Environment as the Home shows it.** Happier doesn't refuse
   it when nothing proves who saved that Environment, so a dishonest Home could choose what then
-  runs on your computer. A Deploy that starts by itself requires that proof.
+  runs on your computer. A Deploy that starts by itself requires that proof for everything the Home
+  shows as your own.
   In 0.3, when the encrypted Environment has a secret anchor, each grant used by that
   automatic Deploy must also have been sealed for that anchor and exact grant subject.
   For grants saved by earlier 0.3 development builds, save the Variables again from a
@@ -220,9 +221,11 @@ details; this list is the overview.
   readable for the Home aren't protected by the item's encryption.
 - **Turning encryption on takes over what is stored.** Everything the Home had
   stored for the Account until then is encrypted as the person's own content.
-- **Whether an item belongs to a Team is the Home's answer.** Automatic
-  deploys follow that answer each time. Only two steps compare it with the owner
-  that was saved: reading a preview's template, and choosing its preview.
+- **Whether an item is yours, a Team's or another person's is the Home's answer.**
+  Automatic deploys follow that answer each time, and so do a Workflow started by
+  an Action and a Preset used outside a saved trigger. Triggers compare it with the
+  owner that was saved for their Workflow, their Preset, and a preview's template
+  and its preview.
 - **Operational facts stay visible.** The Home sees ids, times, sizes and
   states it needs to route work, including an Agent's own conversation id in
   diagnostics. In 0.2, remote diagnostics enabled by the person could include
