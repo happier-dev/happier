@@ -390,7 +390,10 @@ export const OfferedChoices = React.memo(
                   testID={`${testID}.feedback.cancel`}
                   renderButton={props.renderButton}
                   style={[styles.rowButton, styles.rowRefusal]}
-                  onPress={() => setFeedbackChoiceId(null)}
+                  onPress={() => {
+                    setFeedbackChoiceId(null);
+                    setFeedback('');
+                  }}
                 >
                   <Text style={[styles.label, styles.labelRefusal]} numberOfLines={1}>{props.cancelLabel}</Text>
                 </ChoiceButton>

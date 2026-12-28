@@ -333,6 +333,42 @@ describe('PermissionFooter offered native choices', () => {
     });
   });
 
+  it('discards feedback when the standalone decision is cancelled', async () => {
+    const respondToPermission = vi.fn(async () => {});
+    const feedbackChoices = {
+      ...nativeChoices,
+      choices: nativeChoices.choices.map((choice) =>
+        choice.id === 'opaque:reject' ? { ...choice, label: 'Reject, and say why', allowsFeedback: true } : choice),
+    };
+    const source = createSource(respondToPermission as never);
+    const screen = await renderWithSessionTranscriptSource(
+      <PermissionFooter
+        sessionId="s1"
+        toolName="Edit"
+        metadata={{ flavor: 'native-test' }}
+        canApprovePermissions
+        permission={{ id: 'edit-1', turnId: 'turn-3', status: 'pending', nativeChoices: feedbackChoices }}
+      />,
+      source,
+    );
+    await screen.pressByTestIdAsync('permission-footer.choice.opaque:reject');
+    expect(respondToPermission).not.toHaveBeenCalled();
+    expect(choiceButtons(screen)).toHaveLength(0);
+    await act(async () => {
+      screen.changeTextByTestId('permission-footer.feedback', '  Use the staging schema instead  ');
+    });
+    await screen.pressByTestIdAsync('permission-footer.feedback.cancel');
+    expect(respondToPermission).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('permission-footer.choice.opaque:reject');
+    await screen.pressByTestIdAsync('permission-footer.feedback.send');
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    expect(respondToPermission).toHaveBeenCalledWith({
+      id: 'edit-1',
+      turnId: 'turn-3',
+      nativeChoice: { requirementId: 'occurrence-7', choiceId: 'opaque:reject' },
+    });
+  });
+
   it.each(['ready', 'uploading'] as const)('uses the mounted draft for the named occurrence when attachment state is %s', async (attachmentState) => {
     const respondToPermission = vi.fn(async () => {});
     const redirect = vi.fn();
