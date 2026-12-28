@@ -382,6 +382,7 @@ export function usageSeriesGapLabel(metric: 'tokens' | 'cost'): string {
 type SeriesLensOptions = Readonly<{
     gapLabel?: string;
     gapBucketIds?: readonly string[];
+    partialBucketIds?: ReadonlySet<string>;
     label?: string;
     /** Source series; only their per-bucket source details and overlay flag are read here. */
     series?: readonly HappierSeries[];
@@ -400,7 +401,7 @@ type SeriesLensOptions = Readonly<{
  * The all-series lens over a chart's own plot (lab `kitstates` lens): a crosshair on the bucket and, beside
  * it, the bucket's label over one swatch · name · value row per series in the plot's own ink. The chart hands
  * over its bucket slots, colours, reading and selection; nothing here scales, sums a series or reads data.
- * A bucket's total is shown only when every series in it is known. Usage, Vitals and agent-made charts share it.
+ * A bucket's total is shown only when every series in it is complete. Usage, Vitals and agent-made charts share it.
  */
 export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: SeriesLensPlot }>) {
     const { plot, series, accentColor, footer, choice, pointTitle, testID } = props;
@@ -408,7 +409,7 @@ export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: Serie
     const resolveContent = (index: number): ScrubLensContent | null => {
         const bucket = plot.buckets[index];
         if (!bucket) return null;
-        const known = bucket.values.every((entry) => entry.value !== null);
+        const complete = !props.partialBucketIds?.has(bucket.id) && bucket.values.every(entry => entry.value !== null);
         const gap = props.gapBucketIds?.includes(bucket.id) ?? bucket.values.every((entry) => entry.value === null);
         const unknownLabel = (gap ? props.gapLabel : undefined) ?? t('common.unavailable');
         const rows = bucket.values.flatMap((entry, seriesIndex): ScrubLensRow[] => {
@@ -423,7 +424,7 @@ export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: Serie
         });
         return { id: bucket.id, title: pointTitle ? pointTitle(bucket) : bucket.label, rows, ...(footer ? { footer } : {}),
             // Comparison overlays are independent observations, never additive parts.
-            ...(known && bucket.values.length > 1 && !series?.some(entry => entry.overlay)
+            ...(complete && bucket.values.length > 1 && !series?.some(entry => entry.overlay)
                 ? { total: format(bucket.values.reduce((sum, entry) => sum + entry.value!, 0)) } : {}) };
     };
     // The chart's own keyboard selection: the lens shows where the viewer is reading.
@@ -434,10 +435,10 @@ export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: Serie
 }
 
 export function useUsageSeriesLens(input: SeriesLensOptions): Pick<StackedSeriesChartProps, 'renderPlotOverlay'> {
-    const { label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds } = input;
+    const { label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds, partialBucketIds } = input;
     const renderPlotOverlay = useCallback<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>((plot) =>
         <SeriesPlotLens label={label} plot={plot} series={series} format={format} accentColor={accentColor} footer={footer}
-            choice={choice} pointTitle={pointTitle} testID={testID} gapLabel={gapLabel} gapBucketIds={gapBucketIds} />,
-    [label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds]);
+            choice={choice} pointTitle={pointTitle} testID={testID} gapLabel={gapLabel} gapBucketIds={gapBucketIds} partialBucketIds={partialBucketIds} />,
+    [label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds, partialBucketIds]);
     return { renderPlotOverlay };
 }

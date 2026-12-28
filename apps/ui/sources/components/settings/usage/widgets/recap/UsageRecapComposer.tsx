@@ -37,6 +37,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import {
   getUsagePeriodDefinition,
+  USAGE_PERIODS,
   type UsagePeriod,
 } from '@/sync/api/account/usagePeriods';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -57,7 +58,6 @@ import {
   USAGE_STAT_CARD_STYLES,
 } from './usageStatCardStyles';
 
-const PERIODS: readonly UsagePeriod[] = ['30days', '90days', 'year', 'all'];
 /** Names and dollars are private and off by default; everything else starts on. */
 const PRIVATE_FIELDS: readonly UsageRecapField[] = ['names', 'dollars'];
 const DEFAULT_FIELDS: readonly UsageRecapField[] = [
@@ -144,11 +144,9 @@ export function UsageRecapComposer(
   const [format, setFormat] = React.useState<UsageRecapFormat>(
     phone ? 'story' : 'square',
   );
-  const [period, setPeriod] = React.useState<UsagePeriod>(
-    props.initialPeriod && PERIODS.includes(props.initialPeriod)
-      ? props.initialPeriod
-      : '90days',
-  );
+  const [period, setPeriod] = React.useState<UsagePeriod | null>(() =>
+    props.initialPeriod ?? props.query.period.relative
+      ?? (props.query.period.startMs !== undefined || props.query.period.endMs !== undefined ? null : '90days'));
   const [fields, setFields] =
     React.useState<readonly UsageRecapField[]>(DEFAULT_FIELDS);
   const [sourceSelection, setSourceSelection] = React.useState<UsageRecapSourceSelection>('whole_usage');
@@ -230,7 +228,7 @@ function UsageRecapImageOutput(
     query: UsageQuery;
     serverId: string;
     invocation: React.MutableRefObject<CurrentUiContextCommandInvocation | undefined>;
-    selection: Readonly<{ style: UsageRecapStyle; format: UsageRecapFormat; period: UsagePeriod; fields: readonly UsageRecapField[];
+    selection: Readonly<{ style: UsageRecapStyle; format: UsageRecapFormat; period: UsagePeriod | null; fields: readonly UsageRecapField[];
       sourceSelection: UsageRecapSourceSelection; imageSource: RecapImageSource }>;
     /** Present only where public profiles exist: the Image may then come from the current public profile. */
     setImageSource?: (source: RecapImageSource) => void;
@@ -265,8 +263,11 @@ function UsageRecapImageOutput(
   const deliveryController = React.useRef<AbortController | null>(null);
   // The composer owns its period and source. Equivalent parent scopes and field selections
   // must retain the admitted read rather than cancel it during live page updates.
-  const queryKey = getUsageQueryKey(resolveUsageRecapQuery({ query: { ...props.query, period: {},
-    granularity: getUsagePeriodDefinition(period).granularity }, sourceSelection }));
+  const queryKey = getUsageQueryKey(resolveUsageRecapQuery({
+    query: period === null ? props.query : { ...props.query, period: { relative: period },
+      granularity: getUsagePeriodDefinition(period).granularity },
+    sourceSelection,
+  }));
   const compositionQuery = React.useMemo(() => UsageQuerySchema.parse(JSON.parse(queryKey)), [queryKey]);
   const fieldsKey = USAGE_RECAP_FIELDS.filter(field => fields.includes(field)).join(',');
   const selectedFields = React.useMemo(() => USAGE_RECAP_FIELDS.filter(field => fields.includes(field)), [fieldsKey]);
@@ -299,10 +300,7 @@ function UsageRecapImageOutput(
       const { style, format } = readPresentation();
       const query = fromProfile ? null : UsageQuerySchema.parse({
         ...compositionQuery,
-        granularity: getUsagePeriodDefinition(period).granularity,
-        period: resolveUsageQueryPeriod({
-          period: { relative: period }, timeZoneOffsetMinutes: compositionQuery.timeZoneOffsetMinutes ?? 0,
-        }, Date.now()),
+        period: resolveUsageQueryPeriod(compositionQuery, Date.now()),
       });
       const run = (actionId: typeof USAGE_PUBLIC_RECAP_ACTION_IDS.compose | typeof USAGE_PRIVATE_RECAP_ACTION_IDS.compose, input: unknown) => origin
         ? origin.execute(executionRef.current, actionId, input, operation)
@@ -458,7 +456,7 @@ function UsageRecapImageOutput(
       title: `${t('publicIdentity.share.imageFrom')}: ${t(`publicIdentity.share.imageFrom_${id}`)}`,
       invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; props.setImageSource?.(id); } })) : []),
     // Period and execution source shape only a private read; the public profile carries its own.
-    ...(fromProfile ? [] : PERIODS.map(id => ({ key: `period:${id}`,
+    ...(fromProfile ? [] : USAGE_PERIODS.map(id => ({ key: `period:${id}`,
       title: `${t('usage.board.recap.periodLabel')}: ${t(getUsagePeriodDefinition(id).shortTranslationKey)}`,
       invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; setPeriod(id); } }))),
     ...(fromProfile ? [] : USAGE_RECAP_SOURCE_SELECTIONS.map(id => ({ key: `source:${id}`,
@@ -661,7 +659,7 @@ function UsageRecapImageOutput(
           segmentSizing="content"
           activeTabId={period}
           onSelectTab={id => { void commands.invoke(`period:${id}`); }}
-          tabs={PERIODS.map((id) => ({
+          tabs={USAGE_PERIODS.map((id) => ({
             id,
             label: t(getUsagePeriodDefinition(id).shortTranslationKey),
           }))}

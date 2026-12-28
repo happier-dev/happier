@@ -144,13 +144,27 @@ describe('recap composer through authorized query and composition', () => {
     });
   });
 
-  it('downloads the export PNG after the mounted Save button becomes busy', async () => {
+  it.each([undefined, 'today', '7days'] as const)('previews and saves the private PNG for %s', async relative => {
     // Keep the admitted preview and delivery inputs on the same observation clock.
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-    const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined,
-      undefined, undefined, { modal: true });
+    const now = Date.UTC(2026, 11, 28, 12);
+    const midnight = Date.UTC(2026, 11, 28);
+    const startMs = midnight - (relative === 'today' ? 0 : relative === '7days' ? 6 : 89) * 86_400_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const ranges: unknown[] = [];
+    const query = normalizeUsageQuery({ agents: ['claude', 'codex'], timeZoneOffsetMinutes: 0,
+      ...(relative ? { period: { relative } } : {}) });
+    const { screen } = await mount(request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      const { dateRange } = UsageAnalyticsQueryRequestSchema.parse(request.body);
+      ranges.push(dateRange);
+      const scoped = dateRange?.startMs === startMs && dateRange?.endMs === now;
+      return Response.json(scoped ? accounting : { ...accounting, totals: { ...accounting.totals,
+        tokens: { ...accounting.totals.tokens, input: 970, total: 972 } } });
+    }, query, undefined, { modal: true });
     const button = () => screen.findByTestId('usage-recap-composer.save');
     await vi.waitFor(() => expect(button()?.props.accessibilityState.disabled).toBe(false));
+    expect(screen.findByTestId('usage-recap-composer.card')?.props.accessibilityLabel).toContain('12');
+    expect(ranges).toContainEqual({ startMs, endMs: now });
     const save = commandReader!.readCurrentUiContext()!.commands.find(command => command.title === 'usage.board.recap.save')!;
     const exportPng = 'data:image/png;base64,iVBORw==';
     const previewPng = 'data:image/png;base64,iVBORwA=';
@@ -182,6 +196,7 @@ describe('recap composer through authorized query and composition', () => {
       });
       expect(download).toMatchObject({ href: exportPng, download: expect.stringMatching(/\.png$/) });
       expect(download.click).toHaveBeenCalledOnce();
+      expect(ranges.every(range => JSON.stringify(range) === JSON.stringify({ startMs, endMs: now }))).toBe(true);
       // The device outcome shows in the footer line (GO 344 RI N3, PP-3 line 119).
       expect(textOf(screen.findByTestId('usage-recap-composer.note'))).toBe('usage.board.recap.saved');
     } finally {

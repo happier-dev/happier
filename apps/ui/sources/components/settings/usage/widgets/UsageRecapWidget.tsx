@@ -241,13 +241,14 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   const bests = React.useMemo((): UsageRecapHighlight[] => {
     const rows: UsageRecapHighlight[] = [];
     const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-    const best = projectUsageRecordFacts(props.slice, metric, Date.now())?.busiestDay;
+    const records = projectUsageRecordFacts(props.slice, metric, Date.now());
+    const best = records?.busiestDay;
     if (best) {
+      const reading = formatUsageChartMetric(metric, best.value, records.currency);
       rows.push({ id: 'bestDay', testID: `${props.testID}.bestDay`, label: t('usage.board.recap.bestDay'),
         value: usageChartDateLabels(shownQuery).day(best.date),
         // A quantity with its unit ("34 tokens"); every other measure's formatter already carries its unit (GO 344 RI D4).
-        detail: metric === 'tokens' ? t('usage.board.recap.tokensValue', { value: formatUsageChartMetric(metric, best.value) })
-          : formatUsageChartMetric(metric, best.value) });
+        detail: metric === 'tokens' ? t('usage.board.recap.tokensValue', { value: reading }) : reading });
     }
     let fastest: Readonly<{ ms: number; pullRequest: NonNullable<typeof props.slice.work>['outcomes'][number]['pullRequest'] }> | null = null;
     for (const outcome of props.slice.work?.outcomes ?? []) {

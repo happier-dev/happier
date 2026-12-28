@@ -53,12 +53,27 @@ describe('native widget target contracts', () => {
             .toEqual({ title: 'Models', titleKey: 'usage.board.page.dimensionModel' });
         expect(readUsageBreakdownsInstanceTitleV1(instance({ breakdown: { kind: 'value', value: ['agent'] } })))
             .toEqual({ title: 'Agents', titleKey: 'usage.board.page.filterAgents' });
+        expect(readUsageBreakdownsInstanceTitleV1(instance({
+            style: { kind: 'value', value: 'crew' }, breakdown: { kind: 'value', value: ['model'] },
+        }))).toEqual({ title: 'Agents', titleKey: 'usage.board.page.filterAgents' });
         for (const bindings of [{}, { breakdown: { kind: 'value', value: ['model', 'agent'] } },
             { breakdown: { kind: 'value', value: ['unknown'] } }, { breakdown: { kind: 'context', slot: 'breakdown' } }] satisfies WidgetInstanceV1['bindings'][]) {
             expect(readUsageBreakdownsInstanceTitleV1(instance(bindings))).toBeNull();
         }
         expect(readUsageBreakdownsInstanceTitleV1({ ...instance({ breakdown: { kind: 'value', value: ['model'] } }),
             definition: { kind: 'builtin', id: 'usage_daily' } })).toBeNull();
+    });
+
+    it.each([
+        ['usage_breakdowns', 'crew', 'breakdowns'],
+        ['usage_flow', 'agentRiver', 'flow'],
+    ])('offers a saved Model breakdown only on the ordinary %s style', (id, fixed, ordinary) => {
+        const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id })!;
+        const fields = (style?: string) => resolveEffectiveInputFields({ inputHints: descriptor.inputs },
+            { breakdown: ['model'], ...(style ? { style } : {}) }).map(field => field.path);
+        expect(fields()).toContain('breakdown');
+        expect(fields(ordinary)).toContain('breakdown');
+        expect(fields(fixed)).not.toContain('breakdown');
     });
 
     it('admits selected planet encodings through the existing own-input binder and public copy schema', () => {

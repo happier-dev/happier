@@ -1,7 +1,7 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { ChartInteractionProvider, UsageCrew } from '@happier-dev/plugin-ui/presentation';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -11,14 +11,23 @@ import {
   type UsageQueryResultSlice,
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createNativePressEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
-import { UsageChartPending, UsageCrewBody, UsageDaylightStyleBody, UsageDayStyleBody, UsagePlanetBody, UsageScoreBody, UsageSkyStyleBody, UsageWeekTideStyleBody } from './UsageChartStyleBodies';
+import { UsageChartPending, UsageConstellationBody, UsageCrewBody, UsageDaylightStyleBody, UsageDayStyleBody, UsagePlanetBody, UsageRecordsStyleBody, UsageRiverStyleBody, UsageScoreBody, UsageSkyStyleBody, UsageWeekTideStyleBody } from './UsageChartStyleBodies';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { UsageAnalyticsContributionSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { usageChartClock, usageChartMetricName } from './usageChartHost';
+import { UsageRecapWidget } from './UsageRecapWidget';
+import { formatUsageCost } from '@/utils/format/usageNumbers';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
+import { serializeUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 import { usageCrewLabels } from './usageChartLabels';
 import { formatUsageDurationExact } from './usageHowYouWorkPresentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -34,6 +43,107 @@ vi.mock('react-native-unistyles', async () =>
 
 it('names a chart\'s measure without how its tokens were added up (80B M2)', () => {
   expect(usageChartMetricName('tokens')).toBe(t('usage.board.charts.metric_tokens'));
+});
+
+function chartAccounting(currencies: readonly string[], metric: 'cost' | 'tokens') {
+  const startMs = Date.UTC(2026, 8, 7);
+  const week = 7 * 86_400_000;
+  const endMs = startMs + 2 * week;
+  const query = normalizeUsageQuery({ period: { startMs, endMs }, metric, timeZoneOffsetMinutes: 0,
+    includeActivity: true, includeSessionEvidence: true });
+  const contributions = currencies.map((currency, index) => UsageAnalyticsContributionSchema.parse({
+    id: String(index), agentId: 'codex', source: 'runtime', sourceContext: { path: 'runtime', execution: 'happier' },
+    machineId: 'machine', sessionId: String(index), turnId: null, modelId: null, projectKey: null, workspaceId: null,
+    observedAtMs: startMs + index * week + 3_600_000, eventCount: 1,
+    tokens: { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 },
+    cost: { reportedUsd: 5, estimatedUsd: null, currency, costSource: 'provider_reported' },
+  }));
+  const value: UsageAnalyticsQueryResponse = { v: 1, contributions,
+    totals: { eventCount: contributions.length, tokens: { ...contributions[0]!.tokens, input: 10, total: 10 },
+      cost: serializeUsageCostBasis(aggregateUsageContributionCosts(contributions, 'auto'), 'auto') },
+    coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [],
+      range: { startMs, endMs, complete: true }, sources: [] } };
+  return { query, endMs, value };
+}
+
+it.each([['EUR', 'EUR', 390], ['USD', 'USD', 720], ['EUR', 'USD', 720]] as const)(
+  'shows comparable %s/%s cost in the calendar charts and records at %s px', async (first, second, width) => {
+  const { query, endMs, value } = chartAccounting([first, second], 'cost');
+  const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value }],
+    howYouWork: [{ query, asOfMs: endMs, detail: { status: 'available', facts: [] } }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const props = { query, slice, serverId: 'home', model: { refresh: async () => {} }, id: 'usage_rhythm' };
+  for (const [suffix, Body] of [['skyChart', UsageSkyStyleBody], ['tideChart', UsageWeekTideStyleBody],
+    ['daylightChart', UsageDaylightStyleBody], ['riverChart', UsageRiverStyleBody]] as const) {
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'wide',
+      footprint: { columns: 1, columnSpan: 1, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width, height: 300 } }}>
+      <ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+        <View testID={testID} accessibilityLabel={[datum.value, datum.subtitle].filter(Boolean).join(' · ')}>{visual}</View>}>
+        <Body {...props} testID="cost" />
+      </ChartInteractionProvider>
+    </WidgetPresentationProvider>);
+    const chart = `cost.${suffix}`;
+    if (first === second) {
+      const reading = formatUsageCost(suffix === 'daylightChart' || suffix === 'tideChart' ? 10 : 5, first);
+      const column = screen.findHostByTestId(chart)!;
+      await React.act(async () => column.props.onLayout({ nativeEvent: { layout: { width, height: 300 } } }));
+      const plot = screen.findAllByTestId(`${chart}.plot`).find(node => typeof node.props.hitAt === 'function')!;
+      // Locate a recorded mark in the rendered geometry instead of coupling to one layout.
+      let point: { x: number; y: number } | undefined;
+      for (let x = 1; x < plot.props.width && !point; x += 2) {
+        for (let y = 1; y < plot.props.height; y += 2) {
+          const datum = plot.props.hitAt(x, y)?.datum;
+          if (datum?.value === reading || datum?.subtitle?.endsWith(reading)) {
+            point = { x, y };
+            break;
+          }
+        }
+      }
+      expect(point, suffix).toBeDefined();
+      await React.act(async () => plot.findByType(Pressable).props.onPress(
+        createNativePressEvent({ locationX: point!.x, locationY: point!.y }),
+      ));
+      expect.soft(screen.findByTestId(chart)!.findAll(node =>
+        typeof node.props.accessibilityLabel === 'string' && node.props.accessibilityLabel.includes(reading)).length, suffix).toBeGreaterThan(0);
+      await screen.pressByTestIdAsync(`${chart}-values-toggle`);
+      expect.soft(screen.getTextContent(), suffix).toContain(reading);
+    } else {
+      expect.soft(screen.findByTestId(chart), suffix).toBeNull();
+    }
+    await screen.unmount();
+  }
+  for (const Body of [UsageRecordsStyleBody, UsageRecapWidget]) {
+    const screen = await renderScreen(<Body {...props} id="usage_recap" testID="record" />);
+    if (first === second) expect.soft(screen.getTextContent(), Body.name).toContain(formatUsageCost(5, first));
+    else expect.soft(screen.getTextContent(), Body.name).not.toContain(formatUsageCost(5, first));
+    await screen.unmount();
+  }
+});
+
+it('lets Constellation retry an activity failure with accounting nodes before showing a successful empty summary', async () => {
+  const { query, endMs, value } = chartAccounting(['USD', 'USD'], 'tokens');
+  const slice = (failed: boolean) => resolveUsagePageAggregation({ queries: [query],
+    accounting: [{ query, status: 'available', value }], howYouWork: [{ query, asOfMs: endMs,
+      ...(failed ? { errorCode: 'usage_query_failed' } : { detail: { status: 'available', collaboration: [] } }),
+    }] }, bundledUsageModelPriceCatalog).results[0]!;
+  const home = await serveActionHomes({ homes: [{ key: 'activity', serverUrl: 'https://usage-activity.test', accountId: 'activity-account' }],
+    route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+  onTestFinished(async () => { retireActiveServerAccountScopeLifetime(); await home.dispose(); });
+  const server = home.homes.activity!;
+  publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+  function Card() {
+    const [failed, setFailed] = React.useState(true);
+    return <UsageConstellationBody id="usage_constellation" query={query} slice={slice(failed)} serverId={server.id}
+      testID="constellation" model={{ refresh: async () => setFailed(false) }} />;
+  }
+  const screen = await renderMountedCurrentUiContext(<Card />);
+  expect(screen.findByTestId('constellation.empty')).toBeNull();
+  const error = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'constellation.unavailable');
+  expect(error?.props.action?.label).toBe(t('common.retry'));
+  await React.act(async () => error!.props.action!.onPress());
+  await vi.waitFor(() => expect(screen.findByTestId('constellation.unavailable')).toBeNull());
+  expect(screen.getTextContent()).toContain(t('usage.board.charts.nodesOnly'));
 });
 
 it.each([720, 390])('distinguishes known idle and unrecorded hours in Score exact values at %s px', async width => {

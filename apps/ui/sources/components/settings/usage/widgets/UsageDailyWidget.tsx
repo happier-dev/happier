@@ -20,7 +20,8 @@ import { t } from '@/text';
 import { agentIdFromEngineKey, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
 import { useUsageAgentColor, usageOtherColor, usageSignatureAccent } from '../usageAccent';
 import { formatUsageCalendarDate, formatUsageWeeklyBucketLabel, resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
-import { usageHasRecordedUnpricedCost, usagePageCostCaption, usagePageCostTrend } from '../usageCostPresentation';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
+import { usageCostKindPhrase, usageHasRecordedUnpricedCost, usagePageCostCaption, usagePageCostTrend } from '../usageCostPresentation';
 import { useUsageDrill } from '../usageDrill';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
 import { useUsageChartDetails } from './usageMountedControls';
@@ -256,6 +257,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const lens = useUsageSeriesLens({
     gapLabel,
     gapBucketIds,
+    partialBucketIds: partialIds,
     series,
     format,
     accentColor: theme.colors.text.primary,
@@ -370,7 +372,10 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         <View style={phone ? { gap: theme.space.s8 } : { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s24 }}>
           {valuesOverFigure ? null : <View style={phone ? null : { flex: 1, minWidth: 0 }}>
             <WidgetSummary testID={`${props.testID}.summary`} hairline={false} figure={format(today)}
-              unit={metric === 'cost' ? t('usage.board.page.spentToday') : t('usage.board.page.tokensToday')} />
+              unit={metric === 'cost' ? joinUsageCaption(t('usage.today'),
+                pageCost?.selection && usageCostKindPhrase(pageCost.selection.kind, readUsageAppCallsEnvironmentIds(props.query.sources) !== null),
+                currentBucketId !== null && partialIds.has(currentBucketId) && t('usage.board.charts.coveragePartialShort'),
+              ) || undefined : t('usage.board.page.tokensToday')} />
           </View>}
           <View style={phone ? null : { flex: 2, minWidth: 0 }}>{chart}</View>
         </View>

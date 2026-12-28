@@ -15,6 +15,7 @@ import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrac
 import type { InputFieldHint } from '../inputs/inputFields.js';
 import { SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1, SavedHealthCheckRefV1Schema } from '../inputs/savedHealthCheckOptions.js';
 
+import { USAGE_CREW_STYLE } from './usageBreakdownTitleV1.js';
 export { USAGE_BREAKDOWN_DIMENSION_HEADING, readUsageBreakdownsInstanceTitleV1 } from './usageBreakdownTitleV1.js';
 
 export { SESSION_COMPANION_BUILTIN_ITEM_IDS };
@@ -236,7 +237,7 @@ const usagePresentationInputs: Readonly<Partial<Record<UsageBuiltinWidgetIdV1, r
     usage_outcomes: ['metric'], usage_recap: ['metric'], usage_rhythm: ['metric'],
 };
 function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
-    const styles = id === 'usage_breakdowns' ? ['breakdowns', 'crew'] as const
+    const styles = id === 'usage_breakdowns' ? ['breakdowns', USAGE_CREW_STYLE] as const
         : id === 'usage_flow' ? ['flow', 'agentRiver'] as const
         : id === 'usage_outcomes' ? ['outcomes', 'shipped'] as const
         : id === 'usage_project_ledger' ? ['ledger', 'workFlow'] as const
@@ -260,6 +261,9 @@ function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
         .map(field => ({ ...(id === 'usage_breakdowns' && field.path === 'breakdown' ? USAGE_MULTI_BREAKDOWN_INPUT_FIELD : field),
             ...(field.path === 'metric' && id !== 'usage_rhythm' ? { options: field.options?.filter(option => option.value === 'tokens' || option.value === 'cost') } : {}),
             required: field.required ?? true }));
+    const agentOnlyStyle = id === 'usage_breakdowns' ? USAGE_CREW_STYLE : id === 'usage_flow' ? 'agentRiver' : null;
+    if (agentOnlyStyle) fields.find(field => field.path === 'breakdown')!.visibleWhen =
+        { op: 'not', predicate: { op: 'eq', path: 'style', value: agentOnlyStyle } };
     if (id === 'usage_rhythm') {
         const metric = fields.find(field => field.path === 'metric')!;
         metric.required = false; // Retained copies predate the Metric input.
