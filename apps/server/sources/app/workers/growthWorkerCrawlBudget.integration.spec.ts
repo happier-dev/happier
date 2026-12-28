@@ -96,7 +96,7 @@ function vendor(sites: Map<string, number>, beforePage?: (host: string) => Promi
                 statusCode: body ? 200 : 404, headers: {},
             }));
         } });
-    }) as typeof http.request);
+    }) as unknown as typeof http.request);
     return { socket, visits };
 }
 

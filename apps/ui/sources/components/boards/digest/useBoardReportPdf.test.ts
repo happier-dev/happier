@@ -144,7 +144,7 @@ describe('useBoardReportPdf', () => {
                     revision: { headerVersion: 1, bodyVersion: 2 }, widgets }),
             });
         }
-        const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials }, React.createElement(Settings)), layout);
+        const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials, children: React.createElement(Settings) }), layout);
         const control = () => screen.findHostByTestId('board-settings.download-pdf');
         await pressTestInstanceAsync(control());
         expect(screen.getTextContent()).toContain('Widget 1');

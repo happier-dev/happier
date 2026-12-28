@@ -370,7 +370,7 @@ describe('admitted deployment settlement', () => {
             try {
                 const { crawlSite, cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
                 const controller = new AbortController();
-                const baseline = await crawlSite({ baseUrl, maxPages: 2, signal: controller.signal });
+                const baseline = await crawlSite({ baseUrl, maxPages: 2, reservedPages: 2, signal: controller.signal });
                 expect(baseline.state).toBe('succeeded');
                 const baselineId = crypto.randomUUID();
                 const prior = Date.now() - 10_000;
@@ -531,7 +531,7 @@ describe('admitted deployment settlement', () => {
                         expect(provider).not.toHaveBeenCalled();
                         extraPage = true;
                         const newerAt = Date.now() + 1_000;
-                        const newer = await crawlSite({ baseUrl, maxPages: 2, signal: controller.signal });
+                        const newer = await crawlSite({ baseUrl, maxPages: 2, reservedPages: 2, signal: controller.signal });
                         expect(newer.state).toBe('succeeded');
                         const newerId = crypto.randomUUID();
                         await expect(store.writeSiteRows(siteId, 1, cloudCrawlRows(createCrawlRecord(newerId, {
