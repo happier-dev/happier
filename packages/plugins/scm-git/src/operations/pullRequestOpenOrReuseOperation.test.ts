@@ -14,6 +14,7 @@ import {
 } from '@happier-dev/plugin-sdk/scm';
 import {
   type HostingProviderPullRequestsCapability,
+  type HostingProviderRuntimeServices,
   type ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
 
 import type { ScmBackendContext } from '../types.js';
@@ -23,6 +24,12 @@ import { createGitPullRequestReadOperations } from './pullRequestReadOperations.
 import { ScmPullRequestOpenComposeResponseSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { createEmptyScmHostingProviderRegistry, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { createGithubRestAdapter } from '../../../scm-github/src/pullRequests/restAdapter.js';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { GITHUB_PLUGIN, PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '../../../scm-github/src/manifest.js';
+import { githubHostingProviderAdapter } from '../../../scm-github/src/adapter.js';
+import { githubPullRequestAdapter } from '../../../scm-github/src/pullRequests/authChain.js';
+import { createStubGithubTransport } from '../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
+import { createScmHostingProviderRegistry } from '../../../../../apps/cli/src/scm/hostingProviders/registry';
 
 function createGitPullRequestOpenOrReuseOperation(...args: Parameters<typeof createOperation>) {
     const operation = createOperation(...args);
@@ -178,7 +185,11 @@ function configureLocalTrackingRefs(git: (args: string[]) => string, hostingProv
     git(['branch', '--set-upstream-to=origin/feature/scm-pr-6']);
 }
 
-async function runWithRealPullRequestRepository(adapter: Partial<HostingProviderPullRequestsCapability>, request: ScmPullRequestOpenOrReuseRequest) {
+async function runWithRealPullRequestRepository(
+    adapter: Partial<HostingProviderPullRequestsCapability>,
+    request: ScmPullRequestOpenOrReuseRequest,
+    hostingProviderRuntimeServices: HostingProviderRuntimeServices = templateHostingServices(adapter),
+) {
     const root = await mkdtemp(join(tmpdir(), 'happier-pr-effect-'));
     try {
         const git = (args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
@@ -189,7 +200,7 @@ async function runWithRealPullRequestRepository(adapter: Partial<HostingProvider
         const operation = createGitPullRequestOpenOrReuseOperation();
         return await runWithRealGitScmRuntime(() => operation.openOrReuse({
             context: { ...context, cwd: root, detection: { ...context.detection, rootPath: root } }, request,
-        }), { hostingProviderRuntimeServices: templateHostingServices(adapter) });
+        }), { hostingProviderRuntimeServices });
     } finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -517,6 +528,52 @@ describe('git pull request open-or-reuse operation', () => {
             reused: true,
             pullRequest: validPullRequest,
         });
+    });
+
+    it('reuses a fork pull request after an uncached lookup through the GitHub Account Action', async () => {
+        const transport = createStubGithubTransport({
+            nativeMaterialization: { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } },
+            respond: () => undefined,
+        });
+        const plugin = await createPluginTestkit({
+            manifest: GITHUB_PLUGIN_MANIFEST, module: GITHUB_PLUGIN,
+            services: { connectedAccounts: transport.context.services.connectedAccounts },
+        });
+        const requests: { method: string; head: string | null }[] = [];
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+            const request = new URL(String(url));
+            if (request.pathname !== '/repos/happier-dev/happier/pulls') throw new Error('Unexpected GitHub request');
+            requests.push({ method: init?.method ?? 'GET', head: request.searchParams.get('head') });
+            return Response.json([{
+                number: 6, title: 'Update the project', state: 'open',
+                html_url: 'https://github.com/happier-dev/happier/pull/6',
+                base: { ref: 'main' }, head: { ref: 'feature/scm-pr-6', repo: { full_name: 'someone/happier-fork' } },
+            }]);
+        });
+        try {
+            const declaration = GITHUB_PLUGIN_MANIFEST.contributes.scmHostingProviders?.[0];
+            if (!declaration) throw new Error('GitHub declaration missing');
+            const { title, ...definition } = declaration;
+            const registry = createScmHostingProviderRegistry({
+                providers: [{ ...definition, pluginId: GITHUB_PLUGIN_MANIFEST.id, displayName: typeof title === 'string' ? title : title.fallback }],
+                runtimeRegistrations: [{ pluginId: GITHUB_PLUGIN_MANIFEST.id, occurrenceId: 'fixture',
+                    registration: { id: declaration.id, adapter: { routing: githubHostingProviderAdapter, pullRequests: githubPullRequestAdapter } } }],
+                prepareHostingProviderOperation: async ({ action, input }) => {
+                    if (!action) throw new Error('Hosting Action missing');
+                    return async () => ({ ok: true, result: await plugin.invokeAction(action.localId, input) });
+                },
+            });
+            const result = await runWithRealPullRequestRepository({}, {
+                base: 'main', headRepositoryNameWithOwner: 'someone/happier-fork',
+            }, { resolveScmHostingProviderRegistry: async () => registry });
+            expect({ result, requests }).toMatchObject({
+                result: { success: true, reused: true, pullRequest: { number: 6, headRepositoryNameWithOwner: 'someone/happier-fork' } },
+                requests: [{ method: 'GET', head: 'someone:feature/scm-pr-6' }],
+            });
+        } finally {
+            fetchMock.mockRestore();
+            await plugin.dispose();
+        }
     });
 
     it('reuses fork pull requests only when the requested head repository context matches', async () => {
