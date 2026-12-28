@@ -9,6 +9,7 @@ import * as persistence from '@/persistence';
 import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
 // Composed first-party test: exercise the native materializer, not a replacement
 // for the internal binding logic. No production host/plugin import is introduced.
+import { CODEX_PROVIDER_SECRET_ENV_KEY } from '../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../../../packages/plugins/codex/src/constants';
 import { KIMI_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/kimi/src/agent/providerBinding';
 import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../packages/plugins/kimi/src/manifest';
@@ -1494,6 +1495,83 @@ describe('provider spawn authorization resolver', () => {
     if (!mismatched.ok) throw new Error(mismatched.error.code);
     expect(mismatched.attempt.authorization.binding.selection.model.capabilities).toBeUndefined();
     mismatched.attempt.cleanupOnFailure();
+  });
+
+  it('uses the selected LM Studio credential in Codex and preserves the plain localhost built-in', async () => {
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const contributionKey = 'happier.provider.lmstudio/lmstudio';
+    const connectionId = ProviderConnectionIdSchema.parse('pc_lmstudio');
+    const machineId = 'machine-a';
+    const url = 'http://localhost:1234/v1';
+    const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({
+      pluginIds: ['happier.agent.codex', 'happier.provider.lmstudio'],
+      resolveDevelopmentSourceAuthority: ({ pluginId, rootPath }) => ({
+        kind: 'development', registeredRootId: `provider-spawn-fixture:${pluginId}`,
+        canonicalRoot: rootPath, observedRevision: 1,
+      }),
+    });
+    executableRegistries.push(runtimeRegistry);
+    await runtimeRegistry.activateContributionsOnDemand([
+      { pluginId: 'happier.agent.codex', family: 'agents', localId: 'codex' },
+    ]);
+    const runtimeLease = { ...lease(), registry: runtimeRegistry };
+    const registry = { providersByContributionKey: runtimeRegistry.contributes.providersByContributionKey ?? new Map() };
+    const initial = ProviderSettingsV1Schema.parse({
+      ...DEFAULT_PROVIDER_SETTINGS_V1,
+      connections: [{
+        v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, role: 'default',
+        displayName: 'LM Studio', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
+      }],
+    });
+    const localCandidateUrlsByConnectionId = new Map([[connectionId, new Map([
+      ['lmstudio-openai-responses', url], ['lmstudio-openai-chat', url], ['lmstudio-anthropic', 'http://localhost:1234'],
+    ])]]);
+    const dnsEvidenceByEndpointUrl = await collectProviderConnectionDnsEvidence({
+      connectionId, machineId, providerSettings: initial, registry,
+      resolveAddresses: async () => ['127.0.0.1'],
+      lifetime: { wallDeadlineAtMs: Date.now() + 60_000 },
+    });
+    const connectionInput = { connectionId, machineId, registry, dnsEvidenceByEndpointUrl, localCandidateUrlsByConnectionId };
+    const connection = resolveProviderConnectionForMachine({ ...connectionInput, providerSettings: initial });
+    if (connection.status !== 'resolved') throw new Error(`Expected LM Studio connection: ${JSON.stringify(connection)}`);
+    const plain = ProviderSettingsV1Schema.parse({ ...initial, machineGrants: [{
+      v: 1, connectionId, machineId, confirmedAt: 1,
+      endpointSetFingerprint: connection.record.endpointSetFingerprint,
+      connectionSecurityFingerprint: connection.record.connectionSecurityFingerprint,
+    }] });
+    const authenticated = ProviderSettingsV1Schema.parse({ ...plain,
+      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: inferenceKeyRef } } },
+    });
+    const materialize = async (providerSettings: ProviderSettingsV1) => {
+      const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+        ...connectionInput, agentTargetKey, agentId: 'codex', lease: runtimeLease, providerSettings,
+        selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: 'model-a' } },
+        accountSettings: {}, savedSecretResources: [savedKey('secret-a', 'fixture-key')],
+        runtimeModelDescriptor: { id: 'model-a', name: 'Model A', capabilities: { toolRoundTrips: 'supported' } },
+      }));
+      if (!result.ok || result.authorization.deployment.kind !== 'external') {
+        throw new Error(`Expected external LM Studio authorization: ${JSON.stringify(result)}`);
+      }
+      const { binding, prepared } = result.authorization;
+      const endpoint = binding.endpoint;
+      if (!('normalizedUrl' in endpoint) || typeof endpoint.normalizedUrl !== 'string') throw new Error('Expected external endpoint');
+      const transport = binding.runtimeCredentialTransport;
+      return await materializeLeasedAgentProviderBinding({
+        lease: runtimeLease, agentId: 'codex', binding: { ...binding, endpoint: { ...endpoint, normalizedUrl: endpoint.normalizedUrl } }, prepared,
+        credential: transport ? { kind: 'apiKey', transport, value: 'fixture-key' } : { kind: 'none' },
+      });
+    };
+    await expect(materialize(plain)).resolves.toMatchObject({
+      kind: 'engineConfig', engineConfig: { modelProvider: 'lmstudio', config: {} },
+    });
+    const output = await materialize(authenticated);
+    if (output.kind !== 'engineConfig') throw new Error('Expected engine config');
+    const providerKey = output.engineConfig.modelProvider;
+    expect(providerKey).toMatch(/^happier_/);
+    expect(output.engineConfig.config).toMatchObject({
+      [`model_providers.${providerKey}`]: { base_url: url, env_key: CODEX_PROVIDER_SECRET_ENV_KEY },
+    });
+    expect(output.env).toContainEqual({ name: CODEX_PROVIDER_SECRET_ENV_KEY, value: 'fixture-key', source: 'provider' });
   });
 
   it('carries connection-owned model settings through authorization into native config and refuses an unsupported adapter', async () => {

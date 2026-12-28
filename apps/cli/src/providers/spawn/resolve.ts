@@ -1422,7 +1422,7 @@ function completeProviderSpawnAuthorization(
         v: 1,
         agentTargetKey: input.agentTargetKey,
         connectionId,
-        ...(facts.contributionKey
+        ...(facts.contributionKey && runtimeCredentialTransport === null && Object.keys(endpoint.publicHeaders).length === 0
           ? {
               reservedBindingCandidate: {
                 contributionKey: facts.contributionKey,

@@ -97,12 +97,7 @@ function sourceBindingKey(input: Readonly<{ bindingKey?: string; connectionId?: 
 
 function resolvePreparedBindingKey(input: AgentProviderBindingPrepareInput): string {
   const reserved = input.reservedBindingCandidate
-    ? resolveReservedCodexProvider({
-      contributionKey: input.reservedBindingCandidate.contributionKey,
-      endpointTemplateId: input.reservedBindingCandidate.endpointTemplateId,
-      protocol: input.reservedBindingCandidate.protocol,
-      normalizedUrl: input.reservedBindingCandidate.normalizedUrl,
-    })
+    ? resolveReservedCodexProvider(input.reservedBindingCandidate)
     : null;
   return reserved?.adapterBindingKey ?? createCustomCodexProviderKey({
     agentTargetKey: input.agentTargetKey,
@@ -126,16 +121,13 @@ function sortStringRecord(input: Readonly<Record<string, string>>): Record<strin
   );
 }
 
-function assertPreparedBindingMatches(input: AgentProviderBindingMaterializeInput): string {
+function assertPreparedBindingMatches(
+  input: AgentProviderBindingMaterializeInput,
+  reserved: ReservedCodexProvider | null,
+): string {
   if (input.prepared.materialization !== 'engineConfig' || !input.prepared.adapterBindingKey) {
     throw new Error('Codex provider binding requires a prepared engine-config key');
   }
-  const reserved = resolveReservedCodexProvider({
-    contributionKey: input.binding.contributionKey,
-    endpointTemplateId: input.binding.endpoint.endpointTemplateId,
-    protocol: input.binding.endpoint.protocol,
-    normalizedUrl: input.binding.endpoint.normalizedUrl,
-  });
   const expected = reserved?.adapterBindingKey ?? createCustomCodexProviderKey({
     agentTargetKey: input.binding.agentTargetKey,
     bindingKey: sourceBindingKey(input.binding.selection),
@@ -215,23 +207,16 @@ function buildModelConfig(
 async function materializeCodexProviderBindingV1(
   input: AgentProviderBindingMaterializeInput,
 ): Promise<ProviderBindingMaterialization> {
-  const adapterBindingKey = assertPreparedBindingMatches(input);
-  if (input.binding.endpoint.protocol !== 'openai-responses') {
+  const { endpoint, contributionKey, runtimeCredentialTransport } = input.binding;
+  const reserved = runtimeCredentialTransport === null && Object.keys(endpoint.publicHeaders).length === 0
+    ? resolveReservedCodexProvider({ ...endpoint, contributionKey })
+    : null;
+  const adapterBindingKey = assertPreparedBindingMatches(input, reserved);
+  if (endpoint.protocol !== 'openai-responses') {
     throw new Error('Codex provider binding supports only the Responses protocol');
   }
-
-  const reserved = resolveReservedCodexProvider({
-    contributionKey: input.binding.contributionKey,
-    endpointTemplateId: input.binding.endpoint.endpointTemplateId,
-    protocol: input.binding.endpoint.protocol,
-    normalizedUrl: input.binding.endpoint.normalizedUrl,
-  });
+  const credential = resolveCredentialMaterialization(input);
   if (reserved) {
-    if (input.credential.kind !== 'none'
-      || input.binding.runtimeCredentialTransport !== null
-      || Object.keys(input.binding.endpoint.publicHeaders).length > 0) {
-      throw new Error('A reserved Codex provider cannot represent custom credentials or headers');
-    }
     return {
       v: 1,
       kind: 'engineConfig',
@@ -244,9 +229,8 @@ async function materializeCodexProviderBindingV1(
     };
   }
 
-  const credential = resolveCredentialMaterialization(input);
-  const publicHeaders = sortStringRecord(input.binding.endpoint.publicHeaders);
-  const credentialDestination = input.binding.runtimeCredentialTransport?.destination;
+  const publicHeaders = sortStringRecord(endpoint.publicHeaders);
+  const credentialDestination = runtimeCredentialTransport?.destination;
   if (credentialDestination?.kind === 'httpHeader') {
     const credentialHeaderName = credentialDestination.name.toLowerCase();
     if (Object.keys(publicHeaders).some((name) => name.toLowerCase() === credentialHeaderName)) {

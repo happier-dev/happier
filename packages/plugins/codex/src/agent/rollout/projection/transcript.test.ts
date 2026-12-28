@@ -5,6 +5,20 @@ import { projectCodexRolloutRecord, type CodexRolloutAction } from './actions.js
 import { projectCodexNativeHistoryItem } from '../../runtime/appServer/projection/historyItems.js';
 
 describe('mapCodexRolloutLineToExternalMessages', () => {
+  it.each([
+    { text: '# AGENTS.md instructions', hidden: true },
+    { text: '# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nUse the project conventions.\n</INSTRUCTIONS>', hidden: true },
+    { text: '# AGENTS.md instructions\nWhat does this heading mean?', hidden: false },
+    { text: 'What does "# AGENTS.md instructions" mean?', hidden: false },
+  ])('projects the same user text in rollout and App Server history ($text)', ({ text, hidden }) => {
+    const rollout = projectCodexRolloutRecord({
+      type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+    }, { debug: false });
+    const native = projectCodexNativeHistoryItem({ type: 'userMessage', content: [{ type: 'text', text }] });
+    const expected = hidden ? [] : [{ type: 'user-text', text }];
+    expect({ rollout: rollout.actions, native }).toEqual({ rollout: expected, native: expected });
+  });
+
   it('keeps user media labels in the external transcript without carrying media bytes', () => {
     const text = 'Review the diagram';
     const url = 'https://example.invalid/diagram.png';
