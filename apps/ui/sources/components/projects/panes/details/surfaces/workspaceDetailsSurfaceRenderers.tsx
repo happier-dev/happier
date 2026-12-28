@@ -26,6 +26,7 @@ import { WorkspaceScmStashDetailsView } from '@/components/projects/panes/detail
 import { ProjectTerminalSurface } from '@/components/projects/detail/surfaces/ProjectTerminalSurface';
 import { readTerminalDetailsCwd, readTerminalDetailsInstanceId, resolveTerminalDetailsWorkspaceScopeId } from '@/components/terminal/terminalDetailsTabModel';
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
+import { leafFolderName } from '@/utils/path/pathUtils';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { PluginUiDestinationRuntimeFormFactorV1 } from '@happier-dev/protocol/plugins/ui';
@@ -201,6 +202,7 @@ export function createWorkspaceDetailsSurfaceRenderers(
                         targetKind="project"
                         filePath={filePath}
                         initialView={fileView}
+                        breadcrumbRoot={leafFolderName(fileView.rootPath)}
                         initialChanges={readFileTabChanges(input.tab.resource)}
                         deepLinkAnchor={readFileTargetAnchorResource(input.tab.resource)}
                         presentation={options.presentation}

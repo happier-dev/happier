@@ -107,12 +107,18 @@ it('keeps the addressed checkout in the Project header, Overview, and both detac
     expect(availableOn).toBeDefined();
     await act(async () => { availableOn?.onSelect(); });
     const address = { kind: 'paneTab' as const, serverId, accountId: 'other-account', layoutId: 'layout', scopeId };
+    // The Project shows another checkout; its Changes and Stash keep it in their own window.
+    const { persistProjectSelectionUiState } = await import('@/sync/domains/state/projectSelectionUiState');
+    const { resolveProjectSelectionPreferenceKeys } = await import('@/sync/domains/settings/projectSelectionPersistence');
+    persistProjectSelectionUiState(resolveProjectSelectionPreferenceKeys([checkout], checkout), '/other/project-feature', 'feature');
     await screen.update(wrap(<PaneTabDestination address={{ ...address, tabKey: 'workspaceInfo' }} detached />));
     await vi.waitFor(() => expect(screen.findAllByType(WorkspaceDetailsPanel).length
         + screen.findAllByType(DetailsSurfaceFallback).length).toBeGreaterThan(0));
     expect(screen.findAllByType(WorkspaceDetailsPanel).map(panel => panel.props.workspaceRef)).toEqual([
         expect.objectContaining(checkout),
     ]);
+    expect(screen.findByType(WorkspaceDetailsPanel).props)
+        .toMatchObject({ activeRootPath: '/other/project-feature', activeWorktreeId: 'feature' });
     const selectedTabKey = selectedPaneDestinationTabKey('right');
     await screen.update(wrap(<PaneTabDestination address={{ ...address, tabKey: selectedTabKey }} detached />));
     await vi.waitFor(() => expect(screen.findByType(ProjectPagePaneScopeHost).props.surfaceScope).toMatchObject({

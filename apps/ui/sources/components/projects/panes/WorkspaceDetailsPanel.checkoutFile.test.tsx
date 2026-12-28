@@ -13,6 +13,7 @@ const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useA
 const { FileFindSeedHost } = await import('@/components/appShell/panes/fileFindSeedHost');
 const { FilePageHeader, FilePageToolbar } = await import('@/components/workspaces/files/file/FilePageHeader');
 const { FileEditorPanel } = await import('@/components/workspaces/files/file/editor/FileEditorPanel');
+const { DetailsTabStrip } = await import('@/components/appShell/panes/details/workspace/DetailsTabStrip');
 const { buildProjectPaneScopeId } = await import('@/components/projects/detail/projectPaneScope');
 const { readProjectFileRouteTarget } = await import('@/components/projects/detail/projectRouteState');
 const { createSessionPaneDetailsTab } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
@@ -69,7 +70,12 @@ describe('a Project file of another checkout', () => {
             await flushHookEffects({ cycles: 5 });
         };
         const [mainTab, featureTab] = tabs as [DetailsTabState, DetailsTabState];
+        await act(async () => { screen.tree.update(fixture.wrap(<WorkspaceDetailsPanel workspaceRef={workspaceRef} scopeId={scopeId} />)); });
+        await vi.waitFor(() => expect(screen.findByType(DetailsTabStrip).props.presentedTitles)
+            .toEqual(new Map([[mainTab.key, 'source.txt'], [featureTab.key, 'source.txt · repo-feature']])));
+        await act(async () => { screen.tree.update(fixture.wrap(<MovedTab />)); });
         await show(featureTab);
+        expect(screen.findByType(FilePageHeader).props.breadcrumbRoot).toBe('repo-feature');
         expect(screen.findByType(FileFindSeedHost).props.destination.scope.rootPath).toBe('/repo-feature');
         await act(async () => { await screen.findByType(FilePageHeader).props.edit.onPress(); });
         await vi.waitFor(() => expect(screen.findByType(FileEditorPanel).props.value).toBe('feature copy\n'));

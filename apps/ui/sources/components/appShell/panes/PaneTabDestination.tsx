@@ -10,6 +10,8 @@ import { SessionDetailsPanel } from '@/components/sessions/panes/SessionDetailsP
 import { WorkspaceDetailsPanel } from '@/components/projects/panes/WorkspaceDetailsPanel';
 import { useAddressedWorkspaceRefResolutionById } from '@/components/projects/detail/useWorkspaceRefById';
 import { ProjectOpenResolutionPage } from '@/components/projects/ProjectOpenResolution';
+import { useProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
+import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
 import type { DetailsTabState } from './details/workspace/detailsWorkspaceTypes';
 import type { AppPaneContextValue } from './AppPaneContext';
 import { closePaneWindowTab, preparePaneTabWindowTransfer, preparePaneTabWindowClose } from './paneTabWindowTransfer';
@@ -48,8 +50,16 @@ function PaneTabMountedOwner(props: React.PropsWithChildren<Props>) {
 
 function ProjectPaneTab(props: Readonly<{ address: PaneTabAddress; tab: DetailsTabState; workspaceRefId: string }>) {
     const resolved = useAddressedWorkspaceRefResolutionById(props.workspaceRefId, props.address.serverId);
+    const ref = resolved.kind === 'resolved' ? resolved.ref : null;
+    // Changes and Stash belong to the checkout the Project shows; without it they would act on the main one.
+    const selection = useProjectSelectionUiState(React.useMemo(() => {
+        const keys = ref ? resolveProjectSelectionPreferenceKeys([ref], ref) : null;
+        // One checkout alone can't prove which Home an old unqualified value belongs to.
+        return keys && { ...keys, predecessorStorageKey: null };
+    }, [ref]));
     return resolved.kind === 'resolved'
-        ? <WorkspaceDetailsPanel workspaceRef={resolved.ref} scopeId={props.address.scopeId} destinationTab={props.tab} />
+        ? <WorkspaceDetailsPanel workspaceRef={resolved.ref} activeRootPath={selection.activeRootPath ?? undefined}
+            activeWorktreeId={selection.worktreeId ?? undefined} scopeId={props.address.scopeId} destinationTab={props.tab} />
         : <ProjectOpenResolutionPage resolution={resolved} />;
 }
 
