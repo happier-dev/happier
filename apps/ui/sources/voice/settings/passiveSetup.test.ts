@@ -185,6 +185,7 @@ describe('projectVoiceProviderPassiveSetupFacts', () => {
       passiveRealtimeSetupResult: { v: 1, status: 'authentication_required' },
     })).toEqual({
       executionMachine: 'ready',
+      runtime: 'ready',
       credential: 'missing',
     });
 

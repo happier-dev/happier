@@ -48,6 +48,22 @@ export function createVoiceDictationRuntimeSettingsSnapshot<T extends DictationS
   return projectVoiceDictationRuntimeSettings(settings).settings;
 }
 
+export function refreshVoiceDictationRetryPack<T extends Readonly<{ voice: VoiceSettings }>>(
+  retained: T,
+  settings: DictationSettingsInput,
+): T {
+  const { plan, runtimeSettings } = resolveVoiceDictationSttCapturePlan(settings);
+  if (plan.provider !== 'recorded_audio') return retained;
+  const previous = readLocalConversationVoiceSettings(retained.voice);
+  const current = readLocalConversationVoiceSettings(runtimeSettings.voice).stt;
+  if (previous.stt.provider !== 'local_neural' || current.provider !== 'local_neural') return retained;
+  const { assetId } = current.localNeural;
+  if (assetId === previous.stt.localNeural.assetId) return retained;
+  return { ...retained, voice: writeLocalConversationVoiceSettings(retained.voice, {
+    ...previous, stt: { ...previous.stt, localNeural: { ...previous.stt.localNeural, assetId } },
+  }) };
+}
+
 export function resolveVoiceDictationSttCapturePlan<T extends DictationSettingsInput>(settings: T): Readonly<{
   plan: VoiceSttCapturePlan | { provider: 'hosted'; localNeuralExecution?: never };
   runtimeSettings: T & { voice: VoiceSettings };

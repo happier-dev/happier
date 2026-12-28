@@ -3,6 +3,8 @@ import { VoiceGreetingItem } from '@/voice/settings/panels/VoiceGreetingItem';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import type { VoiceWelcomeSelection } from '@/voice/settings/welcome';
 import { View } from 'react-native';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettingsRouteFocus';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { DropdownMenu, type DropdownMenuItem, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -226,8 +228,15 @@ export function RealtimeProviderFields(props: Readonly<{
     setActionBusy(false);
   }, [props.providerId, retirePreview]);
 
+  const router = useRouter();
+  const repairCredential = React.useCallback(() => {
+    const target = resolveVoiceSettingsRecoveryTarget('configure_credential', props.providerId);
+    if (!target) return;
+    setOpenField(null);
+    router.push(target);
+  }, [props.providerId, router]);
   const { statusRows: catalogStatusRows, catalogRows } = useRealtimeCatalogMenuItems({ catalog: props.catalog, credentialUsable,
-    credentialUnavailableDetail, previewingId, onPreview: playPreview, onRetry: props.onRequestCatalog });
+    credentialUnavailableDetail, previewingId, onPreview: playPreview, onRetry: props.onRequestCatalog, onCredentialRepair: repairCredential });
 
   const write = React.useCallback(async (
     field: RealtimeSettingsFieldDescriptor,

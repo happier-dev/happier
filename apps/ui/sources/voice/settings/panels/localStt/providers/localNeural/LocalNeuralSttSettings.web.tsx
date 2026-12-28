@@ -18,6 +18,7 @@ export function LocalNeuralSttSettings(props: {
   popoverBoundaryRef?: React.RefObject<any> | null;
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
   hideLanguage?: boolean;
+  onInstalledChange?: (packId: string, installed: boolean | null) => void;
 }) {
   const settings = useVoiceSttSettingRefs();
   const purpose = useVoiceSttPurpose();

@@ -17,6 +17,20 @@ const OPENAI_PROVIDER_ID = 'happier.voice.openai/realtime-openai';
 const CODEX_PROVIDER_ID = 'happier.agent.codex/realtime-codex';
 
 describe('voice registry provider selection', () => {
+  it('chooses the first compatible external service without changing future settings', () => {
+    const registry = createDefaultVoiceProviderRegistry({
+      enabledPluginIds: new Set(['happier.voice.elevenlabs', 'happier.voice.openai']),
+    });
+    const future = { schemaVersion: 999, config: { futurePreference: 'keep' } };
+    const settings = voiceSettingsParse({ providerId: null, providers: { [ELEVENLABS_PROVIDER_ID]: future } });
+    const selected = applyVoiceConversationsMode(settings, registry, 'external');
+    expect(selected?.providerId).toBe(OPENAI_PROVIDER_ID);
+    expect(selected?.providers[ELEVENLABS_PROVIDER_ID]).toEqual(future);
+    expect(applyVoiceConversationsMode({
+      ...settings, providers: { ...settings.providers, [OPENAI_PROVIDER_ID]: future },
+    }, registry, 'external')).toBeNull();
+  });
+
   it('can select paid Happier Voice and linked dictation with OpenAI disabled', () => {
     const registry = createDefaultVoiceProviderRegistry({ enabledPluginIds: new Set() });
     const defaults = voiceSettingsParse({});

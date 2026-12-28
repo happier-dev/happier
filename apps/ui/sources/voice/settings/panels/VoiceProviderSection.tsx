@@ -73,6 +73,7 @@ import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProvi
 import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
+import type { VoiceSettingsRetryFact } from '@/voice/settings/voiceSettingsRecovery';
 import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
 import { buildVoiceConversationsPipeline } from '@/voice/settings/pipeline/voicePipelineSteps';
 import { presentVoicePipeline, resolveVoiceReadinessTone } from '@/voice/settings/pipeline/presentVoicePipeline';
@@ -332,6 +333,7 @@ export function useVoiceConversationsReadinessModel(props: {
   selectedProviderCredentialResolving: boolean;
   isCheckingPassiveSetup: boolean;
   checkProviderReadiness: () => void;
+  retryReadinessCheck: (fact: VoiceSettingsRetryFact) => boolean;
   showCheckedReadiness: boolean;
   checkedReadinessRecoveryHandler: ((action: VoiceRoleReadiness['recoveryAction']) => void) | null;
   checkedProviderResult: CheckedVoiceProviderReadinessResult | null;
@@ -954,6 +956,11 @@ export function useVoiceConversationsReadinessModel(props: {
   // Settings checks the selected provider. An open Setup panel only demands Local Agent inventory.
   const checkProviderReadinessRef = React.useRef(checkProviderReadiness);
   checkProviderReadinessRef.current = checkProviderReadiness;
+  const retryReadinessCheck = React.useCallback((fact: VoiceSettingsRetryFact) => {
+    if (!fact.selectedAgent || (fact.code !== 'runtime_unknown' && fact.code !== 'runtime_unavailable')) return false;
+    checkProviderReadinessRef.current('manual');
+    return true;
+  }, []);
   React.useEffect(() => {
     if (selectedReadinessCheckKey && props.autoCheckReadiness) {
       checkProviderReadinessRef.current(props.autoCheckReadiness);
@@ -1053,7 +1060,7 @@ export function useVoiceConversationsReadinessModel(props: {
     serviceTiles, isOff, select, selectService, voice, visibleRows, selectedServiceBillingRows,
     selectedProviderReadiness: effectiveSelectedProviderReadiness,
     selectedProviderCredentialResolving: selectedProviderRow?.credentialResolving === true,
-    isCheckingPassiveSetup, checkProviderReadiness: () => checkProviderReadiness('manual'), showCheckedReadiness, checkedReadinessRecoveryHandler,
+    isCheckingPassiveSetup, checkProviderReadiness: () => checkProviderReadiness('manual'), retryReadinessCheck, showCheckedReadiness, checkedReadinessRecoveryHandler,
     checkedProviderResult, checkedReadinessRecoveryAction, checkedReadinessRevision, checkedReadiness,
     selectedExternalRow, selectedExternalDeclaration, selectedExternalCredentials, selectedExternalContribution,
     selectedExternalHasSavedSecret, selectedExternalHasConnectedAccount, selectedExternalCredentialAccessIsRaw,
@@ -1152,7 +1159,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
   const {
     serviceTiles, isOff, select, selectService, voice, visibleRows, selectedServiceBillingRows, selectedProviderReadiness,
     selectedLocalSpeechReadiness, selectedLocalThinkReadiness, selectedReadinessCheckKey, selectedProviderCredentialResolving,
-    showCheckedReadiness,
+    showCheckedReadiness, retryReadinessCheck,
     checkedProviderResult, checkedReadinessRevision, checkedReadiness,
     selectedExternalRow, selectedExternalDeclaration, selectedExternalCredentials, selectedExternalContribution,
     selectedExternalHasSavedSecret, selectedExternalHasConnectedAccount, selectedExternalCredentialAccessIsRaw,
@@ -1303,6 +1310,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
       title={selectedServiceTitle}
       pipeline={conversationsPipeline.pipeline}
       cardReadiness={conversationsPipeline.cardReadiness}
+      retryCheck={retryReadinessCheck}
       onRecoveryAction={props.onRecoveryAction}
     />
   ) : null;

@@ -5,6 +5,8 @@ import type { FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvaila
 
 import type { DeviceSpeechRecognitionAvailability } from '@/voice/input/deviceSpeechRecognitionAvailability';
 
+import type { NativeConversationModelReadiness } from './nativeConversationModelReadiness';
+
 export type VoiceProviderModeId = 'off' | 'happier' | 'byo' | 'local';
 
 export type VoiceProviderUnavailableReason =
@@ -118,6 +120,7 @@ export type ResolveVoiceProviderAvailabilityInput = Readonly<{
         nativeDevice?: Readonly<{
             requested: boolean;
             speechRecognition?: DeviceSpeechRecognitionAvailability;
+            speechModels?: NativeConversationModelReadiness;
         }>;
     }>;
 }>;

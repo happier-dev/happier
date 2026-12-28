@@ -267,6 +267,8 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
       platformOs: input.platform,
     }).preferredExecution === 'daemon';
     const daemonSpeech = requiresDaemonSpeech ? input.localInput?.daemon?.speech?.[speechRole] : undefined;
+    const nativeModel = providerId === 'local_neural' && !requiresDaemonSpeech
+      ? input.localInput?.nativeDevice?.speechModels?.[speechRole] : undefined;
     const daemonReadiness = requiresDaemonSpeech ? resolveVoiceDaemonHeavyAudioReadiness({
       role, providerId, daemon: input.localInput?.daemon,
       executionMachineId: input.executionMachineId,
@@ -285,8 +287,8 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
         executionMachine: projectVoiceExecutionMachineReadiness(input.executionMachineSelectionKind, input.executionMachineId),
         endpoint: roleEndpoint,
         credential: roleCredential,
-        runtime: projectVoiceDaemonRuntimeReadinessFact(daemonSpeech),
-        model: projectVoiceDaemonModelReadinessFact(daemonSpeech),
+        runtime: nativeModel === undefined ? projectVoiceDaemonRuntimeReadinessFact(daemonSpeech) : 'ready',
+        model: nativeModel ?? projectVoiceDaemonModelReadinessFact(daemonSpeech),
       },
     });
     return { settings: settingsStatus, readiness: readiness.code.endsWith('_unknown')
@@ -370,12 +372,12 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
     runtime = projectUnselectedRuntimeFact(input.local);
   }
 
-  let model: VoiceReadinessFact = 'ready';
-  if (selectedExecutions.length > 0) {
-    model = !requiresDaemon
-      ? 'unknown'
-      : projectVoiceDaemonModelReadinessFact(input.localInput?.daemon);
-  }
+  const nativeModels = input.localInput?.nativeDevice?.speechModels;
+  const modelFacts = [nativeModels?.stt, nativeModels?.tts];
+  if (requiresDaemon) modelFacts.push(projectVoiceDaemonModelReadinessFact(input.localInput?.daemon));
+  const model: VoiceReadinessFact = modelFacts.find(fact => fact && fact !== 'ready' && fact !== 'unknown')
+    ?? (modelFacts.includes('unknown') || (selectedExecutions.length > 0 && modelFacts.every(fact => fact === undefined))
+      ? 'unknown' : 'ready');
 
   return {
     settings,

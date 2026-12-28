@@ -31,6 +31,7 @@ export function LocalNeuralSttSettings(props: {
   popoverBoundaryRef?: React.RefObject<any> | null;
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
   hideLanguage?: boolean;
+  onInstalledChange?: (packId: string, installed: boolean | null) => void;
 }) {
   const settings = useVoiceSttSettingRefs();
   const purpose = useVoiceSttPurpose();
@@ -65,6 +66,7 @@ export function LocalNeuralSttSettings(props: {
     prepareModel, cancelPrepare, clearAssets, checkForUpdates } = useLocalNeuralModelPackState({
     packId: effectivePackId ?? '',
     role: 'stt_sherpa',
+    onInstalledChange: props.onInstalledChange,
     enabled: !usesDaemonExecution && props.cfg.provider === 'local_neural' && Boolean(effectivePackId),
   });
 

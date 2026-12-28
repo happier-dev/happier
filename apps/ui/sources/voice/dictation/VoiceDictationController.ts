@@ -12,6 +12,7 @@ import type {
     StopLocalVoiceCaptureResult,
 } from '@/voice/runtime/input/LocalVoiceCaptureOwner';
 import {
+    refreshVoiceDictationRetryPack,
     resolveVoiceDictationSttCapturePlan,
 } from '@/voice/dictation/voiceDictationRuntimeSettings';
 import type {
@@ -144,7 +145,7 @@ type ActiveDictation = {
     transcriptionSessionId: string | null;
     provider: DictationCaptureProvider;
     executionMachineId: string | null;
-    settings: any;
+    settings: ReturnType<typeof resolveVoiceDictationSttCapturePlan>['runtimeSettings'];
     abortController: AbortController;
     phase: 'starting' | 'listening' | 'transcribing';
     cancelled: boolean;
@@ -705,6 +706,9 @@ export function createVoiceDictationController(deps: Readonly<{
             const attempt = active;
             if (!attempt || attempt.sessionId !== sessionId.trim() || !attempt.failed || snapshot.failure?.canRetry !== true) {
                 return { kind: 'cancelled' };
+            }
+            if (snapshot.failure.reason === 'transcription_model_not_installed') {
+                attempt.settings = refreshVoiceDictationRetryPack(attempt.settings, deps.getSettings());
             }
             attempt.failed = false;
             attempt.retryableRecording = false;

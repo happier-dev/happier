@@ -58,6 +58,8 @@ import { resolveVoiceDaemonDirectRouteAvailability, resolveVoiceDaemonModelAvail
 import type { VoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { captureDaemonVoiceModelCatalogObservation, readDaemonVoiceModelCatalogErrorCode } from './panels/modelCatalog/daemonVoiceModelCatalogObservation';
 
+import { readNativeConversationModelReadiness, resolveNativeConversationModels } from './nativeConversationModelReadiness';
+
 export type VoiceRawSpeechReadinessTarget = Readonly<{
     providerId: string;
     contribution: PluginContributionIdentityV1;
@@ -170,7 +172,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const daemonFeatureAvailability = resolveFeatureAvailabilityArm(resolveRuntimeFeatureDecisionFromSnapshot({
         featureId: 'voice.daemonInference', settings, snapshot: featureSnapshot ?? { status: 'loading' },
     }));
-    const [{ models, modelError }, credentials, nativeDeviceSpeechRecognition, inspectedConnectedPurposes] = await Promise.all([
+    const [{ models, modelError }, credentials, nativeDeviceSpeechRecognition, nativeDeviceSpeechModels, inspectedConnectedPurposes] = await Promise.all([
         (async () => {
             let models: readonly DaemonVoiceInferenceModelStatus[] = [];
             let modelError: Parameters<typeof resolveVoiceDaemonModelAvailabilityFromCatalogState>[0]['errorCode'] = null;
@@ -192,6 +194,8 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
             ? TokenStorage.getCredentialsForServerUrl(appliedServer.serverUrl, { serverId: appliedServer.serverId }) : null,
         platform === 'web' || dictation?.source === 'hosted' || stt.provider !== 'device' ? 'unknown' as const
             : import('expo-speech-recognition').then(({ ExpoSpeechRecognitionModule }) => readDeviceSpeechRecognitionAvailability(ExpoSpeechRecognitionModule), () => 'unknown' as const),
+        purpose === 'conversation' && input.isCurrent()
+            ? readNativeConversationModelReadiness(resolveNativeConversationModels(voice, platform)) : undefined,
         context.services?.readConnectedAccountPurposes?.(context.signal),
     ]);
     const modelAvailability = resolveVoiceDaemonModelAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
@@ -199,7 +203,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const selectedMachine = machine.machineId ? resolveMachineForActiveServerFromState(state, machine.machineId, { serverId }) : null;
     const localAvailability = resolveVoiceProviderLocalAvailability({ serverFeatures, daemonFeatureEnabled,
         daemonFeatureAvailability, platformOs: platform,
-        browserSpeechCapability: readPassiveBrowserWebSpeechCapability({ platformOs: platform }), nativeDeviceSpeechRecognition,
+        browserSpeechCapability: readPassiveBrowserWebSpeechCapability({ platformOs: platform }), nativeDeviceSpeechRecognition, nativeDeviceSpeechModels,
         daemonModelState: modelAvailability.modelState, daemonRuntimeState: modelAvailability.runtimeState,
         daemonSpeech: {
             stt: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
@@ -208,7 +212,8 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
                 statuses: models, kind: 'tts_sherpa', selectedPackId: tts.localNeural.assetId }),
         },
         daemonPcmCapture: resolveDaemonSpeechPcmCaptureAvailability(), daemonDirectRouteAvailability: resolveVoiceDaemonDirectRouteAvailability({
-            serverFeatures, credentials, endpoint: selectedMachine?.daemonState?.peerMediation?.loopback?.endpoint ?? null }) });
+            serverId, machineId: machine.machineId, serverFeatures, credentials,
+            endpoint: selectedMachine?.daemonState?.peerMediation?.loopback?.endpoint ?? null }) });
     const purposeSnapshot = getConnectedAccountCatalogValue(scope, 'purposes');
     const connectedPurposes = inspectedConnectedPurposes === undefined
         ? purposeSnapshot.status === 'ready' && !purposeSnapshot.stale ? purposeSnapshot.value : null

@@ -44,7 +44,7 @@ const directEndpoint = {
 };
 
 describe('resolveVoiceQaTransportReadiness', () => {
-  it('reports ready only when the canonical machine, direct endpoint, profile, and socket inputs are ready', () => {
+  it('reports browser readiness with an advertised endpoint and without desktop locality', () => {
     expect(resolveVoiceQaTransportReadiness({
       serverFeatures: createFeatures([43123]),
       serverId: 'server-1',
@@ -57,7 +57,7 @@ describe('resolveVoiceQaTransportReadiness', () => {
       activeSocketId: 'socket-1',
     })).toEqual({
       machineControlPortAuthorized: true,
-      directLoopbackEndpointReady: true,
+      directLoopbackEndpointReady: false,
       accountProfileReady: true,
       activeServerSocketReady: true,
     });

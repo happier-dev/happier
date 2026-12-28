@@ -367,6 +367,33 @@ async function selectCredentialSource(entry: NonNullable<ReturnType<ReturnType<t
 }
 
 describe('BundledSpeechSettings', () => {
+  it.each([
+    { providerId: GOOGLE_GEMINI_STT_ID, role: 'stt', key: 'language' },
+    { providerId: GOOGLE_CLOUD_TTS_ID, role: 'tts', key: 'languageCode' },
+  ] as const)('restores automatic language after reopening $role', async ({ providerId, role, key }) => {
+    const { createBundledLocalSttProviderSpec, createBundledLocalTtsProviderSpec } = await import('./BundledSpeechSettings');
+    const entry = createDefaultVoiceProviderRegistry().get(providerId)!;
+    const voice = voiceWithRootProviderConfig(providerId, { ...entry.providerSettings!.defaultConfig, [key]: 'fr-FR' });
+    const setVoice = vi.fn<(next: VoiceSettings) => void>();
+    const render = (next: VoiceSettings) => {
+      if (role === 'stt') {
+        const Settings = createBundledLocalSttProviderSpec(entry)!.Settings!;
+        return <Settings cfgStt={{ provider: providerId }} setStt={vi.fn()} voice={next} setVoice={setVoice} />;
+      }
+      const Settings = createBundledLocalTtsProviderSpec(entry)!.Settings!;
+      return <Settings cfgTts={VoiceLocalTtsSchema.parse({ provider: providerId })} setTts={vi.fn()}
+        voice={next} setVoice={setVoice} networkTimeoutMs={15_000} />;
+    };
+    const screen = await renderScreen(render(voice));
+    const language = () => screen.tree.root.findAllByType(DropdownMenu)
+      .find(row => row.props.items.some((item: { id: string }) => item.id === 'fr-FR'))!;
+    await act(async () => language().props.onSelect(''));
+    expect(setVoice.mock.calls[0]?.[0].providers[providerId]?.config).toMatchObject({ [key]: '' });
+    await screen.update(render(setVoice.mock.calls[0]![0]));
+    expect(language().props.selectedId).toBe('');
+    expect(language().props.items.filter((item: { id: string }) => item.id === '')).toHaveLength(1);
+  });
+
   it('leaves recognition language to Dictation while retaining the engine configuration', async () => {
     const { createBundledLocalSttProviderSpec } = await import('./BundledSpeechSettings');
     const spec = createBundledLocalSttProviderSpec(createDefaultVoiceProviderRegistry().get(GOOGLE_GEMINI_STT_ID)!);

@@ -47,6 +47,8 @@ export function resolveVoiceQaTransportReadiness(input: Readonly<{
   return {
     machineControlPortAuthorized,
     directLoopbackEndpointReady: resolveVoiceDaemonDirectRouteAvailability({
+      serverId: input.serverId,
+      machineId: input.machineId,
       serverFeatures: input.serverFeatures,
       credentials: input.credentials,
       endpoint: input.directEndpoint,

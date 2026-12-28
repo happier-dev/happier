@@ -15,6 +15,9 @@ import * as voiceSettings from '@/sync/domains/settings/voiceSettings';
 import { getLocalSttProviderSpec } from '@/voice/settings/panels/localStt/providers/registry';
 import { getLocalTtsProviderSpec } from '@/voice/settings/panels/localTts/providers/registry';
 
+import { applyVoiceConversationsMode, resolveVoiceDictationSttSource } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+
 import { buildVoiceConversationsPipeline, buildVoiceDictationPipeline } from './voicePipelineSteps';
 
 const machine = { machineId: 'machine-a', machineLabel: 'Computer' };
@@ -22,6 +25,20 @@ const blocked: VoiceRoleReadiness = {
     role: 'conversation_tts', providerId: 'local_conversation', status: 'needs_setup',
     code: 'credential_missing', reasonKey: 'voice.readiness.credential_missing', recoveryAction: 'configure_credential',
 };
+
+describe('Dictation pipeline', () => {
+    it.each(['hosted', 'same_as_local'] as const)('places %s hosted recognition in the cloud', (sttBinding) => {
+        const registry = createDefaultVoiceProviderRegistry();
+        const hosted = applyVoiceConversationsMode(voiceSettingsDefaults, registry, 'hosted')!;
+        const voice = { ...hosted, dictation: { ...hosted.dictation, sttBinding } };
+        expect(resolveVoiceDictationSttSource(voice, registry)).toBe('hosted');
+        const hear = (sttProviderId: string) => buildVoiceDictationPipeline({
+            sttProviderId, sttTitle: 'Recognition', localNeuralExecution: null, readiness: null, machine, registry,
+        }).steps[0]?.placement;
+        expect(hear('device')).toEqual({ kind: 'this_device' });
+        expect(hear(resolveVoiceDictationSttSource(voice, registry))).toEqual({ kind: 'cloud' });
+    });
+});
 
 describe('local Voice pipeline', () => {
     it('names the admitted default Agent and retains its exact setup destination', async () => {

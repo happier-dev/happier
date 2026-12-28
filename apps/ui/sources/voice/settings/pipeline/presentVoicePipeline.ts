@@ -19,6 +19,7 @@ export type VoicePipelineStepPresentation = Readonly<{
     where: string;
     whereIcon: IconName;
     readiness: Readonly<{
+        code: VoiceRoleReadiness['code'];
         tone: Exclude<VoiceReadinessTone, 'ready' | 'unknown'>;
         message: string;
         recoveryAction: VoiceRoleReadiness['recoveryAction'] | null;
@@ -131,6 +132,7 @@ function presentReadiness(readiness: VoiceRoleReadiness, translate: Translate, p
     if (!tone || tone === 'ready' || (tone === 'unknown' && !isVoiceReadinessCouldNotCheck(readiness))) return null;
     const copy = resolveVoiceProviderReadinessPresentation(readiness, translate, service, { machineName });
     return {
+        code: readiness.code,
         tone: tone === 'unknown' ? 'waiting' : tone,
         message: copy.summary,
         recoveryAction: readiness.recoveryAction === 'none' ? null : readiness.recoveryAction,

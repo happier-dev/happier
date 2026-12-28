@@ -7,6 +7,8 @@ import {
 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import type { VoiceProviderSettingsJsonValueV1 } from '@happier-dev/protocol/voice/realtime/providerSettings';
 import * as React from 'react';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettingsRouteFocus';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
@@ -276,6 +278,13 @@ const SessionVoicePicker = React.memo(function SessionVoicePicker(
     [field.path, providerId, write],
   );
 
+  const router = useRouter();
+  const repairCredential = React.useCallback(() => {
+    const target = resolveVoiceSettingsRecoveryTarget('configure_credential', providerId);
+    if (!target) return;
+    setOpen(false);
+    router.push(target);
+  }, [providerId, router]);
   const { statusRows, catalogRows: voiceRows } = useRealtimeCatalogMenuItems({
     catalog,
     credentialUsable: true,
@@ -286,6 +295,7 @@ const SessionVoicePicker = React.memo(function SessionVoicePicker(
     inUseId: inUse?.providerContributionId === providerId ? inUseId : null,
     category: t('sessionVoice.voicesHeading', { provider: providerLabel }),
     onRetry: requestCatalog,
+    onCredentialRepair: repairCredential,
   });
   const accountVoiceName = nameOf(accountVoiceId);
   const items = React.useMemo(

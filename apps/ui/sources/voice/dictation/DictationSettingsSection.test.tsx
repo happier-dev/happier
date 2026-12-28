@@ -41,6 +41,17 @@ vi.mock('expo-file-system', () => ({
   get File() { return dictationFs.fs.File; },
   Paths: { document: 'file:///docs/' },
 }));
+vi.mock('@/voice/settings/voiceDeviceModelPackOperation', () => import('@/voice/settings/voiceDeviceModelPackOperation.native'));
+vi.mock('expo-file-system/legacy', () => ({
+  FileSystemSessionType: { FOREGROUND: 'foreground' },
+  createDownloadResumable: (_url: string, fileUri: string) => ({
+    downloadAsync: async () => {
+      dictationFs.files.set(fileUri, new Uint8Array([1]));
+      return { status: 200, headers: {} };
+    },
+    cancelAsync: async () => {},
+  }),
+}));
 const providerFocus = vi.hoisted(() => vi.fn());
 const daemonResponse = vi.hoisted(() => vi.fn<(method: string, payload: unknown) => Promise<unknown>>());
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -229,6 +240,45 @@ function dictationRecoverActions(tree: { root: { findAll: (predicate: (node: any
 }
 
 describe('DictationSettingsSection', () => {
+  it('updates readiness when the selected native pack is installed and removed in its row', async () => {
+    const { DictationSettingsSection } = await import('./DictationSettingsSection');
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const { Modal } = await import('@/modal');
+    const { resolveModelPackManifestUrl } = await import('@/voice/modelPacks/manifests');
+    const packId = 'sherpa-onnx-streaming-zipformer-en-2023-06-26';
+    dictationFs = createMemFs();
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse({
+      actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } },
+      voice: { dictation: { sttBinding: 'explicit', language: 'en', stt: {
+        provider: 'local_neural', localNeural: { assetId: packId, execution: 'device' },
+      } } },
+    }));
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    onTestFinished(async () => { confirm.mockRestore(); vi.unstubAllGlobals(); await account.dispose(); });
+    const manifestUrl = resolveModelPackManifestUrl({ packId });
+    const manifest = { packId, kind: 'stt_sherpa', model: 'zipformer_transducer', version: 'v1',
+      files: [{ path: 'model.onnx', url: 'https://example.com/model.onnx', sizeBytes: 1,
+        sha256: createHash('sha256').update(new Uint8Array([1])).digest('hex') }] };
+    const fetchForAccount = globalThis.fetch;
+    if (!manifestUrl) throw new Error('Expected a published STT model pack');
+    vi.stubGlobal('fetch', ((input, init) => new URL(String(input)).pathname === new URL(manifestUrl).pathname
+      ? Promise.resolve(Response.json(manifest)) : fetchForAccount(input, init)) satisfies typeof fetch);
+    const setVoice = vi.fn();
+    const { tree } = await renderScreen(<DictationSettingsSection voice={account.settings.voice}
+      setVoice={setVoice} executionMachineId={null} localAvailability={localAvailability} />);
+    const row = (title: string) => tree.root.findAll(node => node.props.title === title)
+      .find(node => typeof node.props.onPress === 'function');
+    const removeRow = () => row(t('settingsVoice.local.localNeuralStt.removeModelFiles.title'));
+    expect(dictationCardReadiness(tree)?.reasonKey).toBe('voice.readiness.model_missing');
+    await act(async () => { row(t('settingsVoice.local.localNeuralStt.modelFiles.title'))!.props.onPress(); });
+    await vi.waitFor(() => expect(removeRow()).toBeDefined());
+    expect.soft(dictationCardReadiness(tree)?.status).toBe('ready');
+    await act(async () => { removeRow()!.props.onPress(); });
+    await vi.waitFor(() => expect(removeRow()).toBeUndefined());
+    expect(dictationCardReadiness(tree)?.reasonKey).toBe('voice.readiness.model_missing');
+    expect(setVoice).not.toHaveBeenCalled();
+  });
+
   it('offers phone recovery for Auto Parakeet saved on web and starts the chosen native model', async () => {
     const parakeet = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
     const phonePack = 'sherpa-onnx-streaming-zipformer-en-2023-06-26';
@@ -639,7 +689,7 @@ describe('DictationSettingsSection', () => {
       (option: { id: string }) => option.id === list.props.value)).toBe(true);
   });
 
-  it('checks the exact selected native Local Neural pack when the page opens, once while the passive check is pending', async () => {
+  it.each([false, true])('checks the exact selected native Local Neural pack on open and recovers a failed read (%s)', async failFirstRead => {
     const { DictationSettingsSection } = await import('./DictationSettingsSection');
     const localDirect = readLocalDirectVoiceSettings(voiceSettingsDefaults);
     const localConversation = readLocalConversationVoiceSettings(voiceSettingsDefaults);
@@ -688,6 +738,7 @@ describe('DictationSettingsSection', () => {
     const readBoundary = vi.spyOn(dictationFs.fs.File.prototype, 'text').mockImplementation(async function (this: { uri: string }) {
       metadataReads.push(this.uri);
       await pendingModelReadiness;
+      if (failFirstRead && metadataReads.length === 1) throw new Error('device storage temporarily unavailable');
       return readMetadata.call(this);
     });
     onTestFinished(() => { readBoundary.mockRestore(); });
@@ -728,6 +779,13 @@ describe('DictationSettingsSection', () => {
       await Promise.resolve();
     });
 
+    if (failFirstRead) {
+      expect(dictationCardReadiness(tree)).toMatchObject({ reasonKey: 'voice.readiness.model_unknown', recoveryAction: 'retry' });
+      const recover = tree.root.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.startsWith('settings.voice.dictation.pipeline.')
+        && node.props.testID.endsWith('.recover') && typeof node.props.onPress === 'function')[0]!;
+      await act(async () => recover.props.onPress());
+    }
     expect(dictationCardReadiness(tree)?.status).toBe('ready');
     expect(setVoice).not.toHaveBeenCalled();
   });

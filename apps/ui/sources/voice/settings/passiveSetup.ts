@@ -87,6 +87,7 @@ export function projectVoiceProviderPassiveSetupFacts(
   if (passiveRealtimeSetup?.status === 'authentication_required') {
     return Object.freeze({
       executionMachine: 'ready',
+      runtime: 'ready',
       credential: 'missing',
     });
   }

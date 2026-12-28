@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
+import { HappierFieldRow, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { resolveVoiceAgentCatalogSelectionV1, voiceAgentCatalogSelectionValueV1 } from '@happier-dev/protocol/voice/settings/voiceAgentSelection';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
+import { selectVoiceSpeechProvider } from '@/voice/registry/providerSelection';
 import { updateVoiceRoleModelChoice } from '@/voice/settings/roleModelChoice';
 import { updateVoiceLocalConversationSetting } from '@/voice/settings/voiceSettingBinding';
 import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
@@ -174,7 +175,14 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
       summary: { value: speakStep?.engine.title ?? '', qualifier: placementQualifier(speakStep) } },
   ].map((tab) => ({ ...tab, id: tab.id as Stage, icon: <Icon name={STAGE_GLYPHS[tab.id as Stage]} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> }));
 
-  const setCfg = (patch: Partial<typeof cfg>) => props.setVoice(writeLocalConversationVoiceSettings(voice, { ...cfg, ...patch }));
+  const setCfg = (patch: Partial<typeof cfg>) => {
+    const next = patch.stt && patch.stt.provider !== cfg.stt.provider
+      ? selectVoiceSpeechProvider(voice, voiceSettingsDeclarationRegistry, patch.stt.provider, 'conversation_stt')
+      : patch.tts && patch.tts.provider !== cfg.tts.provider
+        ? selectVoiceSpeechProvider(voice, voiceSettingsDeclarationRegistry, patch.tts.provider, 'conversation_tts')
+        : voice;
+    if (next) props.setVoice(writeLocalConversationVoiceSettings(next, { ...cfg, ...patch }));
+  };
 
   return (
     <View style={styles.panel} testID="settings.voice.local.stack">
@@ -227,10 +235,13 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
         <VoiceProcessingLine
           testID="settings.voice.local.privacy"
           lead={privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybrid')
-            : privacy.kind === 'device_speech' ? t('settingsVoice.pages.privacy.deviceAudio')
+            : privacy.kind === 'device_speech' ? joinHappierFacts(t('settingsVoice.pages.privacy.deviceAudio'), privacy.cloudService) ?? undefined
             : t('settingsVoice.pages.conversations.privacyCloudStages', { count: privacy.cloudStages })}
           detail={privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybridDetail', { place: privacy.audioPlace })
-            : privacy.kind === 'device_speech' ? t('settingsVoice.pages.privacy.devicePolicy')
+            : privacy.kind === 'device_speech' ? joinHappierFacts(
+                t('settingsVoice.pages.privacy.devicePolicy'),
+                privacy.cloudService ? t('settingsVoice.pages.privacy.servicePolicy') : null,
+              ) ?? ''
             : t('settingsVoice.pages.privacy.servicePolicy')}
         />
       ) : null}

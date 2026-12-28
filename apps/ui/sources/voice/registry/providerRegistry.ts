@@ -125,7 +125,7 @@ export function projectExternalConversationVoiceDescriptor(input: Readonly<{
       selectionOptions: Object.freeze([Object.freeze({
         id: 'default', modeId: 'default', order: 10_000,
         titleKey: typeof declaration.title === 'string' ? declaration.title : declaration.title.fallback,
-        subtitleKey: '', configPatch: providerSettings.defaultConfig,
+        subtitleKey: '',
       })]),
     }),
     declaration,

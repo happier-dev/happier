@@ -14,6 +14,7 @@ import {
   listModelPackCatalogEntries,
   resolveCanonicalModelPackId,
 } from '@happier-dev/protocol/modelPacks/catalog';
+import { isDaemonVoiceModelRuntimeSupported } from '@/voice/modelPacks/daemonVoiceModelRuntimeSupport';
 import { formatModelPackDisplayName } from '@/voice/modelPacks/formatDisplayName';
 
 /**
@@ -185,9 +186,7 @@ export function buildModelCatalogRowsForKind(
     }));
   return [...builtIns, ...external].flatMap((entry): readonly ModelCatalogRow[] => {
     const status = statusByPackId.get(entry.packId);
-    const runtimeSupported = entry.publicationAvailable
-      && status?.runtimeSupported === true
-      && (entry.runtimeFamily === null || status.runtimeFamily === entry.runtimeFamily);
+    const runtimeSupported = entry.publicationAvailable && isDaemonVoiceModelRuntimeSupported(status);
     // A daemon can refuse execution until the person accepts this exact external
     // pack's terms. That review is an admission path, not runtime capability:
     // keep the row actionable without reporting the pack as runtime-supported.

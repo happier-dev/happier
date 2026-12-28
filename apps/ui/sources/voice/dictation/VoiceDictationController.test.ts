@@ -122,6 +122,7 @@ let speechHome: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>>;
 let speechReply: (() => Promise<string | null | undefined>) | null = null;
 type SpeechFault = 'credential_unavailable' | 'machine_unavailable' | 'transfer_failed' | 'provider_secret_raw_error' | 'model_not_installed';
 let speechFault: SpeechFault | null = null;
+let unavailableSpeechPackId: string | null = null;
 /** The spy observes the public call and delegates every decision to the real owner. */
 function createTranscriptionProbe(reply: (observed: RecordedAudioTranscriptionRequest) => Promise<string | null | undefined> = async () => null,
     fault?: SpeechFault) {
@@ -150,7 +151,7 @@ beforeEach(async ({ task }) => {
     (Platform as unknown as { OS: string }).OS = webCase ? 'web' : ORIGINAL_PLATFORM_OS;
     files = createExpoFileSystemFileMock();
     physicalRecognition.start.mockClear();
-    speechReply = null; speechFault = null;
+    speechReply = null; speechFault = null; unavailableSpeechPackId = null;
     network.resetRequests();
     const serverUrl = 'https://dictation-controller.test';
     await network.addHome(serverUrl, 'artifact-account');
@@ -197,7 +198,9 @@ beforeEach(async ({ task }) => {
                 : { ...result, path: '/tmp/controller.m4a' };
         }
         if (method.endsWith('stt.transcribe') || method === 'daemon.voice.speech.transcribe') {
-            if (speechFault === 'model_not_installed') return { ok: false, error: 'model not installed', errorCode: speechFault };
+            if (speechFault === 'model_not_installed' || (unavailableSpeechPackId && request.packId === unavailableSpeechPackId)) {
+                return { ok: false, error: 'model not installed', errorCode: 'model_not_installed' };
+            }
             if (speechFault === 'credential_unavailable') return DaemonVoiceSpeechTranscribeResponseSchema.parse({ ok: false, errorCode: speechFault });
             if (speechFault === 'provider_secret_raw_error') throw Object.assign(new Error('private provider detail'), { code: speechFault });
             const text = await speechReply?.() ?? '';
@@ -1654,6 +1657,40 @@ describe('createVoiceDictationController', () => {
         expect(voiceDictationFailureNeedsSetup(failure!.reason)).toBe(true);
         if (enabled) expect(resolveVoiceDictationFailureTranslationKey(failure!.reason)).toBe('voice.readiness.model_missing');
         else expect(network.requests).toHaveLength(0);
+    });
+
+    it('retries the same recording and Machine with the repaired local neural pack', async () => {
+        unavailableSpeechPackId = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
+        let assetId = unavailableSpeechPackId;
+        let provider = 'local_neural';
+        let configuredMachine = 'machine-ready-at-start';
+        const transcribeRecordedAudio = createTranscriptionProbe(async () => 'recovered from the same recording');
+        const captureOwner = createRealCaptureBoundary({ recordedUri: () => 'file:///dictation-repair.m4a' });
+        const controller = createVoiceDictationController({
+            captureOwner,
+            getSettings: () => ({ voice: { dictation: { sttBinding: 'explicit', stt: {
+                provider, localNeural: { execution: 'daemon', assetId },
+            } } } }),
+            resolveExecutionMachineId: () => configuredMachine,
+            ...TEST_RECORDED_AUDIO_BOUNDARY,
+            transcribeRecordedAudio,
+        });
+        await expect(controller.toggle('session-1')).resolves.toEqual({ kind: 'started' });
+        await expect(controller.toggle('session-1')).resolves.toEqual({ kind: 'cancelled' });
+        expect(controller.getSnapshot().failure).toMatchObject({ reason: 'transcription_model_not_installed', canRetry: true });
+
+        configuredMachine = 'different-machine';
+        provider = 'happier.voice.openai-compat/stt';
+        assetId = 'sherpa-onnx-streaming-zipformer-en-2023-06-26';
+        await expect(controller.retry('session-1')).resolves.toEqual({ kind: 'cancelled' });
+        expect(controller.getSnapshot().failure).toMatchObject({ reason: 'transcription_model_not_installed', canRetry: true });
+
+        provider = 'local_neural';
+        await expect(controller.retry('session-1')).resolves.toEqual({ kind: 'completed', text: 'recovered from the same recording' });
+        expect(transcribeRecordedAudio).toHaveBeenLastCalledWith(expect.objectContaining({
+            uri: 'file:///dictation-repair.m4a', executionMachineId: 'machine-ready-at-start',
+        }));
+        expect(captureOwner.startCapture).toHaveBeenCalledTimes(1);
     });
 
     it.each([

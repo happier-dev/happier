@@ -1,4 +1,27 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { publishLocalDaemonStatus } from '@/components/settings/machines/localControl/localDaemonSharedState';
+import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystemTaskRunner';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+
+const systemTasks = vi.hoisted(() => ({ runner: null as ReturnType<typeof createManualSystemTaskRunner>['runner'] | null }));
+vi.mock('@/components/systemTasks/systemTasksRuntime', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/components/systemTasks/systemTasksRuntime')>();
+    return { ...actual, getSystemTasksRunner: () => systemTasks.runner ?? actual.getSystemTasksRunner() };
+});
+
+const machineId = 'machine-1';
+function localAddress() {
+    return { serverId: getActiveServerSnapshot().serverId, machineId };
+}
+
+function reportLocalDaemon() {
+    systemTasks.runner = createManualSystemTaskRunner().runner;
+    publishLocalDaemonStatus(systemTasks.runner, { machineId, daemonServerUrl: getActiveServerSnapshot().serverUrl });
+}
+
+beforeEach(() => {
+    systemTasks.runner = null;
+});
 
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import type {
@@ -16,6 +39,7 @@ import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev
 import { parseAuthCredentials } from '@/auth/storage/tokenStorage';
 
 import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';
+import { buildModelCatalogRows } from './panels/modelCatalog/buildModelCatalogRows';
 import {
     projectVoiceDaemonExecutionMachineReadinessFact,
     projectVoiceDaemonRuntimeReadinessFact,
@@ -120,6 +144,19 @@ function modelStatus(
 }
 
 describe('resolveVoiceProviderLocalAvailability', () => {
+    it('agrees with the model picker about an installed streaming plugin pack', () => {
+        const status = modelStatus('stt_sherpa', {
+            packId: 'example.speech/recognizer', model: 'Plugin Recognizer',
+            pluginIdentity: { pluginId: 'example.speech', packId: 'recognizer' },
+            runtimeFamily: 'sherpa_zipformer_streaming',
+        });
+        expect(buildModelCatalogRows({ statuses: [status], selectedSttPackId: status.packId, selectedTtsPackId: null }).stt)
+            .toContainEqual(expect.objectContaining({ packId: status.packId, canSetDefault: true }));
+        expect(resolveVoiceDaemonModelKindAvailabilityFromCatalogState({
+            statuses: [status], loading: false, errorCode: null, kind: 'stt_sherpa', selectedPackId: status.packId,
+        })).toEqual({ modelState: 'ready', runtimeState: 'available' });
+    });
+
     it.each([true, false])('reads hosted Voice admission from the server feature envelope (%s)', (enabled) => {
         const serverFeatures = createRootLayoutFeaturesResponse({
             features: { voice: { enabled: true, happierVoice: { enabled } } },
@@ -402,7 +439,9 @@ describe('resolveVoiceProviderLocalAvailability', () => {
             directTunnelEnabled: true,
             directTunnelAllowedPorts: [3005],
         });
+        reportLocalDaemon();
         const directRoute = resolveVoiceDaemonDirectRouteAvailability({
+            ...localAddress(),
             serverFeatures,
             endpoint: directEndpoint,
             credentials: parseAuthCredentials(credentials),
@@ -440,6 +479,23 @@ describe('resolveVoiceProviderLocalAvailability', () => {
         });
     });
 
+    it.each([false, true])('uses relay policy on web even with a loopback advert (relay=%s)', (relayEnabled) => {
+        const serverFeatures = createFeatures({
+            serverRoutedEnabled: relayEnabled,
+            caps: relayEnabled ? relayCaps : null,
+            disabledReason: relayEnabled ? null : 'server_routed_live_stream_disabled',
+            directRpcEnabled: true,
+        });
+        const route = resolveVoiceDaemonDirectRouteAvailability({
+            ...localAddress(),
+            serverFeatures, endpoint: directEndpoint, credentials: { token: 'token-1', secret: 'secret-1' },
+        });
+        const availability = resolveVoiceProviderLocalAvailability({
+            platformOs: 'web', daemonFeatureEnabled: true, serverFeatures, daemonDirectRouteAvailability: route,
+        });
+        expect(availability.daemon?.route).toBe(relayEnabled ? 'relay' : 'relay_disabled');
+    });
+
     it('fails closed before capture when tunnel direct is enabled but STT machine-RPC direct and relay are disabled', () => {
         const serverFeatures = createFeatures({
             serverRoutedEnabled: false,
@@ -449,7 +505,9 @@ describe('resolveVoiceProviderLocalAvailability', () => {
             directTunnelEnabled: true,
             directTunnelAllowedPorts: [3005],
         });
+        reportLocalDaemon();
         const directRoute = resolveVoiceDaemonDirectRouteAvailability({
+            ...localAddress(),
             serverFeatures,
             endpoint: directEndpoint,
             credentials: { token: 'token-1', secret: 'secret-1' },
@@ -493,7 +551,9 @@ describe('resolveVoiceProviderLocalAvailability', () => {
             endpoint: null,
         },
     ])('keeps passive machine-RPC direct unavailable when $label', ({ credentials, endpoint }) => {
+        reportLocalDaemon();
         expect(resolveVoiceDaemonDirectRouteAvailability({
+            ...localAddress(),
             serverFeatures: createFeatures({
                 serverRoutedEnabled: false,
                 caps: null,

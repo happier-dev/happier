@@ -1,8 +1,11 @@
 import * as React from 'react';
+import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
+import { createVoiceProviderRegistry } from '@/voice/registry/providerRegistry';
+import { commitExternalVoiceProviderRegistration, removeExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -416,7 +419,110 @@ async function renderThink(voice: VoiceSettings, setVoice: (next: VoiceSettings)
   return screen;
 }
 
+const EXTERNAL_CONVERSATION_STT_PROVIDER_ID = 'acme.conversation/stt';
+
+function registerExternalConversationSttProvider(): void {
+  const declaration = VoiceProviderContributionSchema.parse({
+    id: 'stt',
+    title: 'Acme Conversation',
+    kind: 'speech',
+    roles: ['conversation_stt'],
+    platforms: ['ios'],
+    settings: {
+      schemaVersion: 2,
+      fields: [{
+        id: 'model',
+        title: 'Model',
+        schema: { type: 'string', minLength: 1, maxLength: 128 },
+        default: 'acme-default',
+        presentation: { control: 'text' },
+      }],
+    },
+  });
+  if (declaration.kind !== 'speech') throw new Error('expected speech declaration');
+  const descriptor = createVoiceProviderRegistry({
+    bundledContributions: [{
+      pluginId: 'acme.conversation',
+      providerId: EXTERNAL_CONVERSATION_STT_PROVIDER_ID,
+      declaration,
+    }],
+    bundledPresentations: [{
+      providerId: EXTERNAL_CONVERSATION_STT_PROVIDER_ID,
+      settingsSectionId: 'voice.acme.conversation',
+      createSettingsSpec: () => ({
+        titleKey: 'Acme Conversation',
+        subtitleKey: 'Configurable external speech',
+        detailKey: 'Configurable external speech',
+        iconName: 'cloud',
+        fields: [{
+          fieldId: 'model',
+          titleKey: 'Model',
+          subtitleKey: 'Model',
+        }],
+        test: null,
+      }),
+    }],
+  }).get(EXTERNAL_CONVERSATION_STT_PROVIDER_ID);
+  if (!descriptor) throw new Error('expected external Voice descriptor');
+  const token = {};
+  commitExternalVoiceProviderRegistration({
+    token,
+    pluginId: 'acme.conversation',
+    localId: 'stt',
+    providerId: EXTERNAL_CONVERSATION_STT_PROVIDER_ID,
+    descriptor,
+    adapter: null,
+  });
+  onTestFinished(() => removeExternalVoiceProviderRegistration(token));
+}
+
 describe('LocalConversationSection', () => {
+  it('initializes the selected contributed speech provider before editing its settings', async () => {
+    registerExternalConversationSttProvider();
+    const LocalConversationSection = await loadLocalConversationSection();
+    const setVoice = vi.fn<(next: VoiceSettings) => void>();
+    const voice = createLocalConversationVoice();
+    expect(voice.providers[EXTERNAL_CONVERSATION_STT_PROVIDER_ID]).toBeUndefined();
+    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
+    const chooser = findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.speechRecognitionTitle'))!;
+    expect(chooser.props.items.some((item: DropdownMenuItem) => item.id === EXTERNAL_CONVERSATION_STT_PROVIDER_ID)).toBe(true);
+    await act(async () => chooser.props.onSelect(EXTERNAL_CONVERSATION_STT_PROVIDER_ID));
+    const selected = setVoice.mock.lastCall![0];
+    expect(selected.providers[EXTERNAL_CONVERSATION_STT_PROVIDER_ID]).toEqual({
+      schemaVersion: 2, config: { model: 'acme-default' },
+    });
+  });
+
+  it.each([
+    { stage: 'hear', providerId: 'happier.voice.google/gemini-stt', title: 'speechRecognitionTitle', field: 'language' },
+    { stage: 'speak', providerId: 'happier.voice.google/google-cloud-tts', title: 'voiceEngineTitle', field: 'languageCode' },
+  ] as const)('opens and edits the selected $stage provider on its first selection', async ({ stage, providerId, title, field }) => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const setVoice = vi.fn<(next: VoiceSettings) => void>();
+    const render = (voice: VoiceSettings) => <LocalConversationSection voice={voice} setVoice={setVoice} />;
+    const voice = createLocalConversationVoice();
+    const settings = voiceSettingsParse({ ...voice, providers: { ...voice.providers, [providerId]: null } });
+    expect(settings.providers[providerId]).toBeUndefined();
+    const screen = await renderSettingsView(render(settings));
+    await chooseStage(screen, stage);
+    const chooser = () => findDropdownByItemTriggerTitle(screen, t(`settingsVoice.pages.conversations.${title}`))!;
+    const select = async (id: string) => {
+      await act(async () => chooser().props.onSelect(id));
+      return setVoice.mock.lastCall![0];
+    };
+    const first = await select(providerId);
+    expect(first.providers[providerId]?.config).toMatchObject({ [field]: '' });
+    await screen.update(render(first));
+
+    const language = screen.findAll((node) => node.type === DropdownMenu
+      && node.props.items?.some((item: { id: string }) => item.id === 'fr-FR'))[0]!;
+    await act(async () => language.props.onSelect('fr-FR'));
+    await screen.update(render(setVoice.mock.lastCall![0]));
+    await screen.update(render(await select('device')));
+    const reselected = await select(providerId);
+    expect(reselected.providers[providerId]?.config).toMatchObject({ [field]: 'fr-FR' });
+  });
+
   it('shows Hear first, keeps Think and Speak one press away, and says where your words go once', async () => {
     const LocalConversationSection = await loadLocalConversationSection();
     const setVoice = vi.fn();

@@ -164,7 +164,7 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
         onRecover: () => recoverVoiceSettingsReadiness(recoveryAction, (action) => {
             const target = resolveVoiceSettingsRecoveryTarget(action, voiceSettings.providerId);
             if (target) router.push(target);
-        }),
+        }, undefined, () => readiness ? readinessModel.retryReadinessCheck(readiness) : false),
         onAllowMicrophone: allow,
         onOpenSystemSettings: resolveMicrophoneSettingsOpener() === null ? null : () => {
             fireAndForget(executeValue('ui.voice_global.setup.system_settings.open', {}), { tag: 'VoiceSetup.systemSettings' });
@@ -179,7 +179,7 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
         },
         onClose: closePanel,
         onOpenSettings: () => router.push(SETTINGS_ROUTES.voice as never),
-    }), [allow, closePanel, dismiss, executeValue, readinessModel.selectService, recoveryAction, router, tryIt, voiceSettings.providerId]);
+    }), [allow, closePanel, dismiss, executeValue, readiness, readinessModel.retryReadinessCheck, readinessModel.selectService, recoveryAction, router, tryIt, voiceSettings.providerId]);
 
     // Step 2 names its fact once ready: where the speech models live, when the service keeps them on a machine.
     const executionMachinePresentation = useVoiceExecutionMachinePresentation();

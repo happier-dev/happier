@@ -52,6 +52,7 @@ function speechPlacement(
     machine: VoicePipelineMachine,
     spec: Pick<LocalSttProviderSpec, 'resolvePreferredExecution'> | null,
 ): Placement {
+    if (providerId === 'hosted') return { kind: 'cloud' };
     const execution = spec?.resolvePreferredExecution?.(localNeuralExecution);
     if (execution) {
         return execution === 'daemon'

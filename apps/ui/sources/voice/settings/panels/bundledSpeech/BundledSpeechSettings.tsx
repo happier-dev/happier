@@ -478,17 +478,9 @@ function BundledSpeechSettings(props: Readonly<{
 
         const rows = (() => {
           if (field.kind === 'language') {
-            const autoTitleKey = field.autoTitleKey;
-            const autoSubtitleKey = field.autoSubtitleKey;
-            return LANGUAGES.map((language) => ({
-              id: typeof language.code === 'string' ? language.code : '',
-              title: typeof language.code === 'string'
-                ? getLanguageDisplayName(language)
-                : translateDescriptorKey(autoTitleKey),
-              subtitle: typeof language.code === 'string'
-                ? language.code
-                : translateDescriptorKey(autoSubtitleKey),
-            }));
+            return LANGUAGES.flatMap((language) => typeof language.code === 'string'
+              ? [{ id: language.code, title: getLanguageDisplayName(language), subtitle: language.code }]
+              : []);
           }
           if (field.kind === 'enum') {
             return field.options.map((option) => ({ ...option, subtitle: undefined }));
@@ -558,7 +550,8 @@ function BundledSpeechSettings(props: Readonly<{
               } else if (id === '__custom__') {
                 setCustomKey(field.key);
               } else {
-                setValue(field.key, id || null);
+                const automatic = field.kind === 'language' ? props.entry.providerSettings?.defaultConfig[field.key] : null;
+                setValue(field.key, id ? id : automatic ?? null);
               }
               setOpenKey(null);
             }}

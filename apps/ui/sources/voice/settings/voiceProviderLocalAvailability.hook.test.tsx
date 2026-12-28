@@ -11,6 +11,8 @@ import {
     waitForTestEvent,
 } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
+import { publishLocalDaemonStatus } from '@/components/settings/machines/localControl/localDaemonSharedState';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
 vi.mock('socket.io-client', async original =>
@@ -143,6 +145,7 @@ describe('useVoiceProviderLocalAvailability', () => {
     let readyFeatures: ReturnType<typeof createRootLayoutFeaturesResponse>;
 
     beforeEach(async () => {
+        vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'tauri');
         readyFeatures = createReadyFeatures();
         await account.restore({ features: readyFeatures, settings: {
             experiments: true, featureToggles: { 'voice.agent': true, 'execution.runs': true, 'voice.daemonInference': true },
@@ -153,6 +156,8 @@ describe('useVoiceProviderLocalAvailability', () => {
 
     afterEach(async () => {
         standardCleanup();
+        publishLocalDaemonStatus(getSystemTasksRunner(), null);
+        vi.unstubAllEnvs();
         await account.reset();
         resetServerFeaturesClientForTests();
     });
@@ -174,6 +179,12 @@ describe('useVoiceProviderLocalAvailability', () => {
 
     async function installMachine(machine: ReturnType<typeof createMachineFixture>) {
         await account.publishMachines(account.serverId, [machine]);
+    }
+
+    function publishDesktopMachine(machine: ReturnType<typeof createMachineFixture>) {
+        publishLocalDaemonStatus(getSystemTasksRunner(), {
+            machineId: machine.id, daemonServerUrl: 'https://provider-settings-account.test',
+        });
     }
 
     it('loads native recognition support passively without requesting microphone permission', async () => {
@@ -210,6 +221,7 @@ describe('useVoiceProviderLocalAvailability', () => {
             snapshot: { status: 'ready', features: createRelayDisabledFeatures(readyFeatures) },
         });
         const machine = createDirectMachine();
+        publishDesktopMachine(machine);
         let other = createMachineFixture({ id: 'other-machine', activeAt: Date.now() });
         await account.publishMachines(account.serverId, [machine, other]);
         let renders = 0;
@@ -276,6 +288,7 @@ describe('useVoiceProviderLocalAvailability', () => {
             snapshot: { status: 'ready', features: relayDisabledFeatures },
         });
         const machine = createDirectMachine();
+        publishDesktopMachine(machine);
         await installMachine(machine);
         const hook = await renderAvailabilityHook({
             daemonMachineId: machine.id,
@@ -333,6 +346,7 @@ describe('useVoiceProviderLocalAvailability', () => {
         // Signing out reads the Home's features again, so the Home itself answers with this policy.
         await account.publishFeatures(account.serverId, relayDisabledFeatures);
         const machine = createDirectMachine();
+        publishDesktopMachine(machine);
         await installMachine(machine);
         const hook = await renderAvailabilityHook({
             daemonMachineId: machine.id,

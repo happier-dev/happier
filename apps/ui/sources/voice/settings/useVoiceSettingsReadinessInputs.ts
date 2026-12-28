@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 
 import { useHappierVoiceReadiness } from '@/hooks/server/useHappierVoiceSupport';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
@@ -15,6 +16,8 @@ import {
   useVoiceProviderLocalAvailabilityInputs,
 } from '@/voice/settings/voiceProviderLocalAvailability';
 
+import { resolveNativeConversationModels, type NativeConversationModels } from './nativeConversationModelReadiness';
+
 type VoiceReadinessPurpose = 'conversation' | 'dictation';
 
 /** Use the same selected speech roles as admission for the surface's purpose. */
@@ -28,14 +31,15 @@ function useSelectedSpeechModels(voice: VoiceSettings, purpose: VoiceReadinessPu
       && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution }).preferredExecution === 'daemon';
     const requireTts = purpose === 'conversation' && tts.provider === 'local_neural'
       && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution }).preferredExecution === 'daemon';
-    return { selectedSttPackId: stt.localNeural.assetId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts };
+    const nativeModels = purpose === 'conversation' ? resolveNativeConversationModels(voice, Platform.OS) : null;
+    return { selectedSttPackId: stt.localNeural.assetId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts, nativeModels };
   }, [purpose, voice]);
 }
 
-function useReadinessObservation(machineId: string | null, probeCatalog: boolean) {
+function useReadinessObservation(machineId: string | null, probeCatalog: boolean, nativeModels: NativeConversationModels | null) {
   const { supported: happierVoiceSupported, unavailableCause: hostedVoiceUnavailableCause } = useHappierVoiceReadiness();
   const daemonModelCatalog = useDaemonVoiceModelCatalogState({ enabled: probeCatalog, refreshKey: machineId });
-  const observed = useVoiceProviderLocalAvailabilityInputs(machineId);
+  const observed = useVoiceProviderLocalAvailabilityInputs(machineId, nativeModels);
   return { happierVoiceSupported, hostedVoiceUnavailableCause, daemonModelCatalog, observed };
 }
 
@@ -79,7 +83,8 @@ export function useVoiceSettingsReadinessInputs(voice: VoiceSettings, options: R
 }>) {
   const executionMachine = useVoiceExecutionMachineSelection();
   const models = useSelectedSpeechModels(voice, options.purpose);
-  const observed = useReadinessObservation(executionMachine.machineId, options.probeMachine && (models.requireStt || models.requireTts));
+  const observed = useReadinessObservation(executionMachine.machineId, options.probeMachine && (models.requireStt || models.requireTts),
+    options.probeMachine ? models.nativeModels : null);
   return { executionMachine, ...useReadinessProjection(observed, models) };
 }
 
@@ -88,7 +93,7 @@ export function useVoiceHubReadinessInputs(voice: VoiceSettings, panelOpen: bool
   const conversationModels = useSelectedSpeechModels(voice, 'conversation');
   const dictationModels = useSelectedSpeechModels(voice, 'dictation');
   const observed = useReadinessObservation(executionMachine.machineId,
-    panelOpen && (conversationModels.requireStt || conversationModels.requireTts));
+    panelOpen && (conversationModels.requireStt || conversationModels.requireTts), panelOpen ? conversationModels.nativeModels : null);
   const conversation = useReadinessProjection(observed, conversationModels);
   const dictation = useReadinessProjection(observed, dictationModels);
   return { executionMachine, conversation: { ...conversation, executionMachine }, dictation };

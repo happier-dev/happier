@@ -2470,6 +2470,47 @@ describe('VoiceProviderSection', () => {
         });
     });
 
+    it('checks the selected Think Agent again on the same online computer', async () => {
+        const { VoiceProviderSection } = await import('./VoiceProviderSection');
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        agentProjectionEntries = { claude: { id: 'claude', title: 'Claude', providerOwnedEnvironmentKeys: [],
+            identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        } };
+        const defaults = readLocalConversationVoiceSettings(accountFixture.settings.voice);
+        const voice = writeLocalConversationVoiceSettings({ ...accountFixture.settings.voice, providerId: 'local_conversation' }, {
+            ...defaults, conversationMode: 'agent',
+            agent: { ...defaults.agent, agentSource: 'agent', agentId: 'claude', agentTargetKey: 'backend:claude', agentIdentity: null },
+            stt: { ...defaults.stt, provider: 'device' }, tts: { ...defaults.tts, provider: 'device' },
+        });
+        storageBoundary.settings = settingsParse({ ...accountFixture.settings, experiments: true,
+            featureToggles: { ...accountFixture.settings.featureToggles, voice: true, 'voice.agent': true, 'execution.runs': true } });
+        accountFixture.replaceVoice(voice);
+        passiveSetupBoundary.machineTarget = { daemonStateVersion: 0, isOnline: true };
+        const screen = await renderScreen(<VoiceProviderSection voice={voice} setVoice={vi.fn()} happierVoiceSupported
+            platformOs="web" executionMachineId="machine-1" executionMachineSelectedId="machine-1"
+            executionMachineSelectionKind="resolved"
+            localAvailability={{ browserSpeech: { support: 'cloud_only', onDevice: 'unsupported' }, daemon: {
+                featureEnabled: true, route: 'direct', modelState: 'ready', runtimeState: 'available', pcmCapture: 'available',
+            }, nativeDevice: { requested: false } }} />);
+        const status = () => screen.tree.findAllByType(VoicePipelineReadinessFacts)[0]?.props.status.text;
+        expect(status()).toBe(t('voice.readiness.short.cantCheck'));
+        capabilityState = { status: 'loaded', snapshot: { response: { protocolVersion: 1, results: {
+            'cli.claude': { ok: true, checkedAt: Date.now(), data: { agentId: 'claude', title: 'Claude', installed: true,
+                available: true, version: '1', latestVersion: '1', update: { supported: false, command: null },
+                platform: { supported: true }, dependencies: [],
+                install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null },
+                signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+            } },
+        } } } };
+        const recover = screen.tree.root.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('settings.voice.conversations.pipeline')
+            && node.props.testID.endsWith('.recover') && typeof node.props.onPress === 'function')[0]!;
+        await act(async () => recover.props.onPress());
+        await vi.waitFor(() => expect(status()).toBe(t('settingsVoice.pages.pipeline.ready')));
+    });
+
     it('uses the pipeline readiness for the selected Service row, including unobserved Local prerequisites', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');

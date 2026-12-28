@@ -168,6 +168,31 @@ describe('the shared realtime voice catalog', () => {
     expect(audio.remove).toHaveBeenCalledOnce();
     vi.unstubAllGlobals();
   });
+  it.each([true, false])('offers credential repair only for a credential failure (%s)', async (missingCredential) => {
+    if (missingCredential) {
+      account.replaceSettings(settingsParse({ voice: { providerId: runtime.entry.providerId } }));
+    }
+    runtime.fetch.mockRejectedValue(new Error('Transient catalog transport failure'));
+    const onCredentialRepair = vi.fn();
+    const onRetry = vi.fn();
+    const picker = await renderHook(() => {
+      const controls = useRealtimeVoiceCatalog({ providerId: runtime.entry.providerId, catalogAvailable: true,
+        credentialUsable: true, targetKey: 'catalog-recovery-' + missingCredential });
+      const items = useRealtimeCatalogMenuItems({
+        catalog: controls.catalog, credentialUsable: true, credentialUnavailableDetail: '',
+        previewingId: null, onPreview: () => {}, onCredentialRepair, onRetry,
+      });
+      return { ...controls, ...items };
+    });
+    await act(async () => picker.getCurrent().requestCatalog());
+    await waitForTestEvent(picker.subscribe, picker.getCurrent, value => value.catalog.phase === 'error');
+    const [row] = picker.getCurrent().statusRows;
+    const action = row?.rightElement as React.ReactElement<{ onPress: () => void }>;
+    action.props.onPress();
+    expect(onCredentialRepair).toHaveBeenCalledTimes(missingCredential ? 1 : 0);
+    expect(onRetry).toHaveBeenCalledTimes(missingCredential ? 0 : 1);
+  });
+
   it('says one sentence and offers one Retry when the catalog cannot load, instead of a bare text row', async () => {
     const onRetry = vi.fn();
     const items = await renderHook(() => useRealtimeCatalogMenuItems({

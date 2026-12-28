@@ -1,8 +1,13 @@
 import 'fake-indexeddb/auto';
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { createHash } from 'node:crypto';
+import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
-import { createDeferred, createMachineFixture, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -14,6 +19,8 @@ import type { SettingOperationContext } from '@/components/settings/catalog/sett
 vi.mock('socket.io-client', async importOriginal => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
+const deviceFs = createMemFs();
+vi.mock('expo-file-system', () => ({ ...deviceFs.fs, Paths: { document: 'file:///docs/' } }));
 let respond: Parameters<typeof installSessionActionRpcBoundary>[0];
 installSessionActionRpcBoundary((request, context) => respond(request, context));
 const { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } = await import('./panels/voiceSettingsAccountTestHarness');
@@ -26,6 +33,95 @@ const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProject
 afterEach(() => standardCleanup());
 
 describe('Voice semantic readiness independent reads', () => {
+    it('reports the selected on-device Kokoro pack before and after removal', async () => {
+        const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...platformDescriptor, value: 'ios' });
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', platformDescriptor); });
+        const available = vi.spyOn(ExpoSpeechRecognitionModule, 'isRecognitionAvailable').mockReturnValue(true);
+        onTestFinished(() => { available.mockRestore(); });
+        const packId = getDefaultModelPackId('tts_sherpa')!;
+        const { ensureModelPackInstalled, removeModelPack } = await import('@/voice/modelPacks/installer.native');
+        const bytes = new Uint8Array([1]);
+        const manifest = { packId, kind: 'tts_sherpa', model: 'kokoro', version: 'v1',
+            files: [{ path: 'model.onnx', url: 'https://example.com/model.onnx', sizeBytes: 1,
+                sha256: createHash('sha256').update(bytes).digest('hex') }] };
+        const fetchImpl: typeof fetch = async input => new URL(String(input)).pathname.endsWith('manifest.json')
+            ? Response.json(manifest) : new Response(bytes);
+        await ensureModelPackInstalled({ packId, manifestUrl: 'https://example.com/manifest.json',
+            mode: 'download_if_missing', signal: new AbortController().signal, timeoutMs: null },
+            { fs: deviceFs.fs, fetch: fetchImpl, download: createMemNativeDownload(deviceFs.fs, fetchImpl) });
+        const machineId = 'voice-setup-machine';
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({
+            featureToggles: { voice: true },
+            voice: { providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId },
+                providers: { local_conversation: { schemaVersion: 1, config: {
+                conversationMode: 'direct_session', stt: { provider: 'device' },
+                tts: { provider: 'local_neural', localNeural: { execution: 'device', assetId: packId } },
+            } } } },
+        }));
+        onTestFinished(account.dispose);
+        const request = account.request.getMockImplementation()!;
+        account.request.mockImplementation(async (input, init) => createPlainMachineReadHttpResponseFixture(
+            new URL(String(input)).pathname, init, account.scope.accountId) ?? request(input, init));
+        await publishMachineInventoryForTest(account.scope, [createMachineFixture({ id: machineId,
+            activeAt: Date.now(), storageMode: 'plain',
+            access: createPlainMachineRowFixture({ id: machineId, accountId: account.scope.accountId }).access })]);
+        const context: SettingOperationContext = { isCurrent: () => true,
+            isFeatureEnabled: async () => false, readSettings: async () => account.settings,
+            mutateSettings: async () => { throw new Error('Unexpected Settings write'); },
+            services: { readConnectedAccountPurposes: async () => account.purposes.value } };
+        const input = { settings: account.settings, purpose: 'conversation' as const, context,
+            machine: { selectedMachineId: null, machineId: null, machineLabel: null, selectionKind: 'none' as const },
+            isCurrent: () => true };
+        const installed = await inspectVoiceSettingsSemanticReadiness(input);
+        expect(installed.roles.hear?.status).toBe('ready');
+        expect.soft(installed.roles.speak?.status).toBe('ready');
+        const [
+            { InjectedAuthProvider }, { VoiceConversationsSettingsScreen }, { VoiceSetupBlockProjection },
+            { VoicePipelineView }, { VoiceSetupPanel },
+        ] = await Promise.all([
+            import('@/auth/context/AuthContext'),
+            import('./screens/VoiceConversationsSettingsScreen'),
+            import('./setup/VoiceSetupItem'),
+            import('./pipeline/VoicePipelineView'),
+            import('./setup/VoiceSetupPanel'),
+        ]);
+        type SetupItem = Parameters<React.ComponentProps<typeof VoiceSetupBlockProjection>['publish']>[0];
+        const setupPresentation = { panelOpen: true, setPanelOpen: () => {} };
+        function OpenVoiceSurfaces() {
+            const [item, publish] = React.useState<SetupItem>(null);
+            return React.createElement(React.Fragment, null,
+                React.createElement(VoiceConversationsSettingsScreen),
+                React.createElement(VoiceSetupBlockProjection, { layout: 'wide', presentation: setupPresentation, publish }),
+                item?.renderPanel?.({ close: () => {} }));
+        }
+        const screen = await renderScreen(React.createElement(InjectedAuthProvider, {
+            credentials: account.credentials, children: React.createElement(OpenVoiceSurfaces),
+        }));
+        onTestFinished(screen.unmount);
+        const pipelineRole = (role: 'hear' | 'speak') =>
+            (screen.findByType(VoicePipelineView).props as React.ComponentProps<typeof VoicePipelineView>)
+                .pipeline.steps.find(step => step.roles.includes(role))?.readiness;
+        const setupFacts = () =>
+            (screen.findByType(VoiceSetupPanel).props as React.ComponentProps<typeof VoiceSetupPanel>).model.facts;
+        await vi.waitFor(() => {
+            expect(pipelineRole('hear')?.status).toBe('ready');
+            expect(pipelineRole('speak')?.status).toBe('ready');
+            expect(setupFacts().readiness?.code).toBe('ready');
+            expect(setupFacts().steps.find(step => step.id === 'readiness')?.state).toBe('done');
+        });
+
+        await act(() => removeModelPack({ packId }, { fs: deviceFs.fs }));
+        await vi.waitFor(() => {
+            expect(pipelineRole('hear')?.status).toBe('ready');
+            expect(pipelineRole('speak')).toMatchObject({ code: 'model_missing', recoveryAction: 'install_model' });
+            expect(setupFacts().readiness).toMatchObject({ code: 'model_missing', recoveryAction: 'install_model' });
+            expect(screen.findByTestId('voice-setup.step.readiness.recover')).not.toBeNull();
+        });
+        const removed = await inspectVoiceSettingsSemanticReadiness(input);
+        expect(removed.roles.speak).toMatchObject({ code: 'model_missing', recoveryAction: 'install_model' });
+    });
+
     it.each(['agent', 'provider'] as const)('reads independent facts while the %s probe is still pending', async blockedProbe => {
         const machineId = `readiness-${blockedProbe}-model-overlap`;
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ experiments: true,
@@ -116,6 +212,72 @@ describe('Voice semantic readiness independent reads', () => {
         expect(result).toEqual(await inspectVoiceSettingsSemanticReadiness(input));
         expect(account.writes).toHaveLength(0);
     });
+    it('shows an installed streaming plugin pack as ready in Conversations and inspection', async () => {
+        const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...platformDescriptor, value: 'web' });
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', platformDescriptor); });
+        const { renderScreen: renderConversations } = await import('@/dev/testkit');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { VoiceConversationsSettingsScreen } = await import('./screens/VoiceConversationsSettingsScreen');
+        const { VoicePipelineView } = await import('./pipeline/VoicePipelineView');
+        const machineId = 'plugin-recognizer-machine';
+        const packId = 'example.speech/recognizer';
+        const model = DaemonVoiceInferenceModelStatusSchema.parse({
+            packId, kind: 'stt_sherpa', model: 'Plugin Recognizer',
+            pluginIdentity: { pluginId: 'example.speech', packId: 'recognizer' },
+            runtimeFamily: 'sherpa_zipformer_streaming', runtimeSupported: true,
+            executionSupport: ['daemon'], installState: 'installed', updatedAtMs: 1,
+        });
+        const base = createRootLayoutFeaturesResponse();
+        const features = createRootLayoutFeaturesResponse({
+            features: {
+                voice: { enabled: true, daemonInference: { enabled: true } },
+                machines: { enabled: true, liveStream: { enabled: true, serverRouted: { enabled: true } } },
+            },
+            capabilities: { machines: { ...base.capabilities.machines, liveStream: { serverRouted: {
+                disabledReason: null, caps: {
+                    maxBitrateBps: 96_000, maxFramesPerSecond: 50, maxFrameBytes: 16_384, maxDurationMs: 60_000,
+                    maxTotalBytes: 4_000_000, maxConcurrentStreamsPerAccount: 2,
+                    maxConcurrentStreamsPerSocket: 1, maxConcurrentStreamsPerMachine: 1,
+                },
+            } } } },
+        });
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({
+            experiments: true, featureToggles: { voice: true, 'voice.daemonInference': true },
+            voice: { providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId },
+                providers: { local_conversation: { schemaVersion: 1, config: {
+                    conversationMode: 'direct_session', tts: { provider: 'device' },
+                    stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId: packId } },
+                } } } },
+        }), { features });
+        onTestFinished(account.dispose);
+        const request = account.request.getMockImplementation()!;
+        account.request.mockImplementation(async (input, init) => createPlainMachineReadHttpResponseFixture(
+            new URL(String(input)).pathname, init, account.scope.accountId) ?? request(input, init));
+        await publishMachineInventoryForTest(account.scope, [createMachineFixture({ id: machineId,
+            activeAt: Date.now(), storageMode: 'plain',
+            access: createPlainMachineRowFixture({ id: machineId, accountId: account.scope.accountId }).access })]);
+        respond = async () => ({ ok: true, models: [model] });
+
+        const screen = await renderConversations(React.createElement(InjectedAuthProvider, {
+            credentials: account.credentials, children: React.createElement(VoiceConversationsSettingsScreen),
+        }));
+        onTestFinished(screen.unmount);
+        await vi.waitFor(() => {
+            const { pipeline } = screen.findByType(VoicePipelineView).props as React.ComponentProps<typeof VoicePipelineView>;
+            expect(pipeline.steps.find(step => step.roles.includes('hear'))?.readiness).toMatchObject({ code: 'ready', status: 'ready' });
+        });
+        const context: SettingOperationContext = { isCurrent: () => true,
+            isFeatureEnabled: async featureId => featureId === 'voice.daemonInference',
+            readSettings: async () => account.settings,
+            mutateSettings: async () => { throw new Error('Unexpected Settings write'); },
+            services: { readConnectedAccountPurposes: async () => account.purposes.value } };
+        await expect(inspectVoiceSettingsSemanticReadiness({
+            settings: account.settings, purpose: 'conversation', context, isCurrent: () => true,
+            machine: { selectedMachineId: machineId, machineId, machineLabel: machineId, selectionKind: 'resolved' },
+        })).resolves.toMatchObject({ models: [model], roles: { hear: { status: 'ready' } } });
+    });
+
     it.each(['web', 'ios'] as const)('starts applicable reads together and preserves the complete %s result', async platform => {
         const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platformDescriptor, value: platform });
