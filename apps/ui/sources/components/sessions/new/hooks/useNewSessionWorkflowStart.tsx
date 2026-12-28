@@ -12,7 +12,7 @@ import { createWorkflowRunActionChip } from '@/components/sessions/agentInput/se
 import { WorkflowStartPicker, type WorkflowStartSelection } from '@/components/workflows/run/WorkflowStartPicker';
 import { WorkflowRunComposer, type WorkflowRunComposerProps } from '@/components/workflows/run/WorkflowRunComposer';
 import { findWorkflowMainInput } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
-import { readWorkflowRunStartForNewComputer, useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
+import { readWorkflowRunStartForNewComputer, useWorkflowRunNowController, withWorkflowStartVisibility } from '@/components/workflows/run/useWorkflowRunNowController';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { Icon } from '@/components/ui/icons/Icon';
 import { randomUUID } from '@/platform/randomUUID';
@@ -191,23 +191,32 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         if (main && next[main.name] !== undefined) props.setSessionPrompt(next[main.name]);
         setRawTextValues(next);
     }, [main, props.setSessionPrompt]);
-    const submittedValues = React.useRef<Readonly<{ inputs: Readonly<Record<string, JsonValue>> | undefined; roleOverrides?: readonly RoleOverrideV1[]; directory?: string }> | null>(null);
-    const submit = React.useCallback(async (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[],
-        recovery?: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' | 'delete' }>, directory?: string) => {
+    type ReviewedRunValues = Readonly<{
+        inputs: Readonly<Record<string, JsonValue>> | undefined;
+        roleOverrides?: readonly RoleOverrideV1[];
+        visibleTeamId?: string;
+        directory?: string;
+    }>;
+    const submittedValues = React.useRef<ReviewedRunValues | null>(null);
+    const submit = React.useCallback(async (review: ReviewedRunValues,
+        recovery?: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' | 'delete' }>) => {
+        const { inputs, roleOverrides, visibleTeamId, directory } = review;
         if (!selection || workflowDecision?.state !== 'enabled' || !targetIsCurrent || managedAbort.current) return;
         const managed = props.managedMachineDraft;
         const draft = selection.repositoryProject ? undefined : managed?.selection;
         // Try again re-sends the retained request; today's machine and folder belong to the next start.
-        const project = selection.repositoryProject ?? (props.selectedMachineId && props.selectedPath
+        const project = retained ? null : selection.repositoryProject ?? (props.selectedMachineId && props.selectedPath
             ? { machineId: props.selectedMachineId, directory: directory ?? props.selectedPath } : null);
         if (retained === null && project === null && !draft) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) return;
         let runId = pendingRunId.current ?? randomUUID();
         pendingRunId.current = runId;
-        submittedValues.current = { inputs, roleOverrides, directory };
+        if (retained === null) submittedValues.current = review;
         if (retained === null && !selection.repositoryProject && directory !== undefined && directory !== props.selectedPath) void props.onChangeDirectory?.(directory);
-        const content = { source: selection.source, metadata: { title: selection.name, description: selection.description },
+        const content = retained ? retained.input : {
+            source: withWorkflowStartVisibility(selection.source, visibleTeamId),
+            metadata: { title: selection.name, description: selection.description },
             ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }) };
         const startRun = (target: typeof project, managedCreation?: SessionManagedCreationV1) => {
@@ -237,8 +246,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                 acquisition: earlierAcquisition ?? { requestId: runId, selection: draft.selection } };
             managedAttempt.current = activeAttempt;
             const directory = props.selectedPath || '~';
-            if (draft.presetOrigin?.homeCreates) {
-                const handed = (id: string) => ({ workflowRun: readWorkflowRunStartForNewComputer({ runId: id, ...content }), directory, ownComputer: true as const });
+            if (draft.presetOrigin?.homeCreates && retained === null) {
+                const handed = (id: string) => ({ workflowRun: readWorkflowRunStartForNewComputer({ ...content, runId: id }), directory, ownComputer: true as const });
                 // The computer may have started what was asked before, so changed work is another Run.
                 if (activeAttempt.run && !sameStrictJsonValue(activeAttempt.run, handed(runId))) runId = pendingRunId.current = randomUUID();
                 activeAttempt.run = handed(runId);
@@ -328,15 +337,15 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         ? managedState?.progress : undefined, [managedState, props.managedMachineDraft?.selection]);
     const managedMachineDraft: NewSessionManagedMachineDraftModel | undefined = selection && props.managedMachineDraft ? {
         ...props.managedMachineDraft, creationScope: 'task', progress: managedProgress ?? { kind: 'idle' },
-        retryInstallation: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { retryInstallation: true }, values.directory); },
-        retryCreation: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, undefined, values.directory); },
-        retrySetup: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { setupRecovery: 'retry' }, values.directory); },
-        continueWithoutSetup: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { setupRecovery: 'skip' }, values.directory); },
+        retryInstallation: () => { const values = submittedValues.current; if (values) void submit(values, { retryInstallation: true }); },
+        retryCreation: () => { const values = submittedValues.current; if (values) void submit(values); },
+        retrySetup: () => { const values = submittedValues.current; if (values) void submit(values, { setupRecovery: 'retry' }); },
+        continueWithoutSetup: () => { const values = submittedValues.current; if (values) void submit(values, { setupRecovery: 'skip' }); },
         cancel: () => {
             if (managedCancel.current) { managedCancel.current.abort(); return; }
             const values = submittedValues.current;
             if (managedAttempt.current?.acquisition.managedId && values) {
-                void submit(values.inputs, values.roleOverrides, { setupRecovery: 'delete' }, values.directory);
+                void submit(values, { setupRecovery: 'delete' });
                 return;
             }
             retireManagedAttempt();
@@ -376,7 +385,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         directory={retained ? retained.project?.directory ?? null : selection.repositoryProject?.directory ?? props.selectedPath}
         onChangeDirectory={retained || selection.repositoryProject || props.managedMachineDraft?.selection ? undefined : props.onChangeDirectory}
         retainedRequest={retained}
-        serverId={props.targetServerId} onRun={(inputs, roleOverrides, _visibleTeamId, directory) => { void submit(inputs, roleOverrides, undefined, directory); }} onCancel={remove}
+        serverId={props.targetServerId} onRun={(inputs, roleOverrides, visibleTeamId, directory) => { void submit({ inputs, roleOverrides, visibleTeamId, directory }); }} onCancel={remove}
         startDisabled={(!selection.repositoryProject && (props.managedMachineDraft?.selection
             ? !props.managedMachineDraft.onAcquisitionChange : !props.selectedMachineId)) || props.isCreating
             || !targetIsCurrent || workflowDecision?.state !== 'enabled'}

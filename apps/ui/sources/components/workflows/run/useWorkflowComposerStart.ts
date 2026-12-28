@@ -9,7 +9,7 @@ import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/
 import type { WorkflowStartSelection } from '@/components/workflows/run/WorkflowStartPicker';
 
 import type { WorkflowRunComposerModalProps } from '@/components/workflows/run/useWorkflowRunComposerModal';
-import { useWorkflowRunNowController, type WorkflowRunNowRequest, type WorkflowReviewedSetup } from '@/components/workflows/run/useWorkflowRunNowController';
+import { useWorkflowRunNowController, withWorkflowStartVisibility, type WorkflowRunNowRequest, type WorkflowReviewedSetup } from '@/components/workflows/run/useWorkflowRunNowController';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowRunStartResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { randomUUID } from '@/platform/randomUUID';
@@ -84,8 +84,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         if (runId !== undefined) pendingRunIdRef.current = runId;
         const submittedDraft = selected.mainInputName === null ? null : inputs?.[selected.mainInputName];
         const prepared: WorkflowRunNowRequest = {
-            source: entry.source.kind === 'catalog' || entry.source.kind === 'repo' || visibleTeamId === undefined
-                ? entry.source : { ...entry.source, visibleTeamId },
+            source: withWorkflowStartVisibility(entry.source, visibleTeamId),
             reviewedDefinition: entry.definition,
             subject: selected.subject,
             metadata: { title: entry.title },

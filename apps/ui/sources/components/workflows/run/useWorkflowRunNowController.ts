@@ -56,6 +56,14 @@ import { resolveWorkflowRunPoolMachine, resolveWorkflowRunPresetMachine, type Wo
  */
 export type WorkflowRunNowState = TransientCommandState;
 
+export function withWorkflowStartVisibility(
+    source: WorkflowRunStartRequestV1['source'],
+    visibleTeamId: string | undefined,
+): WorkflowRunStartRequestV1['source'] {
+    return source.kind === 'catalog' || source.kind === 'repo' || visibleTeamId === undefined
+        ? source : { ...source, visibleTeamId };
+}
+
 export type WorkflowRunNowRequest = Readonly<{
     /**
      * Explicit recovery identity (for example a held Plan's derived Run id).

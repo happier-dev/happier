@@ -18,7 +18,9 @@ import {
     WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import {
     prepareWorkflowRunStartV1} from '@happier-dev/protocol/workflows';
-import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen, teamSummaryFixture } from '@/dev/testkit';
+import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { WorkflowStartSelection } from './WorkflowStartPicker';
 import { readPresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -60,6 +62,7 @@ await vi.hoisted(async () => { vi.stubGlobal('React', await import('react')); })
 
 const runId = '11111111-1111-4111-8111-111111111111';
 const accountId = 'start-reconciliation-account';
+const sharedWorkflowId = 'shared-workflow';
 const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait',
     document: { text: 'Continue', references: [], attachments: [] }, result: { kind: 'text' } }] });
 const disposals: Array<() => Promise<void>> = [];
@@ -148,6 +151,15 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
                 accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                     currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
             } });
+            if (path === `/v1/artifacts/${sharedWorkflowId}/access/grants`) return json(ArtifactAccessGrantsListResponseV1Schema.parse({
+                artifactId: sharedWorkflowId, ownerAccountId: accountId, access: 'owner',
+                grants: ['team-a', 'team-b'].map(teamId => ({ principal: { kind: 'team', teamId }, accessLevel: 'edit',
+                    createdByAccountId: accountId, createdAt: 1, display: { name: teamId } })),
+            }));
+            if (path === '/v1/teams/get') {
+                const { teamId } = JSON.parse(String(init?.body));
+                return json(teamSummaryFixture({ id: teamId, name: teamId, viewerRole: 'member' }));
+            }
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v2/account/settings') return json(managedHome
                 ? { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 }
@@ -304,11 +316,15 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         recoverTransport: () => { currentOutcome = 'admitted'; },
         finishOriginal: async () => { releaseOriginal.resolve(); return original; },
         releaseFirstMissingRead: () => firstMissingRead.resolve(),
-        selectNewSessionWorkflow: async () => {
+        selectNewSessionWorkflow: async (selection?: WorkflowStartSelection) => {
             const content = workflowChip?.collapsedContentPopover?.renderContent;
             if (typeof content !== 'function') throw new Error('Workflow picker content is missing');
             const node = content({ requestClose: () => {}, maxHeight: 420 });
-            if (!React.isValidElement(node)) throw new Error('Workflow picker is missing');
+            if (!React.isValidElement<{ onSelect: (selection: WorkflowStartSelection) => void }>(node)) throw new Error('Workflow picker is missing');
+            if (selection) {
+                await act(async () => node.props.onSelect(selection));
+                return;
+            }
             const picker = await renderScreen(node);
             disposals.push(picker.unmount);
             await picker.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel');
@@ -529,6 +545,31 @@ describe('Stop while Run now waits for admission', () => {
 });
 
 describe('Run start response-loss through the real composer, authenticated HTTP and Account owner', () => {
+    it('sends and retries the Team chosen for a saved Workflow in New Session', async () => {
+        const h = await harness('unknown', false, false, false, true);
+        const source = { kind: 'saved', definitionId: sharedWorkflowId, revision: { headerVersion: 1, bodyVersion: 1 } } as const;
+        await h.selectNewSessionWorkflow({ id: sharedWorkflowId, name: 'Shared Workflow', description: '', definition, source });
+        const visibility = 'workflow-run-inputs-visibility-chip';
+        const start = 'workflow-run-inputs-run';
+        await vi.waitFor(() => expect(h.screen.findByTestId(visibility)).not.toBeNull());
+        expect(h.screen.findByTestId(start)?.props.disabled).toBe(true);
+        await h.screen.pressByTestIdAsync(visibility);
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const menu = h.screen.root.findByType(DropdownMenu);
+        expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['team-a', 'team-b']);
+        await act(async () => menu.props.onSelect('team-b'));
+        await vi.waitFor(() => expect(h.screen.findByTestId(start)?.props.disabled).toBe(false));
+        await h.screen.pressByTestIdAsync(start);
+        await vi.waitFor(() => expect(h.counts().dispatches).toBeGreaterThan(0));
+        const submitted = h.dispatchedInput();
+        expect(submitted?.source).toEqual({ ...source, visibleTeamId: 'team-b' });
+        await vi.waitFor(() => expect(h.screen.root.findByType(WorkflowRunComposer).props.retainedRequest?.unresolved).toBe(true));
+        const dispatches = h.counts().dispatches;
+        await h.screen.pressByTestIdAsync(start);
+        await vi.waitFor(() => expect(h.counts().dispatches).toBeGreaterThan(dispatches));
+        expect(h.dispatchedInput()).toEqual(submitted);
+    });
+
     it('retains typed Start diagnostics through the New Session workflow entry', async () => {
         const h = await harness('refused', false, false, false, true);
         await h.selectNewSessionWorkflow();
