@@ -235,6 +235,10 @@ details; this list is the overview.
   an Action and a Preset used outside a saved trigger. Triggers compare it with the
   owner that was saved for their Workflow, their Preset, and a preview's template
   and its preview.
+- **The Home can open a sign-in you allow for scheduled Social posts or the daily Search Console sync.**
+  Your own "Allow Home to …" stores a server-readable permission for one connected account and one purpose,
+  because the Home does this work while your computers are off. A sign-in stored with end-to-end encryption
+  can't be used this way. The Broker doesn't take part in this work in 0.3.
 - **Operational facts stay visible.** The Home sees ids, times, sizes and
   states it needs to route work, including an Agent's own conversation id in
   diagnostics. In 0.2, remote diagnostics enabled by the person could include
