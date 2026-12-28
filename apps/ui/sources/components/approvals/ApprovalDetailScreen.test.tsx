@@ -4629,6 +4629,7 @@ describe('ApprovalDetailScreen', () => {
     );
     if (status === 'open') {
       const review = screen.findByTestId('workspace-sync-approved-review');
+      if (!review) throw new Error('expected the approved review');
       const comparison = screen.getTextContent(review);
       expect(comparison).toContain('12 B');
       expect(comparison).toContain('29 B');

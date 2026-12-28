@@ -350,7 +350,7 @@ describe('WorkspaceSyncRelationshipRow', () => {
             serverId: 'server-1',
             beta: {
                 ...summary.beta,
-                workspaceRef: { ...summary.beta.workspaceRef!, machineId: summary.alpha.workspaceRef!.machineId },
+                workspaceRef: { id: 'workspace-beta', serverId: 'server-1', machineId: 'machine-alpha', rootPath: '/beta', label: 'Beta', createdAtMs: 1 },
                 machineName: summary.alpha.machineName,
             },
         };
