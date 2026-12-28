@@ -374,6 +374,30 @@ describe('Team workflow schedule summaries', () => {
                 { workflowDefinitionId: artifact.id, nextRunAt: nextRunAt.getTime() + 60_000,
                     triggers: [{ triggerId: sharedTrigger.id, nextRunAt: nextRunAt.getTime() + 60_000 }] },
             ]);
+            const newViewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const newTeam = await db.team.create({ data: { name: 'Destination Team' } });
+            await db.teamMembership.create({ data: { teamId: newTeam.id, accountId: newViewer.id, role: 'member' } });
+            await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id,
+                teamId: newTeam.id, accessLevel: 'edit', createdByAccountId: owner.id } });
+            const previous = await getAutomation({ accountId: owner.id, automationId: shared.id });
+            if (!previous) throw new Error('Expected the source schedule');
+            const templateCiphertext = JSON.stringify({ ...JSON.parse(previous.templateCiphertext), visibleTeamId: newTeam.id });
+            await inTx(async tx => {
+                await tx.automation.update({ where: { id: shared.id }, data: { templateCiphertext } });
+                const current = { ...previous, templateCiphertext };
+                await markAutomationChangedTx(tx, { accountId: owner.id, automationId: shared.id,
+                    publication: { previous, current } });
+            });
+            expect((await query(viewer.id)).json().sharedWorkflowSummaries ?? []).toEqual([]);
+            expect((await query(newViewer.id)).json().sharedWorkflowSummaries).toMatchObject([
+                { workflowDefinitionId: artifact.id, triggers: [{ triggerId: sharedTrigger.id }] },
+            ]);
+            const selectWake = (accountId: string) => db.accountChange.findFirstOrThrow({
+                where: { accountId, kind: 'artifact', entityId: artifact.id },
+            });
+            expect(await selectWake(newViewer.id)).toHaveProperty('entityId', artifact.id);
+            expect((await selectWake(viewer.id)).cursor).toBeGreaterThan(advancedWake.cursor);
+            await db.automation.update({ where: { id: shared.id }, data: { templateCiphertext: previous.templateCiphertext } });
             await db.teamMembership.update({ where: { id: member.id }, data: { status: 'suspended' } });
             expect((await query(viewer.id)).json().sharedWorkflowSummaries ?? []).toEqual([]);
             await db.teamMembership.update({ where: { id: member.id }, data: { status: 'active' } });

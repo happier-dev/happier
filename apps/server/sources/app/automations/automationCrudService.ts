@@ -4631,7 +4631,10 @@ export async function markAutomationChangedTx(tx: Tx, params: {
         || params.publication.previous?.workflowDefinitionId != null
         || params.publication.current?.workflowDefinitionId != null;
     if (needsSharedWorkflowSummary) {
-        await markSharedWorkflowTriggerSummaryChangedInTx(tx, params.automationId);
+        const previous = params.publication?.previous;
+        await markSharedWorkflowTriggerSummaryChangedInTx(tx, params.automationId,
+            previous?.templateCiphertext === undefined || previous.workflowDefinitionId === null
+                ? undefined : { ...previous, templateCiphertext: previous.templateCiphertext });
     }
     const environmentId = params.publication ? readSavedCheckEnvironment(params.publication) : params.savedCheckEnvironmentId;
     const cursor = await markAccountChanged(tx, {

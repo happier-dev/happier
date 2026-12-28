@@ -140,7 +140,13 @@ const workflowTriggerAudienceSelect = {
     triggers: { select: automationConsentReferenceSelect },
 } as const;
 
-function readWorkflowTriggerAudience(row: Prisma.AutomationGetPayload<{ select: typeof workflowTriggerAudienceSelect }>) {
+type WorkflowTriggerAudienceDefinition = Omit<Prisma.AutomationGetPayload<{
+    select: typeof workflowTriggerAudienceSelect;
+}>, 'account' | 'triggers'> & Readonly<{
+    triggers: readonly Partial<Pick<AutomationTrigger, keyof typeof automationConsentReferenceSelect>>[];
+}>;
+
+function readWorkflowTriggerAudience(row: WorkflowTriggerAudienceDefinition & Pick<SharedWorkflowSummaryDefinition, 'account'>) {
     if (row.scopeSessionId !== null || row.workflowDefinitionId === null) return null;
     const visibleTeamId = readSelectedTeam({ ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers) });
     return visibleTeamId === null ? null : {
@@ -165,14 +171,18 @@ export async function readSharedWorkflowTriggerAudienceInTx(tx: Tx, input: Reado
 }
 
 /** Reuse Artifact invalidation so every mounted library consumer refreshes without private Automation events. */
-export async function markSharedWorkflowTriggerSummaryChangedInTx(tx: Tx, automationId: string): Promise<void> {
-    await markSharedWorkflowTriggerSummariesChangedInTx(tx, [automationId]);
+export async function markSharedWorkflowTriggerSummaryChangedInTx(
+    tx: Tx, automationId: string, previous?: WorkflowTriggerAudienceDefinition,
+): Promise<void> {
+    await markSharedWorkflowTriggerSummariesChangedInTx(tx, [automationId], previous);
 }
 
 /** Batched sibling for multi-Automation trigger/cursor updates: 1 Automation query + 1 Artifact projection batch. */
-export async function markSharedWorkflowTriggerSummariesChangedInTx(tx: Tx, automationIds: readonly string[]): Promise<void> {
+export async function markSharedWorkflowTriggerSummariesChangedInTx(
+    tx: Tx, automationIds: readonly string[], previous?: WorkflowTriggerAudienceDefinition,
+): Promise<void> {
     const recipientsByArtifactId = new Map<string, Set<string>>();
-    for (const { accountId, sourceArtifactId, recipients } of await readSharedWorkflowTriggerRecipientsInTx(tx, automationIds)) {
+    for (const { accountId, sourceArtifactId, recipients } of await readSharedWorkflowTriggerRecipientsInTx(tx, automationIds, previous)) {
         let set = recipientsByArtifactId.get(sourceArtifactId);
         for (const recipientId of recipients) {
             if (recipientId === accountId) continue;
@@ -192,17 +202,25 @@ export async function markSharedWorkflowTriggerSummariesChangedInTx(tx: Tx, auto
 }
 
 /** Batch wake recipients through the same selected Team and Artifact audience as Run admission. */
-export async function readSharedWorkflowTriggerRecipientsInTx(tx: Tx, automationIds: readonly string[]) {
+export async function readSharedWorkflowTriggerRecipientsInTx(
+    tx: Tx, automationIds: readonly string[], previous?: WorkflowTriggerAudienceDefinition,
+) {
     if (automationIds.length === 0) return [];
     const uniqueIds = [...new Set(automationIds)];
     const rows = [];
     for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         rows.push(...await tx.automation.findMany({
-            where: { id: { in: [...ids] }, scopeSessionId: null, workflowDefinitionId: { not: null } },
+            where: { id: { in: [...ids] },
+                ...(previous ? {} : { scopeSessionId: null, workflowDefinitionId: { not: null } }) },
             select: workflowTriggerAudienceSelect,
         }));
     }
-    const audiences = rows.map(readWorkflowTriggerAudience).filter(audience => audience !== null);
+    const audiences = rows.flatMap(row => {
+        const current = readWorkflowTriggerAudience(row);
+        const prior = previous?.id === row.id ? readWorkflowTriggerAudience({ ...previous, account: row.account }) : null;
+        return [...(current ? [current] : []),
+            ...(prior && (!current || prior.sourceArtifactId !== current.sourceArtifactId || prior.visibleTeamId !== current.visibleTeamId) ? [prior] : [])];
+    });
     const recipients = await resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx(tx, audiences);
     return audiences.map((audience, index) => ({ ...audience, recipients: recipients[index] ?? [] }));
 }
@@ -526,7 +544,7 @@ function readScheduleResidencyMachines(definition: PublishedAutomationDefinition
 }
 
 export type AutomationMutationPublication = Readonly<{
-    previous: PublishedAutomationDefinition | null;
+    previous: (PublishedAutomationDefinition & Partial<Pick<AutomationListItem, 'templateCiphertext'>>) | null;
     current: PublishedAutomationDefinition | null;
 }>;
 
