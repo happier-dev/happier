@@ -4032,6 +4032,98 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
+  it.each([
+    { sessionId: null, access: 'owner' },
+    { sessionId: null, access: 'guest' },
+    { sessionId: 'parent_session_1', access: 'owner' },
+    { sessionId: 'parent_session_1', access: 'guest' },
+  ] as const)('keeps the $access Run idle after shutdown with Session $sessionId', async ({ sessionId, access }) => {
+    const requesterAccountId = access === 'owner' ? managerFixtureAccountId : 'guest-account';
+    const attribution = { accountId: requesterAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' };
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      runtimeAccountId: managerFixtureAccountId,
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      ...(sessionId ? { sessionInteractionHost: createManagerParentHost() } : {}),
+      sendAcp: async () => {},
+    });
+
+    try {
+      const { runId } = await manager.start({
+        sessionId, intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming', bootstrapMode: 'none',
+        requesterWorkAttributionV1: attribution, admittedAccountId: requesterAccountId,
+      });
+      await expect(manager.send(runId, { message: 'first question', localInputId: 'first-input' })).resolves.toMatchObject({ ok: true });
+      const before = await vi.waitFor(async () => {
+        const record = await readRetainedExecutionRunRecord(runId);
+        expect(record).toMatchObject({
+          requesterWorkAttributionV1: attribution,
+          state: { sessionId, status: 'running', turnInFlight: false,
+            inputTurns: { last: { state: 'completed' } },
+            publishedTurn: { status: 'succeeded' },
+            resumeHandle: { providerSessionId: 'vendor_echo_session' } },
+        });
+        return record;
+      });
+
+      await manager.dispose('host_shutdown');
+
+      expect(await readRetainedExecutionRunRecord(runId)).toEqual(before);
+      const recovered: string[] = [];
+      const record = await reconcileRetainedExecutionRunRecord(runId, {
+        nowMs: Date.now(), isPidAlive: () => false,
+        onRestingWithoutHost: value => { recovered.push(value.state.runId); },
+      });
+      expect(record).toEqual(before);
+      expect(recovered).toEqual([runId]);
+    } finally { await manager.dispose(); }
+  });
+
+  it.each(['shutdown', 'stop'] as const)('keeps the partial words when %s ends an in-flight turn', async (ending) => {
+    let finishTurn!: () => void;
+    const turnStillInFlight = new Promise<void>(resolve => { finishTurn = resolve; });
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptRuntime(runtime => {
+        runtime.emitMessage({ type: 'model-output', fullText: 'Some of the answer' });
+      }, { resumeSupported: true, providerSessionId: 'vendor_echo_session', onWaitForTurnCompletion: () => turnStillInFlight }),
+      sendAcp: async () => {},
+    });
+
+    try {
+      const { runId } = await manager.start({
+        sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming', bootstrapMode: 'none',
+      });
+      await expect(manager.send(runId, { message: 'question', localInputId: 'in-flight-input' })).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+        status: 'running', turnInFlight: true, inputTurns: { current: { state: 'active' } },
+      }));
+
+      if (ending === 'stop') await expect(manager.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+      await manager.dispose('host_shutdown');
+
+      const record = await readRetainedExecutionRunRecord(runId);
+      const state = ending === 'shutdown' ? 'failed' : 'cancelled';
+      expect(record?.state).toMatchObject({
+        status: state,
+        ...(ending === 'shutdown' ? { error: { code: 'execution_run_host_lost' } } : {}),
+        inputTurns: { last: { state, result: { kind: 'text', value: 'Some of the answer' } } },
+      });
+      const recovered = await reconcileRetainedExecutionRunRecord(runId, { nowMs: Date.now(), isPidAlive: () => false });
+      expect(recovered).toEqual(record);
+    } finally {
+      finishTurn();
+      await manager.dispose();
+    }
+  });
+
   it('keeps detached retained Runs run-rooted even when the manager owns a parent Session host', async () => {
     const seen: TestRuntimeFactoryInput[] = [];
     const sessionInteractionHost = {

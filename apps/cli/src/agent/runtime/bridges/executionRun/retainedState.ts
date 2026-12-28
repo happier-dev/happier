@@ -161,6 +161,14 @@ export function projectIdleEndedExecutionRun(finishedAtMs: number) {
   return { status: 'cancelled' as const, finishedAtMs, summary, error: { code: 'execution_run_idle_ended', message: summary } };
 }
 
+/** A checkpoint that can take ordinary input again after losing its host. */
+export function isRestingExecutionRunAfterHostLoss(run: ExecutionRunState): boolean {
+  return run.status === 'running' && run.finishedAtMs === undefined
+    && run.runClass === 'long_lived' && run.turnInFlight === false && !run.attention
+    && hasRestingExecutionRunInputTurn(run.inputTurns)
+    && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable';
+}
+
 export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, nowMs: number): RetainedExecutionRunRecord {
   const run = record.state;
   if (run.status !== 'running') return record;
@@ -173,9 +181,7 @@ export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, 
         ? { inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: { ...current, state: 'completed' } } } : {}),
     } };
   }
-  if (run.runClass === 'long_lived' && run.turnInFlight === false && !run.attention
-    && hasRestingExecutionRunInputTurn(run.inputTurns)
-    && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable') {
+  if (isRestingExecutionRunAfterHostLoss(run)) {
     // The existing checkpoint already describes an idle conversation.
     return record;
   }

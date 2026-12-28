@@ -188,7 +188,7 @@ import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type E
 import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunStartCaller } from './executionRunBridgeContract';
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority, narrowWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
-import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, projectIdleEndedExecutionRun, type RetainedExecutionRunRecord } from './retainedState';
+import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, isRestingExecutionRunAfterHostLoss, projectIdleEndedExecutionRun, type RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
   bindExecutionRunInputPermissionStore,
@@ -5311,13 +5311,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     for (const run of this.runs.values()) {
       if (run.status === 'running' && run.sessionId === null && run.originWorkflowRunId === workflowRunId
         && (run.admittedAccountId ?? run.requesterWorkAttributionV1?.accountId) === accountId) {
-        releases.push(this.finishIdleResumableRun(run.runId));
+        releases.push(this.settleIdleResumableRun(run.runId, 'finish'));
       }
     }
     await Promise.all(releases);
   }
 
-  private async finishIdleResumableRun(runId: string): Promise<boolean> {
+  private async settleIdleResumableRun(runId: string, disposition: 'host_shutdown' | 'finish'): Promise<boolean> {
     const controller = this.controllers.get(runId);
     if (controller && (controller.kind !== 'backend' || controller.turnInFlight)) return false;
     if (this.runs.get(runId)?.retentionPolicy !== 'resumable') return false;
@@ -5325,9 +5325,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (controller) await joinFinishedTurnPublication(controller);
     const run = this.captureRetainedState(runId);
     if (run?.status !== 'running' || run.retentionPolicy !== 'resumable'
-      || this.controllers.get(runId) !== controller || controller?.cancelled
-      || isExecutionRunActive(run)
-      || !isExecutionRunResultSettled(run)) return false;
+      || this.controllers.get(runId) !== controller || controller?.cancelled) return false;
+
+    if (disposition === 'host_shutdown' && isRestingExecutionRunAfterHostLoss(run)) {
+      if (controller) controller.cancelled = true;
+      await this.enqueueMarkerWrite(runId, () => retainExecutionRunState(run));
+      return true;
+    }
+    if (isExecutionRunActive(run) || !isExecutionRunResultSettled(run)) return false;
 
     // Close native custody while keeping the result and exact resume identity.
     if (controller) controller.cancelled = true;
@@ -5358,7 +5363,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       await Promise.allSettled(runningRunIds.map(async (runId) => {
         // Merely reading a retained Run does not take custody of it.
         if (reason === 'host_shutdown' && await this.recoverRetainedRun(runId)) return;
-        if (!await this.finishIdleResumableRun(runId)) {
+        if (!await this.settleIdleResumableRun(runId, reason === 'host_shutdown' ? reason : 'finish')) {
           await this.stopWithIntent(runId, reason === 'session_closed' ? 'explicit_stop' : 'dispose');
         }
       }));
