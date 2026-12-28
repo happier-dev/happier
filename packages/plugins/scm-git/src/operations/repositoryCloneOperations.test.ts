@@ -669,7 +669,8 @@ describe('git repository clone operation', () => {
         expect(cloneAttempts).toEqual([]);
     });
 
-    it('allows SSH clone targets with a URL username', async () => {
+    it.each(['git@github.com:happier-dev/happier.git', 'ssh://git@github.com:2222/happier-dev/happier.git'])(
+        'passes the advertised SSH clone target %s to Git under an HTTPS web policy', async (sshUrl) => {
         const parent = createWorkspace();
         const destination = resolve(parent, 'happier');
         const cloneArgs: string[][] = [];
@@ -681,13 +682,13 @@ describe('git repository clone operation', () => {
                     ...description.repository,
                     provider: {
                         ...description.repository.provider,
-                        urlSafety: { allowedSchemes: ['https:', 'ssh:'] },
+                        urlSafety: { allowedSchemes: ['https:'] },
                     },
                 },
                 targets: [
                     {
                         protocol: 'ssh',
-                        url: 'ssh://git@github.com/happier-dev/happier.git',
+                        url: sshUrl,
                         isDefault: true,
                     },
                 ],
@@ -716,9 +717,9 @@ describe('git repository clone operation', () => {
         expect(response).toMatchObject({
             success: true,
             cloneProtocol: 'ssh',
-            cloneUrl: 'ssh://git@github.com/happier-dev/happier.git',
+            cloneUrl: sshUrl,
         });
-        expect(cloneArgs).toHaveLength(1);
+        expect(cloneArgs).toEqual([expect.arrayContaining([sshUrl])]);
     });
 
 });

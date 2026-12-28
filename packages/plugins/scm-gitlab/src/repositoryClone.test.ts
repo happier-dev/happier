@@ -33,16 +33,17 @@ function services(token: string | null) {
   return { runtimeServices, requests };
 }
 
-it('describes the clone addresses of a nested project on a self-managed deployment', async () => {
+it.each([project.ssh_url_to_repo, 'ssh://git@forge.example.test:2222/team/nested/app.git'])(
+  'describes the clone addresses of a nested project with SSH address %s', async (sshUrl) => {
   vi.stubGlobal('fetch', async (url: string) => {
     expect(url).toBe(`${provider.baseUrl}/api/v4/projects/team%2Fnested%2Fapp`);
-    return Response.json(project);
+    return Response.json({ ...project, ssh_url_to_repo: sshUrl });
   });
   await withClone(async clone => {
     await expect(clone.describeCloneTargets({ ...input, runtimeServices: services('bound').runtimeServices })).resolves.toMatchObject({
       auth: { state: 'authenticated', profileKind: 'connected_account' },
       repository: { nameWithOwner: 'team/nested/app', visibility: 'private', defaultBranch: 'main' },
-      targets: [{ protocol: 'https', url: project.http_url_to_repo, isDefault: true }, { protocol: 'ssh', url: project.ssh_url_to_repo }],
+      targets: [{ protocol: 'https', url: project.http_url_to_repo, isDefault: true }, { protocol: 'ssh', url: sshUrl }],
     });
   });
 });

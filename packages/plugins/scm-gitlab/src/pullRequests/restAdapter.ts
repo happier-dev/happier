@@ -1,4 +1,6 @@
-import { SCM_OPERATION_ERROR_CODES, type ScmPullRequestSummary } from '@happier-dev/plugin-sdk/scm';
+import {
+  SCM_OPERATION_ERROR_CODES, normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, type ScmPullRequestSummary,
+} from '@happier-dev/plugin-sdk/scm';
 import type {
   HostingProviderPullRequestCreateInput, HostingProviderPullRequestGetInput,
   HostingProviderPullRequestListInput, HostingProviderPullRequestsCapability,
@@ -65,7 +67,11 @@ export function createGitlabRestAdapter(): HostingProviderPullRequestsCapability
       let number = typeof input.reference.number === 'number' ? input.reference.number : undefined;
       if (number == null && typeof input.reference.url === 'string') {
         const route = readGitlabMergeRequestUrl(auth.origin, input.reference.url);
-        if (route === null || route.repositoryPath !== auth.name) {
+        const scope = { kind: 'gitlab' as const, deployment: auth.origin.normalized };
+        if (route === null || !sameScmHostingRepositoryIdentity(
+          normalizeScmHostingRepositoryIdentity({ ...scope, repository: route.repositoryPath }),
+          normalizeScmHostingRepositoryIdentity({ ...scope, repository: auth.name }),
+        )) {
           throw new GitlabPullRequestError('GitLab merge request URL does not identify this repository.', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, true);
         }
         number = Number(route.iid);

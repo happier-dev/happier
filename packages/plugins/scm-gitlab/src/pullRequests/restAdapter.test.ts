@@ -37,10 +37,13 @@ describe('GitLab Connected Account REST pull requests', () => {
   it('reads a URL reference only within the exact repository and preserves detail body', async () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify(row()), { status: 200 }));
     vi.stubGlobal('fetch', fetcher);
-    await expect(adapter.getPullRequest({ provider, runtimeServices, reference: { url: row().web_url } }))
+    await expect(adapter.getPullRequest({ provider, runtimeServices, reference: { url: row().web_url.replace('/platform/nested/app/', '/Platform/Nested/App/') } }))
       .resolves.toMatchObject({ number: 9, description: 'Full body' });
     await expect(adapter.getPullRequest({ provider, runtimeServices,
       reference: { url: row().web_url.replace('/GitLab/', '/Other/') } }))
+      .rejects.toMatchObject({ errorCode: 'INVALID_REQUEST', effectNotApplied: true });
+    await expect(adapter.getPullRequest({ provider, runtimeServices,
+      reference: { url: row().web_url.replace('/nested/app/', '/nested/other/') } }))
       .rejects.toMatchObject({ errorCode: 'INVALID_REQUEST', effectNotApplied: true });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });

@@ -13,7 +13,8 @@ function leadsToRepository(provider: ScmHostingProviderRef, repository: ScmHosti
   }
   // SSH uses neither the HTTPS port nor the path prefix of a self-managed deployment.
   const parsed = parseScmRemoteUrl(url);
-  return parsed?.syntax === 'scp' && parsed.host === new URL(provider.baseUrl).hostname && parsed.path === repository.nameWithOwner;
+  return parsed !== null && (parsed.syntax === 'scp' || parsed.protocol === 'ssh:')
+    && parsed.host === new URL(provider.baseUrl).hostname && parsed.path === repository.nameWithOwner;
 }
 
 export const gitlabRepositoryClone: HostingProviderRepositoryCloneCapability = {

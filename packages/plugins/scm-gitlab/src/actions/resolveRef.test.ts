@@ -17,9 +17,9 @@ const headSha = 'a'.repeat(40);
 
 describe('GitLab resolved branch target', () => {
   it.each([
-    { ref: 'release/current', branchName: 'release/current' },
-    { ref: 'refs/heads/main', branchName: 'main' },
-  ])('reads Project Source ref $ref through the registered Account action', async ({ ref, branchName }) => {
+    { ref: 'release/current', branchName: 'release/current', path: 'Platform/Nested/App' },
+    { ref: 'refs/heads/main', branchName: 'main', path: 'platform/nested/app' },
+  ])('reads Project Source ref $ref through the registered Account action', async ({ ref, branchName, path }) => {
     const branchUrl = `${configuredBase}/api/v4/projects/702/repository/branches/${encodeURIComponent(branchName)}`;
     const transport = createStubGitlabTransport({ origin: configuredBase, respond: request => {
       if (request.url === `${configuredBase}/api/v4/projects/platform%2Fnested%2Fapp`) {
@@ -27,7 +27,7 @@ describe('GitLab resolved branch target', () => {
           status: 200,
           body: {
             id: 702,
-            path_with_namespace: 'platform/nested/app',
+            path_with_namespace: path,
             namespace: { id: 301 },
             default_branch: 'main',
           },

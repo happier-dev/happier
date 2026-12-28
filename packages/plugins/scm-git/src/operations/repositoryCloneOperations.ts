@@ -1,6 +1,7 @@
 import {
   SCM_OPERATION_ERROR_CODES,
   normalizeScmOperationOutcome,
+  parseScmRemoteUrl,
   type ScmHostingRepositoryAuthSummary,
   type ScmHostingRepositorySummary,
   type ScmOperationErrorCode,
@@ -172,6 +173,18 @@ function validateCloneTargetUrl(input: Readonly<{
         };
     }
 
+    if (input.target.protocol === 'ssh') {
+        const parsed = parseScmRemoteUrl(input.target.url);
+        if (parsed && (parsed.syntax === 'scp' || parsed.protocol === 'ssh:')) return { ok: true };
+        return {
+            ok: false,
+            response: errorResponse(
+                'Repository clone target URL is invalid.',
+                SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
+            ),
+        };
+    }
+
     try {
         const parsed = new URL(input.target.url);
         const allowedSchemes = input.provider.urlSafety?.allowedSchemes?.length
@@ -186,7 +199,7 @@ function validateCloneTargetUrl(input: Readonly<{
                 ),
             };
         }
-        if (parsed.password || (input.target.protocol !== 'ssh' && parsed.username)) {
+        if (parsed.password || parsed.username) {
             return {
                 ok: false,
                 response: errorResponse(
@@ -197,7 +210,6 @@ function validateCloneTargetUrl(input: Readonly<{
         }
         return { ok: true };
     } catch {
-        if (input.target.protocol === 'ssh') return { ok: true };
         return {
             ok: false,
             response: errorResponse(

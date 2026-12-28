@@ -23,7 +23,11 @@ import {
   type ReviewCommentPublicationPlanV1,
   type ReviewCommentPublicationResultV1,
 } from '@happier-dev/plugin-sdk/reviews';
-import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import {
+  MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1,
+  projectTriageDisplayTextV1,
+  type TriageSourceFailureV1,
+} from '@happier-dev/triage-protocol/v1';
 
 import { GITLAB_PLUGIN_ID } from '../contribution.js';
 import { listGitlabDiffVersions, readGitlabDiffVersionFiles } from '../detail/diffVersions.js';
@@ -64,6 +68,7 @@ type PublicationPreflight = Extract<
 >;
 type PublicationObservedRow = GitlabMergeRequestStateRowV1 | GitlabIssueStateRowV1;
 type CollectionPreflight = Pick<PublicationPreflight, 'route' | 'dependencies'>;
+const GITLAB_PUBLICATION_DRAFT_PENDING = 'gitlab-publication-draft-pending';
 
 function record(value: unknown): RecordValue | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -281,7 +286,7 @@ async function projectEntry(
   const diff = entry.snapshot.diffContext;
   if (entry.anchor.kind !== 'line' && entry.anchor.kind !== 'range' && entry.anchor.kind !== 'file') return null;
   let oldPath = entry.anchor.filePath;
-  if (placement.kind === 'head' || diff.startSha !== startRevision) {
+  if (placement.kind === 'head' || (diff.startSha !== undefined && diff.startSha !== startRevision)) {
     const anchor = placement.kind === 'head' ? placement.anchor : readTriageReviewPublicationHeadAnchorV1(entry, plan.headRevision);
     if (anchor === null) return null;
     const evidence = await readEvidence();
@@ -549,6 +554,7 @@ async function ensureGitlabVerdictSummary(input: Readonly<{
   body: string;
   publishedRows: readonly RawCollectionRow[];
   pendingDraftRows: readonly RawCollectionRow[];
+  requireExistingDraft: boolean;
 }>): Promise<GitlabVerdictSummary> {
   const { preflight, marker } = input;
   const alreadyPublished = matchRawCollectionMarker(input.publishedRows, marker);
@@ -566,6 +572,14 @@ async function ensureGitlabVerdictSummary(input: Readonly<{
 
   let draftId = pendingDraft.kind === 'unique' ? pendingDraft.externalRef : null;
   if (draftId === null) {
+    // A retry admitted from a known draft must prove which summary to resume.
+    if (input.requireExistingDraft) {
+      return {
+        kind: 'unresolved',
+        failure: { class: 'unsupportedContract', code: 'gitlab-verdict-summary-unconfirmed' },
+        outcome: { kind: 'uncertain' },
+      };
+    }
     const created = await sendJson(preflight, {
       url: draftsCollectionUrl(preflight),
       method: 'POST',
@@ -787,7 +801,7 @@ export async function publishGitlabMergeRequestReview(
       outcome: published.kind === 'unique'
         ? { kind: 'published', externalRef: published.externalRef }
         : pendingDraft.kind === 'unique'
-          ? { kind: 'failed', code: 'gitlab-publication-draft-pending' }
+          ? { kind: 'failed', code: GITLAB_PUBLICATION_DRAFT_PENDING }
           : { kind: 'uncertain' },
     };
   };
@@ -803,19 +817,19 @@ export async function publishGitlabMergeRequestReview(
             && claim.priorResult !== null && !('kind' in claim.priorResult.verdict)) {
             return claim.priorResult.verdict;
           }
-          const summary = matchRawCollectionMarker(
-            publishedBefore.rows,
-            formatReviewCommentPublicationMarkerV1('verdict', claim.verdict!.publicationCorrelationId),
-          );
+          const marker = formatReviewCommentPublicationMarkerV1('verdict', claim.verdict!.publicationCorrelationId);
+          const summary = matchRawCollectionMarker(publishedBefore.rows, marker);
+          const pendingDraft = summary.kind === 'absent' && matchRawCollectionMarker(initialDrafts.rows, marker).kind === 'unique';
           return {
             publicationCorrelationId: claim.verdict.publicationCorrelationId,
-            outcome: summary.kind !== 'unique'
-              ? { kind: 'uncertain' as const }
-              : plan.verdict!.kind === 'comment'
+            outcome: summary.kind === 'unique'
+              ? plan.verdict!.kind === 'comment'
                 ? { kind: 'published' as const, externalRef: summary.externalRef }
-                // The summary is exactly attributable; markerless approval is
-                // not. Preserve the proven half without guessing the approval.
-                : { kind: 'uncertain' as const, externalRef: summary.externalRef },
+                // The summary identifies the published note while approval remains unconfirmed.
+                : { kind: 'uncertain' as const, externalRef: summary.externalRef }
+              : pendingDraft
+                ? { kind: 'failed' as const, code: GITLAB_PUBLICATION_DRAFT_PENDING }
+                : { kind: 'uncertain' as const },
           };
         })(),
     });
@@ -964,6 +978,7 @@ export async function publishGitlabMergeRequestReview(
       };
     } else {
       const marker = formatReviewCommentPublicationMarkerV1('verdict', claim.verdict.publicationCorrelationId);
+      const priorVerdict = claim.priorResult?.verdict;
       const summary = await ensureGitlabVerdictSummary({
         preflight: current,
         marker,
@@ -973,6 +988,8 @@ export async function publishGitlabMergeRequestReview(
         ].join('\n\n'),
         publishedRows: publishedBefore.rows,
         pendingDraftRows: initialDrafts.rows,
+        requireExistingDraft: priorVerdict !== undefined && !('kind' in priorVerdict)
+          && priorVerdict.outcome.kind === 'failed' && priorVerdict.outcome.code === GITLAB_PUBLICATION_DRAFT_PENDING,
       });
       if (summary.kind !== 'published') {
         terminalFailure = summary.failure;
@@ -1016,16 +1033,21 @@ export async function publishGitlabMergeRequestReview(
             const unconfirmed = plan.verdict.kind === 'requestChanges'
               && externalId(record(payload?.mergeRequest)?.id) === null;
             if (messages.length > 0) {
-              terminalFailure = { class: 'unsupportedContract', code: 'gitlab-request-changes-rejected', detail: messages.join('\n') };
-            } else if (unconfirmed) {
-              terminalFailure = { class: 'unsupportedContract', code: 'gitlab-request-changes-unconfirmed' };
+              const detail = projectTriageDisplayTextV1(messages.join(' '), MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1).value;
+              terminalFailure = { class: 'unsupportedContract', code: 'gitlab-request-changes-rejected', ...(detail ? { detail } : {}) };
+              verdictOutcome = {
+                publicationCorrelationId: claim.verdict.publicationCorrelationId,
+                outcome: { kind: 'failed', code: terminalFailure.code, ...(detail ? { message: detail } : {}), externalRef: summary.externalRef },
+              };
+            } else {
+              if (unconfirmed) {
+                terminalFailure = { class: 'unsupportedContract', code: 'gitlab-request-changes-unconfirmed' };
+              }
+              verdictOutcome = {
+                publicationCorrelationId: claim.verdict.publicationCorrelationId,
+                outcome: { kind: unconfirmed ? 'uncertain' : 'published', externalRef: summary.externalRef },
+              };
             }
-            verdictOutcome = {
-              publicationCorrelationId: claim.verdict.publicationCorrelationId,
-              outcome: messages.length > 0
-                ? { kind: 'failed', code: terminalFailure!.code, message: terminalFailure!.detail, externalRef: summary.externalRef }
-                : { kind: unconfirmed ? 'uncertain' : 'published', externalRef: summary.externalRef },
-            };
           }
         }
       }
