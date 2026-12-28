@@ -13,7 +13,7 @@ describe("Artifact revision restore through HTTP and SQLite", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-artifact-restore-",
             initAuth: false, initEncrypt: true, initFiles: false,
-            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none" } });
+            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none", HAPPIER_DB_TX_MAX_RETRIES: "0" } });
     }, 120_000);
     afterEach(() => vi.restoreAllMocks());
     afterAll(async () => await harness.close());
@@ -65,6 +65,21 @@ describe("Artifact revision restore through HTTP and SQLite", () => {
                 const unchanged = await db.artifact.findUniqueOrThrow({ where: { id } });
                 expect(unchanged).toMatchObject({ headerVersion: 2, bodyVersion: 2 });
                 expect(Array.from(unchanged.body)).toEqual(Array.from(Buffer.from(currentBody, "base64")));
+
+                const stopConflict = observeSqliteRequests({ before: request => {
+                    if (request.model === "Artifact" && request.action === "updateMany") {
+                        throw Object.assign(new Error("Fixture write conflict"), { code: "P2034" });
+                    }
+                } });
+                try {
+                    const conflict = await restore(2);
+                    expect(conflict.statusCode, conflict.body).toBe(503);
+                    expect(conflict.json()).toEqual({ error: "database_transaction_conflict_exhausted", statusCode: 503 });
+                    expect(await db.artifact.findUniqueOrThrow({ where: { id } })).toEqual(unchanged);
+                    expect(cleanupFailed).toBe(false);
+                } finally {
+                    stopConflict();
+                }
 
                 const restored = await restore(2);
                 expect(cleanupFailed).toBe(true);

@@ -2,6 +2,7 @@ import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGr
 import { artifactRestoreRequiresContentOwnerV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acquireArtifactPublicationLocksInTx, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
@@ -188,7 +189,8 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
         }, { transactionClass: "artifact-restore" });
         if (result.ok) await cleanupArtifactOrphanBlobsAfterCommit(input.artifactId);
         return result;
-    } catch {
+    } catch (error) {
+        if (readDatabaseErrorCode(error)) throw error;
         return { ok: false, error: "internal" };
     }
 }
