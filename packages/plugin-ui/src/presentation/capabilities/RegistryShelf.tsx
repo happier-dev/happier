@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { Collection, type CollectionAnatomy } from '../../components/Collection.js';
-import { useHappierUiAccessibility } from '../../environment/context.js';
 import { resolveHappierCollectionGridGeometry } from '../collection/collectionTable.js';
 import { useHappierCollection } from '../collection/useCollection.js';
 import { useHappierColumnEdgeRemainder } from '../layout/columnEdge.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { useHappierTextPresentation } from '../text/Text.js';
 import type { RegistrySourcesUnavailableProps } from './RegistrySourcesUnavailable.js';
 
 /** Three cards across the homepage column (lab hs A2/A3, hm A2). */
@@ -82,7 +82,7 @@ export function HappierRegistryShelf<Item>(props: RegistryShelfProps<Item> & Rea
   const gutter = HAPPIER_PAGE_METRICS.sheetInsetPx;
   const gridGutter = useHappierColumnEdgeRemainder(gutter);
   const gap = HAPPIER_PAGE_METRICS.cardGapPx;
-  const { textScale } = useHappierUiAccessibility();
+  const { metricScale: textScale } = useHappierTextPresentation({});
   const room = width - 2 * gridGutter;
   const geometry = room > 0 ? resolveHappierCollectionGridGeometry({
     width: room,
