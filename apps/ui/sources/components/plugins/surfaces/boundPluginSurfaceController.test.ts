@@ -3118,7 +3118,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(wrongTarget.installedMethods).toContain('selectActionInput');
     });
 
-    it.each(['ready', 'late'] as const)('keeps the mounted Channels caller binding while its %s provider form consumes only host-resolved Connected Account options', async (delivery) => {
+    it.each(['ready', 'late', 'refresh'] as const)('keeps the mounted Channels caller binding while its %s provider form consumes only host-resolved Connected Account options', async (delivery) => {
         const account = {
             service: { pluginId: 'happier.channel.discord', localId: 'discord-bot' },
             accountId: 'account-discord-a',
@@ -3221,6 +3221,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 inputSchema: {
                     type: 'object', additionalProperties: false, required: ['credentialRef'],
                     properties: {
+                        label: { type: 'string' },
                         credentialRef: {
                             type: 'object', additionalProperties: false, required: ['service', 'accountId'],
                             properties: {
@@ -3262,15 +3263,31 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 ? { pluginProjectionById: null, targetedContributions: null, machineId: null,
                     executionOrigin: null, daemonOccurrenceId: null }
                 : { pluginProjectionById, targetedContributions };
-            let machineReady = delivery === 'ready';
-            const controller = createBoundPluginSurfaceController({
+            let machineReady = delivery !== 'late';
+            const binding = { executeContributedAction: executeContributedAction as never };
+            const publication = createPluginActionInputSelectionFactsPublication();
+            const refreshInput = { pluginProjectionById, targetedContributions };
+            const mounted = delivery === 'refresh' ? await renderHook(
+                (snapshot: typeof refreshInput) => useBoundPluginSurfaceController({
+                    facts: {
+                        ...channelsFacts, ...snapshot, machineDisplayName: 'Development Mac',
+                        actionInputSelectionFactsKey: publication.publish({
+                            ...snapshot, targetPluginId: channelsFacts.pluginId,
+                        }),
+                    },
+                    binding,
+                }),
+                { initialProps: refreshInput },
+            ) : null;
+            if (mounted) onTestFinished(() => mounted.unmount());
+            const controller = mounted?.getCurrent() ?? createBoundPluginSurfaceController({
                 facts: {
                     ...channelsFacts,
                     machineDisplayName: 'Development Mac',
                     readActionInputFacts: () => currentSelection,
                     isDaemonInteractionEnabled: () => machineReady,
                 },
-                binding: { executeContributedAction: executeContributedAction as never },
+                binding,
             });
             const channelsRequest = (method: string, payload?: unknown) => ({
                 version: 1 as const,
@@ -3298,6 +3315,44 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             const selecting = controller.hostApi.handleRequest(channelsRequest('selectActionInput', { operation }));
             await vi.waitFor(() => expect(form).toBeDefined());
             form!.replaceInput({ credentialRef: account });
+            if (mounted) {
+                form!.replaceInput({ credentialRef: account, label: 'My draft channel' });
+                const candidate = pluginProjectionById[operation.action.pluginId]!;
+                await mounted.rerender({
+                    targetedContributions,
+                    pluginProjectionById: {
+                        [candidate.pluginId]: { ...candidate, generation: 13, generationLabel: '13' },
+                    },
+                });
+                expect(hide).not.toHaveBeenCalled();
+                expect(form!.getInput()).toEqual({ credentialRef: account, label: 'My draft channel' });
+
+                const replacementOccurrence = 'discord-generation-b';
+                const replacementContributor = { ...operation.contributor, occurrenceId: replacementOccurrence };
+                await mounted.rerender({
+                    targetedContributions: {
+                        ...targetedContributions,
+                        points: [{ pointId: operation.point.pointId, protocols: [{
+                            protocol: operation.point.protocol,
+                            contributions: [{
+                                contributor: replacementContributor,
+                                protocol: operation.point.protocol,
+                                operations: [{ ...operation, contributor: replacementContributor }],
+                                surfaces: [],
+                            }],
+                        }] }],
+                    },
+                    pluginProjectionById: {
+                        [candidate.pluginId]: {
+                            ...candidate, generation: 14, generationLabel: '14', immutableGenerationId: replacementOccurrence,
+                            actions: candidate.actions.map(action => ({ ...action, occurrenceId: replacementOccurrence })),
+                        },
+                    },
+                });
+                expect(hide).toHaveBeenCalledWith('channels-provider-setup-form');
+                expect(await selecting).toMatchObject({ code: 'stale_surface' });
+                return;
+            }
             await form!.submit();
 
             const selection = PluginUiSelectActionInputResultV1Schema.parse(await selecting);

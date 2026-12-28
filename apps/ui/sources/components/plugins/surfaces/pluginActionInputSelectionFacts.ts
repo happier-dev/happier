@@ -95,6 +95,14 @@ function shareEqualInput<T>(input: T, previous: T | undefined): T {
     return previous !== undefined && sameStrictJsonValue(input, previous) ? previous : input;
 }
 
+function shareEqualPluginInput(input: PluginProjectionEntry, previous: PluginProjectionEntry | null | undefined): PluginProjectionEntry {
+    if (!previous || input === previous) return input;
+    // Catalog refresh stamps do not change the selected Action's declarations or identity.
+    const { generation: _generation, generationLabel: _label, ...facts } = input;
+    const { generation: _previousGeneration, generationLabel: _previousLabel, ...previousFacts } = previous;
+    return sameStrictJsonValue(facts, previousFacts) ? previous : input;
+}
+
 /** One current selected snapshot, published by the existing mounted source. */
 export function createPluginActionInputSelectionFactsPublication(): Readonly<{
     publish(input: PluginActionInputSelectionFactsInput): PluginActionInputSelectionSnapshot;
@@ -126,7 +134,7 @@ export function createPluginActionInputSelectionFactsPublication(): Readonly<{
             const selected = pluginIds.map((pluginId, index) => {
                 const old = previous?.selected[index]?.pluginId === pluginId ? previous.selected[index] : undefined;
                 const rawPlugin = input.pluginProjectionById?.[pluginId];
-                const plugin = rawPlugin ? shareEqualInput(ownNativeInput(rawPlugin), old?.plugin) : null;
+                const plugin = rawPlugin ? shareEqualPluginInput(ownNativeInput(rawPlugin), old?.plugin) : null;
                 const translations = plugin ? input.translationsByPluginId?.[pluginId] : undefined;
                 const rawBundles = translations?.bundles;
                 const bundles = rawBundles === undefined ? null : shareEqualInput(ownNativeInput(rawBundles), old?.bundles);

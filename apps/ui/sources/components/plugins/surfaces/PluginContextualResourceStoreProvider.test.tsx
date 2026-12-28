@@ -2767,6 +2767,50 @@ describe('PluginContextualResourceStoreProvider', () => {
         } finally { await act(async () => { screen.tree.unmount(); }); }
     });
 
+    it('refreshes a Resource that failed before its first widget snapshot preview', async () => {
+        installLiveResourceRpc();
+        const a = await createAccountLifetime({ accountId: 'account-a' });
+        const document = PluginDeclarativeDocumentV1Schema.parse({ version: 1, root: { kind: 'metric', label: 'Checks',
+            data: { kind: 'resource', resource: { pluginId: 'acme.composer', localId: RESOURCE_ID },
+                inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'number' } },
+            value: { path: [], type: 'number' } } });
+        const projection = widgetProjectionOf([{ pluginId: 'acme.composer', localId: 'widget', target: 'app' }],
+            { 'acme.composer': { ...widgetInstalledPackage('acme.composer', 'Composer'), occurrenceId: 'occurrence-42' } },
+            { state: { id: RESOURCE_ID, pluginId: 'acme.composer', resourceKind: 'config', contentType: 'application/json', scope: 'session' } });
+        const runtime = { pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current' as const,
+            interactionEnabled: true, machineId: 'machine-1', serverId: a.lifetime.scope.serverId, platform: 'web' as const, accountLifetime: a.lifetime };
+        machineResourceRpc.read.mockResolvedValue({ supported: true,
+            result: { ok: false, reason: 'unavailable', code: 'plugin_resource_unavailable' } });
+        const captureSlot = createWidgetSnapshotCaptureSlot();
+        const renderWidget = (showConfirm: boolean) => <>
+            <WidgetSnapshotCaptureContext.Provider value={captureSlot}>
+                <DeclarativeWidgetDocument document={document} input={{}} runtime={runtime}
+                    accountLifetime={a.lifetime} sessionId="session-1" isCurrent={a.lifetime.isCurrent} testID="first-read-widget" />
+            </WidgetSnapshotCaptureContext.Provider>
+            {showConfirm ? <WidgetSnapshotConfirmPanel surface={{ ...a.lifetime.scope, owner: { kind: 'sessionBoard', sessionId: 'session-1' } }}
+                title="Checks" sourceLabel="Composer" capture={captureSlot.capture} watch={captureSlot.watch}
+                onCancel={() => {}} onDone={() => {}} testID="first-read-confirm" /> : null}
+        </>;
+        const screen = await renderScreen(renderWidget(false));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('first-read-widget-data')).not.toBeNull());
+            await screen.update(renderWidget(true));
+            expect(screen.findByTestId('first-read-confirm.primary')?.props.disabled).toBe(true);
+            expect(screen.findByTestId('first-read-confirm.preview')).toBeNull();
+            expect(screen.findByTestId('first-read-widget-freshness')).toBeNull();
+            expect(captureSlot.capture()?.digests).toEqual([]);
+
+            const reads = machineResourceRpc.read.mock.calls.length;
+            machineResourceRpc.read.mockResolvedValue({ ...resourceResponse('c'),
+                result: { ...resourceResponse('c').result, bytesBase64: 'Mw==' } });
+            await screen.pressByTestIdAsync('first-read-confirm.refresh');
+            await vi.waitFor(() => expect(machineResourceRpc.read).toHaveBeenCalledTimes(reads + 1));
+            await vi.waitFor(() => expect(screen.findByTestId('first-read-confirm.preview')).not.toBeNull());
+            expect(screen.findByTestId('first-read-confirm.primary')?.props.disabled).toBe(false);
+            expect(captureSlot.capture()?.frozenByPath.values().next().value).toMatchObject({ data: { kind: 'value', value: 3 } });
+        } finally { await act(async () => { screen.tree.unmount(); }); }
+    });
+
     it('removes private typed content on server authority loss before the local projection retires', async () => {
         installLiveResourceRpc();
         const a = await createAccountLifetime({ accountId: 'account-a' });
