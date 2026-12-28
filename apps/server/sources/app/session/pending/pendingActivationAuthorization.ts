@@ -171,8 +171,7 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
     }).then(decodeSessionStoredContent);
     if (!session || session.accountId !== input.actorAccountId) return holds;
     const activation = mapPendingActivationAuthorization(session);
-    const waitingRequestId = activation?.status === 'waiting' && activation.managedWakeTargetV1
-        ? activation.requestId : null;
+    const waitingRequestId = activation?.status === 'waiting' ? activation.requestId : null;
     const targetGroups = new Map<string, {
         target: SessionInputMachineTargetV1;
         localIds: string[];
@@ -184,8 +183,9 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
         if (row.status !== 'queued' || row.targetExecutionRunId != null || row.deliveryState != null
             || row.providerAction != null) continue;
         const action = parseStoredPendingRequestedActionFast(row.requestedAction ?? { v: 1, kind: 'enqueue' });
-        if (!action
-            || !(action.kind === 'enqueue' || shouldArmPendingActivationAuthorization({ requestedAction: action }))) continue;
+        // An ordinary send can explicitly arm a start even if its action would not do so on its own.
+        if (!action || !(row.localId === waitingRequestId
+            || action.kind === 'enqueue' || shouldArmPendingActivationAuthorization({ requestedAction: action }))) continue;
         const receipt = readPendingSessionInputAdmission({ sessionId: input.sessionId, accountId: session.accountId,
             pending: { messageRole: typeof row.messageRole === 'string' ? row.messageRole : null,
                 authorAccountId: row.authorAccountId, inputAdmissionReceipt: row.inputAdmissionReceipt } });
@@ -198,7 +198,7 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
             targetGroups.set(targetKey, group);
         }
         group.localIds.push(row.localId);
-        if (waitingRequestId !== null && row.localId === waitingRequestId) {
+        if (activation?.managedWakeTargetV1 && row.localId === waitingRequestId) {
             group.resumeRequested = true;
             group.sender = receipt;
         }
