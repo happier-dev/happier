@@ -59,7 +59,12 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
     const contained = params.containedControlIds ? new Set(params.containedControlIds) : null;
     const descriptors: AgentInputPlacementDescriptor[] = [];
     const seen = new Set<string>();
-    const add = (controlId: AgentInputControlId, placement: AgentInputControlPlacement, slot: AgentInputPlacementDescriptor['slot']) => {
+    const add = (
+        controlId: AgentInputControlId,
+        placement: AgentInputControlPlacement,
+        slot: AgentInputPlacementDescriptor['slot'],
+        fieldAllowedPlacements?: AgentInputPlacementDescriptor['allowedPlacements'],
+    ) => {
         if (controlId === 'actionMenu' || controlId === 'stop' || (contained && !contained.has(controlId))) return;
         const control = registry.find(entry => entry.id === controlId);
         if (!control && !isAgentInputPluginControlId(controlId)) return;
@@ -67,7 +72,7 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
         seen.add(placement.id);
         const allowedPlacements = params.newSession && (controlId === 'machine' || controlId === 'path')
             ? ['pinned', 'overflow'] as const
-            : control?.allowedPlacements;
+            : fieldAllowedPlacements ?? control?.allowedPlacements;
         const menu = control?.menu || placement.menu ? { ...control?.menu, ...placement.menu } : undefined;
         descriptors.push({
             ...placement,
@@ -94,7 +99,8 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
     for (const accessory of params.accessories ?? []) {
         // Field accessories have their own physical slot; the generic shortcuts
         // group supplies capability admission without turning them into chips.
-        add('shortcuts', { ...getAgentInputFieldAccessoryPlacement(accessory.id, accessory.pending), ...accessory }, 'fieldAccessory');
+        const { allowedPlacements, ...field } = getAgentInputFieldAccessoryPlacement(accessory.id, accessory.pending);
+        add('shortcuts', { ...field, ...accessory }, 'fieldAccessory', allowedPlacements);
     }
     return orderDescriptors(descriptors, registry);
 }

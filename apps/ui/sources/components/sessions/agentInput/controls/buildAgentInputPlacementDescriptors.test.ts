@@ -5,6 +5,7 @@ import { AGENT_INPUT_CONTROL_REGISTRY } from './agentInputControlRegistry';
 import { buildAgentInputPlacementCatalog, buildAgentInputPlacementCatalogGroups, buildAgentInputPlacementDescriptors, resolveAgentInputPlacementContext } from './buildAgentInputPlacementDescriptors';
 import type { AgentInputExtraActionChip } from '../agentInputContracts';
 import type { AgentInputPlacementDescriptor } from './agentInputControlTypes';
+import { resolveAgentInputControlLines } from './resolveAgentInputControlLines';
 import { buildConfiguredActionShortcutPlacementDefinitions } from '../sessionActions/agentInputActionShortcutPlacements';
 import { getCapabilitiesActionChipPlacement } from '../../capabilities/capabilitiesActionChipPlacement';
 import { getBrowserContextActionChipPlacement, getLinkedFilesActionChipPlacement } from '../definitions/agentInputActionChipPlacements';
@@ -18,6 +19,29 @@ vi.mock('@/text', async () => {
 });
 
 describe('composer control catalog', () => {
+    it('can show or hide Expressions and recovers a saved In + choice by showing it in the field', () => {
+        const library = getAgentInputFieldAccessoryPlacement('promptLibrary');
+        const live = buildAgentInputPlacementDescriptors({
+            coreControls: [], chips: [], accessories: [getAgentInputFieldAccessoryPlacement('expression'), library],
+        });
+        const catalog = buildAgentInputPlacementCatalog();
+        for (const controls of [live, catalog]) {
+            expect(controls.find(control => control.id === 'expression')?.allowedPlacements).toEqual(['pinned', 'hidden']);
+            const stale = resolveAgentInputControlLines({
+                controls, preferences: { orderedIds: [], placements: { expression: 'overflow', promptLibrary: 'overflow' } },
+            });
+            expect(stale.accessories).toContain('expression');
+            expect(stale.collapsed).toContain('promptLibrary');
+            expect(stale.collapsed).not.toContain('expression');
+
+            const hidden = resolveAgentInputControlLines({
+                controls, preferences: { orderedIds: [], placements: { expression: 'hidden' } },
+            });
+            expect(hidden.hidden).toContain('expression');
+            expect(hidden.accessories).not.toContain('expression');
+        }
+    });
+
     it('distinguishes run and step target controls and projects their own semantic glyphs', () => {
         const controls = buildAgentInputPlacementCatalogGroups().flatMap(group => group.descriptors);
         expect(controls.find(control => control.id === 'workflowTargets')).toMatchObject({

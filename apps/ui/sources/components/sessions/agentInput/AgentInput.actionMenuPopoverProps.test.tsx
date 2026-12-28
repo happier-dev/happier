@@ -834,12 +834,12 @@ describe('AgentInput (action menu popover props)', () => {
         }
     });
 
-    it('opens an overflow machine as a submenu beside its + menu row, keeping the menu open', async () => {
+    it('shows Expressions after a saved overflow choice and still opens the machine submenu from +', async () => {
         captured.last = null;
         capturedActionMenuContent.last = null;
         capturedSelectionListPopover.last = null;
         const { AgentInput } = await import('./AgentInput');
-        setComposerPlacements({ machine: 'overflow' });
+        setComposerPlacements({ machine: 'overflow', expression: 'overflow' });
         const requestCloses: Array<() => void> = [];
 
         const screen = await renderScreen(<AgentInput
@@ -861,6 +861,7 @@ describe('AgentInput (action menu popover props)', () => {
                     onMachineClick={() => {}}
                 />);
 
+        expect(screen.findByTestId('agent-input-expression')).toBeTruthy();
         expect(screen.findByTestId('agent-input-machine-chip')).toBeNull();
         await screen.pressByTestIdAsync('agent-input-action-menu-button');
         const menuExpanded = () => screen.findByTestId('agent-input-action-menu-button')?.props.accessibilityState?.expanded;

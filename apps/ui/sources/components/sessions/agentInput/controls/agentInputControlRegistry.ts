@@ -59,23 +59,29 @@ export const AGENT_INPUT_CONTROL_REGISTRY = [
 
 export type AgentInputFieldAccessoryId = 'promptLibrary' | 'dictate' | 'expression';
 
-export const AGENT_INPUT_FIELD_ACCESSORY_REGISTRY = [
-    { id: 'promptLibrary', titleKey: 'actionFamilies.prompt_library', icon: 'book-open', defaultPlacement: 'pinned' },
-    { id: 'dictate', titleKey: 'voicePresence.dictate', icon: 'microphone', defaultPlacement: 'pinned' },
-    { id: 'expression', titleKey: 'agentInput.expressions.open', icon: 'smiley', defaultPlacement: 'pinned' },
-] as const satisfies readonly Readonly<{
+type AgentInputFieldAccessoryDefinition = Readonly<{
     id: AgentInputFieldAccessoryId;
     titleKey: TranslationKeyNoParams;
     icon: IconName;
     defaultPlacement: 'pinned';
-}>[];
+    allowedPlacements?: readonly NavigationPlacement[];
+}>;
+
+export const AGENT_INPUT_FIELD_ACCESSORY_REGISTRY: readonly AgentInputFieldAccessoryDefinition[] = [
+    { id: 'promptLibrary', titleKey: 'actionFamilies.prompt_library', icon: 'book-open', defaultPlacement: 'pinned' },
+    { id: 'dictate', titleKey: 'voicePresence.dictate', icon: 'microphone', defaultPlacement: 'pinned' },
+    { id: 'expression', titleKey: 'agentInput.expressions.open', icon: 'smiley', defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'hidden'] },
+];
 
 export function getAgentInputFieldAccessoryPlacement<Id extends AgentInputFieldAccessoryId>(
     id: Id,
     pending = false,
-): AgentInputControlPlacement & Readonly<{ id: Id; icon: IconName; defaultPlacement: 'pinned' }> {
+): AgentInputControlPlacement & Pick<AgentInputFieldAccessoryDefinition, 'icon' | 'defaultPlacement' | 'allowedPlacements'> & Readonly<{ id: Id }> {
     const definition = AGENT_INPUT_FIELD_ACCESSORY_REGISTRY.find(accessory => accessory.id === id)!;
-    return { id, title: t(definition.titleKey), icon: definition.icon, defaultPlacement: definition.defaultPlacement, pending };
+    return {
+        id, title: t(definition.titleKey), icon: definition.icon, defaultPlacement: definition.defaultPlacement, pending,
+        ...(definition.allowedPlacements ? { allowedPlacements: definition.allowedPlacements } : {}),
+    };
 }
 
 /**
