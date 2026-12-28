@@ -15,7 +15,7 @@ import type {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     clearObservedDiscussionDraft, flushSessionDraft, getSessionDraftSnapshot, saveSessionDraftsForSend,
-    setDiscussionDraftReconnect, type SessionDraftCurrentness,
+    releaseDiscussionDraftSubmission, setDiscussionDraftReconnect, type SessionDraftCurrentness,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { createDiscussionClient, DiscussionClientFailure, DiscussionClientOutcome, DiscussionMutationKeyContext, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
 import { DISCUSSION_HOME_REQUEST_INTERRUPTED } from '@/sync/api/discussions/discussionHttp';
@@ -1511,8 +1511,9 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
 
-    const recordUnknownOutcome = (intent: MutationIntent, errorCode: string, failureCause: ActionFailureCauseV1 | undefined, signal?: AbortSignal) => {
-        if ((isDiscussionHomeOffline(errorCode) || isInterruptedDiscussionRequest(failureCause)) && !signal?.aborted) {
+    const recordUnknownOutcome = (intent: MutationIntent, errorCode: string, failureCause: ActionFailureCauseV1 | undefined,
+        signal?: AbortSignal, retryOnReconnect = true) => {
+        if (retryOnReconnect && (isDiscussionHomeOffline(errorCode) || isInterruptedDiscussionRequest(failureCause)) && !signal?.aborted) {
             retainReconnectAttempt(intent, true);
             recordMutation(intent, 'outcome_unknown', { errorCode, failureCause });
         } else {
@@ -1521,7 +1522,7 @@ export function createDiscussionRepository(options: Readonly<{
         }
         // A lost response can leave the Home readable and the message committed.
         // Look for it now; only the reconnect path can resend it.
-        void reconcileRecordedIntent(intent, signal);
+        return reconcileRecordedIntent(intent, signal);
     };
 
     const executeCreate = async (initialIntent: CreateIntent, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1>> => {
@@ -1546,7 +1547,7 @@ export function createDiscussionRepository(options: Readonly<{
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
         if (outcome.errorCode === 'outcome_unknown' || isDiscussionHomeOffline(outcome.errorCode)) {
-            recordUnknownOutcome(intent, outcome.errorCode, outcome.failureCause, signal);
+            void recordUnknownOutcome(intent, outcome.errorCode, outcome.failureCause, signal);
             return { kind: 'checking' };
         }
         retainReconnectAttempt(intent, false);
@@ -1570,7 +1571,8 @@ export function createDiscussionRepository(options: Readonly<{
             updateThread(discussionId, { ...thread, summary: { ...summary, dataEncryptionKey: null, keyReadiness: false } });
         }
     };
-    const executePost = async (intent: PostIntent, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> => {
+    const executePost = async (intent: PostIntent, signal?: AbortSignal,
+        waitForObservation = false): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> => {
         const operationEpoch = captureOperation(intent.discussionId);
         recordMutation(intent, 'sending');
         const context = readMutationKeyContext(intent.discussionId);
@@ -1596,7 +1598,9 @@ export function createDiscussionRepository(options: Readonly<{
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
         if (outcome.errorCode === 'outcome_unknown' || (outcome.stage !== 'participant_invitation' && isDiscussionHomeOffline(outcome.errorCode))) {
-            recordUnknownOutcome(intent, outcome.errorCode, outcome.stage === 'participant_invitation' ? undefined : outcome.failureCause, signal);
+            const observation = recordUnknownOutcome(intent, outcome.errorCode,
+                outcome.stage === 'participant_invitation' ? undefined : outcome.failureCause, signal, !waitForObservation);
+            if (waitForObservation) await observation;
             return { kind: 'checking' };
         }
         retainReconnectAttempt(intent, false);
@@ -1612,7 +1616,8 @@ export function createDiscussionRepository(options: Readonly<{
         return outcome;
     };
 
-    const retry = async (localId: string, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1 | DiscussionPostResultV1>> => {
+    const retry = async (localId: string, signal?: AbortSignal, options?: Readonly<{ waitForObservation: boolean }>):
+        Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1 | DiscussionPostResultV1>> => {
         const intent = intents.get(localId);
         if (!intent) return { kind: 'failed', errorCode: 'discussion_retry_not_found' };
         const mutation = snapshot.mutations[localId];
@@ -1620,7 +1625,7 @@ export function createDiscussionRepository(options: Readonly<{
         if (mutation?.status === 'approval_pending' && mutation.artifactId) {
             return { kind: 'approval_request_created', artifactId: mutation.artifactId };
         }
-        return intent.kind === 'create' ? executeCreate(intent, signal) : executePost(intent, signal);
+        return intent.kind === 'create' ? executeCreate(intent, signal) : executePost(intent, signal, options?.waitForObservation);
     };
 
     const grantMissingDiscussionReaders = async (discussionId: string, missing: readonly string[], accessLevel: 'view' | 'edit',
@@ -2173,7 +2178,24 @@ export function createDiscussionRepository(options: Readonly<{
                 changedMessageSeqs ? { seqs: changedMessageSeqs, exactOnly: false } : undefined).then(() => undefined),
         loadOlderMessages,
         create(input: Omit<CreateIntent, 'kind'>, signal?: AbortSignal) { return executeCreate({ kind: 'create', ...input }, signal); },
-        post(input: Omit<PostIntent, 'kind'>, signal?: AbortSignal) { return executePost({ kind: 'post', ...input }, signal); },
+        post(input: Omit<PostIntent, 'kind'>, signal?: AbortSignal, options?: Readonly<{ waitForObservation: boolean }>) {
+            return executePost({ kind: 'post', ...input }, signal, options?.waitForObservation);
+        },
+        readOwnPost(discussionId: string, localId: string) {
+            return findOwnMessage(snapshot.threads[discussionId]?.messages ?? [], localId);
+        },
+        /** Release an old question's local retry when Start replaces its reviewed inputs. */
+        supersedePost(discussionId: string, localId: string) {
+            const mutation = snapshot.mutations[localId];
+            if (mutation?.kind !== 'post' || mutation.discussionId !== discussionId
+                || (mutation.status !== 'checking' && mutation.status !== 'outcome_unknown' && mutation.status !== 'observed_success')) return;
+            if (mutation.draftSubmission && mutation.status !== 'observed_success') {
+                const { scope, address } = mutation.draftSubmission;
+                releaseDiscussionDraftSubmission({ scope, address, localId });
+            }
+            updateMutation(localId, null);
+            intents.delete(localId);
+        },
         canRetryDelivery,
         /** Replay the author's committed Post Action; never allocate a second ask or disturb the draft. */
         async retryDelivery(discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionPostOutcome> {

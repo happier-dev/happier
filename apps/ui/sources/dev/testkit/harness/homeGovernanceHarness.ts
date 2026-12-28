@@ -72,7 +72,7 @@ export function answerTeamCredentialDiscoveryForTests(homes: HomeGovernanceHarne
 
 /** Stateful HTTP boundary; the real Discussion adapter owns sealing, opening and mutation intent. */
 export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, serverId: string,
-    options: Readonly<{ discussionId?: string; accountId?: string; mode?: 'plain' | 'e2ee'; loseCreate?: boolean; loseFirstRejoin?: boolean; losePost?: boolean; encryptedRecipients?: (stored: DiscussionCreateResponseV1) => HomeDomainAnswer }> = {}) {
+    options: Readonly<{ discussionId?: string; accountId?: string; mode?: 'plain' | 'e2ee'; loseCreate?: boolean; loseFirstRejoin?: boolean; losePost?: boolean | 'before-commit'; encryptedRecipients?: (stored: DiscussionCreateResponseV1) => HomeDomainAnswer }> = {}) {
     const accountId = options.accountId ?? 'alice';
     const threadId = options.discussionId ?? (options.mode === 'e2ee' ? null : 'committed-thread');
     let stored: DiscussionCreateResponseV1 | null = null;
@@ -133,6 +133,7 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
         homes.answer(serverId, `POST /v1/discussions/${discussionId}/messages`, { select: input => {
             const request = DiscussionPostRequestV1Schema.parse(input);
             if (!stored) throw new Error('No committed root');
+            if (losePost === 'before-commit') { losePost = false; return { dispatchThenFail: true }; }
             let message = messages.find(row => row.localId === request.localId);
             if (!message) {
                 const { docEditProposalDispositionV1: _disposition, ...prototype } = stored.firstMessage;

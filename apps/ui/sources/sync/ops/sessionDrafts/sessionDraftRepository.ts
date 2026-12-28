@@ -2072,9 +2072,11 @@ export class SessionDraftRepository {
     releaseDiscussionDraftSubmission(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: Extract<SessionDraftAddressV2, { kind: 'discussion' | 'newDiscussion' }>;
+        localId?: string;
     }>): void {
         const replica = this.readReplica(params.scope, params.address);
         const attempt = replica?.localSupplement.discussionMutationAttempt;
+        if (params.localId !== undefined && (attempt?.kind !== 'post' || attempt.localId !== params.localId)) return;
         const held = attempt?.kind === 'post' ? attempt.heldComposer : undefined;
         const text = getField(replica?.localRawDocument ?? null, { kind: 'composer', field: 'text' })?.value;
         const attachments = getField(replica?.localRawDocument ?? null, { kind: 'composer', field: 'attachments' })?.value;

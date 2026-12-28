@@ -162,7 +162,8 @@ afterEach(async () => {
 });
 
 async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void, options?: Readonly<{
-    losePost?: boolean;
+    losePost?: boolean | 'before-commit';
+    signedInActions?: true;
     syncDrafts?: true;
     projectRows?: Parameters<typeof createPlainProjectAccountRowListFixture>[0];
     recentMachinePaths?: Array<{ machineId: string; path: string }>;
@@ -174,15 +175,15 @@ async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void,
     const serverUrl = `https://discussion-cost-${sequence}.test`;
     const serverIdentityId = `srv_discussion_cost_${sequence}`;
     const e2ee = options?.e2ee;
-    const credentials = e2ee ? await (async () => {
-        const [{ createAccountTokenForTests }, { encodeBase64 }] = await Promise.all([
-            import('@/dev/testkit/harness/homeGovernanceHarness'),
-            import('@happier-dev/protocol/crypto/base64'),
-        ]);
-        return { token: createAccountTokenForTests('alice', { currentAccount: true }), secret: encodeBase64(e2ee.secret, 'base64url') };
+    const credentials = e2ee || options?.signedInActions ? await (async () => {
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const token = createAccountTokenForTests('alice', { currentAccount: true });
+        if (!e2ee) return { token };
+        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        return { token, secret: encodeBase64(e2ee.secret, 'base64url') };
     })() : undefined;
     const localServerId = await homes.addHome({ name: 'Discussion costs', serverUrl, serverIdentityId, accountId: 'alice', currentAccount: true,
-        ...(credentials ? { accountEncryptionMode: 'e2ee' as const, credentials } : {}) });
+        ...(e2ee ? { accountEncryptionMode: 'e2ee' as const } : {}), ...(credentials ? { credentials } : {}) });
     const serverId = resolveServerProfileScopeIdForIdentifier(localServerId);
     if (e2ee) {
         const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
@@ -2381,6 +2382,94 @@ it.each([
     await screen.unmount();
 });
 
+it.each([false, true])('starts one Run with its committed question after an uncertain first press (edited=%s)', async changed => {
+    const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
+    const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
+    const { useWorkflowComposerStart } = await import('@/components/workflows/run/useWorkflowComposerStart');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { WORKFLOW_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { serverId, fixture, accountLifetime } = await prepareLongDiscussion(undefined, {
+        losePost: changed ? true : 'before-commit',
+        signedInActions: true,
+    });
+    const discussion = { serverId, discussionId: 'committed-thread' };
+    const path = '/v1/discussions/committed-thread/messages';
+    let revealQuestions = false;
+    const questions = () => fixture.messages.filter(message => message.localId?.startsWith('workflow-run:'));
+    homes.answer(serverId, `GET ${path}`, { select: () => ({ body: {
+        messages: revealQuestions ? fixture.messages : fixture.messages.filter(message => !message.localId?.startsWith('workflow-run:')),
+        hasMoreOlder: false, messageSeq: fixture.messages.length,
+    } }) });
+    const admitted = vi.fn();
+    const runs: Array<ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>> = [];
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        actionId: WORKFLOW_RUN_START_ACTION_ID_V1, machineId: 'machine-1', tokenEpoch: 0,
+        execute(input) {
+            const run = WorkflowRunStartRequestV1Schema.parse(input);
+            runs.push(run);
+            return { admission: 'created', run: createWorkflowRunSummaryFixture({
+                id: run.runId, ownerAccountId: 'alice', origin: { kind: 'direct' },
+            }) };
+        },
+    });
+    const { machines, machineListByServerId, settings } = storage.getState();
+    const machine = createMachineFixture({ id: boundary.machine.id, activeAt: Date.now(), access: boundary.machine.access });
+    storage.setState({
+        machines: { ...machines, [machine.id]: machine },
+        machineListByServerId: { ...machineListByServerId, [serverId]: [machine] },
+        settings: { ...settings, experiments: true, featureToggles: { ...settings.featureToggles, automations: true } },
+    });
+    const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, 'Panel',
+        { kind: 'discussion', discussion }), isPinned: true, isPreview: false };
+    const scope = { kind: 'global' as const };
+    const screen = await renderScreen(<DiscussionWorkflowStartDetails input={{ tab, active: true, scope, region: 'details', callbacks: {},
+        descriptor: { surfaceId: 'discussion-workflow-start', resourceKey: tab.key, scope, region: 'details', status: 'available' } }} />);
+    await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
+    const body: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
+    const start = await renderHook(() => useWorkflowComposerStart({ accountLifetime, intentKey: tab.key, project: { machineId: 'machine-1', directory: '/repo' },
+        prepareOrigin: body.prepareOrigin, onStarted: admitted }));
+    const definition = createWorkflowDefinitionFixture({
+        inputs: [{ name: 'question', valueType: 'string', required: true }],
+        blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Wait', references: [], attachments: [] } }],
+    });
+    const first = 'What should we ship?';
+    const second = changed ? 'What should we fix?' : first;
+    try {
+        await act(async () => { start.getCurrent().start({ id: 'wait-pattern', name: 'Pause for thought', description: '', definition,
+            source: { kind: 'inline', definition } }, { retainedDraft: first }); });
+        await act(async () => { start.getCurrent().composerProps!.onRun({ question: first }); });
+        await vi.waitFor(() => expect(start.getCurrent().composerProps?.startProblem).toBeTruthy());
+        const posts = () => homes.requestsFor(path).filter(request => request.method === 'POST').map(request => request.input);
+        expect(posts()).toHaveLength(1);
+        expect(questions()).toHaveLength(changed ? 1 : 0);
+        expect(runs).toEqual([]);
+
+        revealQuestions = true;
+        await act(async () => { start.getCurrent().composerProps!.onRun({ question: second }); });
+        await vi.waitFor(() => expect(posts()).toHaveLength(2));
+        await vi.waitFor(() => expect(admitted, JSON.stringify({
+            problem: start.getCurrent().composerProps?.startProblem,
+            requests: homes.requests.filter(entry => entry.serverId === serverId && (entry.path.includes('/actions/') || entry.path.includes('/machines')))
+                .map(entry => [entry.method, entry.path]),
+        })).toHaveBeenCalledTimes(1));
+        expect(questions()).toHaveLength(changed ? 2 : 1);
+        if (!changed) expect(posts()[1]).toEqual(posts()[0]);
+        const question = questions().at(-1)!;
+        expect(question.content).toEqual({ t: 'plain', v: { v: 1, parts: [{ t: 'text', text: second }] } });
+        expect(runs).toHaveLength(1);
+        expect(question.localId).toBe(`workflow-run:${runs[0].runId}`);
+        expect(runs[0]).toMatchObject({ inputs: { question: second },
+            origin: { kind: 'discussion', discussion, addressingMessageId: question.id } });
+    } finally {
+        await start.unmount();
+        await screen.unmount();
+        storage.setState({ machines, machineListByServerId, settings });
+    }
+});
+
 it('keeps accepted Workflow invitations when another Session is refused and retries the same question', async () => {
     const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
     const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
@@ -2497,9 +2586,10 @@ it('opens a Discussion selection conversation in its original Session and Home',
 it.each([
     { losePost: false, removeMention: false, askedByPattern: false },
     { losePost: true, removeMention: true, askedByPattern: false },
+    { losePost: true, removeMention: true, askedByPattern: false, delayObservation: true },
     { losePost: false, removeMention: false, askedByPattern: true },
     { losePost: false, removeMention: false, askedByPattern: true, edited: true },
-])('lets mounted Workflow Start commit its reviewed question (lost response=$losePost, mention removed=$removeMention, asked by the pattern=$askedByPattern, edited=$edited)', async ({ losePost, removeMention, askedByPattern, edited }) => {
+])('lets mounted Workflow Start commit its reviewed question (lost response=$losePost, delayed observation=$delayObservation, mention removed=$removeMention, asked by the pattern=$askedByPattern, edited=$edited)', async ({ losePost, removeMention, askedByPattern, edited, delayObservation }) => {
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
@@ -2541,8 +2631,27 @@ it.each([
     expect(fixture.messages.filter(message => message.localId === 'workflow-run:workflow-question')).toHaveLength(0);
     const before = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').length;
     let origin: Awaited<ReturnType<NonNullable<typeof body.prepareOrigin>>> | undefined;
+    const start = () => body.prepareOrigin!({ runId: 'workflow-question', inputs, retainedDraft, submittedDraft });
+    if (delayObservation) {
+        let visible = false;
+        const questionId = 'workflow-run:workflow-question';
+        homes.answer(serverId, 'GET /v1/discussions/committed-thread/messages', { select: () => ({ body: {
+            messages: fixture.messages.filter(message => visible || message.localId !== questionId),
+            hasMoreOlder: false, messageSeq: fixture.messages.length,
+        } }) });
+        let failure: unknown;
+        void start().catch(error => { failure = error; });
+        try {
+            await vi.waitFor(() => expect(failure).toMatchObject({ rawCode: 'outcome_unknown' }));
+            expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(before + 1);
+            visible = true;
+        } catch (error) {
+            await screen.unmount();
+            throw error;
+        }
+    }
     await act(async () => {
-        origin = await body.prepareOrigin!({ runId: 'workflow-question', inputs, retainedDraft, submittedDraft });
+        origin = await start();
     });
     const committed = fixture.messages.find(message => message.localId === 'workflow-run:workflow-question');
     expect(committed?.content).toEqual({ t: 'plain', v: { v: 1, parts: askedByPattern
@@ -2577,7 +2686,8 @@ it.each([
         });
     }
     expect(fixture.messages.filter(message => message.localId === 'workflow-run:workflow-question')).toHaveLength(1);
-    expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(before + 1);
+    expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST'))
+        .toHaveLength(before + (delayObservation ? 2 : 1));
     await draft.unmount();
     const run = createWorkflowRunSummaryFixture({ id: 'workflow-question', ownerAccountId: 'alice', origin: {
         kind: 'direct', discussion: { discussion, messageId: committed!.id, throughSeq: committed!.seq },

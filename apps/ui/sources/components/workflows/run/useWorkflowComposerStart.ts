@@ -30,7 +30,7 @@ type PendingStart = Readonly<{
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
     origin: { current: WorkflowRunNowRequest['origin'] };
     onComplete?: WorkflowRunNowRequest['onComplete'];
-    prepareOrigin?: (request: Readonly<{ runId: string; inputs: Readonly<Record<string, JsonValue>> | undefined;
+    prepareOrigin?: (request: Readonly<{ runId: string; supersededRunId?: string; inputs: Readonly<Record<string, JsonValue>> | undefined;
         retainedDraft: string; submittedDraft: string | null; previousOrigin?: WorkflowRunNowRequest['origin'] }>) => Promise<NonNullable<WorkflowRunNowRequest['origin']>>;
     retainedDraft: string;
     mainInputName: string | null;
@@ -99,8 +99,8 @@ export function useWorkflowComposerStart(params: Readonly<{
         const prepareOrigin = selected.prepareOrigin;
         const admitted = await runNow.runNow({
             runId,
-            ...(prepareOrigin ? { prepareRequest: async (runId: string) => {
-                const origin = await prepareOrigin({ runId, inputs, retainedDraft: selected.retainedDraft, previousOrigin: selected.origin.current,
+            ...(prepareOrigin ? { preparation: { inputs }, prepareRequest: async (runId: string, supersededRunId?: string) => {
+                const origin = await prepareOrigin({ runId, supersededRunId, inputs, retainedDraft: selected.retainedDraft, previousOrigin: selected.origin.current,
                     submittedDraft: submittedDraft === null ? null : typeof submittedDraft === 'string' ? submittedDraft : '' });
                 // A definite Start refusal releases its Run id, but its committed question stays.
                 selected.origin.current = origin;

@@ -5,7 +5,7 @@ import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema, Workfl
 import { resolveWorkflowProjectTargetMachineV1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import {
     formatWorkflowProblemMessage,
@@ -113,7 +113,8 @@ export type WorkflowRunNowRequest = Readonly<{
 
 /** Preparation is part of this same press, including its retained id and pending/reconciliation custody. */
 export type WorkflowRunNowPreparationRequest = Pick<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'> & Readonly<{
-    prepareRequest: (runId: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'>>;
+    preparation?: Pick<WorkflowRunNowRequest, 'inputs'>;
+    prepareRequest: (runId: string, supersededRunId?: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'>>;
 }>;
 
 export type WorkflowPendingRunStop = Readonly<{
@@ -250,6 +251,7 @@ function projectRetainedRequest(request: PreparedWorkflowRunNowRequest | null | 
 type PendingAdmission = {
     runId: string;
     request: PreparedWorkflowRunNowRequest | null;
+    preparation?: WorkflowRunNowPreparationRequest['preparation'];
     unresolved: boolean;
     computer?: WorkflowRunPendingComputer;
     approval?: DeferredActionReview;
@@ -675,9 +677,23 @@ export function useWorkflowRunNowController(
             const requestState = admissionStateFor(requestLifetime);
             requestState.refusals.delete(key);
             const intent = requestState.byIntent.get(key) ?? {};
-            const admission = (intentKey !== undefined || request.runId === undefined ? intent.admission : undefined)
-                ?? (request.runId === undefined ? undefined : requestState.byRunId.get(request.runId))
-                ?? { runId: request.runId ?? randomUUID(), request: null, unresolved: false };
+            const preparation = 'prepareRequest' in request ? request.preparation : undefined;
+            let retained = (intentKey !== undefined || request.runId === undefined ? intent.admission : undefined)
+                ?? (request.runId === undefined ? undefined : requestState.byRunId.get(request.runId));
+            let supersededRunId: string | undefined;
+            // A changed question can replace unresolved origin preparation. Once a Run has been
+            // submitted, reconciliation still owns its original request and id.
+            if (retained?.preparation && preparation && retained.request === null && !retained.stop?.requested
+                && command.stateFor(retained.runId) === 'idle'
+                && !sameStrictJsonValue(retained.preparation, preparation, { omitUndefinedObjectMembers: true })) {
+                supersededRunId = retained.runId;
+                requestState.releaseAdmission(retained, false);
+                retained = undefined;
+            }
+            const admission = retained ?? {
+                runId: (supersededRunId === undefined ? request.runId : undefined) ?? randomUUID(),
+                request: null, preparation, unresolved: false,
+            };
             if (admission.stop?.requested) return null;
             intent.admission = admission;
             const computers = intent.computers ??= new Map();
@@ -700,6 +716,7 @@ export function useWorkflowRunNowController(
             let submitted: PreparedWorkflowRunNowRequest | null = null;
             let namedMachineId: string | undefined;
             let discussionQuestionPosted = false;
+            let discussionPreparationUnresolved = false;
             const settleStart = async (result: WorkflowRunStartResultV1): Promise<WorkflowRunStartResultV1 | null> => {
                 if (!admission.stop?.requested) return result;
                 admission.unresolved = true;
@@ -715,7 +732,7 @@ export function useWorkflowRunNowController(
                         submitted = admission.request;
                         discussionQuestionPosted = 'prepareRequest' in request && submitted.input.origin?.kind === 'discussion';
                     } else {
-                        const prepared = 'prepareRequest' in request ? await request.prepareRequest(runId) : request;
+                        const prepared = 'prepareRequest' in request ? await request.prepareRequest(runId, supersededRunId) : request;
                         discussionQuestionPosted = 'prepareRequest' in request && prepared.origin?.kind === 'discussion';
                         namedMachineId = prepared.project && 'machineId' in prepared.project ? prepared.project.machineId : undefined;
                         submitted = await prepareWorkflowRunNowRequest({
@@ -756,7 +773,13 @@ export function useWorkflowRunNowController(
                     return await settleStart(result);
                 },
                 recoverUnknownOutcome: {
-                    isUnknown: (error) => !admission.stop?.requested && isUnknownWorkflowStartError(error),
+                    isUnknown: (error) => {
+                        if (admission.stop?.requested || !isUnknownWorkflowStartError(error)) return false;
+                        const details = error instanceof WorkflowActionError ? error.rawDetails : null;
+                        discussionPreparationUnresolved = submitted === null && !!details && typeof details === 'object'
+                            && 'origin' in details && details.origin === 'discussion';
+                        return !discussionPreparationUnresolved;
+                    },
                     reconcile: async (lifetime) => {
                         admission.unresolved = true;
                         if (submitted === null) throw unresolvedAdmission();
@@ -839,7 +862,7 @@ export function useWorkflowRunNowController(
             }
             // A duplicate press returns null while the first is still pending;
             // only acceptance, a definitive refusal or retired scope releases its id.
-            if (didSubmit && !admission.unresolved && state !== 'submitting' && state !== 'reconciling') {
+            if (didSubmit && !discussionPreparationUnresolved && !admission.unresolved && state !== 'submitting' && state !== 'reconciling') {
                 requestState.releaseAdmission(admission, accepted);
             } else if (admission.stop?.requested) {
                 requestState.publish(key);

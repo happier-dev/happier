@@ -1878,6 +1878,42 @@ describe('useWorkflowRunNowController', () => {
     expect(startInput(2).inputs).toEqual({ branch: 'new' });
   });
 
+  it('keeps Start actionable and keeps its question identity when the Discussion post is uncertain', async () => {
+    const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController(undefined, 'discussion-question'));
+    const questions: string[] = [];
+    const prepareRequest = async (runId: string) => {
+      questions.push(runId);
+      if (questions.length === 1) {
+        throw new WorkflowActionError({
+          message: 'outcome_unknown',
+          rawCode: 'outcome_unknown',
+          rawDetails: { origin: 'discussion' },
+        });
+      }
+      return { source, confirmed: true, project: { machineId: 'machine-1', directory: '/home/happier/happier-dev' } };
+    };
+    const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { access } = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });
+    homes.answer(homeA, 'GET /v1/machines/machine-1/access', { body: { machineId: 'machine-1', custodian: access!.custodian, access,
+      canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] } });
+    await act(async () => {
+      await hook.getCurrent().runNow({ runId: RUN_ID, prepareRequest, refusal: 'inline' });
+    });
+    expect(hook.getCurrent().pendingRunId).toBe(RUN_ID);
+    expect(hook.getCurrent().isPending(RUN_ID)).toBe(false);
+    expect(hook.getCurrent().hasUnsettledAdmission(RUN_ID)).toBe(false);
+    expect(executeMock).not.toHaveBeenCalled();
+
+    executeMock.mockResolvedValueOnce(admitted('created'));
+    await act(async () => {
+      await hook.getCurrent().runNow({ prepareRequest, refusal: 'inline' });
+    });
+    expect(questions).toEqual([RUN_ID, RUN_ID]);
+    expect(startInput().runId).toBe(RUN_ID);
+  });
+
   it('owns asynchronous preparation once and refuses to dispatch after its captured Account retires', async () => {
     const prepared = createDeferred<{
       source: WorkflowRunNowRequest['source'];
