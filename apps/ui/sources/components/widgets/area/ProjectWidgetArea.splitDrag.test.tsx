@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
     buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, flattenWidgetLayoutWidgetsV1,
-    WidgetAreaLayoutV1Schema, type WidgetAreaLayoutV1, type WidgetSurfaceRefV1,
+    WidgetAreaLayoutV1Schema, type WidgetAreaLayoutV1, type WidgetLayoutGroupV1, type WidgetSurfaceRefV1,
 } from '@happier-dev/protocol/widgets';
 
 await vi.hoisted(async () => {
@@ -80,8 +80,9 @@ it.each([
         const vitals = { kind: 'widget' as const, instance: { v: 1 as const, id: 'vitals', definition: { kind: 'builtin' as const, id: 'machine_vitals' as const },
             bindings: { machine: { kind: 'context' as const, slot: 'machine' } } } };
         const about = { kind: 'widget' as const, instance: { v: 1 as const, id: 'about', definition: { kind: 'builtin' as const, id: 'project_about' as const }, bindings: {} } };
-        const sourceItems = itemsAt('source', [{ kind: 'group', id: 'from', width: 'full', context: machineContext, children: [vitals, about] }]);
-        const targetItems = itemsAt('target', [{ kind: 'group', id: 'into', width: 'full', children: [about],
+        const groupPresentation = { width: 'full', frameStyle: 'card', dividers: 'hairline' } satisfies Pick<WidgetLayoutGroupV1, 'width' | 'frameStyle' | 'dividers'>;
+        const sourceItems = itemsAt('source', [{ kind: 'group', id: 'from', ...groupPresentation, context: machineContext, children: [vitals, about] }]);
+        const targetItems = itemsAt('target', [{ kind: 'group', id: 'into', ...groupPresentation, children: [about],
             ...(machine === 'matching' ? { context: machineContext } : {}) }]);
         const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn() };
         const refs = {
