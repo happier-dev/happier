@@ -266,4 +266,40 @@ describe('useEnsureSidechainsLoaded', () => {
 
     expect(ensureSidechainMessagesLoadedSpy).toHaveBeenCalledTimes(3);
   });
+
+  it.each(['loaded', 'not_ready'] as const)('asks again when a closed card that ended as %s is reopened', async (settled) => {
+    process.env.EXPO_PUBLIC_HAPPIER_ENSURE_SIDECHAIN_MAX_RETRIES = '0';
+    const snapshots: unknown[] = [];
+    ensureSidechainMessagesLoadedSpy.mockResolvedValueOnce(settled).mockResolvedValue('loaded');
+    const card = (enabled: boolean) => (
+      <Harness enabled={enabled} sessionId="session-1" sidechainIds={['sidechain-1']} onSnapshot={(snapshot) => snapshots.push(snapshot)} />
+    );
+    const screen = await renderScreen(card(true));
+    await flushHookEffects();
+    expect(snapshots.at(-1)).toMatchObject({ status: settled });
+
+    await screen.update(card(false));
+    expect(ensureSidechainMessagesLoadedSpy).toHaveBeenCalledTimes(1);
+    await screen.update(card(true));
+    await flushHookEffects();
+
+    expect(ensureSidechainMessagesLoadedSpy).toHaveBeenCalledTimes(2);
+    expect(snapshots.at(-1)).toMatchObject({ status: 'loaded' });
+  });
+
+  it('shares a read that is still running when the card is closed and reopened', async () => {
+    const request = createDeferred<'loaded' | 'not_ready' | 'in_flight'>();
+    ensureSidechainMessagesLoadedSpy.mockReturnValue(request.promise);
+    const card = (enabled: boolean) => <Harness enabled={enabled} sessionId="session-1" sidechainIds={['sidechain-1']} />;
+    const screen = await renderScreen(card(true));
+    await screen.update(card(false));
+    await screen.update(card(true));
+    await act(async () => {
+      request.resolve('loaded');
+      await request.promise;
+    });
+    await flushHookEffects();
+
+    expect(ensureSidechainMessagesLoadedSpy).toHaveBeenCalledTimes(1);
+  });
 });
