@@ -4115,18 +4115,34 @@ describe('Studio tools on a brand-new Work', () => {
         expect(sheet.querySelector('[role=alert]')?.textContent).toContain(reason);
     });
 
-    it('the Typography font field adds a Google Fonts family through fonts/add and sets it on the layer', async () => {
+    it.each(['adopted', 'refused'])('keeps a font pick off its original layer until the font is %s', async outcome => {
         const pricing = createPricingWork();
-        const layerId = layerIdByName(pricing, 'pricing-page', 'Start a Team');
-        const layer = pricing.frames['pricing-page']!.layerTree.nodes[layerId]!;
-        if (layer.kind !== 'element') throw new Error('Expected element');
-        layer.styles = { ...layer.styles, 'font-family': 'system-ui, sans-serif' };
-        const studio = await mountBlank({ opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
-            title: 'Untitled design', work: pricing, canEdit: true }, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } } });
+        pricing.frames['pricing-page']!.layerTree = importDesignHtml(
+            '<p data-name="Title" style="font-family: system-ui, sans-serif">Pricing</p><p data-name="Subtitle">Choose a plan</p>',
+        );
+        const layerId = layerIdByName(pricing, 'pricing-page', 'Title');
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
+            title: 'Untitled design', work: pricing, canEdit: true };
+        let head = opened;
+        const held = Promise.withResolvers<void>();
+        const reopen = vi.fn(async () => head);
+        const studio = await mountBlank({ opened, reopen, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } } });
         studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
             if (id === 'discussion.list') return emptyDiscussions;
             studio.calls.push([id, input]);
-            return { revision: { headerVersion: 1, bodyVersion: 5 }, rebased: false, frameRevision: 2, result: { inverse: [] } };
+            if (id === DESIGN_ACTION_IDS.fontsAdd) {
+                await held.promise;
+                if (outcome === 'refused') throw new PluginError({ code: 'action_failed' });
+                head = { ...head, revision: { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 } };
+                return { revision: head.revision };
+            }
+            if (id === DESIGN_ACTION_IDS.edit) {
+                const revision = { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 };
+                const edited = editDesignWorkLayers(head.work, 'pricing-page', DesignLayerEditBatchV1Schema.parse(input.operations), revision.bodyVersion);
+                head = { ...head, revision, work: edited.work };
+                return { revision, rebased: false, frameRevision: head.work.frames['pricing-page']!.frameRevision, result: { inverse: edited.inverse } };
+            }
+            throw new Error(id);
         });
         await act(async () => studio.button('Font: system-ui').click());
         const picker = studio.host.querySelector('[role=dialog][aria-label=Font]')!;
@@ -4137,11 +4153,24 @@ describe('Studio tools on a brand-new Work', () => {
         expect(rows[0]!.querySelector<HTMLElement>('.t')!.style.fontFamily).toContain('Playfair Display');
         await act(async () => rows[0]!.click());
         await studio.settle();
-        const calls = studio.calls.filter(([id]) => id !== 'projects.list');
-        expect(calls.find(([id]) => id === DESIGN_ACTION_IDS.edit)?.[1]).toMatchObject({
-            operations: [{ op: 'set_styles', nodeId: layerId, styles: { 'font-family': '"Playfair Display", serif' } }] });
-        expect(calls.find(([id]) => id === DESIGN_ACTION_IDS.fontsAdd)?.[1]).toEqual({ artifactId: 'work',
-            expectedRevision: expect.objectContaining({ headerVersion: 1 }), family: 'Playfair Display' });
+        const family = () => {
+            const node = head.work.frames['pricing-page']!.layerTree.nodes[layerId];
+            return node?.kind === 'element' ? node.styles['font-family'] : undefined;
+        };
+        expect(family()).toBe('system-ui, sans-serif');
+        expect(studio.button('Font: system-ui')).toBeDefined();
+        expect(studio.calls.find(([id]) => id === DESIGN_ACTION_IDS.fontsAdd)?.[1]).toEqual({ artifactId: 'work',
+            expectedRevision: opened.revision, family: 'Playfair Display' });
+        const otherLayer = layerIdByName(pricing, 'pricing-page', 'Subtitle');
+        const other = [...studio.host.querySelectorAll<HTMLElement>('[role=treeitem]')]
+            .find(row => row.querySelector('.t')?.textContent === 'Subtitle')!;
+        await act(async () => other.click());
+        expect(other.getAttribute('aria-selected')).toBe('true');
+        await act(async () => held.resolve());
+        await studio.settle();
+        expect(reopen).toHaveBeenCalled();
+        expect(family()).toBe(outcome === 'adopted' ? '"Playfair Display", serif' : 'system-ui, sans-serif');
+        expect(head.work.frames['pricing-page']!.layerTree.nodes[otherLayer]).toEqual(pricing.frames['pricing-page']!.layerTree.nodes[otherLayer]);
     });
 
     it('+ adds a page through pages/update, lists it and opens it', async () => {

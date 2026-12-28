@@ -27,7 +27,7 @@ export type DesignWorkPlacement = Readonly<{
   /** Start a Design panel (`panel/start`); absent outside a Session. */
   panel?: DesignWorkPanel;
   /** Add a Google Fonts family to this Work (`fonts/add`) from the Typography font field; absent when it cannot write. */
-  addFont?(family: string): void;
+  addFont?(family: string, onAdded: () => void): void;
 }>;
 
 /** The Projects a Work can be linked to, read each time its menu opens. */

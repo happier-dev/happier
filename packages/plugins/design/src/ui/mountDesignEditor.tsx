@@ -3108,12 +3108,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Font picker: one `fonts/add` for a Google Fonts family, then the Work reopens with its faces. */
-  function addFont(family: string) {
+  function addFont(family: string, onAdded: () => void) {
     enqueue(async (_snapshot, refuse) => {
       const { ref, revision } = artifactBasis();
       const result = await input.executeAction(DESIGN_ACTION_IDS.fontsAdd, { artifactId: ref.artifactId, expectedRevision: revision, family }, options);
-      if (!await adoptMutation(result, 'font', undefined, refuse)) return;
-      if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.addedToThisWork', '{family} added to this design.', { family }));
+      if (!await adoptMutation(result, 'font', undefined, refuse) || !root || input.signal.aborted) return;
+      input.onStatus(say('plugins.design.ui.addedToThisWork', '{family} added to this design.', { family }));
+      onAdded();
     });
   }
 

@@ -64,7 +64,7 @@ const GOOGLE_FONT_FAMILIES: ReadonlySet<string> = new Set(
 type DesignFontControlsValue = Readonly<{
   families: readonly string[];
   familySet: ReadonlySet<string>;
-  add?: (family: string) => void;
+  add?: (family: string, onAdded: () => void) => void;
 }>;
 const DesignFontControls = createContext<DesignFontControlsValue>({
   families: [],
@@ -77,7 +77,7 @@ export function DesignFontControlsProvider({
   children,
 }: {
   fonts?: readonly DesignFontFace[];
-  add?: (family: string) => void;
+  add?: DesignFontControlsValue['add'];
   children: ReactNode;
 }) {
   const value = useMemo(() => {
@@ -160,8 +160,9 @@ export function DesignFontFamilyField({
       onClick={() => {
         close();
         setQuery('');
-        onPick(designFontFamilyValue(option.family, option.generic));
-        if (option.google) add?.(option.family);
+        const pick = () => onPick(designFontFamilyValue(option.family, option.generic));
+        if (option.google) add?.(option.family, pick);
+        else pick();
       }}
     >
       <span
