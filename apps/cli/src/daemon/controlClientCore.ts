@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { readCliProcessReleaseRing } from '@/cli/runtime/publicReleaseChannel';
+import { readCliProcessReleaseRing, readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { resolveCliHappyHomeDirForLightweightRead } from '@/configuration/resolveCliHappyHomeDir';
 import { CANONICAL_DAEMON_STATE_BASENAME, resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import {
@@ -343,7 +343,7 @@ export class DaemonStopIncompleteError extends Error {
       ? `; Sessions with incomplete cleanup: ${input.incompleteSessions.map(({ sessionId, result }) => `${sessionId} (${result.reason})`).join(', ')}`
       : '';
     const recovery = input.incompleteSessions
-      ? '. The daemon is still running. Check the Sessions and retry, or run `happier daemon stop` to stop only the daemon.'
+      ? `. The daemon is still running. Check the Sessions and retry, or run \`${readCliToolName()} daemon stop\` to stop only the daemon.`
       : '';
     super(
       input.pid === undefined

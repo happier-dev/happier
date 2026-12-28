@@ -9,10 +9,11 @@ import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { createStepPrinter, errorFrame, kv, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
 import { argvBeforeOptionTerminator, hasFlagValue, readFlagValueUnlessFlagToken } from './shared/argvFlags';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const forcedDaemonStopMessage = 'Daemon did not respond and was force-stopped';
 const missingIrohMessage = 'This Home is reached only over Iroh, and this computer’s Iroh component isn’t installed. The daemon downloads it when it starts: check your internet connection, then start it again.';
-const signInUnusableMessage = 'This computer has no valid sign-in for this Home. Run `happier auth login --force` to sign in, then start the daemon again.';
+const signInUnusableMessage = () => `This computer has no valid sign-in for this Home. Run \`${readCliToolName()} auth login --force\` to sign in, then start the daemon again.`;
 const pendingMachineControlMessage = 'This computer isn’t connected for Sessions yet. Its Home hasn’t confirmed Session controls are ready.';
 
 function formatDaemonStopIncomplete(error: DaemonStopIncompleteError) {
@@ -98,7 +99,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const sessions = await listDaemonSessions();
 
     if (sessions.length === 0) {
-      console.log(neutral('This daemon has no tracked active sessions. Use `happier session list --active` to list active sessions on the relay.'));
+      console.log(neutral(`This daemon has no tracked active sessions. Use \`${readCliToolName()} session list --active\` to list active sessions on the relay.`));
     } else {
       console.log(sectionTitle('Active sessions'));
       await writeJsonStdout(sessions, { pretty: true });
@@ -372,7 +373,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           .catch(() => false)
         : false;
       const reason = missingIrohReason ?? (signInUnusable ? 'not_authenticated' : undefined);
-      const detail = missingIrohReason ? missingIrohMessage : signInUnusable ? signInUnusableMessage : undefined;
+      const detail = missingIrohReason ? missingIrohMessage : signInUnusable ? signInUnusableMessage() : undefined;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,

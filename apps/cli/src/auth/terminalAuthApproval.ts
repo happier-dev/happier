@@ -33,6 +33,7 @@ import {
   observeServerFeaturesSnapshot,
 } from '@/features/serverFeaturesClient';
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export class TokenOnlyTerminalApprovalUpgradeRequiredError extends Error {
   readonly code = 'TOKEN_ONLY_TERMINAL_APPROVAL_UPGRADE_REQUIRED' as const;
@@ -88,7 +89,7 @@ export class TerminalProvisioningMaterialInvalidError extends Error {
   constructor() {
     super(
       'Stored account encryption material is inconsistent; refusing to provision pairing material. '
-      + 'Re-authenticate with `happier auth login` to restore consistent credentials.',
+      + `Re-authenticate with \`${readCliToolName()} auth login\` to restore consistent credentials.`,
     );
     this.name = 'TerminalProvisioningMaterialInvalidError';
   }
@@ -322,7 +323,7 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   const creds = params.target ? targetCredentials?.credentials ?? null : params.accountCredentials ?? await readStoredCredentials();
   if (params.expectedAccountId) assertSshApprovalAccount(creds, params.expectedAccountId);
   if (!creds) {
-    throw new Error('Not authenticated. Run `happier auth login` first.');
+    throw new Error(`Not authenticated. Run \`${readCliToolName()} auth login\` first.`);
   }
   const pairing = params.pairing === undefined || params.pairing === null
     ? null

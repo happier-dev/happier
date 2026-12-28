@@ -44,6 +44,7 @@ import { readSavedCliHomeProfile } from '@/server/homeTarget';
 import { stopDaemonForNewSignIn } from '@/daemon/stopDaemonForNewSignIn';
 import { logger } from '@/ui/logger';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const MAX_PROVISIONING_RESPONSE_B64_CHARS = 4096;
 
@@ -152,7 +153,7 @@ async function publishWithoutRunningDaemon(publishRoutes: () => Promise<unknown>
   try {
     await publishRoutes();
   } finally {
-    if (!await startAgain()) logger.warn('[AUTH] The daemon did not restart after enrollment. Run: happier daemon start');
+    if (!await startAgain()) logger.warn(`[AUTH] The daemon did not restart after enrollment. Run: ${readCliToolName()} daemon start`);
   }
 }
 

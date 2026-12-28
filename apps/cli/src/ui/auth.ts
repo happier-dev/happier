@@ -79,6 +79,7 @@ import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollm
 import { resolveTerminalAuthHomeTarget } from './authHomeTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type InteractiveTerminalAuthContext = Readonly<{
     callerIntent: AuthCallerIntent;
@@ -416,7 +417,7 @@ export async function doAuth(options: Readonly<{
             if (result.kind === 'cancelled') return cancelAuthentication();
             if (result.kind !== 'declined') {
                 console.log(result.kind === 'restore'
-                    ? 'This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with `happier auth recovery-key login`.'
+                    ? `This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`
                     : result.kind === 'destination_unavailable'
                         ? certificateAddressUnavailable
                         : result.kind === 'connection_unavailable'
@@ -804,7 +805,7 @@ async function waitForAuthentication(
         const waitExpired = (): boolean => waitDeadlineMs !== null && Date.now() >= waitDeadlineMs;
         const printWaitExpired = (): void => {
             print('\n\nStopped waiting for the sign-in to be approved.');
-            print('Run `happier auth login` again to create a new sign-in request.');
+            print(`Run \`${readCliToolName()} auth login\` again to create a new sign-in request.`);
         };
         const waitForNextPoll = async (): Promise<void> => {
             await setTimeoutAsync(pollIntervalMs, undefined, { signal, ref: !params.signal }).catch((error: unknown) => {
@@ -828,7 +829,7 @@ async function waitForAuthentication(
                     if (String(observedServerIdentityId ?? '').trim() !== params.serverIdentityId) {
                         print(
                             '\n\nThe authentication response came from a different Home identity. '
-                            + 'Credentials were not changed; run `happier auth login` again for the intended Home.',
+                            + `Credentials were not changed; run \`${readCliToolName()} auth login\` again for the intended Home.`,
                         );
                         return null;
                     }
@@ -840,7 +841,7 @@ async function waitForAuthentication(
                         if (error instanceof CredentialRequestRedirectError) throw error;
                         print(
                             '\n\nThe authentication response did not match the selected Home destination. '
-                            + 'Credentials were not changed; run `happier auth login` again for the intended Home.',
+                            + `Credentials were not changed; run \`${readCliToolName()} auth login\` again for the intended Home.`,
                         );
                         return null;
                     }
@@ -936,7 +937,7 @@ async function waitForAuthentication(
                     const status = statusRes.data?.status;
                     if (status === 'not_found') {
                         if (statusRes.data.declined === true) throw new AuthenticationDeclinedError();
-                        print('\n\nAuthentication request expired. Please run `happier auth login` again.');
+                        print(`\n\nAuthentication request expired. Please run \`${readCliToolName()} auth login\` again.`);
                         return null;
                     }
 
@@ -987,8 +988,8 @@ async function waitForAuthentication(
                             if (code === 410 && (err === 'expired' || err === 'consumed')) {
                                 const message =
                                     err === 'consumed'
-                                        ? 'Authentication request was already claimed. Please run `happier auth login` again.'
-                                        : 'Authentication request expired. Please run `happier auth login` again.';
+                                        ? `Authentication request was already claimed. Please run \`${readCliToolName()} auth login\` again.`
+                                        : `Authentication request expired. Please run \`${readCliToolName()} auth login\` again.`;
                                 print(`\n\n${message}`);
                                 return null;
                             }
@@ -1215,7 +1216,7 @@ async function authAndPrepareMachineIfNeeded(
 
     if (!credentials || accountMaterialRecoveryRequired) {
         if (!credentials && await hasDeliberateHomeSignOut(configuration.activeServerId)) {
-            throw new Error('You are signed out of this Home. Run happier auth login to continue.');
+            throw new Error(`You are signed out of this Home. Run ${readCliToolName()} auth login to continue.`);
         }
         logger.debug('[AUTH] No credentials found, starting authentication flow...');
         const retainedCredentialForMaterialRecovery = credentials && opts.requireAccountMaterial === true

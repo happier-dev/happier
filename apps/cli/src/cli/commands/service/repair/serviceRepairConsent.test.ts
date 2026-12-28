@@ -186,7 +186,7 @@ it('names findings left by --yes and explains why it left the startup plan', asy
     } finally {
       output.restore();
     }
-    expect(output.text()).toContain('happier doctor repair');
+    expect(output.text()).toContain('hprev doctor repair');
     expect(output.text()).toContain('No background service is configured to auto-start on boot');
     expect(output.text()).toContain('You’re not signed in on the “Staging” server profile');
     expect(output.text()).toMatch(/automatic startup.*confirmation.*left|automatic startup.*left.*confirmation/i);

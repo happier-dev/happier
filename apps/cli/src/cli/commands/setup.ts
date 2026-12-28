@@ -60,6 +60,7 @@ import type {
     BackgroundServiceSetupGuidance,
     BackgroundServiceSetupGuidanceCancellationReason,
 } from '@happier-dev/cli-common/systemTasks';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 
 function takeFlag(args: readonly string[], flag: string): Readonly<{ present: boolean; rest: string[] }> {
@@ -493,7 +494,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
             replacedExistingServices: guidanceDecision.shouldReplaceExistingServices,
         }).map((action) => {
             if (action.kind === 'restart') {
-                return { argv: ['service', 'restart'], display: 'happier service restart' };
+                return { argv: ['service', 'restart'], display: `${readCliToolName()} service restart` };
             }
             // Replacement is part of the install: the CLI removes exactly the conflict plan's
             // services for this target, never every service on the machine (R3-7).
@@ -503,12 +504,12 @@ async function continueSetupForSelectedHome(input: Readonly<{
                 ...(action.takeover ? ['--takeover'] : []),
                 ...(action.kind === 'install' && action.replaceExisting ? ['--replace-existing=all', '--yes'] : []),
             ];
-            return { argv, display: `happier ${argv.join(' ')}` };
+            return { argv, display: `${readCliToolName()} ${argv.join(' ')}` };
         });
         // A container or a Linux without systemd still runs Happier; it only can't start it again by itself.
         if (!await input.isUserServiceManagerAvailableFn()) {
             startsWithoutService = true;
-            daemonSteps = [{ argv: ['daemon', 'start'], display: 'happier daemon start' }];
+            daemonSteps = [{ argv: ['daemon', 'start'], display: `${readCliToolName()} daemon start` }];
         }
     }
 
@@ -678,7 +679,7 @@ export async function handleSetupCommand(
     // descriptor stdin merely to report that setup requires interaction.
     if (!planMode && forcedNonInteractive) {
         const out = createOutputBuilder();
-        out.line(neutral('Non-interactive setup changes nothing. Run `happier setup` in a terminal, or name a Home and pass `--yes`.'));
+        out.line(neutral(`Non-interactive setup changes nothing. Run \`${readCliToolName()} setup\` in a terminal, or name a Home and pass \`--yes\`.`));
         if (json) {
             await printJsonEnvelope({ ok: false, kind, error: { code: 'interactive_required', state: 'incomplete', mutated: false } });
         } else {
@@ -690,7 +691,7 @@ export async function handleSetupCommand(
 
     if (!planMode && !assumeYesFlag && !isInteractiveTerminalFn()) {
         const out = createOutputBuilder();
-        out.line(neutral('Setup needs an interactive terminal and changed nothing. Re-run `happier setup`, or name a Home and pass `--yes`.'));
+        out.line(neutral(`Setup needs an interactive terminal and changed nothing. Re-run \`${readCliToolName()} setup\`, or name a Home and pass \`--yes\`.`));
         console.log(out.render());
         process.exitCode = 1;
         return;
@@ -717,7 +718,7 @@ export async function handleSetupCommand(
     if (!planMode && assumeYesFlag && !relayNamedOnCommandLine) {
         const out = createOutputBuilder();
         out.line(warn('Setup needs you to choose a Home before it can continue.'));
-        out.line(`Run ${cmd('happier setup')} in a terminal, or name the Home explicitly and pass ${cmd('--yes')}.`);
+        out.line(`Run ${cmd(`${readCliToolName()} setup`)} in a terminal, or name the Home explicitly and pass ${cmd('--yes')}.`);
         if (json) {
             await printJsonEnvelope({ ok: false, kind, error: { code: 'target_required', state: 'incomplete', mutated: false } });
         } else {
@@ -807,7 +808,7 @@ export async function handleSetupCommand(
             if (initialDecision.kind === 'home-unavailable') {
                 const retryOut = createOutputBuilder();
                 retryOut.line(warn(`Home at ${currentRelayUrl} still did not answer.`));
-                retryOut.line(neutral('Stored sign-in was kept. Run `happier setup` to retry later.'));
+                retryOut.line(neutral(`Stored sign-in was kept. Run \`${readCliToolName()} setup\` to retry later.`));
                 console.log(retryOut.render());
                 process.exitCode = 1;
                 return;
@@ -1193,7 +1194,7 @@ export async function handleSetupCommand(
         } else {
             if (accountServiceContinuationCompleted) return;
             const out = createOutputBuilder();
-            out.line(warn('Setup entered the Home without completing machine and service setup. Run `happier setup` to retry.'));
+            out.line(warn(`Setup entered the Home without completing machine and service setup. Run \`${readCliToolName()} setup\` to retry.`));
             console.log(out.render());
             process.exitCode = 1;
             return;
@@ -1323,7 +1324,7 @@ export async function handleSetupCommand(
         }
         const unavailable = createOutputBuilder();
         unavailable.line(warn(`Home at ${relayUrl} did not answer.`));
-        unavailable.line(neutral('Stored sign-in was kept. Run `happier setup` to retry or choose another Home.'));
+        unavailable.line(neutral(`Stored sign-in was kept. Run \`${readCliToolName()} setup\` to retry or choose another Home.`));
         console.log(unavailable.render());
         process.exitCode = 1;
         return;
@@ -1378,7 +1379,7 @@ export async function handleSetupCommand(
 
     // Registering this computer needs no one; signing in does.
     if (yesFlag && !authenticatedHomeCreateContinuation && readiness.credentialState !== 'valid') {
-        const continuation = `happier setup ${argsForRun.filter((argument) => argument !== '--yes' && argument !== '--json').join(' ')}`;
+        const continuation = `${readCliToolName()} setup ${argsForRun.filter((argument) => argument !== '--yes' && argument !== '--json').join(' ')}`;
         if (json) {
             await printJsonEnvelope({
                 ok: false,

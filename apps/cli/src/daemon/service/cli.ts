@@ -111,6 +111,7 @@ import {
 import { resolveDarwinServiceStartMode } from './darwinStartMode';
 import { resolveDaemonServiceIrohRelayConfig } from './resolveDaemonServiceIrohRelayConfig';
 import { resolveDaemonServiceHomeCarrierPolicy } from './resolveDaemonServiceHomeCarrierPolicy';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 async function evaluateCurrentDaemonOwner(expectedReleaseRing?: PublicReleaseRingId): Promise<DaemonOwnerEvaluation> {
   const ownership = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
@@ -1739,7 +1740,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         conflict: takeoverDecision.conflict,
       });
       const lines = takeoverDecision.conflict.kind === 'manual-owner-conflict'
-        ? [...message.lines, buildDaemonServiceTakeoverHint({ commandPath: 'happier service', action: 'install' })]
+        ? [...message.lines, buildDaemonServiceTakeoverHint({ commandPath: `${readCliToolName()} service`, action: 'install' })]
         : [...message.lines];
       await reportDaemonServiceCliFailure({
         json: {
@@ -2186,7 +2187,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       path: installedDefinitionPath,
       expectedLabel: paths.label,
     })) {
-      const msg = `Background service is not installed (${paths.installedPath}). Run: happier service install`;
+      const msg = `Background service is not installed (${paths.installedPath}). Run: ${readCliToolName()} service install`;
       await reportDaemonServiceCliFailure({
         json: { ok: false, error: 'not_installed', message: msg, platform: runtime.platform },
         humanLines: [msg],
@@ -2336,7 +2337,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           conflict: takeoverDecision.conflict,
         });
         const lines = takeoverDecision.conflict.kind === 'manual-owner-conflict'
-          ? [...message.lines, buildDaemonServiceTakeoverHint({ commandPath: 'happier service', action })]
+          ? [...message.lines, buildDaemonServiceTakeoverHint({ commandPath: `${readCliToolName()} service`, action })]
           : [...message.lines];
         await reportDaemonServiceCliFailure({
           json: {
@@ -2602,9 +2603,9 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       }
       if (owner.currentInvocationMatches === false) {
         process.stdout.write(owner.serviceManaged === true
-          ? 'Warning: Current CLI differs from the running daemon. Use `happier doctor repair` if you want automatic startup to switch to this installation.\n'
+          ? `Warning: Current CLI differs from the running daemon. Use \`${readCliToolName()} doctor repair\` if you want automatic startup to switch to this installation.\n`
           : owner.serviceManaged === false
-            ? 'Warning: Current CLI differs from the running daemon. Use `happier daemon restart` if you want the manually started daemon to switch to this installation.\n'
+            ? `Warning: Current CLI differs from the running daemon. Use \`${readCliToolName()} daemon restart\` if you want the manually started daemon to switch to this installation.\n`
             : 'Warning: Current CLI differs from the running daemon. Restart the current daemon before trying to switch this installation.\n');
       }
     }
@@ -2631,8 +2632,8 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
     }
     if (runtime.platform === 'win32') {
       await reportDaemonServiceCliFailure({
-        json: { ok: false, error: 'not_supported', message: 'tail is not supported on Windows yet. Use: happier service logs', platform: runtime.platform },
-        humanLines: ['tail is not supported on Windows yet. Use: happier service logs'],
+        json: { ok: false, error: 'not_supported', message: `tail is not supported on Windows yet. Use: ${readCliToolName()} service logs`, platform: runtime.platform },
+        humanLines: [`tail is not supported on Windows yet. Use: ${readCliToolName()} service logs`],
       }, false);
       return;
     }

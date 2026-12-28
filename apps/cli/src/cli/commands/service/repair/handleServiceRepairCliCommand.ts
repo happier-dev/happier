@@ -14,6 +14,7 @@ import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 
 import { assertRepairPlanSystemUserAvailable, resolveBackgroundServiceRepairSystemUser } from './repairSystemUser';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function printMigrationBanner(params: Readonly<{ report: DoctorRepairReport }>): void {
   const activeProfile = params.report.authProfiles.find((p) => p.isActive);
@@ -430,7 +431,7 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
   if (outstandingFindings.length > 0) {
     console.log('');
     const noun = outstandingFindings.length === 1 ? 'finding needs' : 'findings need';
-    console.log(chalk.yellow(`${outstandingFindings.length} ${noun} interactive confirmation — run \`happier doctor repair\` to address ${outstandingFindings.length === 1 ? 'it' : 'them'}.`));
+    console.log(chalk.yellow(`${outstandingFindings.length} ${noun} interactive confirmation — run \`${readCliToolName()} doctor repair\` to address ${outstandingFindings.length === 1 ? 'it' : 'them'}.`));
     const { formatFindingHeader } = await import('./prompts/_copy');
     for (const finding of outstandingFindings) {
       for (const line of formatFindingHeader(finding)) console.log(line);

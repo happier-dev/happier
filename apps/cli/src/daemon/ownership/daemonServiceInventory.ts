@@ -15,6 +15,7 @@ import { type DaemonServiceCliRuntime, type DaemonServiceListEntry } from '@/dae
 import type { DaemonServiceMode } from '@/daemon/service/plan';
 import { commandExistsInPath } from '@/daemon/service/commandExistsInPath';
 import { readBackgroundServiceActivity, type BackgroundServiceActivity } from '@/daemon/service/readBackgroundServiceHealth';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function resolveDiscoveryModes(platform: DaemonServiceCliRuntime['platform']): readonly DaemonServiceMode[] {
   return platform === 'linux' ? ['user', 'system'] : ['user'];
@@ -222,8 +223,8 @@ export function renderDaemonInstalledServiceConflict(params: Readonly<{
           : 'restart a manual relay runtime';
   const serviceCommand =
     params.action === 'daemon-restart'
-      ? 'Use `happier service restart` to switch the installed background service to this installation.'
-      : 'Use `happier service start` to start the installed background service instead of starting a new relay runtime.';
+      ? `Use \`${readCliToolName()} service restart\` to switch the installed background service to this installation.`
+      : `Use \`${readCliToolName()} service start\` to start the installed background service instead of starting a new relay runtime.`;
   const serviceSummary = renderDaemonServiceInventory(params.services);
   return {
     title: 'A background service is already installed for this relay.',
@@ -328,7 +329,7 @@ export function renderDefaultFollowingServiceStandingBy(params: Readonly<{
     title: `Relay ${params.serverId} has its own background service, so the default background service stands by.`,
     lines: [
       ...params.services.map((service) => `  ${describeDaemonServiceInventoryEntry(service)}`),
-      'The default background service follows the next relay you select with `happier server use <relay>`.',
+      `The default background service follows the next relay you select with \`${readCliToolName()} server use <relay>\`.`,
     ],
   };
 }

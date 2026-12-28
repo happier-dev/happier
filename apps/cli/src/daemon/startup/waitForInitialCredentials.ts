@@ -1,4 +1,5 @@
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export async function waitForInitialCredentials<TDaemonLockHandle, TCredentials>(opts: {
   isInteractive: boolean;
@@ -29,7 +30,7 @@ export async function waitForInitialCredentials<TDaemonLockHandle, TCredentials>
   }
 
   if (!opts.waitForAuthEnabled) {
-    opts.logger.warn('[daemon_authentication_required] No credentials for the selected Home. Run: happier auth login using the same Home and HAPPIER_HOME_DIR, then retry daemon start.');
+    opts.logger.warn(`[daemon_authentication_required] No credentials for the selected Home. Run: ${readCliToolName()} auth login using the same Home and HAPPIER_HOME_DIR, then retry daemon start.`);
     return { action: 'exit', exitCode: 1, daemonLockHandle: opts.daemonLockHandle };
   }
 

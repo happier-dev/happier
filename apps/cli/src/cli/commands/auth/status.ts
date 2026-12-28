@@ -9,8 +9,9 @@ import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_MESSAGE } from '@/
 import { configuration } from '@/configuration';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
-import { MACHINE_PAIR_AGAIN_MESSAGE } from '@/api/machine/machineRegistrationErrors';
+import { machinePairAgainMessage } from '@/api/machine/machineRegistrationErrors';
 import { cmd, definitionList, fail, gray, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
@@ -43,7 +44,7 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
   if (!credentials) {
     console.log(fail('Not authenticated'));
     if (readiness.credentialReason) console.log(gray(`  Reason: ${readiness.credentialReason}`));
-    console.log(gray(`  Run ${cmd('happier auth login')} to sign in.`));
+    console.log(gray(`  Run ${cmd(`${readCliToolName()} auth login`)} to sign in.`));
     return;
   }
 
@@ -77,7 +78,7 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
 
     console.log(fail('Not authenticated'));
     console.log(gray('  The selected server rejected the stored credentials.'));
-    console.log(gray(`  Run ${cmd('happier auth login --force')} to sign in again.`));
+    console.log(gray(`  Run ${cmd(`${readCliToolName()} auth login --force`)} to sign in again.`));
     return;
   }
 
@@ -119,13 +120,13 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
     console.log(ok('Machine registered'));
   } else if (readiness.machineRegistrationReason) {
     console.log(warn('Machine not registered'));
-    console.log(gray(`  ${MACHINE_PAIR_AGAIN_MESSAGE}`));
+    console.log(gray(`  ${machinePairAgainMessage()}`));
     console.log(gray(`  Reason: ${readiness.machineRegistrationReason}`));
   } else {
     console.log(warn('Machine not registered'));
     const older = isOlderHome(await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }));
     // The daemon registers this computer when it starts; signing in again would clear a working sign-in.
-    const next = daemonRunning ? 'happier auth login --force' : 'happier daemon start';
+    const next = daemonRunning ? `${readCliToolName()} auth login --force` : `${readCliToolName()} daemon start`;
     console.log(gray(older ? `  ${OLDER_HOME_MESSAGE}` : `  Run ${cmd(next)} to fix this.`));
   }
   console.log(daemonRunning ? ok('Daemon running') : neutral('Daemon not running'));

@@ -9,6 +9,7 @@ import { describeBackgroundServiceTargetMode } from '@happier-dev/cli-common/hap
 
 import type { DoctorSnapshot } from './doctorSnapshot';
 import { redactDoctorDiagnosticText } from './doctorRedaction';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type HappierDoctorInstallationInventory = NonNullable<NonNullable<DoctorSnapshot['installations']>['happier']>;
 type HappierDoctorServiceInventory = NonNullable<NonNullable<DoctorSnapshot['services']>['happier']>;
@@ -259,8 +260,8 @@ export function renderDoctorHappierRuntimeInventory(snapshot: DoctorSnapshot): s
   if (hasCurrentInvocationOwnerMismatch(snapshot)) {
     const daemon = snapshot.daemonStatus?.daemon ?? null;
     const restartCommand = daemon?.serviceManaged === true
-      ? 'happier service restart'
-      : 'happier daemon restart';
+      ? `${readCliToolName()} service restart`
+      : `${readCliToolName()} daemon restart`;
     sections.push(warn('Current CLI differs from the running relay owner.'));
     sections.push([
       `  Current owner: ${formatOwnerLabel(snapshot)}`,

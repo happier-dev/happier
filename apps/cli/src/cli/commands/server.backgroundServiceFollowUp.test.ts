@@ -414,4 +414,17 @@ describe('server background service follow-up helpers', () => {
         expect(withoutService.join('\n')).toContain('happier service install');
         expect(withService).toEqual([]);
     });
+
+    it('names the command an alpha program is installed as in the background-service step', async () => {
+        const release = createEnvKeyScope(['HAPPIER_PUBLIC_RELEASE_CHANNEL']);
+        const output: string[] = [];
+        release.patch({ HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha' });
+        try {
+            await printServiceInstallHintAfterStandaloneAuthentication({ services: [], log: (line) => output.push(line) });
+        } finally {
+            release.restore();
+        }
+
+        expect(output.at(-1)).toBe('  halpha service install');
+    });
 });

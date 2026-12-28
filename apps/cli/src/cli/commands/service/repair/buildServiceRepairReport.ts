@@ -20,6 +20,7 @@ import type {
   StackEntry,
   BackgroundServiceHealthSummary,
 } from './types';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function normalizeTargetMode(value: unknown): ServiceRepairTargetMode {
   if (value === 'default-following' || value === 'legacy-pinned') return value;
@@ -276,7 +277,7 @@ function buildStackFindings(params: Readonly<{
       warningCode: null,
       entry: null,
       targetMode: null,
-      actions: [{ kind: 'run-setup', command: 'happier setup' }],
+      actions: [{ kind: 'run-setup', command: `${readCliToolName()} setup` }],
     }];
   }
 
@@ -304,7 +305,7 @@ function buildStackFindings(params: Readonly<{
       actions: [{
         kind: 'switch-release-channel',
         releaseChannel: activeReleaseChannelForAction,
-        command: `happier self release-channel use ${activeReleaseChannelLabel}`,
+        command: `${readCliToolName()} self release-channel use ${activeReleaseChannelLabel}`,
       }],
     });
   }
@@ -373,7 +374,7 @@ function buildAuthFindings(authProfiles?: readonly AuthProfileEntry[]): ServiceR
       warningCode: null,
       entry: null,
       targetMode: null,
-      actions: [{ kind: 'run-setup', command: 'happier setup' }],
+      actions: [{ kind: 'run-setup', command: `${readCliToolName()} setup` }],
     }];
   }
 
@@ -395,7 +396,7 @@ function buildAuthFindings(authProfiles?: readonly AuthProfileEntry[]): ServiceR
         actions: [{
           kind: 'run-auth-login' as const,
           profileId: profile.id,
-          command: 'happier auth login',
+          command: `${readCliToolName()} auth login`,
         }],
       }];
     }
@@ -412,7 +413,7 @@ function buildAuthFindings(authProfiles?: readonly AuthProfileEntry[]): ServiceR
         actions: [{
           kind: 'run-auth-login' as const,
           profileId: profile.id,
-          command: 'happier auth login',
+          command: `${readCliToolName()} auth login`,
         }],
       }];
     }
@@ -429,7 +430,7 @@ function buildAuthFindings(authProfiles?: readonly AuthProfileEntry[]): ServiceR
         actions: [{
           kind: 'register-machine' as const,
           profileId: profile.id,
-          command: 'happier setup',
+          command: `${readCliToolName()} setup`,
         }],
       }];
     }
@@ -516,7 +517,7 @@ function buildBackgroundServiceHealthFindings(params: Readonly<{
     recoveryStrategy: 'service-restart',
     actions: [{
       kind: 'run-command',
-      command: 'happier service start',
+      command: `${readCliToolName()} service start`,
     }],
   }];
 }
@@ -558,7 +559,7 @@ function buildRunningDaemonDuplicateFindings(entries: readonly RunningDaemonEntr
       recoveryStrategy: 'daemon-stop' as const,
       actions: [{
         kind: 'run-command' as const,
-        command: 'happier daemon stop',
+        command: `${readCliToolName()} daemon stop`,
       }],
     }));
 }

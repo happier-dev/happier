@@ -31,6 +31,7 @@ import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/p
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { describeTeamCredentialRefusal } from './teamCredentialRefusalText';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type CliActionFailure = Readonly<{
   errorCode: string;
@@ -80,7 +81,7 @@ function describeCertificateMappingReview(details: unknown): string | undefined 
 /** Home refused because no registered computer holds this terminal's sign-in: starting the daemon registers this one. */
 export function describeUnregisteredComputerRefusal(details: unknown): string | undefined {
   return isRecord(details) && details.unregisteredComputer === true
-    ? 'Your Account limits which computers agents can use, and this computer isn’t registered yet. Run `happier daemon start` to register this computer, then try again.'
+    ? `Your Account limits which computers agents can use, and this computer isn’t registered yet. Run \`${readCliToolName()} daemon start\` to register this computer, then try again.`
     : undefined;
 }
 
@@ -147,7 +148,7 @@ export function resolveActionFailureMessage(
     return 'Review and approve this Action in the Happier app.';
   }
   if (errorCode === 'recipient_key_unavailable' && isRecord(details) && details.reason === 'encryption_setup_required') {
-    return 'Finish encryption setup on a signed-in device, or use your recovery key with `happier auth recovery-key login`.';
+    return `Finish encryption setup on a signed-in device, or use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`;
   }
   if (isSessionWithoutRequesterSignInCauseV1(failureCause)) return message && message !== errorCode ? message : SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1;
   if (errorCode === 'approvals_not_supported' && failureCause && 'nativeErrorReason' in failureCause

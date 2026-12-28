@@ -2,7 +2,7 @@ import { dirname } from 'node:path';
 import * as tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import packageJson from '../../package.json' with { type: 'json' };
-import { readCliProcessReleaseRing } from './runtime/publicReleaseChannel';
+import { readCliProcessReleaseRing, readCliToolName } from './runtime/publicReleaseChannel';
 import { resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
 import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiTokenEnvironmentCore';
 import { readCliProcessArgs } from '@/cli/processArgs';
@@ -203,7 +203,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
         const { cmd, fail, gray, sectionTitle } = await import('@happier-dev/cli-common/output');
         console.log(sectionTitle('Authentication'));
         console.log(fail('Not authenticated'));
-        console.log(gray(`  Run ${cmd('happier auth login')} to sign in.`));
+        console.log(gray(`  Run ${cmd(`${readCliToolName()} auth login`)} to sign in.`));
         return;
       }
     }

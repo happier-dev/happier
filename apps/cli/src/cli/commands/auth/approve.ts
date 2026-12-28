@@ -15,6 +15,7 @@ import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWithIroh } from '@/ser
 import { inspectHomeQrPairLink, PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function fail(message: string, exitCode: 1 | 2): never {
   console.error(message);
@@ -240,7 +241,7 @@ export async function handleAuthApprove(
       if (!requestJsonFile && !requestJsonStdin) {
         console.error(
           'Save the remote `happier auth request --json` output to a file and re-run with '
-            + '--request-json-file <path>, or pair with `happier auth pair-remote --ssh <user@host>`.',
+            + `--request-json-file <path>, or pair with \`${readCliToolName()} auth pair-remote --ssh <user@host>\`.`,
         );
       } else {
         console.error(

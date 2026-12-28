@@ -36,6 +36,7 @@ import {
     redactDoctorProcessCommandForDisplay,
     redactSettingsForDisplay,
 } from '@/ui/doctorRedaction'
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export { redactDaemonStateForDisplay } from '@/ui/doctorRedaction'
 export { getEnvironmentInfo } from './getEnvironmentInfo'
@@ -290,7 +291,7 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
                         for (const row of processes.answer.leftBehind) {
                             console.log(`  PID ${row.pid}: ${redactDoctorProcessCommandForDisplay(row.command ?? row.name)} · Left behind`);
                         }
-                        console.log(chalk.gray('Review and clean up confirmed left-behind processes: happier doctor clean'));
+                        console.log(chalk.gray(`Review and clean up confirmed left-behind processes: ${readCliToolName()} doctor clean`));
                     }
                     console.log(`Happier in total: ${processes.answer.totals.happier.processCount} processes`);
                 }

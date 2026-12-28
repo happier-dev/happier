@@ -19,6 +19,7 @@ import { showAuthHelp } from './help';
 import { resolveAuthMethodFlag } from './methodFlag';
 import { AUTHENTICATION_DECLINED_EXIT_CODE, type SignInFailure } from './exitCodes';
 import { projectSafeAuthError } from './errorDiagnostic';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function readWaitTimeoutSecondsFlag(args: readonly string[]): number | null {
   const index = args.indexOf('--wait-timeout');
@@ -183,7 +184,7 @@ export async function handleAuthLogin(
         { label: 'Machine ID', value: readiness.machineId ?? '' },
         { label: 'Host', value: os.hostname() },
       ], { indent: '  ' });
-      out.line('  Use \'happier auth login --force\' to re-authenticate');
+      out.line(`  Use '${readCliToolName()} auth login --force' to re-authenticate`);
       console.log(out.render());
       return;
     }
