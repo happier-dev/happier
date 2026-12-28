@@ -125,6 +125,25 @@ function createStylesheetDocument() {
 }
 
 describe('hosted-web UI client bootstrap', () => {
+    it('hands the host a port from a sandboxed page that was loaded from a web address', async () => {
+        const harness = createRealm();
+        Object.defineProperty(harness.realm, 'origin', { value: 'null' });
+        const { hostPort } = installDocumentChannel(harness.realm);
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        expect(harness.posted).toMatchObject([{ message: { kind: 'ready' }, targetOrigin: 'https://host.test', transfer: [hostPort] }]);
+        hostPort.postMessage(bootstrapMessage({ origin: 'null' }));
+        await expect(awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm)).resolves.toMatchObject({ identity });
+    });
+
+    it('keeps an ordinary page on its own origin without a port', () => {
+        const harness = createRealm();
+        Object.defineProperty(harness.realm, 'origin', { value: 'https://plugin.test' });
+        installDocumentChannel(harness.realm);
+        installHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        expect(harness.posted).toHaveLength(1);
+        expect(harness.posted[0]?.transfer).toBeUndefined();
+    });
+
     it('applies the host stylesheet for authored clients without adding context reads or watches', async () => {
         const harness = createRealm();
         const sheets = createStylesheetDocument();

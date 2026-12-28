@@ -2512,22 +2512,25 @@ describe('PluginHostedWebPane', () => {
             const initialFrame = findHostedWebIframe(screen);
             const incumbentIdentity = readFrameWireIdentity(screen);
 
-            // Real opaque handshake: the guest transfers one document-bound
-            // port with `ready`, and every later request rides that port.
+            // Real opaque handshake: the SDK in the sandboxed page transfers one document-bound
+            // port with `ready`, and every later request rides that port. Only the browser is simulated.
             const documentChannel = createTestMessageChannel();
+            const hostWindow = (globalThis as any).window;
+            const sdk = await import('../../../../../../packages/plugin-sdk/src/ui/hostedWebClientBootstrapCore');
+            const guestRealm: import('../../../../../../packages/plugin-sdk/src/ui/hostedWebClientBootstrapCore').HostedWebPluginUiClientRealm = {
+                location: { href: String(initialFrame.props.src) },
+                origin: 'null',
+                MessageChannel: class {
+                    readonly port1 = documentChannel.port2 as InstanceType<NonNullable<typeof guestRealm.MessageChannel>>['port1'];
+                    readonly port2 = documentChannel.port1 as InstanceType<NonNullable<typeof guestRealm.MessageChannel>>['port2'];
+                },
+                parent: { postMessage(data, _targetOrigin, transfer) {
+                    hostWindow.dispatchEvent({ origin: 'null', source: iframeSource, ports: transfer ?? [], data });
+                } },
+                addEventListener() {}, removeEventListener() {},
+            };
             await act(async () => {
-                (globalThis as any).window.dispatchEvent({
-                    origin: 'null',
-                    source: iframeSource,
-                    ports: [documentChannel.port1],
-                    data: {
-                        version: 1,
-                        identity: incumbentIdentity,
-                        sequence: 1,
-                        kind: 'ready',
-                        payload: { ready: true },
-                    },
-                } as unknown as MessageEvent);
+                expect(sdk.installHostedWebPluginUiHostApiClientBootstrap(guestRealm)).toBe(true);
                 await Promise.resolve();
             });
             expect(documentChannel.port1PostMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -2535,6 +2538,7 @@ describe('PluginHostedWebPane', () => {
                 kind: 'bootstrap',
                 identity: incumbentIdentity,
             }));
+            await expect(sdk.awaitHostedWebPluginUiHostApiClientBootstrap(guestRealm)).resolves.toMatchObject({ identity: incumbentIdentity });
 
             await act(async () => {
                 documentChannel.port2.postMessage({

@@ -962,8 +962,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const frameOrigin = (inlineDocument || hasBrowserArtifactSource ? 'null' : null)
         ?? nativeArtifactFrame?.frameOrigin
         ?? (nativeArtifactActivationPending ? nativeArtifactFrameOrigin : null)
-        ?? endpoint?.origin
-        ?? null;
+        ?? (endpoint ? (opaqueArtifactFrame ? 'null' : endpoint.origin) : null);
     // Only the bridge-routing identity belongs to the bound frame lifetime.
     // Live context facts (theme, locale, accessibility, Resource scope and
     // diagnostics) are delivered through `watchContext`; keying the guest by

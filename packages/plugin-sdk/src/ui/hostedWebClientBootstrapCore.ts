@@ -40,6 +40,8 @@ type HostedWebThemeStyleElement = HTMLStyleElement;
 
 export interface HostedWebPluginUiClientRealm {
     readonly location?: Readonly<{ href?: string }>;
+    /** `null` as text in a sandboxed document, whatever address it was loaded from. */
+    readonly origin?: string;
     readonly parent?: Readonly<{
         postMessage(message: unknown, targetOrigin: string, transfer?: readonly unknown[]): void;
     }>;
@@ -375,7 +377,10 @@ function readHostedWebBootstrapConfig(realm: HostedWebPluginUiClientRealm): Host
     } catch {
         return null;
     }
-    const frameOrigin = readPluginHostedWebBridgeFrameOriginV1(url);
+    // A sandboxed page keeps its web address, but the host sees messages from an origin of `null`.
+    const frameOrigin = realm.origin === 'null' && url.origin !== 'null'
+        ? 'null'
+        : readPluginHostedWebBridgeFrameOriginV1(url);
     const instanceId = readRequiredQueryValue(url, 'happierInstanceId');
     const nonce = readRequiredQueryValue(url, 'happierBridgeNonce');
     const hostOrigin = readRequiredQueryValue(url, 'happierHostOrigin');
