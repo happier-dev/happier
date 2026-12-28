@@ -1215,9 +1215,24 @@ describe('own-controller cold Restricted enrollment', () => {
     await personStops();
     const endedByHome = { state: 'cancelled', errorCode: null, workflowCustodyState: 'settled' };
     expect(await readRunRow()).toMatchObject(endedByHome);
-    expect(await cutOff.liveWorkProducer!.read()).toEqual({ coverage: 'complete', items: [] });
+    const liveWork = cutOff.liveWorkProducer!;
+    expect(await liveWork.read()).toMatchObject({ coverage: 'complete', items: [
+      { category: 'workflow_run', ownerRef: placement.runId, state: 'active' },
+    ] });
+    // The local producer drops the Run after the computer observes the Home's refusal.
+    const inactive = new Promise<void>((resolve, reject) => {
+      const stopObserving = liveWork.subscribe!(() => {
+        void Promise.resolve(liveWork.read()).then(observed => {
+          if (observed.coverage !== 'complete' || observed.items.length !== 0) return;
+          stopObserving();
+          resolve();
+        }, reject);
+      });
+      onTestFinished(stopObserving);
+    });
     await cutOff.catchUp();
-    expect(await cutOff.liveWorkProducer!.read()).toEqual({ coverage: 'complete', items: [] });
+    await inactive;
+    expect(await liveWork.read()).toEqual({ coverage: 'complete', items: [] });
     expect(cutOffReports).not.toHaveBeenCalled();
     expect(await readRunRow()).toMatchObject(endedByHome);
     await nothingLeftToRun(cutOffSession.id);
