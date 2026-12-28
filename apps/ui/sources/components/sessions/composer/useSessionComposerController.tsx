@@ -5982,6 +5982,7 @@ export function useSessionComposerController({
             fireAndForget(agentInputSendRef.current(options, mountedPendingLocalId), { tag: 'SessionView.composer.dispatch' });
         }, [mountedPendingLocalId]);
         const canAttachExpression = !isReadOnly
+            && !recipientState.scmDiffSummaryDiscussion
             && !externalSessionOperationShell.blocksNewOperation
             && composerInputEffects.composerInputLock?.mode !== 'editAndSubmit'
             && isComposerMutationEditable(composerInputEffects.composerInputLock);

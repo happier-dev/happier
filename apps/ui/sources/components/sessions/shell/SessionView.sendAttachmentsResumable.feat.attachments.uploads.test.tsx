@@ -4792,7 +4792,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         sessionState.session.serverId = scope.serverId;
         featureEnabledState.reviewComments = false;
         const target = { cwd: '/tmp', resultId: 'saved', expectedRevision: 4, startNew: true };
-        writeExistingSessionDraft({ scope, sessionId: 's1', patch: { text: '/compact explain this stop',
+        writeExistingSessionDraft({ scope, sessionId: 's1', patch: { text: '/compact explain this stop 🙂',
             routing: { recipient: { mode: 'scm_diff_summary', recipient: null, target } } }, materializationIntent: 'userEdit' });
         let tree: renderer.ReactTestRenderer | undefined;
         try {
@@ -4822,9 +4822,10 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(seededInput?.props.engineControls).toBe('none');
             expect(seededInput?.props.onPermissionModeChange).toBeUndefined();
             expect(seededInput?.props.onAcpSessionModeChange).toBeUndefined();
+            expect(seededInput?.props.onExpressionAttachment).toBeNull();
             // Enter through the real mounted input after its scoped draft binds.
             await act(async () => invokeTestInstanceHandler(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}),
-                'onChangeText', '/compact explain this stop', 'AgentInput'));
+                'onChangeText', '/compact explain this stop 🙂', 'AgentInput'));
             pendingFireAndForget.length = 0;
             resolveSessionComposerSendMock.mockClear();
             for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -4845,7 +4846,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     rpcMethods: [...new Set(observedSocketRpcMethods)],
                 })).toHaveBeenCalledTimes(attempt + 1);
                 const document = SessionDraftDocumentV1Schema.parse(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })?.document);
-                expect(document?.composer.text.value).toBe(attempt === 0 ? '/compact explain this stop' : '');
+                expect(document?.composer.text.value).toBe(attempt === 0 ? '/compact explain this stop 🙂' : '');
                 expect(document?.target.kind === 'session' && document.target.routing.recipient.value).toEqual(attempt === 0
                     ? { mode: 'scm_diff_summary', recipient: null, target }
                     : { mode: 'manual', recipient: { kind: 'execution_run', runId: 'seeded-run' } });
@@ -4853,7 +4854,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(transport).toHaveBeenCalledTimes(2);
             expect(observedSocketRpcMethods).not.toContain(RPC_METHODS.SCM_DIFF_SUMMARY_DISCUSS);
             expect(transport.mock.calls[0]?.[0]).toEqual({ machineId: 'm1', serverUrl: home.serverUrl,
-                request: { ...target, message: '/compact explain this stop' } });
+                request: { ...target, message: '/compact explain this stop 🙂' } });
             expect(resolveSessionComposerSendMock).not.toHaveBeenCalled();
             expect(sendMessageSpy).not.toHaveBeenCalled();
             expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
