@@ -1415,12 +1415,12 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
             source: 'manual',
         });
         await profiles.setServerProfileIdentityForUrl(focusedHome.serverUrl, harness.HOME_B_IDENTITY);
-        const conflictingUrlProfile = await profiles.upsertServerProfile({
+        // An unidentified profile still claims this URL. A different identified Home may share the loopback address.
+        await profiles.upsertServerProfile({
             serverUrl: harness.CANONICAL_SERVER_URL,
             name: 'Existing Home at Personal URL',
             source: 'manual',
         });
-        await profiles.setServerProfileIdentityForUrl(conflictingUrlProfile.serverUrl, 'srv_conflicting_home_identity');
         await profiles.setActiveServerId(focusedHome.id);
         await profiles.saveHomeViewState({
             version: 1,
