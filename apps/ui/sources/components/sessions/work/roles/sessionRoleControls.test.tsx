@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { applySessionRoleEditToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -323,6 +324,51 @@ describe('Session Role and notes controls', () => {
             });
             await vi.waitFor(() => expect(reviewerState(screen)).toEqual({ subtitle: 'roles.session.approvalReviewerFollowsDefault', value: 'default' }));
         });
+    });
+
+    it('makes the submitted note read-only until its save finishes', async () => {
+        let finish!: () => void;
+        const pending = new Promise<void>(resolve => { finish = resolve; });
+        const write = shared.rpc.getMockImplementation()!;
+        const started = vi.fn();
+        shared.rpc.mockImplementationOnce(async (request: Parameters<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc')['sessionRpcWithServerScope']>[0]) => {
+            started();
+            await pending;
+            const result = await write(request);
+            const actionId = 'session.notes.set';
+            const input = RoleActionInputSchemasV1[actionId].parse(request.payload);
+            const session = storage.getState().sessions[input.sessionId];
+            if (!session?.ownerMetadataView) throw new Error('Expected the addressed owner metadata');
+            // Deliver the host's acknowledged metadata through the normal projection.
+            storage.getState().applySessions([{
+                ...session,
+                metadataVersion: session.metadataVersion + 1,
+                ownerMetadataView: applySessionRoleEditToMetadata(session.ownerMetadataView, { actionId, input }),
+            }]);
+            return result;
+        });
+        const screen = await renderScreen(<SessionNotesSection sessionId="worker" serverId={connection!.serverId} />);
+        const field = () => screen.findByTestId('session-work-notes.field')!;
+        await screen.pressByTestIdAsync('session-work-notes.edit');
+        await act(async () => { field().props.onChangeText('The submitted draft.'); });
+        try {
+            await screen.pressByTestIdAsync('session-work-notes.save');
+            await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+            expect(field().props.editable).toBe(false);
+            expect(field().props.value).toBe('The submitted draft.');
+            expect(screen.findByTestId('session-work-notes.save')!.props.accessibilityState.disabled).toBe(true);
+            expect(screen.findByTestId('session-work-notes.cancel')!.props.accessibilityState.disabled).toBe(true);
+        } finally {
+            await act(async () => { finish(); });
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('session-work-notes.field')).toBeNull());
+        expect(writes()).toEqual([{
+            actionId: 'session.notes.set',
+            input: { sessionId: 'worker', notes: 'The submitted draft.' },
+        }]);
+        await screen.pressByTestIdAsync('session-work-notes.edit');
+        expect(field().props.value).toBe('The submitted draft.');
+        expect(field().props.editable).toBe(true);
     });
 
     it('keeps the notes editor and the draft open when the save is refused', async () => {

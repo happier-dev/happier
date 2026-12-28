@@ -12,6 +12,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { useSessionSelector } from '@/sync/domains/state/storage';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -47,10 +48,10 @@ function SessionNotesContent(props: SessionNotesSectionProps) {
         setEditing(true);
     }, [notes]);
     // The editor closes only once the notes are saved; a refusal keeps the draft for retry.
-    const save = async () => {
+    const [saving, save] = useHappyAction(async () => {
         if (draft !== notes && !await settleSessionRoleWrite(await roleActions.setSessionNotes(props.sessionId, draft, { serverId: props.serverId }))) return;
         setEditing(false);
-    };
+    });
 
     // Unknown exact-Home content is not an empty note that can be overwritten.
     if (!metadata) return null;
@@ -79,6 +80,7 @@ function SessionNotesContent(props: SessionNotesSectionProps) {
                     <FieldTextInput
                         testID="session-work-notes.field"
                         value={draft}
+                        editable={!saving}
                         onChangeText={setDraft}
                         accessibilityLabel={t('roles.session.notesTitle')}
                         placeholder={t('roles.session.notesPlaceholder')}
@@ -87,8 +89,8 @@ function SessionNotesContent(props: SessionNotesSectionProps) {
                         autoFocus
                     />
                     <View style={styles.actions}>
-                        <RoundButton size="small" display="secondary" title={t('common.cancel')} onPress={() => setEditing(false)} />
-                        <RoundButton testID="session-work-notes.save" size="small" title={t('common.save')} onPress={() => { void save(); }} />
+                        <RoundButton testID="session-work-notes.cancel" size="small" display="secondary" disabled={saving} title={t('common.cancel')} onPress={() => setEditing(false)} />
+                        <RoundButton testID="session-work-notes.save" size="small" title={t('common.save')} loading={saving} onPress={save} />
                     </View>
                 </View>
             ) : notes ? (
