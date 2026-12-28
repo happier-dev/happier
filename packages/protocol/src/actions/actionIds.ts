@@ -585,6 +585,24 @@ export const WORKFLOW_ACTION_IDS_V1 = [
   'workflow.trigger.run_now',
 ] as const;
 export type WorkflowActionIdV1 = typeof WORKFLOW_ACTION_IDS_V1[number];
+
+export function isWorkflowExistingRunAccessActionIdV1(actionId: string, input: unknown): boolean {
+  switch (actionId) {
+    case WORKFLOW_RUN_GET_ACTION_ID_V1:
+    case WORKFLOW_RUN_CANCEL_ACTION_ID_V1:
+    case 'workflow.run.invocations.list':
+    case 'workflow.run.invocations.get':
+    case 'workflow.run.read_state.set':
+      return true;
+    case 'workflow.run.list': {
+      if (typeof input !== 'object' || input === null) return false;
+      const runIds = Reflect.get(input, 'runIds');
+      return Boolean(Reflect.get(input, 'runId')) || (Array.isArray(runIds) && runIds.length > 0);
+    }
+    default:
+      return false;
+  }
+}
 /** Effect classifications shared by Workflow specs and catalog consumers. */
 export const WORKFLOW_DANGER_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set([
   WORKFLOW_STORE_ACTION_IDS_V1.apply,

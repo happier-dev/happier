@@ -399,6 +399,7 @@ export function WorkflowRunScreen(props: Readonly<{
      */
     embedded?: boolean;
     acknowledgeFailure?: boolean;
+    workflowsEnabled?: boolean;
 }> = {}): React.ReactElement {
     const router = useDestinationRouter();
     const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[];
@@ -425,19 +426,20 @@ export function WorkflowRunScreen(props: Readonly<{
     const pageBack = usePageBackControl('workflow-run-back', onBack);
     const columnVisible = useAppShellColumn().columnVisible && props.embedded !== true;
     const options = React.useMemo(() => hosted ? { headerTitle: title } : { headerTitle: title, headerLeft }, [headerLeft, hosted, title]);
+    const workflowsEnabled = props.workflowsEnabled !== false;
     return <>
         {props.embedded ? null : <Stack.Screen options={options} />}
         {/* Beside the visible Workflows column, which already lists the Runs, the page has no Back of its
             own (as the editor): the column is where you came from (lab run-A). */}
         <NavigationBackChromeProvider control={columnVisible ? null : hosted ? pageBack : inheritedBack}>
-            {target?.kind === 'occurrence' ? <WorkflowOccurrenceRunContent target={target} serverId={readSessionRouteServerId(params)} active={activelyViewed}
-                renderManagedRun={({ runId: managedRunId, occurrenceDetails, conversationTrigger }) => <WorkflowRunBody runId={managedRunId}
+            {target?.kind === 'occurrence' ? <WorkflowOccurrenceRunContent target={target} serverId={readSessionRouteServerId(params)} active={activelyViewed} workflowsEnabled={workflowsEnabled}
+                renderManagedRun={({ runId: managedRunId, occurrenceDetails, conversationTrigger }) => <WorkflowRunBody runId={managedRunId} workflowsEnabled={workflowsEnabled}
                     occurrenceDetails={occurrenceDetails} originConversationTrigger={conversationTrigger} onCloseInvocation={onBack} embedded={props.embedded === true}
                     acknowledgeFailure={props.acknowledgeFailure !== false} />} />
                 : target === null ? <RunStateFrame embedded={props.embedded === true}>
                     <View style={styles.centered}><SurfaceStateCard testID="workflow-run-unavailable" kind="unavailable"
                         title={t('workflows.destination.history.loadFailedTitle')} reason={t('workflows.destination.history.loadFailedBody')} /></View>
-                </RunStateFrame> : <WorkflowRunBody onCloseInvocation={onBack} embedded={props.embedded === true} acknowledgeFailure={props.acknowledgeFailure !== false} />}
+                </RunStateFrame> : <WorkflowRunBody workflowsEnabled={workflowsEnabled} onCloseInvocation={onBack} embedded={props.embedded === true} acknowledgeFailure={props.acknowledgeFailure !== false} />}
         </NavigationBackChromeProvider>
     </>;
 }
@@ -449,7 +451,7 @@ const selectMachineRevokedAt = (machine: Machine | null) => machine?.revokedAt;
 const selectMachineHomeDir = (machine: Machine | null): string | null => machine?.metadata?.homeDir ?? null;
 
 function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (run: WorkflowRunSummaryV1) => React.ReactNode;
-    originConversationTrigger?: WorkflowRunContentProps['originConversationTrigger']; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean }>): React.ReactElement {
+    originConversationTrigger?: WorkflowRunContentProps['originConversationTrigger']; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean; workflowsEnabled: boolean }>): React.ReactElement {
     const openExecutionRunDetails = useOpenExecutionRunDetails();
     const { theme } = useUnistyles();
     // On a phone each section already stands on the page text inset, which meets the header's Back (NF-32): no
@@ -1234,7 +1236,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         && summary.workflowCustodyState === 'pending' && accountLifetime?.isCurrent() === true);
     const loadingRunContent = loadState === 'loading' || (awaitingCustody && loadProblem?.code === 'custody_pending');
     const callerAccess = contentBelongsToActiveScope || awaitingCustody ? cachedRow?.callerAccess : undefined;
-    const canEdit = callerAccess?.canEdit === true;
+    const canStop = callerAccess?.canEdit === true;
+    const canEdit = props.workflowsEnabled && canStop;
     const visibleTeamId = summary?.visibleTeamId ?? null;
     const teamBinding = useTeamBinding(activeAccountScope?.serverId ?? '', visibleTeamId ?? '');
     const team = teamBinding.kind === 'bound' ? teamBinding.snapshot?.data
@@ -1254,16 +1257,16 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         : summary?.origin.kind === 'automation' && summary.origin.cause ? formatAutomationRunCauseLabel(summary.origin.cause)
         : t(`workflows.destination.display.starter.${starter}`);
     const teamAccessLabel = visibleTeamId !== null && callerAccess !== undefined
-        ? t(canEdit ? 'contextPages.project.canEdit' : 'contextPages.project.canRead') : null;
+        ? t(canStop ? 'contextPages.project.canEdit' : 'contextPages.project.canRead') : null;
     const interrupted = summary?.state === 'interrupted';
     // The person pressed Retry while the Run's computer slept: it goes on once the computer is up and can say what is left to retry.
     // `asked`: the computer is up and was asked; the pressed Retry stays busy until it answers.
     const [retryWhenAwake, setRetryWhenAwake] = React.useState<Readonly<{ run: string | null; asked?: true }> | null>(null);
-    const retryStarting = retryWhenAwake !== null && retryWhenAwake.run === contentIdentity;
+    const retryStarting = canEdit && retryWhenAwake !== null && retryWhenAwake.run === contentIdentity;
     const retryAsked = retryWhenAwake?.asked === true;
     const waitingMachine = useWaitingMachine(activeAccountScope?.serverId ?? null,
         activelyViewed && (summary?.state === 'running' || summary?.state === 'claimed' || (interrupted && canEdit)) ? runMachineId : null,
-        interrupted ? { label: t('workflows.recovery.retry'), onStart: () => setRetryWhenAwake({ run: contentIdentity }) } : undefined);
+        interrupted && canEdit ? { label: t('workflows.recovery.retry'), onStart: () => setRetryWhenAwake({ run: contentIdentity }) } : undefined);
     // What a sleeping computer said before it slept can't be acted on; its choices come back with it.
     const interruptedComputerAway = interrupted && (runMachineStatus?.state === 'stopped' || runMachineStatus?.state === 'starting');
     const recoveryAvailabilityByInvocationId = interruptedComputerAway ? NO_RECOVERY_AVAILABILITY : readRecoveryAvailabilityById;
@@ -1330,7 +1333,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     }, [accountLifetime, activelyViewed, loadAttempt, sourceAccountAvailable, sourceArtifactId, sourceIdentity]);
     const sourceAction = React.useMemo((): Readonly<{ kind: 'edit' | 'open'; onPress(): void; onAddTrigger?: () => void }> | null => {
         const lifetime = accountLifetime;
-        if (!activelyViewed || !sourceAvailable || sourceRef === null || !lifetime?.isCurrent()) return null;
+        if (!props.workflowsEnabled || !activelyViewed || !sourceAvailable || sourceRef === null || !lifetime?.isCurrent()) return null;
         const editableSavedSource = sourceArtifactId !== null && sourceAccess !== 'view';
         const navigate = (href: Parameters<typeof router.push>[0], preferRetained = false) => {
             const latest = currentSourceRef.current;
@@ -1345,10 +1348,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 workflowDefinitionId: sourceArtifactId, serverId: lifetime.scope.serverId,
             }) as never) } : {}),
         };
-    }, [accountLifetime, activelyViewed, mountedRef, router, sourceAccess, sourceArtifactId, sourceAvailable, sourceIdentity, sourceRef]);
+    }, [accountLifetime, activelyViewed, mountedRef, props.workflowsEnabled, router, sourceAccess, sourceArtifactId, sourceAvailable, sourceIdentity, sourceRef]);
     const sourceHeaderPending = sourceAccountAvailable && sourceArtifactId !== null && sourceAccess === undefined
         && sourceReadIdentity !== sourceIdentity;
-    const sourceActionPending = sourceAction === null && activelyViewed && sourceHeaderPending;
+    const sourceActionPending = props.workflowsEnabled && sourceAction === null && activelyViewed && sourceHeaderPending;
     // A Run of an inline Workflow has no source page; the Run list's reader names it.
     const inlineSourceSummary = sourceRef === null && cachedRow?.metadata?.kind !== 'available' ? cachedRow?.summary : undefined;
     const inlineSources = React.useMemo(() => inlineSourceSummary ? [{ summary: inlineSourceSummary }] : [], [inlineSourceSummary]);
@@ -1717,7 +1720,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         }>) => Promise<T>,
         settle: (result: T) => void,
     ): Promise<void> => {
-        if (!canEdit || runId === null) return;
+        if (runId === null || !(kind === 'cancel' ? canStop : canEdit)) return;
         if (pendingOperationRef.current !== null) return;
         const requestIdentity = contentIdentity;
         const lifetime = accountLifetime;
@@ -1752,7 +1755,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 if (lifetime.isCurrent() && isContentIdentityCurrent(requestIdentity)) setPendingOperation(null);
             }
         }
-    }, [accountLifetime, canEdit, contentIdentity, isContentIdentityCurrent, runId]);
+    }, [accountLifetime, canEdit, canStop, contentIdentity, isContentIdentityCurrent, runId]);
 
     const settleRun = React.useCallback((result: Readonly<{ run: WorkflowRunSummaryV1 }>) => {
         getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(result.run)], activeAccountScope);
@@ -2375,7 +2378,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
 
     // The Run root records settlement. Only an authored occurrence can be a Debug cut.
     const debugProgress = selectedProgress?.blockKind === 'root' ? null : selectedProgress;
-    const canOpenDebugEditor = summary !== null && summary.sourceArtifactId !== null
+    const canOpenDebugEditor = props.workflowsEnabled && summary !== null && summary.sourceArtifactId !== null
         && isTerminalWorkflowRunState(summary.state) && visibleAcceptedContext?.workspaceTarget != null && visibleDefinition !== null;
     const debugEditorHref = React.useCallback((invocationId: string, progress: WorkflowProgressEnvelopeV1) => {
         if (!canOpenDebugEditor || summary?.sourceArtifactId == null || visibleAcceptedContext?.workspaceTarget == null || !visibleDefinition
@@ -2635,7 +2638,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             approval: anotherRoundStart.pendingApproval }
         : runAgainInputOpen ? null : { state: runAgainState, pending: runAgainPending, refusal: runAgainRefusal, stop: runNow.pendingStop,
             approval: runNow.pendingApproval };
-    const runAgainStatus = pageStart === null ? null : pageStart.approval ? (
+    const runAgainStatus = !props.workflowsEnabled || pageStart === null ? null : pageStart.approval ? (
         <WorkflowPendingRunApprovalNotice approval={pageStart.approval} testID="workflow-run-again-approval" />
     ) : <>
         {pageStart.pending ? <SurfaceStateCard testID="workflow-run-again-pending" size="line" kind="loading"
@@ -2716,7 +2719,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     // becomes the sheet on phones, exactly as Run now does (DESIGN-14 D7).
     const runAgainAnchorRef = React.useRef<View | null>(null);
     const runAgainComposer = useWorkflowRunComposerModal({
-        open: runAgainInputOpen,
+        open: props.workflowsEnabled && runAgainInputOpen,
         props: runAgainModalProps,
         testID: 'workflow-run-again-inputs-modal',
         anchorRef: runAgainAnchorRef,
@@ -2856,7 +2859,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                         stepTitle={placement?.title} stepSubtitle={placement?.subtitle}
                         viewerAccountId={activeAccountScope?.accountId ?? null}
                         current={reviewCurrent} onSettled={settleReview}
-                        onDiscuss={onDiscuss} machineName={runMachineName}
+                        onDiscuss={props.workflowsEnabled ? onDiscuss : undefined} machineName={runMachineName}
                         acknowledgeUncertainPriorEffects={uncertaintyAcknowledged ? acknowledgedUncertainInvocation ?? undefined : undefined}
                         machineReachable={runMachineReachable}
                         onOpenDraft={(seed) => {
@@ -2873,7 +2876,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 pendingControl={pendingOperation?.kind ?? null}
                 onPause={canEdit ? () => { void submitControl('pause'); } : undefined}
                 onResume={canEdit ? () => { void submitControl('resume'); } : undefined}
-                onCancel={canEdit ? () => { void submitControl('cancel'); } : undefined}
+                onCancel={canStop ? () => { void submitControl('cancel'); } : undefined}
                 usageLabel={visibleUsageLabel}
                 resultLabel={visibleResultLabel}
                 result={visibleResult}
@@ -2904,7 +2907,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 }}
                 // Native permission answers have their own Session/execution
                 // authority; Run edit access only controls mutations of this Run.
-                onRespondToRequest={selectedEvidenceConfirmed && selectedExecutionRunId !== null
+                onRespondToRequest={props.workflowsEnabled && selectedEvidenceConfirmed && selectedExecutionRunId !== null
                     ? respondToSelectedRequest
                     : undefined}
                 pendingRequestIds={pendingRequestIds}
@@ -2950,7 +2953,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     ? () => { void requestRunAgain(); }
                     : undefined}
                 onRunAgainAnyway={summary.state === 'skipped' && canRunAgain ? requestRunAgainAnyway : undefined}
-                onOpenFailureInSideChat={canOpenWorkflowRunFailureInSideChat(summary.state, failurePresentation) && sideChat && accountLifetime
+                onOpenFailureInSideChat={props.workflowsEnabled && canOpenWorkflowRunFailureInSideChat(summary.state, failurePresentation) && sideChat && accountLifetime
                     ? async (failureContext) => {
                         if (!accountLifetime.isCurrent()) return;
                         const prompt = [
@@ -2981,7 +2984,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 onAnotherRound={canStartWorkflowAnotherRound({ run: summary, ...replayAvailability, definition: visibleDefinition })
                     ? requestAnotherRound
                     : undefined}
-                onSaveAsWorkflow={visibleDefinition === null
+                onSaveAsWorkflow={!props.workflowsEnabled || visibleDefinition === null
                     || visibleAcceptedContext?.workspaceTarget == null
                     ? undefined
                     : () => { void saveAsWorkflow(); }}

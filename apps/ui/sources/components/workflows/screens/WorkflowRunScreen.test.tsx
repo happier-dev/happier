@@ -26,6 +26,7 @@ import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributi
 import { ActionExecuteFailureSchema,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -229,6 +230,7 @@ const socketCancellations: string[] = [];
 /** Every Home HTTP path the screen reads, in order (the request boundary below records it). */
 const homeRequestPaths: string[] = [];
 /** What the Home answers about a computer it runs. */
+let workflowsEnabled = true;
 let homeComputer: ((path: string, input: unknown) => unknown) | undefined;
 let machinePreparationFailure: Error | undefined;
 let catalogMachineReadUnavailable = false;
@@ -1144,6 +1146,7 @@ beforeEach(async (context) => {
     nativeRecoveryReads.splice(0);
     nativeRecoveryFailure = null;
     homeComputer = undefined;
+    workflowsEnabled = true;
     supplementalRecoveryLookupFailure = null;
     supplementalRecoveryLookupPending = false;
     supplementalRecoveryLookupEffect = undefined;
@@ -1216,6 +1219,11 @@ beforeEach(async (context) => {
         }, request: async (url, init) => {
             const target = new URL(String(url));
             homeRequestPaths.push(target.pathname);
+            if (!workflowsEnabled && (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated')) {
+                return Response.json(createRootLayoutFeaturesResponse({ features: {
+                    workflows: { enabled: false }, automations: { enabled: false },
+                } }));
+            }
             if (target.pathname === '/v1/artifacts/read') {
                 const request = fixtureRecord(JSON.parse(String(init?.body)));
                 if (request.projection === 'headers') {
@@ -1304,6 +1312,89 @@ afterEach(async () => {
 });
 
 describe('WorkflowRunScreen', () => {
+    it('shows the retained result to a read-only viewer through the real Run page gate when Workflows is off', async () => {
+        workflowsEnabled = false;
+        routeState.serverId = servedHomeId;
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: servedHomeId, force: true });
+        const { WorkflowRunDetailRoute } = await import('@/app/(app)/workflows/runs/[runId]');
+        const result = 'The retained release notes are ready';
+        const screen = await renderRunScreen({
+            canEdit: false,
+            definition: { ...DEFINITION, finalOutput: { kind: 'result', producer: { blockId: 'analyze', scope: { kind: 'current' } }, path: [] } },
+            result,
+            finalOutputSource: { runId: '22222222-2222-4222-8222-222222222222', recordId: '66666666-6666-4666-8666-666666666666' },
+            wrap: () => <AppPaneProvider><ModalProvider><WorkflowRunDetailRoute /></ModalProvider></AppPaneProvider>,
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(result));
+        expect(screen.findByTestId('workflow-run-report')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-run-again')).toBeNull();
+        expect(screen.findByTestId('workflow-run-save-as-workflow')).toBeNull();
+    });
+
+    it.each(['page', 'pane', 'pane with a selected Wait'] as const)('opens and stops an existing Run in the real %s gate when Workflows is off', async (surface) => {
+        workflowsEnabled = false;
+        routeState.serverId = servedHomeId;
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: servedHomeId, force: true });
+        const { WorkflowRunDetailRoute } = await import('@/app/(app)/workflows/runs/[runId]');
+        const { WorkflowRunPane } = await import('../run/WorkflowRunPane');
+        const waiting = surface === 'pane with a selected Wait';
+        const run = createWorkflowRunSummaryFixture({
+            state: waiting ? 'waiting_for_review' : 'running', revision: 3, machineId: 'machine-1',
+            origin: { kind: 'direct' }, availability: { cancel: true, pause: true },
+        });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', sequence: '0' });
+        const held = createWorkflowInvocationIndexFixture({ id: '55555555-5555-4555-8555-555555555555',
+            parentRecordId: root.id, sequence: '1', lifecycle: 'waiting_for_review' });
+        const definition = createWorkflowDefinitionFixture({ defaults: {}, blocks: [{ kind: 'wait', id: 'approve',
+            name: 'Approve setup', document: { text: 'Continue or stop this Run.', references: [], attachments: [] } }] });
+        const heldDetail = { index: held, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0', logicalInvocationRecordId: held.id,
+            invocationPath: { blockId: 'approve', scope: [] },
+        }) };
+        if (waiting) detailActions.getInvocation.mockResolvedValue({ invocation: heldDetail });
+        const stopped = createWorkflowRunSummaryFixture({
+            ...run, state: 'cancelled', revision: 4, workflowCustodyState: 'settled',
+            updatedAt: '2026-09-08T10:01:00.000Z', finishedAt: '2026-09-08T10:01:00.000Z',
+            availability: { ...run.availability, cancel: false, pause: false },
+        });
+        detailActions.cancelRun.mockImplementation(async () => {
+            if (!waiting) return { run: { ...run, revision: 4 }, intent: 'cancel_requested' };
+            const detail = WorkflowRunGetResultV1Schema.parse(storedRunDetails.get(run.id));
+            const reply = { ...detail, run: stopped };
+            storedRunDetails.set(run.id, reply);
+            detailActions.getRun.mockResolvedValue(reply);
+            detailActions.listRuns.mockResolvedValue({ runs: [stopped], metadataByRunId: {} });
+            return { run: stopped, intent: 'cancelled' };
+        });
+        const screen = await renderRunScreen({
+            run,
+            ...(waiting ? { definition, invocations: [root, held], invocationDetails: [heldDetail] } : {}),
+            wrap: () => <AppPaneProvider><ModalProvider>
+                {surface === 'page' ? <WorkflowRunDetailRoute /> : <WorkflowRunPane
+                    tabId="existing-run" runId={run.id} serverId={servedHomeId} pathname={`/workflows/runs/${run.id}`} visible
+                    invocationId={waiting ? held.id : null}
+                    navigation={{ push: routerSpy.push, replace: vi.fn(), back: routerSpy.back }} />}
+            </ModalProvider></AppPaneProvider>,
+        });
+        if (waiting) {
+            await vi.waitFor(() => expect(screen.findByType(WorkflowReviewCard).props.readOnly).toBe(true));
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-cancel')).not.toBeNull());
+        expect(screen.findByTestId('workflows-gate-disabled')).toBeNull();
+        expect(screen.findByTestId('workflow-run-pause')).toBeNull();
+        expect(screen.findByTestId('workflow-run-run-again')).toBeNull();
+        expect(screen.findByTestId('workflow-run-save-as-workflow')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-run-cancel');
+        await vi.waitFor(() => expect(detailActions.cancelRun.mock.calls[0]?.[0]).toMatchObject({ runId: run.id, expectedRevision: 3 }));
+        if (waiting) {
+            await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('cancelled'));
+        } else {
+            await vi.waitFor(() => expect(readContentProps()).toMatchObject({ cancelRequested: true, errorLabel: null, pendingControl: null }));
+        }
+    });
+
     it.each(['session', 'session-disabled', 'detached_run', 'unconfirmed'] as const)('FIN selected hold preserves the prior result while its requested %s generation runs', async executionKind => {
         if (executionKind === 'detached_run') machineRpcSpy.mockImplementation(async ({ method }) =>
             method === RPC_METHODS.CAPABILITIES_DESCRIBE ? EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE : { ok: true });

@@ -527,6 +527,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>;
     serverId: string | null;
     active: boolean;
+    workflowsEnabled?: boolean;
     renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: (run: WorkflowRunSummaryV1) => React.ReactNode;
         conversationTrigger: OccurrenceDetail['conversationTrigger'] }>) => React.ReactElement;
 }>): React.ReactElement | null {
@@ -551,7 +552,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const runHistory = currentDetail?.detail.events ?? [];
     const hostedViewArtifactId = currentDetail?.detail.hostedDataViewArtifactId;
     const hostedRenewalReason = run?.state === 'failed' ? getHostedDataViewRenewalReason(run.errorCode) : null;
-    const hostedViewRenewal = automationId && hostedViewArtifactId && run && hostedRenewalReason
+    const hostedViewRenewal = props.workflowsEnabled !== false && automationId && hostedViewArtifactId && run && hostedRenewalReason
         ? { automationId, artifactId: hostedViewArtifactId,
             ...(run.cause.kind === 'trigger' && run.cause.triggerKind === 'schedule' ? { triggerId: run.cause.triggerId } : {}),
             runCreatedAt: run.createdAt, reason: hostedRenewalReason } : undefined;

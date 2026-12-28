@@ -2,8 +2,6 @@ import React from 'react';
 
 import { WorkflowsGate } from '@/components/workflows/gating/WorkflowsGate';
 import { WorkflowRunScreen } from '@/components/workflows/screens/WorkflowRunScreen';
-import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
-import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
 
 /**
  * The exact typed Run route: `/workflows/runs/<runId>`.
@@ -13,11 +11,9 @@ import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute
  * occurrence reader before I/O; the optional Home qualifier scopes either one.
  */
 export function WorkflowRunDetailRoute() {
-    const params = useLocalSearchParams();
-    const target = readWorkflowRunTarget(params);
     return (
-        <WorkflowsGate surface={target?.kind === 'occurrence' ? 'occurrence' : 'workflow'}>
-            <WorkflowRunScreen />
+        <WorkflowsGate surface="run">
+            {(workflowsEnabled) => <WorkflowRunScreen workflowsEnabled={workflowsEnabled} />}
         </WorkflowsGate>
     );
 }

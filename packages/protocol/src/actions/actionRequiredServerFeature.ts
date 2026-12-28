@@ -1,6 +1,6 @@
 import { isArtifactPublicLinkReviewActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
 import type { FeatureId } from '../features/catalog.js';
-import { ACTION_ID_FAMILIES_V1, WORKFLOW_ACTION_IDS_V1, REVIEW_IMPORT_ACTION_ID_V1, SIDE_QUESTION_START_ACTION_ID, isSessionAccessActionId } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, WORKFLOW_ACTION_IDS_V1, REVIEW_IMPORT_ACTION_ID_V1, SIDE_QUESTION_START_ACTION_ID, isSessionAccessActionId, isWorkflowExistingRunAccessActionIdV1 } from './actionIds.js';
 import { isDiscussionActionIdV1 } from '../discussions/actionIds.js';
 import { TEAM_CREDENTIAL_ACTION_IDS_V1 } from '../teams/credentials/actionIdsV1.js';
 import { TEAM_ACTION_IDS_V1 } from '../teams/actionsV1.js';
@@ -136,7 +136,9 @@ export function getActionRequiredServerFeatureId(
     return 'sharing.public';
   }
   if (actionId === 'artifact.public_link.audit' || isArtifactPublicLinkReviewActionIdV1(actionId)) return 'sharing.public';
-  if (workflowActionIds.includes(actionId)) return 'workflows';
+  if (workflowActionIds.includes(actionId)) {
+    return presentHumanUi && isWorkflowExistingRunAccessActionIdV1(actionId, input) ? null : 'workflows';
+  }
   // Item Actions also serve transcript visuals; their operands decide layout
   // admission at execution. Only the layout-only Action is Board availability.
   if (actionId === 'session.board.layout.update') return 'sessions.board';

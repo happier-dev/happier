@@ -16,6 +16,7 @@ import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinit
 import type { LockedArtifactDocumentV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import { projectConfirmedActionHttpRefusal, projectConfirmedHomeActionRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { getActionRequiredServerFeatureId } from '../actionRequiredServerFeature.js';
 import { resolveWorkflowActionContext } from './callerContext.js';
 import { readActionWorkflowInvocationContextV1 } from './workflowSessionScope.js';
 import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '../actionExecutionResult.js';
@@ -295,6 +296,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       // no availability, but is distinct from a settled disabled decision.
       const featureEnabled = (rawArgs.actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 && rawArgs.admittedArtifactDeleteRevision !== undefined)
         || rawArgs.context.workflowTriggerMutationAdmission?.actionId === rawArgs.actionId
+        || getActionRequiredServerFeatureId(rawArgs.actionId, rawArgs.context, rawArgs.input) === null
         || await deps.isWorkflowFeatureEnabled();
       if (!featureEnabled) {
         throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });

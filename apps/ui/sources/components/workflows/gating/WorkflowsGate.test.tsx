@@ -78,9 +78,9 @@ async function renderGate(surface?: 'destination') {
 }
 
 describe('WorkflowsGate', () => {
-    it('refuses an occurrence when Workflows is disabled even if the released alias is enabled', async () => {
+    it.each(['workflow', 'destination'] as const)('keeps the %s surface gated when the Home turns Workflows off', async (surface) => {
         await publishFeatures(false, true);
-        const screen = await renderScreen(<WorkflowsGate surface="occurrence"><Allowed /></WorkflowsGate>);
+        const screen = await renderScreen(<WorkflowsGate surface={surface}><Allowed /></WorkflowsGate>);
         expect(screen.findAllByProps({ testID: 'workflows-allowed-child' })).toHaveLength(0);
         expect(screen.findByTestId('workflows-gate-disabled')).not.toBeNull();
     });

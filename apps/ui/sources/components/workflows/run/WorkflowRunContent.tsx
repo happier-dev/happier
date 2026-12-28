@@ -2209,12 +2209,17 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const selectedSessionId = (selectedKind !== undefined && selectedKind !== 'step') || selectedExecution?.kind === 'detached_run' ? null
         : props.selectedSessionId !== undefined ? props.selectedSessionId
             : selectedExecution?.kind === 'session' ? selectedExecution.sessionId : null;
+    const standaloneInspector = !detailsPaneAvailable && props.invocationPage === true;
+    const showRunWithInspector = phone && selectedSessionId === null && props.renderReviewCard !== undefined;
+    // A standalone detail can replace the Run toolbar even when its review offers no Stop.
+    const inspectorActions = standaloneInspector && !showRunWithInspector
+        ? <>{selectedHeaderActions}{stopControl}</> : selectedHeaderActions;
     const inspector = detailProps === null || props.selectedInvocationId === null ? null : <WorkflowSelectedDetail
         key={props.selectedInvocationId} detail={detailProps} recoveryTexts={recoveryTexts} sessionId={selectedSessionId}
         serverId={props.serverId} active={props.active !== false} phone={phone}
-        inlineHeader={!detailsPaneAvailable && props.invocationPage === true}
+        inlineHeader={standaloneInspector}
         title={selectedDetailTitle} subtitle={selectedDetailSubtitle} identity={props.selectedInvocationId}
-        headerActions={selectedHeaderActions} headerTrailing={selectedHeaderTrailing} inlineHeaderTrailing={selectedInlineHeaderTrailing}
+        headerActions={inspectorActions} headerTrailing={selectedHeaderTrailing} inlineHeaderTrailing={selectedInlineHeaderTrailing}
         onClose={props.onDeselectInvocation}
         renderReviewCard={props.renderReviewCard} focusReturnRef={detailFocusReturnRef}
     />;
@@ -2459,10 +2464,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         <React.Fragment key="content">{content}</React.Fragment>
         {presented ? retainedInspector.body : null}
     </>;
-    if (!detailsPaneAvailable && props.invocationPage && inspector !== null) {
-        return withRetainedInspector(phone && selectedSessionId === null && props.renderReviewCard !== undefined
-            ? <>{main}{inspectorSlot}</>
-            : inspectorSlot, true);
+    if (standaloneInspector && inspector !== null) {
+        return withRetainedInspector(showRunWithInspector ? <>{main}{inspectorSlot}</> : inspectorSlot, true);
     }
     if (!detailsPaneAvailable) return withRetainedInspector(main, false);
     return withRetainedInspector(<DetailsPaneHost main={main}
