@@ -2,7 +2,7 @@ import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/manage
 import { MachineProvisionerPowerResultV1Schema, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedBootstrapCarrierV1Schema, ProviderObservationV1Schema, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { retainPendingEnrollmentPolicy, type ManagedNativeInvocation, type ManagedNativeInvocationIO } from './reconcile.js';
-import { ManagedMachineControllerError } from './controllerErrors.js';
+import { ManagedMachineControllerError, ManagedMachineNativeEffectGuardRefusal } from './controllerErrors.js';
 import { createManagedNativeBootstrapIO, resolveManagedNativeGuestStartup, startManagedNativeGuestDaemon } from './nativeBootstrap.js';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -38,9 +38,16 @@ export async function executeManagedMachinePowerIntent(input: Readonly<{
     // Stored observations describe the last reconciliation, not vendor power now.
     // Inspect at this one native-effect owner before deciding whether wake is needed.
     const waking = machine.desired === 'start' || machine.desired === 'resume';
-    const beforeWake = waking
-        ? ProviderObservationV1Schema.parse(await invoke('inspect', { resource: machine.resource.value }, { signal: io?.signal }))
-        : undefined;
+    let beforeWake: ProviderObservationV1 | undefined;
+    if (waking) {
+        try {
+            beforeWake = ProviderObservationV1Schema.parse(await invoke('inspect', { resource: machine.resource.value }, { signal: io?.signal }));
+        } catch (error) {
+            if (!(error instanceof ManagedMachineControllerError)) throw error;
+            // Only the read has run. Settle the submission as refused and preserve the original Action diagnostic.
+            throw new ManagedMachineNativeEffectGuardRefusal(error.code, error.status, error.details, error.failureCause, error.cause);
+        }
+    }
     if (beforeWake && (beforeWake.availability !== 'present' || beforeWake.storage === 'lost'
         || beforeWake.power !== 'running' && beforeWake.power !== 'stopped' && beforeWake.power !== 'suspended')) {
         // No power effect was dispatched. Report the refusing observation so
