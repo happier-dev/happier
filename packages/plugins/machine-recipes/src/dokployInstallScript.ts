@@ -1,4 +1,7 @@
-/** Exact official installer retrieved 2026-11-04 from https://dokploy.com/install.sh. */
+/**
+ * Official installer retrieved 2026-11-04 from https://dokploy.com/install.sh. One line follows the installer of
+ * 2026-12-28: /etc/dokploy is 755, since root alone needs to write there.
+ */
 export const DOKPLOY_INSTALL_SCRIPT = `#!/bin/bash
 
 # Docker version to install and maintain
@@ -273,7 +276,7 @@ install_dokploy() {
 
     mkdir -p /etc/dokploy
 
-    chmod 777 /etc/dokploy
+    chmod 755 /etc/dokploy
 
     # Generate secure random password for Postgres
     POSTGRES_PASSWORD=$(generate_random_password)

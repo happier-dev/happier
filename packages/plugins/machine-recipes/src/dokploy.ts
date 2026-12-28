@@ -6,7 +6,7 @@ export const dokploy: Omit<MachineRecipeV1, 'id'> = {
   description: { key: 'bundledPlugins.machineRecipes.recipes.dokploy.description', fallback: 'Deploy and manage your apps from your own server.' },
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   steps: [
-    { id: 'data', kind: 'directory', path: '/etc/dokploy', owner: 'root', group: 'root', mode: 0o777 },
+    { id: 'data', kind: 'directory', path: '/etc/dokploy', owner: 'root', group: 'root', mode: 0o755 },
     { id: 'install', kind: 'script', shell: 'bash', body: DOKPLOY_INSTALL_SCRIPT, affects: 'dockerEngine',
       review: { title: { key: 'bundledPlugins.machineRecipes.text.exclusiveWebPortsAndSwarmChanges', fallback: 'Exclusive web ports and Swarm changes' }, description: { key: 'bundledPlugins.machineRecipes.text.dokployNeedsExclusiveUseOfHostPorts', fallback: 'Dokploy needs exclusive use of host ports 80, 443 and 3000. Choose either Dokploy or Coolify on this Machine; their default proxies cannot share ports 80 and 443. Other services using these ports must be moved or removed first. The installer reinitializes Docker Swarm and can disrupt existing Swarm workloads. Startup waits for service health; use the operation’s Cancel action if it does not complete.' } },
       check: { body: `[ "$(uname -s)" = Linux ] || exit 2
