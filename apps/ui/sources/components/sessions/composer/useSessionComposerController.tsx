@@ -152,7 +152,11 @@ import { teamCredentialDetailPath } from "@/components/settings/teams/teamsRoute
 import type { TeamCredentialProviderModelSelectionV1 } from "@happier-dev/protocol/teams";
 import { useFeatureDecision } from "@/hooks/server/useFeatureDecision";
 import { useMaterializedTemporaryComputerSessionRecovery } from "@/components/sessions/shell/useMaterializedTemporaryComputerSessionRecovery";
-import { useMachineAgent } from "@/agents/machineAgents/useMachineAgents";
+import { readMachineAgentsForScope, refreshMachineAgents, useMachineAgent } from "@/agents/machineAgents/useMachineAgents";
+import { showAgentSetupSheet } from "@/components/machines/agents/AgentSetupSheet";
+import { findMachineAgentInventoryItemForTargetV1 } from "@happier-dev/protocol/capabilities/machineAgentInventory";
+import { V2SessionRecordSchema, type V2SessionRecord } from "@happier-dev/protocol/sessions/control/contract";
+import { SPAWN_SESSION_ERROR_CODES } from "@happier-dev/protocol/spawnSession";
 import { useEventCallback } from "@/hooks/ui/useEventCallback";
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { Modal } from "@/modal";
@@ -538,6 +542,15 @@ function readObjectRecord(value: unknown): Record<string, unknown> | null {
     return value && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown>
         : null;
+}
+
+type ResumeReplacementContinuation = Extract<NonNullable<V2SessionRecord['replacementContinuation']>, { status: 'resume' }>;
+
+function readResumeReplacementContinuation(details: unknown): ResumeReplacementContinuation | null {
+    const parsed = V2SessionRecordSchema.shape.replacementContinuation.safeParse(
+        readObjectRecord(details)?.replacementContinuation,
+    );
+    return parsed.success && parsed.data?.status === 'resume' ? parsed.data : null;
 }
 
 const EMPTY_AGENT_INPUT_STATUS_BADGES: readonly AgentInputStatusBadge[] = Object.freeze([]);
@@ -944,6 +957,7 @@ export function useSessionComposerController({
     const agentInputAgentType = agentId ?? sessionActionDefaultBackend?.displayAgentType ?? null;
     const agentInputCore = agentInputAgentType ? getAgentCore(agentInputAgentType) : null;
     const isHiddenSystemSessionSession = isHiddenSystemSession({ metadata: ownerMetadata });
+    const isLocallyAttached = !isHiddenSystemSessionSession && isSessionLocallyAttached(session);
     const modelMode = liveComposerState.modelMode;
     const sessionRuntimeStatusSource = useSessionRuntimeStatusSource(session);
     const sessionStatus = useSessionStatus(sessionRuntimeStatusSource, {
@@ -1692,6 +1706,13 @@ export function useSessionComposerController({
     // chat, which the frame can't see, so an embed window offers none.
     const offersResume = canOpenSession && !isEmbedWindowContext();
     const sessionMachineRecord = useServerScopedMachine(sessionRouteServerId, typeof machineId === 'string' ? machineId : '');
+    const machineAgent = useMachineAgent({
+        machineId,
+        agentId: agentId ?? '',
+        enabled: Boolean(agentId),
+        load: isLocallyAttached,
+        serverId: sessionRouteServerId,
+    });
     const creationManagedRef = sessionManagedCreation && !sessionManagedCreation.ready ? sessionMachineRecord?.managedMachineRef : null;
     const creationMarkHomes = React.useMemo(() => creationManagedRef && sessionRouteServerId ? [sessionRouteServerId] : [],
         [creationManagedRef, sessionRouteServerId]);
@@ -2547,6 +2568,71 @@ export function useSessionComposerController({
         staleSessionRunnerPresentation,
         usageLimitRecoveryPresentation,
     ]);
+    const openResumeReplacementAgentSetup = useEventCallback((replacement: ResumeReplacementContinuation, fallbackHref: string,
+        accountLifetime: NonNullable<typeof sessionAccountLifetime>) => {
+        const target = resolveSessionActionDefaultTarget(sessionActionDefaultBackend);
+        if (!accountLifetime?.isCurrent()
+            || accountLifetime.scope.serverId !== sessionRouteServerId) return;
+        if (!target) {
+            router.push(admitInternalRouteHref(fallbackHref));
+            return;
+        }
+        fireAndForget((async () => {
+            try {
+                await refreshMachineAgents({
+                    serverId: accountLifetime.scope.serverId,
+                    machineId: replacement.machineId,
+                    accountLifetime,
+                    target,
+                    force: true,
+                    signal: sessionViewCaller.signal,
+                });
+            } catch {
+                if (accountLifetime.isCurrent() && composerPresentationMountedRef.current) {
+                    router.push(admitInternalRouteHref(fallbackHref));
+                }
+                return;
+            }
+            if (!accountLifetime.isCurrent() || !composerPresentationMountedRef.current) return;
+            const agent = findMachineAgentInventoryItemForTargetV1(
+                readMachineAgentsForScope(accountLifetime, replacement.machineId).agents,
+                target,
+            );
+            if (!agent) {
+                router.push(admitInternalRouteHref(fallbackHref));
+                return;
+            }
+            const replacementMachine = storage.getState().machineListByServerId[accountLifetime.scope.serverId]
+                ?.find(machine => machine.id === replacement.machineId) ?? null;
+            showAgentSetupSheet({
+                agent,
+                serverId: accountLifetime.scope.serverId,
+                machineId: replacement.machineId,
+                machineName: getMachineSentenceName(replacementMachine),
+            });
+        })(), { tag: 'SessionComposer.openReplacementAgentSetup' });
+    });
+    const presentResumeReplacementAgentRefusal = useEventCallback((replacement: ResumeReplacementContinuation, code: unknown,
+        agentTitle: string = currentAgentLabel,
+        failureCause?: Parameters<typeof presentMachineAgentStartRefusal>[0]['failureCause']): boolean => {
+        const accountLifetime = sessionAccountLifetime;
+        if (!accountLifetime?.isCurrent()
+            || accountLifetime.scope.serverId !== sessionRouteServerId || embedded?.navigation === 'none') return false;
+        const replacementMachine = sessionRouteServerId
+            ? storage.getState().machineListByServerId[sessionRouteServerId]?.find(machine => machine.id === replacement.machineId) ?? null
+            : null;
+        return presentMachineAgentStartRefusal({
+            code,
+            failureCause,
+            agentId: sessionActionDefaultBackend?.displayAgentType,
+            agentTitle,
+            machineName: getMachineSentenceName(replacementMachine),
+            setupTarget: { machineId: replacement.machineId, serverId: sessionRouteServerId },
+            openSetup: (href) => code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+                ? openResumeReplacementAgentSetup(replacement, href, accountLifetime)
+                : router.push(admitInternalRouteHref(href)),
+        });
+    });
     const presentMachineAgentRefusal = useEventCallback((code: unknown, targetMachineId: string | null,
         agentTitle: string = currentAgentLabel,
         failureCause?: Parameters<typeof presentMachineAgentStartRefusal>[0]['failureCause']): boolean => presentMachineAgentStartRefusal({
@@ -5005,15 +5091,20 @@ export function useSessionComposerController({
     const presentResumeFailureRecovery = useEventCallback((presentation: ReturnType<typeof resolveResumeFailurePresentation>,
         silent = false, targetHome: string | null = resolvePortableServerIdentityForRoutingId(sessionRouteServerId),
         agentTitle: string = currentAgentLabel, invocation?: CurrentUiContextCommandInvocation,
-        diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>): boolean => {
+        diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>,
+        replacement?: ResumeReplacementContinuation | null): boolean => {
         if (presentation.kind === 'directory_missing') {
             setDirectoryRecovery({ scopeKey: sessionAccountScopeKey, busy: false, failure: presentation, targetHome,
                 ...(invocation ? { invocation } : {}) });
             return true;
         }
         if (presentation.kind === 'agent_setup') {
-            if (!silent) presentMachineAgentRefusal(presentation.errorCode,
-                reachableMachineTarget?.machineId ?? ownerMetadata?.machineId ?? null, agentTitle, presentation.failureCause);
+            if (!silent && !(replacement && presentResumeReplacementAgentRefusal(
+                replacement, presentation.errorCode, agentTitle, presentation.failureCause,
+            ))) {
+                presentMachineAgentRefusal(presentation.errorCode,
+                    reachableMachineTarget?.machineId ?? ownerMetadata?.machineId ?? null, agentTitle, presentation.failureCause);
+            }
             return true;
         }
         if (presentation.kind !== 'alert' || !presentation.recovery) return false;
@@ -5752,14 +5843,6 @@ export function useSessionComposerController({
     }), [activeComposerRef, composerAttachmentAvailabilityEntriesById, composerFocusAvailable, daemonMergedProjection.phase, presence, sessionComposerAddress, sessionComposerRef]);
     const transcriptInteraction = transcriptSource.useInteraction();
 
-    const isLocallyAttached = !isHiddenSystemSessionSession && isSessionLocallyAttached(session);
-    const machineAgent = useMachineAgent({
-        machineId,
-        agentId: agentId ?? '',
-        enabled: Boolean(agentId),
-        load: isLocallyAttached,
-        serverId: sessionRouteServerId,
-    });
     const cliAuthState: CliAuthStatusData['state'] | null = machineAgent?.signIn.status === 'signedIn' ? 'logged_in'
         : machineAgent?.signIn.status === 'signedOut' ? 'logged_out'
             : machineAgent ? 'unknown' : null;
@@ -7998,8 +8081,10 @@ export function useSessionComposerController({
                         if (!redirectTargets) {
                             if (!isEmbedWindowContext() && !isReadOnly) {
                                 const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
-                                if (presentation.kind === 'alert' && presentation.recovery === 'continue_from_transcript') {
-                                    presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, result);
+                                if (presentation.kind === 'agent_setup'
+                                    || (presentation.kind === 'alert' && presentation.recovery === 'continue_from_transcript')) {
+                                    presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, result,
+                                        readResumeReplacementContinuation(result.details));
                                     return;
                                 }
                             }

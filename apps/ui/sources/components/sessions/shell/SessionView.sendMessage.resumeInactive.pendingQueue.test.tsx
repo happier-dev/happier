@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { RPC_METHODS, SESSION_RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -31,7 +32,7 @@ import type { ResumeSessionResult } from '@/sync/ops/sessions';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installLegacyNativeMmkvBoundaryForTest } from '@/dev/testkit/harness/persistentUiState';
-import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { replayApprovedAsDaemon } from '@/dev/testkit/harness/approvalInbox';
@@ -269,6 +270,7 @@ const offlineHomeSendRefusal = {
 };
 type HomeSendResult = SessionMessageSendResultV1 | ActionExecuteFailure;
 let homeShowsMachine = true;
+let replacementAgentInstalled = true;
 let queueComputerOffline = false;
 let homeSendResult: (localId: string) => HomeSendResult | Promise<HomeSendResult>;
 let resumeResponse: (call: RpcCall) => Promise<ResumeSessionResult>;
@@ -323,10 +325,12 @@ function configureSocket(socket: Socket) {
             return { ok: true, result: DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection }) };
         }
         if (call.method === RPC_METHODS.CAPABILITIES_DETECT) {
+            const installed = call.targetId === 'rebuilt-machine' ? replacementAgentInstalled : true;
             const { agentId: _agentId, title: _title, ...data } = MachineAgentInventoryItemSchema.parse({
-                agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: '1',
+                agentId: 'codex', title: 'Codex', installed, version: installed ? '1' : null, latestVersion: '1',
                 update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'status_only' },
-                platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+                platform: { supported: true }, install: { available: !installed, mode: installed ? 'none' : 'managed',
+                    ...(installed ? {} : { executionScope: 'machine' }), sizeBytes: null, guideUrl: null }, dependencies: [],
             });
             return { ok: true, result: { protocolVersion: 1, results: {
                 'cli.codex': { ok: true, checkedAt: Date.now(), data },
@@ -708,6 +712,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         ]);
         homeSends.length = 0;
         homeShowsMachine = true;
+        replacementAgentInstalled = true;
         homeSendResult = localId => ({ status: 'accepted', localId });
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();
@@ -3132,6 +3137,90 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 await vi.waitFor(() => expect(resumeCalls().at(-1)?.payload).toMatchObject({ sessionId: 's1' }));
             }
             expect(homeSends).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps the first Send draft and opens Agent setup on the replacement then resends after the replacement Agent is installed', async () => {
+        await stoppedSession();
+        const draft = 'Keep this refused draft while I restore the Agent';
+        const continuation = { status: 'resume' as const, predecessorMachineId: 'm-target',
+            machineId: 'rebuilt-machine', installationId: 'rebuilt-installation' };
+        const replacementSendHome = await createExternalActionAccountHttpBoundary({
+            serverUrl: homeOrigin, serverIdentityId: runtime.serverIdentityId, accountId: 'account-a',
+            machineId: continuation.machineId, installationId: continuation.installationId, tokenEpoch: 0,
+            actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+            execute: (authoredInput, { target, requestId }) => {
+                const input = SessionSendMessageInputSchema.parse(authoredInput);
+                if (!('message' in input) || !requestId) throw new Error('Expected the retried Send');
+                const localId = input.localId ?? requestId;
+                homeSends.push({ input, localId, machineId: target.machineId });
+                return { status: 'accepted', localId };
+            },
+        });
+        const successor = { ...replacementSendHome.machine, active: true, activeAt: Date.now() };
+        const machine = createMachineFixture({ id: successor.id, storageMode: 'plain',
+            installationId: continuation.installationId, active: true, activeAt: successor.activeAt });
+        const predecessor = { ...ownerMachineRow(continuation.predecessorMachineId),
+            active: false, activeAt: 0, replacedByMachineId: machine.id };
+        setMachineOnline(false, { replacedByMachineId: machine.id });
+        await publishMachineInventoryForTest(scope(), [storage.getState().machines[predecessor.id]!, machine]);
+        guestResumeHttp = { machine: predecessor, request: async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/machines') return Response.json([predecessor, successor]);
+            if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+                return createMachineReadBatchResponseFixture(init.body,
+                    id => id === machine.id ? successor : id === predecessor.id ? predecessor : null);
+            }
+            if (url.pathname === `/v1/machines/${machine.id}`) return Response.json({ machine: successor });
+            if (url.pathname !== '/v2/sessions/s1') return replacementSendHome.handle(url, init);
+            const { session } = createPlainSessionByIdResponseFixture(currentSession());
+            return Response.json({ session: session.active ? session : { ...session, replacementContinuation: continuation } });
+        } };
+        replacementAgentInstalled = false;
+        projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, agentsById: {
+            codex: { id: 'codex', title: 'Codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                catalogAgentId: 'codex', isBuiltIn: true,
+                capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+            },
+        } });
+        updateSession({ metadata: { ...currentSession().metadata, agent: 'codex' } });
+        resumeResponse = async () => {
+            if (!replacementAgentInstalled) return {
+                type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING, errorMessage: 'Agent executable is missing',
+            };
+            const current = currentSession();
+            updateSession({ active: true, presence: 'online',
+                ownerMetadataView: { ...readSessionOwnerMetadataView(current)!, machineId: machine.id },
+                metadata: { ...current.metadata, machineId: machine.id } });
+            return { type: 'success', sessionId: 's1' };
+        };
+        const screen = await renderSessionView();
+        try {
+            await changeText(screen, draft);
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            expect(resumeCalls().map(call => call.targetId)).toEqual([machine.id]);
+            expect(homeSends).toHaveLength(0);
+            expect(readComposerText(findAgentInput(screen))).toBe(draft);
+            const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+            expect(alert?.[0]).toBe('machineAgents.spawnCliMissing');
+            const setup = alert?.[2]?.find(button => button.text === 'machineAgents.setUp');
+            expect(setup?.onPress).toBeTypeOf('function');
+            await act(async () => { setup?.onPress?.(); });
+            await vi.waitFor(() => expect(modalMockState.current?.spies.show).toHaveBeenLastCalledWith(expect.objectContaining({
+                chrome: expect.objectContaining({ testID: 'agent-setup-sheet' }),
+                props: { target: expect.objectContaining({
+                    serverId: runtime.serverId,
+                    machineId: machine.id,
+                    agent: expect.objectContaining({ agentId: 'codex', installed: false }),
+                }) },
+            })));
+            // The executable now exists at the external Machine boundary after the existing setup flow.
+            replacementAgentInstalled = true;
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            expect(homeSends).toMatchObject([{ machineId: machine.id, input: { sessionId: 's1', message: draft } }]);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
         } finally { await screen.unmount(); }
     });
 

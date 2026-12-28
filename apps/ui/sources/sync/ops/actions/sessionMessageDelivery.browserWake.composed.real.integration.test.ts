@@ -499,6 +499,7 @@ it.each([
     { mode: 'plain', registration: 'delayed' },
     { mode: 'e2ee', registration: 'delayed' },
     { mode: 'plain', registration: 'never' },
+    { mode: 'plain', registration: 'refused' },
 ] as const)('settles the original App Send on a recorded Full replacement ($mode, publisher $registration)', async ({ mode, registration }) => {
     const { Encryption } = await import('@/sync/encryption/encryption');
     const { captureLazyActionAccountContext } = await import('./actionAccountContext');
@@ -616,6 +617,12 @@ it.each([
                 async startStoppedSession(_account, { target }) {
                     expect(target?.machineId).toBe(successor.id);
                     effects.push('resume');
+                    if (registration === 'refused') return {
+                        ok: false as const,
+                        errorCode: 'target_unavailable',
+                        error: 'target_unavailable',
+                        details: { errorDetail: { reason: 'agent_cli_missing' } },
+                    };
                     storage.getState().markSessionResuming(session.id);
                     if (registration === 'never') {
                         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -629,6 +636,25 @@ it.each([
             const send = (message: string) => deliver({ sessionId: session.id, serverId, localId: originalLocalId, message,
                 signal: cancellation.signal, authoredInput: { localId: originalLocalId, message },
                 context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } });
+            if (registration === 'refused') {
+                await expect(send(text)).resolves.toMatchObject({
+                    ok: false,
+                    errorCode: 'target_unavailable',
+                    details: {
+                        errorDetail: { reason: 'agent_cli_missing' },
+                        replacementContinuation: {
+                            status: 'resume',
+                            predecessorMachineId: former.id,
+                            machineId: successor.id,
+                            installationId: successor.installationId,
+                        },
+                    },
+                });
+                expect(effects).toEqual(['resume']);
+                expect(boundaryErrors).toEqual([]);
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: originalLocalId } })).toBe(0);
+                return;
+            }
             if (registration === 'never') {
                 const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
                 const { projectComposerDocumentSnapshot } = await import('@/components/sessions/composer/composerSnapshotProjection');

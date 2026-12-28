@@ -216,7 +216,13 @@ export function createSessionMessageDelivery(params: Readonly<{
           const refused = await params.startStoppedSession(account, { session: opened.session,
             target: { machineId: continuation.machineId, basePath, confidence: 'metadata_direct' } },
           { ...actionContext, signal });
-          if (refused) return refused;
+          if (refused) return {
+            ...refused,
+            details: {
+              ...(typeof refused.details === 'object' && refused.details !== null ? refused.details : {}),
+              replacementContinuation: continuation,
+            },
+          };
           const readResumingAt = () => {
             const session = storage.getState().sessions[sessionId];
             const scope = account.accountLifetime.scope;
