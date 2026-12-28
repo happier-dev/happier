@@ -15,7 +15,8 @@ import { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelope
 import { encodeBase64 } from '@/api/encryption';
 import { encryptSessionPayload, decryptStoredSessionPayload, resolveSessionEncryptionContextFromCredentials,
   type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { StoredCredentials } from '@/persistence';
 
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture,
@@ -304,6 +305,52 @@ describe('getSessionStatus awareness acquisition', () => {
       .resolves.toMatchObject({ ok: true, session: { title: 'Captured full fallback' } });
     expect(axios.patch).toHaveBeenCalledTimes(1);
     expect(axios.get).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['current', 'stale', 'rotated during conflict'] as const)('maintains a layout-one display with rotated owner credentials (%s)', async (state) => {
+    const contentRoot = new Uint8Array(32).fill(13);
+    const rotatedCredentials = { token: credentials.token, encryption: { type: 'rotatedContent' as const,
+      contentRoot, recoveryLocator: new Uint8Array(32).fill(17) } };
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', accountScopedWriteV2At: 1,
+      contentKeyFingerprint: 'retired-content-key',
+      rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+        await deriveAccountXWingDraft11PublicKey(contentRoot)),
+      recipientEnvelopeReadiness: { status: 'available' } });
+    const stale = { ...currentness, version: currentness.version + 1,
+      rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+        await deriveAccountXWingDraft11PublicKey(new Uint8Array(32).fill(14))) };
+    let observedCurrentness = state === 'stale' ? stale : currentness;
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy(currentness), credentials: rotatedCredentials,
+      accountEncryptionMode: 'e2ee', storedContentMode: 'plain',
+      metadata: { path: '/rotated/workspace', host: 'host', summary: { text: 'Rotated owner', updatedAt: 1 } }, agentState: {},
+    });
+    let row = createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain',
+      metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
+      agentState: fields.agentState, metadataVersion: 7, agentStateVersion: 4 });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/encryption/currentness')) return { status: 200, data: observedCurrentness };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: row } };
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    if (state === 'rotated during conflict') {
+      vi.mocked(axios.patch).mockImplementationOnce(async () => {
+        observedCurrentness = stale;
+        row = { ...row, metadataVersion: 8 };
+        return { status: 409, data: { code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+          sharedMetadata: { version: 8 }, agentState: { version: 4 } } };
+      });
+    }
+    await expect(getSessionStatus({ credentials: rotatedCredentials, idOrPrefix: sessionId, live: false }))
+      .resolves.toMatchObject({ ok: true, session: { title: 'Rotated owner' } });
+    expect(axios.patch).toHaveBeenCalledTimes(state === 'stale' ? 0 : 1);
+    if (state !== 'current') return;
+    const patch = SessionMetadataTuplePatchV1Schema.parse(vi.mocked(axios.patch).mock.calls[0]?.[1]);
+    if (patch.mode !== 'owner' || !patch.displayProjectionV1) throw new Error('Expected owner display repair');
+    expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: patch.displayProjectionV1.owner,
+      material: { type: 'contentRoot', contentRoot } })).toMatchObject({
+      ok: true, display: { path: '/rotated/workspace' },
+    });
   });
 
   it('repairs an unopenable owner leaf while preserving the available shared bytes', async () => {

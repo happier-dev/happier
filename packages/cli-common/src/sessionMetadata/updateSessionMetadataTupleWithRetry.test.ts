@@ -273,7 +273,6 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     const patches: SessionMetadataTuplePatchV1[] = [];
     const result = await updateSessionMetadataTupleWithRetry({ initialSnapshot,
       mutation: { kind: 'ensureDisplayProjection' }, crypto: displayCryptoAdapter(),
-      ownerMigrationCurrentness: displayOwnerCurrentness,
       commit: async patch => { patches.push(patch); return { result: 'success', metadataVersion: 3, agentStateVersion: 4 }; },
     });
     expect(patches).toHaveLength(1);
@@ -387,13 +386,12 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     })).rejects.toMatchObject({ code: 'metadata_tuple_ambiguous', retryable: false });
   });
 
-  it.each(['currentness', 'owner_encoder'] as const)('refuses ensure without proven %s rather than writing an incomplete projection', async unavailable => {
+  it('refuses to repair an owner display without its encoder', async () => {
     const initialSnapshot = { ...linkedDisplaySnapshot(), displayProjectionV1: null };
     const commit = vi.fn(async () => ({ result: 'success' as const, metadataVersion: 3, agentStateVersion: 4 }));
     const { encodeOwnerDisplay: _ownerEncoder, ...withoutOwnerEncoder } = displayCryptoAdapter();
     await expect(updateSessionMetadataTupleWithRetry({ initialSnapshot,
-      mutation: { kind: 'ensureDisplayProjection' }, crypto: unavailable === 'owner_encoder' ? withoutOwnerEncoder : displayCryptoAdapter(),
-      ...(unavailable === 'currentness' ? {} : { ownerMigrationCurrentness: displayOwnerCurrentness }), commit,
+      mutation: { kind: 'ensureDisplayProjection' }, crypto: withoutOwnerEncoder, commit,
     })).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required', retryable: false });
     expect(commit).not.toHaveBeenCalled();
   });

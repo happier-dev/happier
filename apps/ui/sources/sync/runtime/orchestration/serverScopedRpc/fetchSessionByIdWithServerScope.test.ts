@@ -3,11 +3,14 @@ import {
 import {
     computeAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import {
+    admitAccountWritePolicy,
     createAccountScopedCryptoMaterialSnapshotV1,
     deriveAccountMachineKeyFromRecoverySecret,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { openSessionOwnerDisplayEnvelopeV1, openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions';
+import { openSessionOwnerDisplayEnvelopeV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -484,6 +487,62 @@ describe('fetchSessionByIdWithServerScope', () => {
         expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: displayEnvelope, material })).toMatchObject({ ok: true });
         expect(fetchAccountEncryptionCurrentnessSpy).toHaveBeenCalledTimes(1);
         expect(borrowRoot).toHaveBeenCalledTimes(rotating ? 1 : 0);
+    });
+
+    it.each(['current', 'stale'] as const)('maintains the display during rotated owner hydration (%s)', async (state) => {
+        const sessionId = 'rotated-session';
+        resolveContextSpy.mockResolvedValue({ scope: 'active' });
+        const contentRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(19));
+        const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+            await deriveAccountXWingDraft11PublicKey(contentRoot));
+        fetchAccountEncryptionCurrentnessSpy.mockResolvedValue({
+            mode: 'e2ee', version: 3, contentKeyFingerprint: ACCOUNT_MIGRATION_CONTENT_KEY_FINGERPRINT,
+            accountScopedWriteV2At: 1, rotatedContentKeyFingerprint: state === 'current' ? rotatedContentKeyFingerprint
+                : computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(ACCOUNT_SECRET)),
+        });
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => contentRoot.slice(), contentKeyFingerprint: rotatedContentKeyFingerprint,
+        });
+        const ownerMetadata = { v: 1 as const, workspace: { path: '/rotated/workspace' } };
+        const ownerMetadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({
+            ownerMetadata,
+            material: { type: 'contentRoot', contentRoot },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            randomBytes: length => new Uint8Array(length).fill(24),
+        });
+        fetchAndApplySessionByIdSpy.mockResolvedValue({
+            ok: true, encryptionMode: 'plain', session: { id: sessionId, encryptionMode: 'plain' },
+            metadataTupleMutationSnapshot: {
+                mode: 'owner', metadataLayoutVersion: 1, metadataVersion: 3,
+                sharedMetadataCiphertext: '{"v":1}', ownerMetadataEnvelope,
+                agentStateVersion: 4, agentStateCiphertext: null,
+                value: { metadata: { path: '/rotated/workspace' }, sharedMetadata: { v: 1 }, ownerMetadata, agentState: null },
+            },
+        });
+        const activeRequest = vi.fn(async (_path: string, _init?: RequestInit) => Response.json({
+            success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 4 }, agentState: { version: 4 },
+        }));
+        const result = await fetchSessionByIdWithServerScope({
+            sessionId, activeCredentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.fixture`,
+                secret: Buffer.from(ACCOUNT_SECRET).toString('base64url') },
+            activeEncryption: encryption, activeRequest, awaitDisplayProjectionMaintenance: true,
+            sessionDataKeys: new Map(), applySessions: vi.fn(), log: { log: vi.fn() },
+        });
+        if (state === 'current' && result.displayProjectionMaintenance?.status === 'deferred'
+            && result.displayProjectionMaintenance.cause) throw result.displayProjectionMaintenance.cause;
+        expect(result).toMatchObject({
+            ok: true, displayProjectionMaintenance: { status: state === 'current' ? 'satisfied' : 'deferred' },
+        });
+        if (state === 'stale') {
+            expect(activeRequest).not.toHaveBeenCalled();
+            return;
+        }
+        const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(activeRequest.mock.calls[0]?.[1]?.body)));
+        if (patch.mode !== 'owner' || !patch.displayProjectionV1) throw new Error('Expected owner display repair');
+        expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: patch.displayProjectionV1.owner,
+            material: { type: 'contentRoot', contentRoot } })).toMatchObject({
+            ok: true, display: { path: '/rotated/workspace' },
+        });
     });
 
     it('returns an ephemeral tuple writer context only for an explicit mutation snapshot read', async () => {

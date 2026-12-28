@@ -37,6 +37,7 @@ import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivit
 import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import type { StoredCredentials } from '@/persistence';
 import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import type { AdmittedSessionDataKey } from '@/api/client/openSessionDataEncryptionKey';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -226,6 +227,20 @@ async function resolveStoredSessionCryptoContext(params: Readonly<{
     );
   }
   return { mode: 'e2ee', ctx: context };
+}
+
+async function admitLayoutOneDisplayOwner(params: Readonly<{
+  credentials: StoredCredentials;
+  accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+  rawSession: Pick<LayoutAwareRawSession, 'metadataLayoutVersion'>;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  if (readSessionMetadataLayoutVersion(params.rawSession.metadataLayoutVersion) !== SESSION_METADATA_LAYOUT_VERSION_V1) return;
+  await resolveCliAccountContentStorageForIdentity({
+    currentness: params.accountEncryptionCurrentness,
+    credentials: params.credentials,
+    signal: params.signal,
+  });
 }
 
 function resolveOwnerMigrationCurrentness(params: Readonly<{
@@ -723,9 +738,7 @@ export async function ensureSessionDisplayProjectionAfterOwnerRead(params: Reado
     && resolveSessionStoredContentEncryptionMode(params.rawSession) === 'e2ee') return;
   try {
     params.signal?.throwIfAborted();
-    // Opening an old envelope is not proof that these credentials match the
-    // Account's captured current content key, even when the full fallback opens.
-    resolveOwnerMigrationCurrentness(params);
+    await admitLayoutOneDisplayOwner(params);
     const cryptoContext = await resolveStoredSessionCryptoContext({ ...params,
       mode: resolveSessionStoredContentEncryptionMode(params.rawSession) });
     const initialSnapshot = attachDisplayProjectionAvailability({ ...params, cryptoContext,
@@ -1205,8 +1218,8 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           if (readSessionAccessProjectionRoleV1(authoritativeRaw) !== 'owner') {
             throw createMetadataUpdateError('Session owner authority changed during display maintenance', 'metadata_privacy_upgrade_required');
           }
-          resolveOwnerMigrationCurrentness({ credentials: owner.credentials,
-            accountEncryptionCurrentness: refreshedAccountCurrentness });
+          await admitLayoutOneDisplayOwner({ credentials: owner.credentials,
+            accountEncryptionCurrentness: refreshedAccountCurrentness, rawSession: authoritativeRaw, signal: params.currentness?.signal });
         }
         const authoritativeSnapshot = readOpenedSessionMetadataTupleWriterSnapshot({
             admittedSessionDataKey: params.admittedSessionDataKey,

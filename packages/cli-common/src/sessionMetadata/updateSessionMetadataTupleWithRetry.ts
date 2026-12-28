@@ -1183,13 +1183,6 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
       return result;
     }
 
-    if (params.mutation.kind === 'ensureDisplayProjection') {
-      const ownerCurrentness = await params.resolveOwnerMigrationCurrentness?.() ?? params.ownerMigrationCurrentness;
-      if (current.mode !== 'owner' || !ownerCurrentness) {
-        throw createTupleMutationError('Session display owner currentness is unavailable', 'metadata_privacy_upgrade_required');
-      }
-      params.assertCurrent?.();
-    }
     const prepared:
       | PreparedOwnerMutation<M, A>
       | PreparedSharedEditorMutation<M>
