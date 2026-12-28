@@ -222,7 +222,7 @@ export function SaveQueryFlow(
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const descriptor = instance.target(props.targetKey);
-  const { saved } = props.savedQuery;
+  const { saved, badge } = props.savedQuery;
   const console = instance.console(props.targetKey);
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
@@ -245,11 +245,11 @@ export function SaveQueryFlow(
     ownerAccountId: descriptor.target.ownerAccountId,
     connectionId: descriptor.target.connectionId,
   };
-  const statement = normalizeSavedQuerySql(sql);
+  const statement = savedSql !== undefined && badge !== 'edited' ? savedSql : normalizeSavedQuerySql(sql);
   const layout = readConsoleStatementLayout(sql, descriptor.engine);
   const single = layout.length === 1;
   // Editing an unchanged revision starts from its saved defaults. Saving SQL can seed defaults from Console inputs.
-  const defaults = single && (!own || props.savedQuery.badge === 'edited')
+  const defaults = single && (!own || badge === 'edited')
     ? console.parameterInputs.get('parameters')[0] : undefined;
   const slots = single ? consoleParameterSlots(layout[0]!) : [];
   const shownDefaults: ConsoleParameterInput[] = [];

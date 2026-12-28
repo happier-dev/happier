@@ -702,8 +702,53 @@ describe('saved queries in the Console', () => {
     expect(next).not.toHaveProperty('maximumBytesBilled');
   });
 
+  it('preserves the Action-saved SQL and Verified revision when only the name changes', async () => {
+    const sql = 'SELECT 1;';
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true,
+      async seedSavedQueries(remote) {
+        const { ownerAccountId, rowId, revision } = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+          label: 'Report', connectionRef, sql, parameters: [],
+        }));
+        await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision });
+      },
+    });
+    const console = instance.console(targetKey);
+    await page.press(await page.getByRole('button', { name: 'ReportVerified · revision 1' }));
+    await settle();
+    const { ownerAccountId, rowId, revision, queryId } = read.parse(console.saved.get('saved'));
+    const ref = { ownerAccountId, rowId, revision };
+    expect(console.text.get().sql).toBe(sql);
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Name', 'Renamed report'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    expect.soft(console.saved.get('saved')).toMatchObject({ ...ref, label: 'Renamed report', status: 'verified', sql });
+    expect.soft((await remote.queryRows.get(rowId))?.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]).toBeUndefined();
+    expect(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref))
+      .toMatchObject({ ...ref, label: 'Renamed report', status: 'verified', sql });
+
+    await act(async () => console.setText('SELECT 2;'));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    const saved = read.parse(console.saved.get('saved'));
+    expect(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, {
+      ownerAccountId: saved.ownerAccountId, rowId: saved.rowId, revision: saved.revision,
+    })).toMatchObject({ queryId, revision: 2, label: 'Renamed report', status: 'draft', sql: 'SELECT 2' });
+    expect((await remote.queryRows.get(rowId))?.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]).toBe(true);
+  });
+
   it('saves a default-only edit as a draft without changing the prior verified revision', async () => {
-    const sql = 'SELECT ?1 AS period, ?2 AS region';
+    const sql = 'SELECT ?1 AS period, ?2 AS region;';
     const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
     const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
       label: 'Parameterized answer', connectionRef, sql, parameters: [
