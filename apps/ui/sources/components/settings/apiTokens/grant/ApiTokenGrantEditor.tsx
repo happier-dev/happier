@@ -611,6 +611,9 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     );
 });
 
+/** The grant each selection was read from: the picker's Undo hands that very selection back, and it can't say Off. */
+const grantOfSelection = new WeakMap<ActionPickerSelection, ApiTokenGrantV1>();
+
 /** The Actions picked for this key alone, each Allowed or Ask first. It fills the height its container gives it. */
 const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps & Readonly<{
     audience: ApiTokenGrantAudience;
@@ -623,8 +626,13 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
     const language = usePreferredLanguage();
     const catalog = React.useMemo(() => contributedActions.length === 0 ? readApiTokenGrantActionCatalog(audience)
         : buildApiTokenGrantActionCatalog(contributedActions, pluginTitles, audience), [audience, contributedActions, language, pluginTitles]);
-    const selection = React.useMemo(() => readApiTokenGrantSelection(value), [value]);
-    const setSelection = useEventCallback((next: ActionPickerSelection) => onChange(setApiTokenGrantSelection(value, next)));
+    const selection = React.useMemo(() => {
+        const read = { ...readApiTokenGrantSelection(value) };
+        grantOfSelection.set(read, value);
+        return read;
+    }, [value]);
+    const setSelection = useEventCallback((next: ActionPickerSelection) =>
+        onChange(grantOfSelection.get(next) ?? setApiTokenGrantSelection(value, next)));
     const write = useActionPolicyWriter();
     const saveAsProfile = useEventCallback(() => showNewApprovalProfile({ profileRows: [], write, selection: readApiTokenGrantSelectedActions(value, catalog),
         onCreated: (_profile, created) => {

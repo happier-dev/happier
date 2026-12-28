@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AccountApiTokenSummaryV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
@@ -37,6 +37,63 @@ Object.defineProperty(HTMLElement.prototype, 'scrollBy', { configurable: true, v
 
 describe('API token modal browser layout', () => {
     afterEach(disposeApiTokenSettingsControllerHarnesses);
+    it('saves the full grant after clearing and undoing stored Off and Ask first rules', async () => {
+        const grant = ApiTokenGrantV1Schema.parse({
+            ...API_TOKEN_FULL_GRANT_V1,
+            actions: { families: [], ids: ['artifact.list', 'session.list', 'scm.worktree.remove'] },
+            actionPolicy: {
+                'artifact.list': { enabled: false },
+                'session.list': { disabledSurfaces: ['api'] },
+                'scm.worktree.remove': { approvalRequiredSurfaces: ['mcp'] },
+            },
+        });
+        const token = AccountApiTokenSummaryV1Schema.parse(apiTokenReadWireFixture({
+            tokenId: '11111111-1111-4111-8111-111111111111',
+            label: 'Limited key', displayPrefix: 'hap_v1_11111111',
+            createdAt: '2026-08-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
+            hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+            grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        }));
+        const { controller, readRow } = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [token] });
+        await controller.refresh();
+        expect(controller.beginAccessEdit(token.tokenId)).toBe(true);
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const root = createRoot(host);
+        try {
+            await act(async () => root.render(<CustomModal
+                config={{ id: 'token-modal', type: 'custom', component: ApiTokenCreateModal, props: { controller, mode: 'editAccess' } }}
+                onClose={() => {}}
+                visible
+            />));
+            const press = async (testID: string) => {
+                const element = document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+                expect(element, testID).not.toBeNull();
+                await act(async () => element!.click());
+            };
+            // Make an independent edit so Save still writes after Undo restores the prior selection.
+            const approve = document.querySelector<HTMLElement>('[data-testid="api-token-grant-approve-switch"]');
+            expect(approve).not.toBeNull();
+            await act(async () => approve!.click());
+            const beforeClear = { ...grant, approve: !grant.approve };
+            expect(controller.getState().accessEdit?.grant).toEqual(beforeClear);
+            await press('api-token-grant-actions');
+            await press('api-token-grant-actions-choice:custom');
+            const picker = 'api-token-grant-actions-picker';
+            await press(`${picker}.filter:selected`);
+            await press(`${picker}.summary.select-results`);
+            expect(controller.getState().accessEdit?.grant.actions?.ids).toEqual([]);
+            await press(`${picker}.summary.undo`);
+            await press('api-token-grant-picker-done');
+            await press('settings-api-tokens-edit-save');
+            expect(readRow(token.tokenId)?.grant).toEqual(beforeClear);
+        } finally {
+            await act(async () => root.unmount());
+            host.remove();
+            controller.retire();
+        }
+    });
+
     it.each([
         { width: 390, height: 844, mode: 'create' as const },
         { width: 1440, height: 1000, mode: 'create' as const },

@@ -148,6 +148,10 @@ describe('choosing a token’s Actions', () => {
             .toBe('Clear, Source control');
         await picker.screen.pressByTestIdAsync(sectionAction);
         expect(picker.actions()).toEqual({ families: [], ids: ['session.list'] });
+        expect(picker.screen.findByTestId(`${PICKER}.summary.undo`)).toBeTruthy();
+        await picker.screen.pressByTestIdAsync(row('scm.worktree.remove'));
+        expect(picker.actions().ids).toContain('scm.worktree.remove');
+        expect(picker.screen.findByTestId(`${PICKER}.summary.undo`)).toBeNull();
     });
 
     it('keeps a stored whole group: its Actions stay with it, and only removing the group takes them away', async () => {
