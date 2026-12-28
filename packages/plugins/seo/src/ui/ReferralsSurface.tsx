@@ -124,7 +124,8 @@ export function SeoSiteReferrals(
     hasTaggedPost ? signal => readSocialAvailability(host, signal) : null,
     [host, hasTaggedPost],
   );
-  const socialAvailable = socialRead.kind === 'ready' && !socialNavigationUnavailable;
+  const socialAvailable = socialNavigationUnavailable || socialRead.kind === 'failed' ? false
+    : socialRead.kind === 'ready' ? true : null;
 
   const channels = !environmentId
     ? { kind: 'unavailable' as const, reason: 'notConnected' as const }

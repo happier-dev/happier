@@ -2693,6 +2693,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     });
     if (searchUnavailable) {
       expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—');
+    // No post was tagged, so nothing asked whether Social is there.
+    expect(mounted.byTestId('seo-referral-posts')?.textContent).not.toContain('Social is not installed');
     } else {
       expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
       const actions = executeAction.mock.calls.map(([call]) => call.action);

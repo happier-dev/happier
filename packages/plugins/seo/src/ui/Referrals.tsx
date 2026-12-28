@@ -50,8 +50,8 @@ export type SeoReferralsProps = Readonly<{
   /** Null until a grouped per-post attribution read is available for this site. */
   posts: readonly SeoReferralPost[] | null;
   hasMorePosts?: boolean;
-  /** False when runtime discovery reports Social unavailable: totals stay, post links go. */
-  socialAvailable: boolean;
+  /** False when runtime discovery reports Social unavailable: totals stay, post links go. Null while nothing asked it. */
+  socialAvailable: boolean | null;
   analyticsMissing: boolean;
   analyticsFailure?: SeoFailure;
   retryAnalytics?: () => void;
@@ -164,9 +164,9 @@ export function SeoReferrals(props: SeoReferralsProps) {
         description={
           props.analyticsMissing
             ? sourceSetup(text).analytics.line
-            : props.socialAvailable
-              ? text('plugins.seo.ui.visitsAndConversionsThatStarted', 'Visits and conversions that started from one of your posts.')
-              : sourceSetup(text).social.line
+            : props.socialAvailable === false
+              ? sourceSetup(text).social.line
+              : text('plugins.seo.ui.visitsAndConversionsThatStarted', 'Visits and conversions that started from one of your posts.')
         }
         testID="seo-referral-posts"
       >
