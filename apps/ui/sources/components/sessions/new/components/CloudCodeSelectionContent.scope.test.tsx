@@ -12,10 +12,12 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import { setWorkflowProjectFilesSource } from '@/sync/domains/workflows/workflowProjectTarget';
 import { githubRepositorySelector } from '@/components/projects/sources/githubRepositoryDirectory';
 import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 installNewSessionComponentsCommonModuleMocks();
 const { CloudCodeSelectionContent } = await import('./CloudCodeSelectionContent');
 const { SelectionList } = await import('@/components/ui/selectionList');
+const { TextInput } = await import('@/components/ui/text/Text');
 
 afterEach(async () => { await standardCleanup(); storage.setState({ profileScope: null, profile: profileDefaults }); });
 
@@ -97,6 +99,44 @@ it('copies a non-repository Project folder from a selected background Home throu
     } finally { await homes.dispose(); }
 });
 
+it('can choose a pasted public repository while the App directory is rate limited', async () => {
+    const homes = await serveAccountHomes({
+        homes: [{ key: 'home', serverUrl: 'https://code-public.test', accountId: 'person', serverIdentityId: 'srv_code_public' }],
+        route: request => request.path === '/v1/identity/github-apps/clone-sources/list'
+            ? Response.json({ error: 'github_rate_limited' }, { status: 429 })
+            : request.path === '/v1/machines' ? Response.json([]) : undefined,
+    });
+    try {
+        const scope = { serverId: homes.homes.home!.id, accountId: 'person' };
+        storage.setState({ profileScope: scope, profile: { ...profileDefaults, id: 'person' } });
+        await publishMachineInventoryForTest(scope, []);
+        const selected = vi.fn();
+        const screen = await renderScreen(<CloudCodeSelectionContent scope={scope} projects={[]} selected={null}
+            onSelectRepository={selected} onChangeBranch={() => {}} maxHeight={480} onRequestClose={() => {}} />);
+        await screen.pressByTestIdAsync('cloud-code-picker:cloud-code:option:paste-address');
+        const field = (label: string) => screen.findAllByType(TextInput).find(node => node.props.accessibilityLabel === label);
+        await act(async () => { field('projects.sources.address')!.props.onChangeText('https://github.com/acme/public'); });
+        await act(async () => { field('projects.sources.address')!.props.onSubmitEditing(); });
+        const id = 'address:acme/public';
+        const publicId = `cloud-code-picker:project-account:${id}:option:project-public:${id}`;
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(`cloud-code-picker:section:project-sources:${id}:error:retry`), JSON.stringify(screen.getTextContent())).not.toBeNull();
+            expect(screen.findByTestId(publicId)).not.toBeNull();
+        });
+        expect(selected).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync(publicId);
+        await act(async () => { field('projects.sources.defaultRef')!.props.onChangeText('main'); });
+        await act(async () => { field('projects.sources.defaultRef')!.props.onSubmitEditing(); });
+        expect(selected).toHaveBeenCalledWith(expect.objectContaining({
+            source: expect.objectContaining({ repository: expect.objectContaining({ nameWithOwner: 'acme/public' }) }),
+            branch: 'main',
+        }));
+        expect(selected.mock.lastCall?.[0]).not.toHaveProperty('gitAccount');
+        expect(selected.mock.lastCall?.[0]).not.toHaveProperty('gitHubApp');
+        await screen.unmount();
+    } finally { await homes.dispose(); }
+});
+
 it('recovers the background Home Project repository through the child Retry', async () => {
     const targetUrl = 'https://code-retry-target.test';
     const appPath = '/v1/identity/github-apps/clone-sources/list';
@@ -146,6 +186,8 @@ it('recovers the background Home Project repository through the child Retry', as
         const retryId = 'cloud-code-picker:section:project-sources:retry-repo:error:retry';
         await act(async () => { firstProfile.resolve(Response.json({ error: 'Unavailable' }, { status: 503 })); });
         await vi.waitFor(() => expect(screen.findByTestId(retryId)).not.toBeNull());
+        expect(screen.findByTestId('cloud-code-picker:project-account:retry-repo:option:project-source:retry-repo:0')).not.toBeNull();
+        expect(screen.findByTestId('cloud-code-picker:project-account:retry-repo:option:project-public:retry-repo')).not.toBeNull();
         expect(close).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync(retryId);
         await vi.waitFor(() => expect(targetProfileReads).toBe(2));
@@ -153,7 +195,7 @@ it('recovers the background Home Project repository through the child Retry', as
             source, gitHubApp: { installationId: 'target-app', repositoryId: 1 },
         })));
         expect(homes.httpRequests.filter(request => request.path === appPath && JSON.stringify(request.body).includes('target/repo'))
-            .map(request => [request.home, request.accountId])).toEqual([['target', 'target-person']]);
+            .map(request => [request.home, request.accountId])).toEqual([['target', 'target-person'], ['target', 'target-person']]);
         expect(close).toHaveBeenCalledTimes(1);
         await screen.unmount();
     } finally { restoreFetch(); await homes.dispose(); }
@@ -205,4 +247,95 @@ it('says how to reach a private repository of a GitHub App when the Home lists n
         expect(await installation.resolve('Acme/secret', signal)).toEqual({ options: [], emptyHint: 'projects.open.githubAccountNeeded' });
         await screen.unmount();
     } finally { await homes.dispose(); }
+});
+
+it.each([
+    { failedDirectory: 'App', availableDirectory: 'connected Account' },
+    { failedDirectory: 'connected Account', availableDirectory: 'App' },
+])('can choose a saved Project from the $availableDirectory when the $failedDirectory fails', async ({ failedDirectory }) => {
+    const { createProviderSettingsHarness, createProviderSettingsAccountHarness, installProviderSettingsRpcBoundary } =
+        await import('@/dev/testkit/harness/providerSettingsHarness');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    const { definePlugin } = await import('@happier-dev/plugin-sdk');
+    const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contributionKey');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { GITHUB_CONNECTED_ACCOUNT_SERVICE } = await import('@happier-dev/plugin-sdk/connected-accounts');
+    const { GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1, GithubRepositoryDirectoryInputV1Schema, GithubRepositoryDirectoryResultV1Schema } =
+        await import('@happier-dev/plugins-scm-github/repository-directory');
+    const rpc = createProviderSettingsHarness({ machines: [] });
+    installProviderSettingsRpcBoundary(rpc);
+    const account = createProviderSettingsAccountHarness();
+    await account.restore({ accountId: 'owner', machines: [], currentAccount: true, serverIdentityId: 'srv_code_connected' });
+    const scope = storage.getState().profileScope!;
+    const ref = { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'connected-github' };
+    const action = { pluginId: ref.service.pluginId, localId: GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1 };
+    const machineId = 'repository-account-machine';
+    const execution = { artifactId: 'github-account-runtime', exportName: 'activate' };
+    const plugin = definePlugin({ id: action.pluginId, version: '1.0.0', actions: {
+        [action.localId]: { title: 'Repositories', surfaces: ['ui'], readOnly: true,
+            execution: { target: 'account', account: execution }, inputSchema: GithubRepositoryDirectoryInputV1Schema,
+            resultSchema: GithubRepositoryDirectoryResultV1Schema,
+            run: async () => { throw new Error('Expected the remote Account directory'); },
+        },
+    } });
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest, publishProjection: false,
+        accountLifetime: captureActiveServerAccountScopeLifetime()!, activate: api => plugin.activateAccount(api, execution) });
+    try {
+        account.home.answer(scope.serverId, 'POST /v1/identity/github-apps/clone-sources/list', failedDirectory === 'App'
+            ? { status: 503, body: { error: 'github_credential_unavailable' } }
+            : { select: input => ({ body: JSON.stringify(input).includes('installations')
+                ? { kind: 'installations', installations: [{ id: 'acme-app', owner: { kind: 'home' }, githubOrganizationLogin: 'Acme', githubAppSlug: 'acme' }] }
+                : { kind: 'repositories', nextPage: null, repositories: [{ id: 21, nameWithOwner: 'acme/private', defaultBranch: 'main', private: true }] } }) });
+        const boundary = await answerExternalActionAccountForHome(account.home, scope.serverId, {
+            actionId: ACTION_INVOKE_ACTION_ID_V1, machineId, tokenEpoch: 0,
+            execute(input) {
+                expect(input).toMatchObject({ action });
+                const request = GithubRepositoryDirectoryInputV1Schema.parse(Reflect.get(Object(input), 'input'));
+                expect(request.credentialRef).toEqual(ref);
+                if (failedDirectory === 'connected Account') return { kind: 'failed', code: 'github_rate_limited' };
+                return { kind: 'page', nextCursor: null, partial: false, repositories: [{
+                    repositoryId: '19', repositoryKey: request.query === 'acme/private' ? 'acme/private' : 'acme/other', defaultBranch: 'main',
+                }] };
+            },
+        });
+        const key = buildQualifiedPluginContributionKey(action);
+        const projected = installed.projection.actionsById[key]!;
+        const machineAction = PluginProjectedActionV2Schema.parse(Object.fromEntries(Object.entries(projected)
+            .filter(([name]) => Object.hasOwn(PluginProjectedActionV2Schema.shape, name))));
+        rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1,
+            projection: { v: 2, generation: 1, installedPackagesById: installed.projection.installedPackagesById,
+                actionsById: { [key]: machineAction } } }));
+        await account.publishMachines(scope.serverId, [createMachineFixture({ id: machineId, activeAt: Date.now(),
+            access: boundary.machine.access, installationId: boundary.machine.installationId,
+            installationPublicKey: boundary.machine.installationPublicKey })]);
+        storage.setState({ profile: { ...profileDefaults, id: scope.accountId, connectedAccountsV4: [{
+            ref, displayName: 'Connected GitHub', status: 'connected', authenticationModeId: 'oauth', configurationReady: true,
+            configurationRevision: null, scopes: [], revisionSemantics: 'legacy_unfenced', credentialRevision: null,
+        }] } });
+        const source = githubRepositorySelector('acme/private', 'main')!;
+        const selected = vi.fn();
+        const screen = await renderScreen(<CloudCodeSelectionContent scope={scope}
+            projects={[{ id: 'private-repo', label: 'Private repository', source, branch: 'main' }]} selected={null}
+            onSelectRepository={selected} onChangeBranch={() => {}} maxHeight={480} onRequestClose={() => {}} />);
+        await screen.pressByTestIdAsync('cloud-code-picker:cloud-code:option:project:private-repo');
+        const match = 'cloud-code-picker:project-account:private-repo:option:project-source:private-repo:0';
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('cloud-code-picker:section:project-sources:private-repo:error:retry')).not.toBeNull();
+            expect(screen.findByTestId(match), JSON.stringify(screen.getTextContent())).not.toBeNull();
+        });
+        if (failedDirectory === 'connected Account') {
+            expect(screen.getTextContent()).toContain('session.providerEndpointFailure.rateLimited');
+        }
+        expect(selected).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync(match);
+        expect(selected).toHaveBeenCalledWith(expect.objectContaining(failedDirectory === 'App'
+            ? { source, gitAccount: ref }
+            : { source, gitHubApp: { installationId: 'acme-app', repositoryId: 21 } }));
+        await screen.unmount();
+    } finally { await installed.dispose(); await account.reset(); }
 });
