@@ -9143,6 +9143,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.openAudit'
     | 'plugins.seo.ui.openDeployDiff'
     | 'plugins.seo.ui.openInLibrary'
+    | 'plugins.seo.ui.openInSeo'
     | 'plugins.seo.ui.openPost'
     | 'plugins.seo.ui.openTelemetry'
     | 'plugins.seo.ui.opportunities'
@@ -20990,6 +20991,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.openAudit",
   "plugins.seo.ui.openDeployDiff",
   "plugins.seo.ui.openInLibrary",
+  "plugins.seo.ui.openInSeo",
   "plugins.seo.ui.openPost",
   "plugins.seo.ui.openTelemetry",
   "plugins.seo.ui.opportunities",
