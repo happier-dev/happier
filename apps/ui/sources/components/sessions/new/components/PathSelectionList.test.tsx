@@ -603,10 +603,13 @@ describe('PathSelectionList', () => {
 
         await flushPathSelectionDynamicResolver();
 
-        const rows = screen.tree.root.findAll(node => typeof node.type === 'string'
+        const rows = () => screen.tree.root.findAll(node => typeof node.type === 'string'
             && /^path-selection-list:path-root:option:in-folder:[^:]+$/.test(String(node.props.testID ?? '')))
             .map(node => String(node.props.testID).split(':').at(-1));
-        expect([...new Set(rows)]).toEqual(['/Users/leeroy/harbour-notes', '/Users/leeroy/.npm']);
+        await vi.waitFor(async () => {
+            await flushPathSelectionDynamicResolver();
+            expect([...new Set(rows())]).toEqual(['/Users/leeroy/harbour-notes', '/Users/leeroy/.npm']);
+        }, { timeout: 5_000 });
         act(() => screen.tree.unmount());
     });
 
