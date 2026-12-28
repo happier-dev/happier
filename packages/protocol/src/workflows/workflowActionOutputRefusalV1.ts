@@ -72,6 +72,10 @@ function readUncheckedRestoreRefusal(output: Readonly<Record<string, unknown>>, 
     ...(failureCause.success ? { failureCause: failureCause.data } : {}) };
 }
 
+export function isWorkflowExecutionRunStartAndWaitV1(actionId: string, input: unknown): boolean {
+  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && readRecord(input).waitForCompletion === true;
+}
+
 /**
  * A validated Action output carrying its owner's refusal or unknown outcome.
  * Agents and plugins keep reading it as data. A Workflow step settles with
@@ -83,7 +87,7 @@ export function readWorkflowActionOutputRefusalV1(
   input?: unknown,
 ): WorkflowActionOutputRefusalV1 | null {
   if (!output || typeof output !== 'object') return null;
-  if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && readRecord(input).waitForCompletion === true) {
+  if (isWorkflowExecutionRunStartAndWaitV1(actionId, input)) {
     const observation = ExecutionRunWaitResultSchema.safeParse(readRecord(output).wait);
     if (!observation.success) return { code: 'execution_run_failed' };
     const wait = observation.data;

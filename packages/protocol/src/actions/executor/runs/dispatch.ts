@@ -200,7 +200,12 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           ctx.onExecutionRunStarted?.(parsedStartResponse.data.runId);
           if (!waitForCompletion) return admittedStartResult;
 
-          const runId = parsedStartResponse.data.runId;
+          const receipt = ctx.executionRunWorkflowRunId ? {
+            ...parsedStartResponse.data,
+            sessionId,
+            ...(dispatchOpts?.exactMachineId ? { machineId: dispatchOpts.exactMachineId } : {}),
+          } : parsedStartResponse.data;
+          const runId = receipt.runId;
           // The waiter is a client concern: compose the existing scoped waiter
           // after a successful start without turning caller cancellation into a
           // run stop. A typed timeout remains nested under the accepted run.
@@ -216,14 +221,14 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
               return {
                 ok: true,
                 result: ExecutionRunStartResponseSchema.parse({
-                  ...parsedStartResponse.data,
+                  ...receipt,
                   wait: { ok: false, code: 'execution_run_failed' },
                 }),
               };
             }
             return {
               ok: true,
-              result: ExecutionRunStartResponseSchema.parse({ ...parsedStartResponse.data, wait: wait.data }),
+              result: ExecutionRunStartResponseSchema.parse({ ...receipt, wait: wait.data }),
             };
           } catch (error) {
             try {
@@ -233,7 +238,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             return {
               ok: true,
               result: ExecutionRunStartResponseSchema.parse({
-                ...parsedStartResponse.data,
+                ...receipt,
                 wait: isExecutionRunWaitCancellation(error, ctx.signal)
                   ? { ok: false, code: 'cancelled' }
                   : { ok: false, code: 'execution_run_failed' },

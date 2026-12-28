@@ -75,6 +75,7 @@ import { createInMemoryReviewRecordPortV1 } from '../../reviews/reviewArtifactV1
 import type { ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
 import type { ScmComparisonCaptureOutput } from '../../scm/diffSummary.js';
 import { readReviewStartActionResultV1 } from '../specs/executionRunCompletion.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actionIds.js';
 
 import { createActionAutomationPortV1 } from './actionAutomationAdmission.js';
 import { resolveApprovalRequesterConfirmationV1 } from '../../approvals/approvalRequestV1.js';
@@ -7508,7 +7509,7 @@ definition:
     expect(writes).toBe(0);
   });
 
-  it('NDP-04: memoizes observeRecovery once per causal step and runs invocations.get alongside openAccepted', async () => {
+  it.each([false, true])('NDP-04: reads each causal leaf once and blocks group Retry with an active Action child (%s)', async (activeActionChild) => {
     const parallelId = '22222222-2222-4222-8222-222222222222';
     const causalSteps = [
       { id: '33333333-3333-4333-8333-333333333333', ordinal: '0', seq: '2', lifecycle: 'failed' as const, blockId: 'a' },
@@ -7531,19 +7532,29 @@ definition:
         reason: { code: `container_fail_stop:${parallelId}` } },
     }));
     const leafRows = causalSteps.map((step) => {
+      const actionChild = activeActionChild && step.blockId === 'c';
       const index = {
         id: step.id, runId, sequence: step.seq, parentRecordId: parallelId, memberOrdinal: step.ordinal, attempt: '0', contentRevision: '0',
-        lifecycle: step.lifecycle, createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt,
+        lifecycle: actionChild ? 'failed' as const : step.lifecycle, createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt,
       };
       const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: step.id,
           sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: '0' },
         progress: {
           kind: 'happier.workflow-progress.v1', invocationPath: { blockId: step.blockId, scope: [{ kind: 'branch', blockId: 'group', branchId: `br-${step.blockId}` }] },
-          blockKind: 'step', attempt: '0', logicalInvocationRecordId: step.id,
-          execution: { kind: 'session', sessionId: `sess-${step.blockId}`, localInputId: `input-${step.blockId}` },
-          recovery: { conversation: 'same_conversation', input: { kind: 'replacement', value: { document: { text: 'retry', references: [], attachments: [] }, input: [] } } },
-          ...(step.lifecycle === 'needs_attention' ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}),
+          attempt: '0', logicalInvocationRecordId: step.id,
+          ...(actionChild ? {
+            blockKind: 'action' as const,
+            execution: { kind: 'action' as const, actionId: EXECUTION_RUN_START_ACTION_ID_V1, actionRequestId: 'start-child',
+              localInputId: 'start-child', input: { waitForCompletion: true } },
+            reason: { code: 'observation_timeout' },
+          } : {
+            blockKind: 'step' as const,
+            execution: { kind: 'session' as const, sessionId: `sess-${step.blockId}`, localInputId: `input-${step.blockId}` },
+            recovery: { conversation: 'same_conversation' as const, input: { kind: 'replacement' as const,
+              value: { document: { text: 'retry', references: [], attachments: [] }, input: [] } } },
+            ...(step.lifecycle === 'needs_attention' ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}),
+          }),
           ...(step.lifecycle === 'cancelled' ? { reason: { code: `container_fail_stop:${parallelId}` } } : {}),
         },
       }));
@@ -7580,6 +7591,7 @@ definition:
       } }),
       observeRecovery: async ({ index }) => {
         observeCalls.set(index.id, (observeCalls.get(index.id) ?? 0) + 1);
+        if (activeActionChild && index.id === causalSteps[2]!.id) return { activity: 'active', canReattach: false, canContinueConversation: false };
         return { activity: 'not_active', canReattach: false, canContinueConversation: true };
       },
     });
@@ -7596,8 +7608,9 @@ definition:
     expect(result).toMatchObject({
       invocation: {
         recoveryAvailability: {
-          retry: { kind: 'available', causalInvocationIds: expect.arrayContaining(causalSteps.map(s => s.id)) },
-          continueSameConversation: { kind: 'available' },
+          retry: activeActionChild ? { kind: 'unavailable', reason: 'invocation_not_recoverable' }
+            : { kind: 'available', causalInvocationIds: expect.arrayContaining(causalSteps.map(s => s.id)) },
+          continueSameConversation: { kind: activeActionChild ? 'unavailable' : 'available' },
         },
       },
     });

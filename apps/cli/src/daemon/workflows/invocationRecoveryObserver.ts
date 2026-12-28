@@ -14,7 +14,7 @@ import { isAxiosError } from 'axios';
 import { discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Transport';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
@@ -57,7 +57,7 @@ import { isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
 import { parseQualifiedPluginActionId, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
-import { readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
+import { isWorkflowExecutionRunStartAndWaitV1, readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -316,7 +316,8 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
   /** Null for a Run that no Machine ran. */
   machineId: string | null;
   progress: WorkflowProgressEnvelopeV1;
-  getRun: (request: Readonly<{ runId: string; includeStructured: false }>) => Promise<unknown>;
+  getRun: (request: Readonly<{ runId: string; includeStructured: false }>,
+    scope?: Readonly<{ sessionId: string | null; machineId: string | null }>) => Promise<unknown>;
   getOperation?: (operation: ActionCompletionOperation) => Promise<unknown>;
   getWorkflow?: (runId: string) => Promise<unknown>;
   getApproval?: (artifactId: string) => Promise<unknown>;
@@ -336,19 +337,40 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
   if (execution.kind === 'session_ready') return { activity: 'not_active', canReattach: true, canContinueConversation: false };
   try {
     if (execution.kind === 'action') {
+      const reason = params.progress.reason;
+      const failedInlineAction = params.progress.blockKind === 'action' && reason !== undefined
+        && !execution.awaitedRuns?.length && !execution.awaitedOperations?.length && !execution.awaitedWorkflows?.length;
+      const startAndWait = failedInlineAction && isWorkflowExecutionRunStartAndWaitV1(execution.actionId, execution.input);
+      if (startAndWait) {
+        const receipt = ExecutionRunStartResponseSchema.safeParse(params.progress.result);
+        if (receipt.success) {
+          const { wait } = receipt.data;
+          if (wait?.ok && wait.status !== 'running') return { ...unavailable, activity: 'not_active' };
+          // A failed wait can still have accepted a child, including after approval settled.
+          const sessionId = receipt.data.sessionId === undefined ? execution.input.sessionId : receipt.data.sessionId;
+          if (sessionId !== null && typeof sessionId !== 'string') return unavailable;
+          const runId = receipt.data.runId;
+          const machineId = receipt.data.machineId ?? params.progress.workspace?.descriptor?.machineId ?? params.machineId;
+          const observed = ExecutionRunGetResponseSchema.safeParse(await params.getRun({ runId, includeStructured: false }, { sessionId, machineId }));
+          if (!observed.success || observed.data.run.runId !== runId) return unavailable;
+          return { ...unavailable, activity: observed.data.run.status === 'running' ? 'active' : 'not_active' };
+        }
+        if (readExecutionRunStartRunCreation(params.progress.result) === 'noRunCreated') {
+          return { ...unavailable, activity: 'not_active' };
+        }
+      }
       const approval = await readWorkflowActionApprovalSettlement({ runId: params.runId, execution,
         read: async artifactId => await params.getApproval?.(artifactId) });
-      if (approval?.kind === 'outcome_uncertain') return unavailable;
+      if (approval?.kind === 'outcome_uncertain' || (startAndWait && approval?.kind === 'completed')) return unavailable;
       if (approval) return { activity: approval.kind === 'unresolved' ? 'unknown' : 'not_active',
         canReattach: approval.kind !== 'unresolved' || approval.code === 'approval_required', canContinueConversation: false };
-      const reason = params.progress.reason;
-      if (params.progress.blockKind === 'action' && reason && !execution.awaitedRuns?.length
-        && !execution.awaitedOperations?.length && !execution.awaitedWorkflows?.length) {
+      if (failedInlineAction) {
         const preEffectRefusal = ActionExecuteFailureSchema.safeParse(execution.output);
         if (preEffectRefusal.success && preEffectRefusal.data.errorCode === reason.code
           && preEffectRefusal.data.effectAttempted === false) {
           return { activity: 'not_active', canReattach: false, canContinueConversation: false };
         }
+        if (startAndWait) return unavailable;
         // The Action answered with its owner's own refusal, so nothing of this attempt still works.
         const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, params.progress.result, execution.input);
         if (refusal && refusal.lifecycle === undefined && refusal.code === reason.code) {

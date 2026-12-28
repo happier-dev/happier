@@ -889,7 +889,7 @@ export function createCliWorkflowFamily(
           readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
           resolveEncryption: (signal) => resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials),
           observeRecovery: async ({ run, progress, signal }) => {
-            const { observeWorkflowInvocationRecoveryEvidence } = await import("@/daemon/workflows/invocationRecoveryObserver");
+            const { observeWorkflowInvocationRecoveryEvidence, resolveWorkflowAuthorizedSession } = await import("@/daemon/workflows/invocationRecoveryObserver");
             const { context } = encryptionCaller;
             const authorization = context.externalActionExecutionAuthorization;
             const requester = readRequesterAccountActionContext(authorization);
@@ -927,8 +927,23 @@ export function createCliWorkflowFamily(
             getOperation: async (operation) => await callMachineAction({ serverId: operation.serverId,
               machineId: operation.machineId, method: ACTION_OPERATION_RPC_METHODS_V2.get,
               request: { operationId: operation.operationId }, exactMachine: true, ...(signal ? { signal } : {}) }),
-            getRun: async (request) => await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-              request, { exactMachineId: run.machineId, ...(signal ? { signal } : {}) }),
+            getRun: async (request, scope) => {
+              if (!scope) return await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+                request, { exactMachineId: run.machineId, ...(signal ? { signal } : {}) });
+              if (!credentials || !accountId || accountId !== expectedAccountId || scope.machineId === null) return;
+              const { machineId, sessionId } = scope;
+              if (sessionId === null) {
+                const { callExactMachineRpc } = await import("@/session/transport/rpc/machineRpc");
+                return await callExactMachineRpc({ credentials, machineId, method: SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+                  request, ...(signal ? { signal } : {}) });
+              }
+              const session = await resolveWorkflowAuthorizedSession({ credentials, sessionId, machineId, signal });
+              if (!session) return;
+              const { getExecutionRun } = await import("@/session/services/executionRuns");
+              const observed = await getExecutionRun({ ...session.target, token: credentials.token, sessionId,
+                requesterAccountId: accountId, request, signal });
+              return observed.ok ? observed.data : undefined;
+            },
             getWorkflow: async runId => await owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
               context: { ...args.context, ...(signal ? { signal } : {}) } }),
             ...(signal ? { signal } : {}),

@@ -54,6 +54,7 @@ import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.j
 import { ActionIdSchema, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
+import { isWorkflowExecutionRunStartAndWaitV1 } from '../../workflows/workflowActionOutputRefusalV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { isHomeKeptRunStartV1 } from '../externalActionBindingAuthority.js';
 import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js';
@@ -3194,12 +3195,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       : !isRetryableInvocationState(row!.index, row!.progress))) {
       return unavailable('causal_set_requires_batch_review');
     }
-    const stepRows = workspaceRestore ? [] : rows.filter((row): row is NonNullable<typeof row> => row !== undefined && row.progress.blockKind === 'step');
-    const stepEvidence = await Promise.all(stepRows.map((row) => recoveryEvidence(run, row, signal, observeCache)));
-    for (let i = 0; i < stepRows.length; i += 1) {
-      const row = stepRows[i]!;
+    const observedRows = workspaceRestore ? [] : rows.filter((row): row is NonNullable<typeof row> => {
+      if (!row) return false;
+      const { blockKind, execution } = row.progress;
+      return blockKind === 'step' || (execution?.kind === 'action'
+        && isWorkflowExecutionRunStartAndWaitV1(execution.actionId, execution.input));
+    });
+    const evidence = await Promise.all(observedRows.map((row) => recoveryEvidence(run, row, signal, observeCache)));
+    for (let i = 0; i < observedRows.length; i += 1) {
+      const row = observedRows[i]!;
       const availability = deriveExactInvocationRecoveryAvailability({ run, index: row.index, progress: row.progress,
-        evidence: stepEvidence[i]!, current: isCurrentInvocation(graph, row) });
+        evidence: evidence[i]!, current: isCurrentInvocation(graph, row) });
       if (availability.retry.kind !== 'available') return availability.retry;
     }
     const depth = (row: NonNullable<typeof rows[number]>): number => {
