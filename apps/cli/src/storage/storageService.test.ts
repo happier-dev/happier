@@ -1807,6 +1807,75 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         } finally { service.dispose(); resourceSummary.stop(); await sampler.stop(); }
     });
 
+    it.each(['delete', 'trash-and-empty'] as const)('preserves new and edited files in reviewed disk-map folders during %s', async mode => {
+        // Use the system temp area outside ambient repositories that can enclose TMPDIR.
+        const fixture = await realpath(await mkdtemp(join('/var/tmp', 'happier-storage-disk-folder-')));
+        try {
+            const home = join(fixture, 'home');
+            const root = join(fixture, 'disk');
+            const added = join(root, 'new-file');
+            const edited = join(root, 'edited-file');
+            const unchanged = join(root, 'unchanged');
+            const paths = [added, edited, unchanged];
+            await mkdir(home);
+            for (const path of paths) {
+                await mkdir(path, { recursive: true });
+                await writeFile(join(path, 'original.txt'), 'original');
+            }
+            const actor: StorageOperationActor = { accountId: 'owner', kind: 'person', custodianAccountId: 'owner', assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+            const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction() {} } });
+            const service = createStorageService({ machineId: 'machine', homeDir: home, activityLog, scmRegistry: createScmBackendRegistry([]),
+                resourcesPolicy: await createStoragePolicyFixture({ wholeDiskEnabled: true }),
+                catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(fixture, 'no-temp'),
+                    readProjects: () => ({ status: 'ready', projects: [] }),
+                    readInUsePaths: () => ({ reliable: true, paths: [] }) },
+                readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: fixture, totalBytes: 1_000_000, availableBytes: 500_000 }] });
+            try {
+                const scan = await service.scanStart({ machineId: 'machine', target: { folderPath: root } }, { actor });
+                await waitForStorageScan(service, scan.scanId, actor);
+                const view = await service.scanGet({ machineId: 'machine', scanId: scan.scanId }, { actor });
+                const refs = paths.map(path => ({ itemId: view.nodes.find(node => node.nodeId === path)!.nodeId, path }));
+                const collected = await service.pileSet({ machineId: 'machine', add: refs }, { actor });
+                const fingerprintWalks = (root: string) => vi.mocked(filesystem.readdir).mock.calls
+                    .filter(([path]) => Buffer.isBuffer(path) && path.equals(Buffer.from(root))).length;
+                const beforeReview = paths.map(fingerprintWalks);
+                const review = PileReviewV1Schema.parse(await service.itemsCheck(collected.items, { actor }));
+                expect(review.staying).toEqual([]);
+                expect(review.items.map(item => [item.ref.path, item.reason.code])).toEqual(paths.map(path => [path, 'not_rebuildable']));
+                const afterReview = paths.map(fingerprintWalks);
+                expect(afterReview.map((count, index) => count - beforeReview[index]!)).toEqual([1, 1, 1]);
+                const items = review.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict }));
+
+                await writeFile(join(added, 'late.txt'), 'new after review');
+                await writeFile(join(edited, 'original.txt'), 'edited after review');
+                const result = PileApplyResultV1Schema.parse(mode === 'delete'
+                    ? await service.deleteNow({ machineId: 'machine', items }, { actor })
+                    : await service.trashMove({ machineId: 'machine', items, emptyAfter: true }, { actor }));
+                if (mode === 'delete') {
+                    // Delete checks at admission and again before removing an unchanged folder.
+                    expect(paths.map((path, index) => fingerprintWalks(path) - afterReview[index]!)).toEqual([1, 1, 2]);
+                }
+                await expect(lstat(unchanged)).rejects.toMatchObject({ code: 'ENOENT' });
+                expect(await service.trashEntries()).toEqual([]);
+                expect(result.outcomes).toEqual([
+                    ...paths.slice(0, 2).map(itemId => ({ itemId, status: 'skipped', reason: { code: 'changed_since_review' } })),
+                    { itemId: unchanged, status: mode === 'delete' ? 'deleted' : 'moved' },
+                ]);
+                expect(await readFile(join(added, 'late.txt'), 'utf8')).toBe('new after review');
+                expect(await readFile(join(edited, 'original.txt'), 'utf8')).toBe('edited after review');
+
+                const current = await service.itemsCheck(refs.slice(0, 2), { actor });
+                const moved = await service.trashMove({ machineId: 'machine',
+                    items: current.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
+                expect(moved.outcomes).toEqual(paths.slice(0, 2).map(itemId => ({ itemId, status: 'moved' })));
+                const restored = await service.trashRestore({ machineId: 'machine', batchId: moved.batchId }, { actor });
+                expect(restored.outcomes.map(outcome => outcome.status)).toEqual(['restored', 'restored']);
+                expect(await readFile(join(added, 'late.txt'), 'utf8')).toBe('new after review');
+                expect(await readFile(join(edited, 'original.txt'), 'utf8')).toBe('edited after review');
+            } finally { service.dispose(); }
+        } finally { await rm(fixture, { recursive: true, force: true }); }
+    });
+
     it.each(['trash', 'delete'] as const)('skips changed indexed-folder holders during %s while applying unchanged approved Keep and Caution items', async mode => {
         const home = join(scratch, `holder-${mode}-home`); const root = join(scratch, `holder-${mode}-items`);
         const paths = ['new-holder', 'replaced-holder', 'keep', 'caution'].map(name => join(root, name));

@@ -7,7 +7,7 @@ import type { NativeDiskMeasurement, NativeDiskMeasureRequest } from './measure/
 import { readStoragePathIdentity } from './trash/removeStoragePath';
 import { minimalPileUnion, pilePathContains } from './pileStore';
 import { foldStorageDescendantVerdicts, intrinsicStorageItem } from './categoryCatalog';
-import { readSessionFolderFingerprint } from './categories/sessionFolders';
+import { readFolderFingerprint } from './folderFingerprint';
 
 export type ResolvedPileItem = Readonly<{
     item: StorageCleanupItem; fingerprint?: string; fingerprintRequired?: boolean; ownFingerprint?: string;
@@ -127,14 +127,14 @@ export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {
         const children: PileChildFact[] = [];
         const listed = await Promise.all((resolved.retirementChildren ?? []).map(async item =>
             ({ item, childPath: await physicalPathWithoutFollowingLeaf(resolve(item.path)) })));
-        // A Session folder has no source control status; its files are the fact a review can go stale on.
-        const contentFingerprint = (folder: string, item: StorageCleanupItem) => item.categoryId === 'sessionFolders'
-            ? readSessionFolderFingerprint(folder, listed.map(({ childPath }) => childPath)) : undefined;
-        const ownFingerprint = ownerFingerprint ?? await contentFingerprint(path, resolved.item);
+        const contentFingerprint = (folder: string, item: StorageCleanupItem, kind: PileItemRefV1['identity']['kind']) =>
+            item.categoryId === 'sessionFolders' || (item.kind === 'disk-node' && kind === 'directory')
+                ? readFolderFingerprint(folder, listed.map(({ childPath }) => childPath)) : undefined;
+        const ownFingerprint = ownerFingerprint ?? await contentFingerprint(path, resolved.item, identity.kind);
         for (const { item, childPath } of listed) {
             if (canonicalAbsolutePathsEqual(path, childPath) || !pilePathContains(path, childPath)) throw new PileFactError('facts_unavailable');
             const childIdentity = await readStoragePathIdentity(childPath);
-            const childFingerprint = item.ownFingerprint ?? item.fingerprint ?? await contentFingerprint(childPath, item);
+            const childFingerprint = item.ownFingerprint ?? item.fingerprint ?? await contentFingerprint(childPath, item, childIdentity.kind);
             if (item.fingerprintRequired && !childFingerprint) throw missingComparison(item);
             const ownItem = intrinsicStorageItem(item);
             const classification = await current.classify(childPath, ownItem);

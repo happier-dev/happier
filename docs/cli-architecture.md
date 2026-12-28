@@ -6067,10 +6067,12 @@ the cleanup forecast. Capacity-only updates retain both. A reader with no exclus
 figure omits the forecast rather than promising allocated/shared bytes as free space.
 Collection stamps identity and attribution from current admission, not caller facts.
 Review measures the selected union once, absorbs nested selections and uses identity,
-worktree change facts and current loss facts (including each Session holder) for `expect`;
-overlapping Caution loss facts remain visible even when Keep takes verdict precedence.
-Size growth does not invalidate an otherwise
-unchanged reviewed item. Forbidden is never executable. Keep carries the loss facts
+worktree change facts, folder content metadata and current loss facts (including each
+Session holder) for `expect`. Overlapping Caution loss facts remain visible even when
+Keep takes verdict precedence. For Session folders and ordinary indexed disk folders,
+a new or edited file invalidates the review. Separately listed descendants use their
+own review facts. A different size estimate alone leaves the review valid.
+Forbidden is never executable. Keep carries the loss facts
 for the person's confirmation or the agent's proposal. Approval belongs only to the
 ordinary Action policy: no Caution floor, Safe-only waiver, or verdict-dependent
 approval rule. Trash, Empty and Delete now ask first by default for agents; a waived
