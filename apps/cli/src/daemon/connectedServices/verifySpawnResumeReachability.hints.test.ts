@@ -44,13 +44,14 @@ describe('spawn resume hints through every installed reachability hook', () => {
       await writeFile(candidate, `{"type":"session","id":"${id}"}\n`);
       await writeFile(outside, `{"type":"session","id":"${id}"}\n`);
       await writeFile(wrong, '{"type":"session","id":"different-session"}\n');
-      const expected: { ok: true; resolvedPath: string; requiredPaths?: string[] } = { ok: true, resolvedPath: candidate };
+      const expected: { ok: true; resolvedPath: string; requiredPaths?: string[]; sqliteSnapshotPaths?: string[] } = { ok: true, resolvedPath: candidate };
       if (agentId === 'antigravity') {
         const metadata = join(dirname(candidate), `${id}.meta`);
         const brain = join(target, 'antigravity-acp', 'brain', id);
         await writeFile(metadata, '{}');
         await mkdir(brain, { recursive: true });
         expected.requiredPaths = [candidate, metadata, brain];
+        expected.sqliteSnapshotPaths = [candidate];
       }
       const verify = (hint: string) => verifySpawnResumeReachability({ agentId, vendorResumeId: id,
         materializedEnv: { [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: target },

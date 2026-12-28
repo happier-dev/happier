@@ -176,12 +176,12 @@ describe('verifyDeclaredResumeFileReachability', () => {
       const opens = vi.spyOn(fileSystem, 'open');
       syncBuiltinESMExports();
       try {
-        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, requiredPaths: [
+        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, sqliteSnapshotPaths: [candidate], requiredPaths: [
           candidate, join(conversations, `${id}.meta`), join(root, 'antigravity-acp', 'brain', id),
         ] });
         expect(opens.mock.calls).toEqual([]);
         await rm(join(conversations, `${id}.meta`));
-        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, requiredPaths: [candidate] });
+        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, sqliteSnapshotPaths: [candidate], requiredPaths: [candidate] });
         await rm(candidate);
         await expect(verify()).resolves.toEqual({ ok: false, reason: 'agy_session_state_not_found', proof: 'conversation_gone' });
       } finally { opens.mockRestore(); syncBuiltinESMExports(); }

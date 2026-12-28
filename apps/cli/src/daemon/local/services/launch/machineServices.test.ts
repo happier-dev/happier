@@ -81,7 +81,7 @@ it('serves an installed infrastructure service detail to the local background cu
 });
 
 describe('Machine managed-service summary publication', () => {
-    it.each([2, 20])('resolves one log target across %i services without repeated inventory reads', async count => {
+    it.each([2, 20])('resolves one log target across %i services without scanning the inventory', async count => {
         const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
         const owner = fixture.registry.projectManagedServices;
         const target = { serverId: 'home', machineId: 'machine' };
@@ -106,7 +106,7 @@ describe('Machine managed-service summary publication', () => {
             const selected = handles.at(-1)!;
             expect(await withMachineServiceLogTarget({ ...target, request: { ...target, serviceId: selected.serviceId },
                 assertCurrent: async () => {} }, async handle => handle.instanceId)).toBe(selected.instanceId);
-            expect(inventoryReads).toBe(1);
+            expect(inventoryReads).toBe(0);
             reads.mockRestore();
         } finally { vi.restoreAllMocks(); await Promise.all(handles.map(handle => handle.dispose())); await fixture.dispose(); }
     });
