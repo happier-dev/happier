@@ -24,7 +24,23 @@ vi.mock('@shopify/react-native-skia', async () =>
     await import('@/dev/testkit/mocks/reactNativeSkia')
   ).createReactNativeSkiaMock(),
 );
-// Select the web paint adapter; the Canvas2D surface below is the only synthetic port.
+const timingCompletions = vi.hoisted(() => [] as Array<(finished?: boolean) => void>);
+vi.mock('react-native-reanimated', async () => {
+  const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+  const boundary = createReanimatedModuleMock();
+  return {
+    ...boundary,
+    withTiming: <T,>(
+      value: T,
+      config?: Parameters<typeof boundary.withTiming>[1],
+      complete?: Parameters<typeof boundary.withTiming>[2],
+    ) => {
+      if (complete) timingCompletions.push(complete);
+      return boundary.withTiming(value, config);
+    },
+  };
+});
+// Select the web paint adapter and observe the Canvas2D surface below.
 vi.mock('./BotFaceRasterView', async () => import('./BotFaceRasterView.web'));
 vi.mock('./BotFaceLoopPlayer', async () => import('./BotFaceLoopPlayer.web'));
 
@@ -64,6 +80,7 @@ const identity: BotFaceIdentity = {
 };
 
 beforeEach(() => {
+  timingCompletions.length = 0;
   resetReanimatedFrameCallbacks();
   clock.now = 0;
   clock.queue.clear();
@@ -634,6 +651,52 @@ function pointer(screen: Awaited<ReturnType<typeof mount>>, type: 'onPointerEnte
   expect(host).toBeDefined();
   act(() => { host!.props[type]({ nativeEvent: { pointerType } }); });
 }
+
+it.each(['finished', 'skipped'] as const)('leaves only the target Pixel drawing after a %s resting fade', async (fade) => {
+  const { BotFaceRasterView } = await import('./BotFaceRasterView');
+  const face = (mood: 'quiet' | 'needsYou') => (
+    <BotFace identity={identity} style="pixel" size={24} mood={mood} motion="interaction" motionMode="reactions" />
+  );
+  const screen = await mount(face('quiet'));
+  const drawings = () => screen.findAllByType(BotFaceRasterView).map(node => node.props.image);
+  const oldDrawing = drawings()[0];
+  const target = await mount(face('needsYou'));
+  const targetDrawing = target.findByType(BotFaceRasterView).props.image;
+  expect(oldDrawing).not.toBe(targetDrawing);
+  try {
+    if (fade === 'skipped') await act(async () => { reactNativeWebAppState.emit('background'); });
+    await screen.update(face('needsYou'));
+    if (fade === 'finished') {
+      expect(drawings()).toEqual([oldDrawing, targetDrawing]);
+      await act(async () => { timingCompletions.at(-1)?.(true); });
+    }
+    expect(drawings()).toHaveLength(1);
+    expect(drawings()[0]).toBe(targetDrawing);
+  } finally {
+    await act(async () => { reactNativeWebAppState.emit('active'); });
+  }
+});
+
+it.each([false, true])('preserves a hover perk when the earlier fade settles with finished=%s', async (finished) => {
+  const { BotFaceRasterView } = await import('./BotFaceRasterView');
+  const face = (mood: 'quiet' | 'needsYou') => (
+    <BotFace identity={identity} style="pixel" size={24} mood={mood} motion="interaction" motionMode="reactions" />
+  );
+  const screen = await mount(face('quiet'));
+  await screen.update(face('needsYou'));
+  const finishFade = timingCompletions.at(-1);
+  const drawings = () => screen.findAllByType(BotFaceRasterView).map(node => node.props.image);
+  const restingTarget = drawings().at(-1);
+  pointer(screen, 'onPointerEnter', 'mouse');
+  const perk = drawings();
+  expect(perk).toHaveLength(2);
+  expect(perk.at(-1)).not.toBe(restingTarget);
+  // A completion dispatched to JS before the perk arrived can be delivered after it.
+  await act(async () => { finishFade?.(finished); });
+  expect(drawings()).toEqual(perk);
+  expect(driveMotionFrames(0, 120)).toBeGreaterThan(0);
+  expect(drawings()).toEqual([restingTarget]);
+});
 
 it('plays one finite hover perk per hover-in on a resting face, without rendering its parent per frame', async () => {
   let parents = 0;

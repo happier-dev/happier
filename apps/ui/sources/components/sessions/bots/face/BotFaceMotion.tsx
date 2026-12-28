@@ -246,12 +246,20 @@ export function BotFaceMotion(props: Readonly<{
     if (reaction.get() === null) {
       const before = displayedMouth.current;
       displayedMouth.current = props.mood;
-      if (mouths.from !== before || mouths.to !== props.mood) setMouths({ from: before, to: props.mood });
       const fade = presented && viewed && before !== props.mood;
       restingFade.set(fade ? 0 : 1);
-      if (fade) restingFade.set(withTiming(1, { duration: botFaceMotionTokens.stillCrossFadeMs }));
+      if (fade) {
+        const transition = { from: before, to: props.mood };
+        setMouths(transition);
+        const settle = () => setMouths(current => current === transition ? restMouths(current) : current);
+        restingFade.set(withTiming(1, { duration: botFaceMotionTokens.stillCrossFadeMs }, finished => {
+          if (finished) runOnJS(settle)();
+        }));
+      } else if (mouths.from !== props.mood || mouths.to !== props.mood) {
+        setMouths(restMouths);
+      }
     }
-  }, [activityEligible, id, observe, presented, props.completedAt, props.failedAt, props.mood, reaction, restingFade, start]);
+  }, [activityEligible, id, observe, presented, props.completedAt, props.failedAt, props.mood, reaction, restMouths, restingFade, start]);
   React.useEffect(() => () => { cancelAnimation(restingFade); }, [restingFade]);
   /**
    * R10 A: an eligible Lively or Reactions-only face registers its brain with the shared attention clock while it is
