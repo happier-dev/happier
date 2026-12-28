@@ -524,10 +524,11 @@ export function TriageCreateTaskFields(props: Readonly<{
   // The draft stands in the detail's place under the pane's own "New task" title (lab `tasks-create`, decision 10):
   // Recent first, then each source's places under its name; a place that can't be used says why. A place the source
   // must narrow first opens its own places beneath it. Choosing one opens its form (lab `tasks-form`), with one Create.
+  const query = placeQuery.trim().toLocaleLowerCase(context.locale);
+  const matchesPlaceQuery = (part: string) => part.toLocaleLowerCase(context.locale).includes(query);
+  const found = (choice: PlaceChoice) => query.length === 0 || choice.place !== undefined
+    || [choice.group, choice.title, ...(connectionShown(choice) ? [choice.source.displayLabel] : [])].some(matchesPlaceQuery);
   if (chosen === undefined || !canChoose || needsChild) {
-    const query = placeQuery.trim().toLocaleLowerCase(context.locale);
-    const found = (choice: PlaceChoice) => query.length === 0 || [choice.group, choice.title, ...(connectionShown(choice) ? [choice.source.displayLabel] : [])]
-      .some(part => part.toLocaleLowerCase(context.locale).includes(query));
     const placeRow = (choice: PlaceChoice, key: string, detail?: string) => {
       const subtitle = placeSubtitle(choice);
       const name = connectionShown(choice) ? `${choice.title}, ${choice.source.displayLabel}` : choice.title;
@@ -688,6 +689,23 @@ export function TriageCreateTaskFields(props: Readonly<{
   const destinationInBand = crumbSlot !== null && props.pushed !== true;
   const menuGroups = [...new Set([...placeGroups, ...(narrowerPlaces.length === 0 ? [] : [chosen.group])])];
   const retryPlaceReads = new Map<string, SourceEntry>();
+  const destinationGroups = menuGroups.map(group => ({ id: group, accessibilityLabel: group,
+      items: [...(choicesByGroup.get(group) ?? []).filter(found).map(choice => {
+        const subtitle = placeSubtitle(choice);
+        return { id: choice.value, label: choice.title, kind: 'radio' as const, radioGroupId: TASK_PLACE_GROUP_ID,
+          disabled: choice.disabled, ...(subtitle === undefined ? {} : { subtitle }) };
+      }), ...(group !== chosen.group ? [] : narrowerPlaces.filter(place => matchesPlaceQuery(place.label) || matchesPlaceQuery(place.refusal?.message ?? '')).map(place => ({ id: narrowerId(place), label: place.label,
+        kind: 'radio' as const, radioGroupId: TASK_PLACE_GROUP_ID, disabled: place.refusal !== undefined,
+        ...(place.refusal?.message === undefined ? {} : { subtitle: place.refusal.message }) }))),
+      ...(placeSourcesByGroup.get(group) ?? []).flatMap(entry => {
+        const page = placeReads.pages.get(triageTaskCreationPlacesKeyV1(entry.source.sourceInstanceId, undefined, placeQuery));
+        if (page?.status !== 'failed') return [];
+        const id = `retry-places:${entry.source.sourceInstanceId}`;
+        retryPlaceReads.set(id, entry);
+        return [{ id, kind: 'action' as const, label: text('plugins.triage.surface.views.retry', 'Retry'), subtitle: placeFailure(page), keepMenuOpen: true }];
+      })] })).filter(group => group.items.length > 0);
+  const selectedPlaceId = narrower === undefined ? chosen.value : narrowerId(narrower);
+  const placeRadios = destinationGroups.flatMap(group => group.items.filter(item => item.kind === 'radio'));
   // Where it goes is a crumb that opens the places, by source, anchored to it (polish-1130 §4): the pane's band says
   // "[mark] Happier tasks ▾ › New task" and the draft stays where it is. A place the source must narrow first opens
   // the Where list at it.
@@ -701,24 +719,12 @@ export function TriageCreateTaskFields(props: Readonly<{
           : { triggerAppearance: 'control' as const, triggerMark: mark(chosen) })}
         triggerAccessibilityLabel={text('plugins.triage.tasks.where.changeNamed', 'Where: {place}. Change', { place: placeName })}
         testID={TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1}
-        groups={menuGroups.map(group => ({ id: group, accessibilityLabel: group,
-          items: [...(choicesByGroup.get(group) ?? []).map(choice => {
-            const subtitle = placeSubtitle(choice);
-            return { id: choice.value, label: choice.title, kind: 'radio' as const, radioGroupId: TASK_PLACE_GROUP_ID,
-              disabled: choice.disabled, ...(subtitle === undefined ? {} : { subtitle }) };
-          }), ...(group !== chosen.group ? [] : narrowerPlaces.map(place => ({ id: narrowerId(place), label: place.label,
-            kind: 'radio' as const, radioGroupId: TASK_PLACE_GROUP_ID, disabled: place.refusal !== undefined,
-            ...(place.refusal?.message === undefined ? {} : { subtitle: place.refusal.message }) }))),
-          ...(placeSourcesByGroup.get(group) ?? []).flatMap(entry => {
-            const page = placeReads.pages.get(triageTaskCreationPlacesKeyV1(entry.source.sourceInstanceId, undefined, placeQuery));
-            if (page?.status !== 'failed') return [];
-            const id = `retry-places:${entry.source.sourceInstanceId}`;
-            retryPlaceReads.set(id, entry);
-            return [{ id, label: text('plugins.triage.surface.views.retry', 'Retry'), subtitle: placeFailure(page), keepMenuOpen: true }];
-          })] })).filter(group => group.items.length > 0)}
+        groups={destinationGroups}
         showGroupLabels
-        radioGroups={[{ id: TASK_PLACE_GROUP_ID, accessibilityLabel: text('plugins.triage.tasks.where.label', 'Where'), selectedId: narrower === undefined ? chosen.value : narrowerId(narrower) }]}
-        search={{ value: placeQuery, onValueChange: setPlaceQuery, when: placeSourcesByGroup.size === 0 ? 'long' : 'always' }}
+        radioGroups={placeRadios.length === 0 ? [] : [{ id: TASK_PLACE_GROUP_ID,
+          accessibilityLabel: text('plugins.triage.tasks.where.label', 'Where'),
+          selectedId: placeRadios.some(item => item.id === selectedPlaceId) ? selectedPlaceId : null }]}
+        search={{ value: placeQuery, onValueChange: setPlaceQuery, when: placeSourcesByGroup.size === 0 ? 'long' : 'always', filter: false }}
         onSelect={(id) => {
           const retry = retryPlaceReads.get(id);
           if (retry !== undefined) { readPlacePage(retry); return; }

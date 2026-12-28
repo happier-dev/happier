@@ -1860,8 +1860,14 @@ it('opens the source workflow from the row glyph when no single completing trans
   expect(transitioned[0]).toMatchObject({ transitionId: 'done' });
 });
 
-async function mountPlaceGapDraft(mode: 'search' | 'type') {
+async function mountPlaceGapDraft(mode: 'search' | 'type', match = 'Engineering') {
   const source = createTriageSourceV1Fixture();
+  const internal = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const external = withCreationPlaces(targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create', false, ['title', 'scopeId']));
+  const own = targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'create');
+  const protocol = external.points[0]!.protocols[0]!;
+  const targetedContributions = mode === 'type' ? external : { ...external, points: [{ ...external.points[0]!, protocols: [{ ...protocol,
+    contributions: [...protocol.contributions, ...own.points[0]!.protocols[0]!.contributions] }] }] };
   const requests: unknown[] = [];
   const saved: unknown[] = [];
   let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
@@ -1869,10 +1875,10 @@ async function mountPlaceGapDraft(mode: 'search' | 'type') {
     fixture = await createPluginUiTestkit({ identity: { instanceId: `place-gap-${mode}`, mountNonce: 'one' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{ configured: source.configuredInstance,
-        sourceInstanceId: source.configuredInstance.instance.sourceInstanceId, displayLabel: 'Engineering' }]}
+        sourceInstanceId: source.configuredInstance.instance.sourceInstanceId, displayLabel: 'Engineering' },
+        ...(mode === 'search' ? [{ configured: internal, sourceInstanceId: internal.instance.sourceInstanceId, displayLabel: 'Personal' }] : [])]}
         sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Fix it' }} onApplied={async () => undefined} onClose={() => undefined} />),
-      surfaceContext: createSurfaceContextFixture({ targetedContributions: withCreationPlaces(targetedTaskSource(source.configuredInstance.instance.source,
-        'issue', 'create', false, ['title'])) }),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions }),
       adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true,
         ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
       handlers: { executeAction: ({ action, input }) => {
@@ -1883,7 +1889,7 @@ async function mountPlaceGapDraft(mode: 'search' | 'type') {
           places: [{ id: 'elsewhere', label: 'Other project', kindId: 'issue', fields: {} }], nextCursor: { v: 1, token: 'search-next' } };
         const places = request.scopeId !== undefined
           ? [{ id: '100/bug', placeId: '100/bug', label: 'Bug', kindId: 'issue', fields: {} }, { id: '100/story', placeId: '100/story', label: 'Story', kindId: 'issue', fields: {} }]
-          : [{ id: '100', label: request.query ? 'Remote match' : 'Checkout', kindId: 'issue', fields: {},
+          : [{ id: request.query ? 'match' : '100', label: request.query ? match : 'Checkout', kindId: 'issue', fields: mode === 'search' ? { scopeId: request.query ? 'match' : '100' } : {},
             ...(mode === 'type' ? { childScopeId: '100', placeId: '100/bug' } : {}) }];
         return { kind: 'page', status: 'complete', places };
       } },
@@ -1892,17 +1898,32 @@ async function mountPlaceGapDraft(mode: 'search' | 'type') {
   mounted.push(fixture);
   return { fixture, requests, saved };
 }
-it('searches the source directory beyond places already loaded', async () => {
-  const { fixture, requests } = await mountPlaceGapDraft('search');
-  const input = document.querySelector<HTMLInputElement>('input[aria-label="Search places"]')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Remote match');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  expect(requests).toHaveLength(3);
-  expect(requests[2]).toMatchObject({ query: 'Remote match', cursor: { token: 'search-next' } });
-  expect(requests[1]).toMatchObject({ query: 'Remote match' });
-  await expect(fixture.getByRole('button', { name: 'Remote match' })).resolves.toBeDefined();
+it.each([
+  ['PLAT', 'Engineering'],
+  ['docs in:name', 'example/docs'],
+])('keeps provider matches for %s in both destination views', async (query, label) => {
+  const { fixture, requests, saved } = await mountPlaceGapDraft('search', label);
+  const search = async (accessibleName: string) => {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label="${accessibleName}"]`)!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, query);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  await search('Search places');
+  expect(requests[2]).toMatchObject({ query, cursor: { token: 'search-next' } });
+  expect(document.querySelector('[aria-label="Issue"]')).toBeNull();
+  const place = [...document.querySelectorAll<HTMLElement>('[role="button"]')].find(row => row.getAttribute('aria-label')?.startsWith(label));
+  expect(place?.textContent, document.body.textContent ?? '').toContain(label);
+  await act(async () => { place!.click(); });
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
+  await act(async () => { document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label^="Checkout"]')!.click(); });
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
+  await search('Search');
+  expect(document.querySelector('[role="menuitemradio"][aria-label="Issue"]')).toBeNull();
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(row => row.getAttribute('aria-label')?.startsWith(label))!.click(); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(saved).toEqual([expect.objectContaining({ fields: { title: 'Fix it', scopeId: 'match' } })]);
 });
 it('starts with the configured issue type and permits switching it before create', async () => {
   const { fixture, saved } = await mountPlaceGapDraft('type');
