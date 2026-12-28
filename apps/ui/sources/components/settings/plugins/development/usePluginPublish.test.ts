@@ -788,9 +788,15 @@ describe('mounted plugin publisher', () => {
         answer('plugins.dev.publication.inspect', { status: 'ready', projectRoot: '/project', publication, profiles: [profile],
             github: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/triage' }, branch: 'main', remote: 'origin' } });
         await act(async () => { await hook.getCurrent().inspect(undefined, true); hook.getCurrent().draft.getState().patch({ github: true }); });
-        answer('plugins.dev.publish', { status: 'awaiting_maintainer', packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed' });
+        const coordinate = { packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed' };
+        const reviewUrl = 'https://npm.example.test/stage/review';
+        answer('plugins.dev.publish', { status: 'awaiting_maintainer', ...coordinate, reviewUrl });
         await act(async () => { await hook.getCurrent().publishSelected(); });
         expect(hook.getCurrent().canContinueGithub).toBe(false);
+        answer('plugins.dev.publication.status', { status: 'missing', ...coordinate, registryOrigin: profile.origin });
+        await act(async () => { await hook.getCurrent().checkPublication(); });
+        expect(hook.getCurrent().result).toMatchObject({ status: 'awaiting_maintainer', reviewUrl });
+        expect(hook.getCurrent().canPublish).toBe(false);
         answer('plugins.dev.publication.status', { status: 'published', packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed' });
         await act(async () => { await hook.getCurrent().checkPublication(); });
         expect(hook.getCurrent().canContinueGithub).toBe(true);

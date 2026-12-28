@@ -200,8 +200,9 @@ Choose the publication mode supported by your registry credentials. Direct
 publication reports **Published on npm** only after npm confirms the upload. A
 staged upload returns `awaiting_maintainer`, shown as **Awaiting npm approval**, with
 the stage identity and review link. Open the npm review, approve the stage there,
-then explicitly use **Check publication**. Happier does not poll for promotion
-or upload another copy while waiting.
+then explicitly use **Check publication**. If the version is still missing, the
+npm review link stays available so you can return to the stage and check again.
+Happier does not poll for promotion or upload another copy while waiting.
 
 For npmjs.com, a maintainer promotes staged versions with 2FA. Staging a new
 package name creates a public `0.0.0-stage` placeholder; the submitted version's

@@ -333,7 +333,11 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         const value = outcome.result;
         if (value) {
             if (value.status === 'published') setPublished(value);
-            setResult(previous => previous && 'github' in previous && !('diagnostics' in value) ? { ...value, github: previous.github } : value);
+            setResult(previous => {
+                // A public lookup cannot see the staged upload while approval is pending.
+                if (previous?.status === 'awaiting_maintainer' && value.status === 'missing') return previous;
+                return previous && 'github' in previous && !('diagnostics' in value) ? { ...value, github: previous.github } : value;
+            });
         }
         return outcome;
     }
