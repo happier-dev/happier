@@ -37,7 +37,7 @@ const targets = {
     },
     'happier.deploy.cloudflare/cloudflare-workers': {
         origin: 'https://api.cloudflare.com', purpose: 'deploy.manage',
-        contributionId: 'workers', inspectActionId: 'workers-inspect',
+        contributionId: 'workers', inspectActionId: 'workers-inspect', publicHostSuffix: 'workers.dev',
         load: () => import('@happier-dev/plugins-deploy-cloudflare/hosted').then(module => ({
             run: module.runCloudflareWorkersHostedDeployment,
             readOptions: module.readCloudflareWorkersHostedTargetOptions,
@@ -55,6 +55,8 @@ export type PlatformDeploymentTarget = Readonly<{
     contributionId: string;
     inspectActionId: string;
     targetKind: string;
+    /** Where this provider serves its apps; one of them may be asked, without the sign-in, whether it answers. */
+    publicHostSuffix?: string;
 }>;
 
 export type PlatformTargetRoleIo = Readonly<{
@@ -83,8 +85,10 @@ export function readPlatformDeploymentContributionKey(pluginId: string, localId:
 }
 
 export function readPlatformDeploymentTarget(key: PlatformDeploymentTargetKey): PlatformDeploymentTarget {
-    const { origin, purpose, contributionId, inspectActionId } = targets[key];
-    return { origin, purpose, contributionId, inspectActionId, targetKind: key.slice(key.indexOf('/') + 1) };
+    const target = targets[key];
+    const { origin, purpose, contributionId, inspectActionId } = target;
+    return { origin, purpose, contributionId, inspectActionId, targetKind: key.slice(key.indexOf('/') + 1),
+        ...('publicHostSuffix' in target ? { publicHostSuffix: target.publicHostSuffix } : {}) };
 }
 
 export async function platformTargetSupportsRole(key: PlatformDeploymentTargetKey, role: string): Promise<boolean> {

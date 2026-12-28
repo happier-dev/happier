@@ -19,6 +19,12 @@ export function prepareHostedDeploymentTargetRead(
         : runPlatformTargetRole(key, 'inspect', operation.input, io);
 }
 
+function asksPublicAddress(input: Parameters<HttpService['request']>[0], hostSuffix: string | undefined): boolean {
+    if (hostSuffix === undefined || input.credentialBinding !== undefined || input.method !== 'GET' || input.redirect !== 'manual') return false;
+    const url = new URL(input.url);
+    return url.protocol === 'https:' && url.host.endsWith(`.${hostSuffix}`);
+}
+
 export function createHostedDeploymentHttp(target: PlatformDeploymentTarget,
     secretValue: string, fetchProvider: typeof fetch, observeUnknownOutcome?: () => void,
 ): Pick<HttpService, 'request'> {
@@ -27,6 +33,7 @@ export function createHostedDeploymentHttp(target: PlatformDeploymentTarget,
     let previousRead: Promise<unknown> = Promise.resolve();
     return {
         async request(input, options) {
+            if (asksPublicAddress(input, target.publicHostSuffix)) return await transport.request(input, options);
             const request = bindHostedDeploymentBearer(input, target, secretValue);
             if (!observeUnknownOutcome) return await transport.request(request, options);
             if (request.method !== 'GET') throw new PluginError({ code: 'deployment_access_denied', retryable: false });
