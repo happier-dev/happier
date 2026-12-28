@@ -415,7 +415,7 @@ describe('Claude agent-SDK session work-state ingress', () => {
     }
   });
 
-  it('surfaces the goal work-state item from a goal_status attachment tailed off the persisted transcript JSONL', async () => {
+  it('uses a persisted Goal and checkpoints only main-thread usage from the live SDK', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -470,6 +470,16 @@ describe('Claude agent-SDK session work-state ingress', () => {
         expect(goalItem).toMatchObject({ kind: 'goal', status: 'active' });
       });
 
+      const beforeUsage = goalSnapshots.length;
+      const assistant = (parentToolUseId: string | null, output: number, stopReason: string) => ({
+        type: 'assistant', uuid: 'usage-' + output, session_id: providerSessionId, parent_tool_use_id: parentToolUseId,
+        message: { id: 'message-' + output, role: 'assistant', stop_reason: stopReason,
+          usage: { input_tokens: 1, output_tokens: output }, content: [{ type: 'text', text: 'Checking progress.' }] },
+      });
+      await exec.emit(assistant(null, 2, 'tool_use'));
+      await exec.emit(assistant('toolu-child', 40, 'end_turn'));
+      await exec.emit(assistant(null, 3, 'end_turn'));
+
       const dispose = vi.spyOn(await exec.spawnClient.mock.results[0]!.value, 'dispose');
       await exec.emit({
         type: 'result',
@@ -482,6 +492,9 @@ describe('Claude agent-SDK session work-state ingress', () => {
         duration_api_ms: 8,
       });
       await runtime.waitForTurnCompletion();
+      await vi.waitFor(() => expect(goalSnapshots.slice(beforeUsage).map(snapshot =>
+        snapshot.items.find(item => item.kind === 'goal')?.tokensUsed,
+      )).toEqual([7]));
       await vi.waitFor(() => expect(readIdleReleaseMs.mock.calls.length).toBeGreaterThan(1));
       expect(dispose).not.toHaveBeenCalled();
     } finally {

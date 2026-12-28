@@ -591,6 +591,31 @@ it('shows Claude terminal progress once with Thinking hidden, in the same order 
   }));
 
 
+it('shows native skill commands and quoted command tags as user text while following the terminal transcript', () =>
+  withTerminal(async engine => {
+    const session = await openSession(engine, 'Inspect the configuration');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const text = 'Explain <command-name>/review</command-name> and <local-command-stdout>its output</local-command-stdout>.';
+      const skill = '<command-message>review-changes</command-message>\n<command-name>/review-changes</command-name>';
+      await engine.vendor.replay!([
+        { type: 'user', origin: { kind: 'human' },
+          message: { role: 'user', content: [{ type: 'text', text }] } },
+        { type: 'user', origin: { kind: 'human' },
+          message: { role: 'user', content: skill } },
+        { type: 'user', origin: { kind: 'human' },
+          message: { role: 'user', content: `${skill}\n<command-args>feature</command-args>` } },
+      ]);
+      await engine.vendor.say('Here is how the tags work.');
+      await engine.vendor.finishTurn();
+      await vi.waitFor(() => expect(JSON.parse(session.shown())).toEqual(expect.arrayContaining(
+        [text, '/review-changes', '/review-changes feature'].map(shown => [
+          shown, expect.objectContaining({ localId: expect.stringMatching(/^claude-jsonl:main:user:/u) }),
+        ]),
+      )));
+    } finally { await session.dispose(); }
+  }));
+
 it('counts Goal tokens once when the terminal transcript is also followed by the app', () =>
   withTerminal(async engine => {
     const session = await openSession(engine, 'Work on the goal');

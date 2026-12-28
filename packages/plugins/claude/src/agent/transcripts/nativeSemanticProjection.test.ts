@@ -31,6 +31,7 @@ import {
   classifyClaudeNativeHookLifecycle,
   createClaudeCompactBoundaryEventId,
 } from './nativeSemanticProjection.js';
+import { readClaudeTypedPrompt } from '../runtime/remote/sdk/localTerminalTurn.js';
 import { mapClaudeUnifiedTranscriptLifecyclePayload } from '../runtime/terminal/unified/lifecycleEvents.js';
 import { projectClaudeTranscriptRowToProviderPayload } from '../runtime/terminal/unified/providerTranscript.js';
 import {
@@ -38,6 +39,7 @@ import {
   projectClaudeJsonlLineRecord,
   projectClaudeJsonlLineToRawMessage,
 } from './projection.js';
+import { isClaudeLocalCommandTranscriptMessage } from './visibility.js';
 import {
   CLAUDE_HANDBACK_REPORT,
   claudeHandbackQueuedAttachment,
@@ -46,6 +48,48 @@ import {
 } from './peerMessage.testkit.js';
 
 describe('Claude native transcript semantic projection', () => {
+  it.each([
+    { uuid: 'quoted-command', asBlocks: false, text: 'Explain <command-name>/review</command-name> today.' },
+    { uuid: 'quoted-output', asBlocks: true, text: 'Explain <local-command-stdout>hello</local-command-stdout> today.' },
+    { uuid: 'quoted-skill', asBlocks: false, text: 'Explain <command-message>review</command-message>\n<command-name>/review</command-name> today.' },
+    { uuid: 'intervening-prose', asBlocks: true, text: '<command-message>review</command-message> is followed by <command-name>/review</command-name>.' },
+  ])('keeps $uuid as user text in history and in the typed terminal turn', ({ uuid, asBlocks, text }) => {
+    const row = { type: 'user', uuid, origin: { kind: 'human' },
+      message: { role: 'user', content: asBlocks ? [{ type: 'text', text }] : text } };
+    expect({
+      history: projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 0, lineValue: row }),
+      typed: readClaudeTypedPrompt(row, 'session'),
+    }).toMatchObject({
+      history: [{ messageRole: 'user', raw: { role: 'user', content: { type: 'text', text } } }],
+      typed: { kind: 'transcript-user-text', text },
+    });
+  });
+
+  it.each([
+    { args: '', expected: '/review-changes' },
+    { args: '\n<command-args>feature &amp; tests</command-args>', expected: '/review-changes feature & tests' },
+  ])('shows $expected in Session and history projections without classing it as internal', ({ args, expected }) => {
+    const row = { type: 'user', uuid: 'native-skill', origin: { kind: 'human' }, message: { role: 'user',
+      content: `<command-message>review-changes</command-message>\n<command-name>/review-changes</command-name>${args}` } };
+    expect({
+      session: projectClaudeTranscriptRowToProviderPayload({ providerSessionId: 'claude-session-1', row, suppressPriorEraTurnClosure: false }),
+      history: projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 0, lineValue: row }),
+      internal: isClaudeLocalCommandTranscriptMessage(row),
+    }).toMatchObject({
+      session: { kind: 'slash_command', text: expected },
+      history: [{ messageRole: 'user', userProjection: 'source_fact', raw: { role: 'user', content: { type: 'text', text: expected } } }],
+      internal: false,
+    });
+  });
+
+  it('keeps slash command markup quoted by native command output in the agent output', () => {
+    const text = 'Printed <command-name>/review</command-name>';
+    const row = { type: 'user', uuid: 'native-stdout',
+      message: { role: 'user', content: ' <local-command-stdout>' + text + '</local-command-stdout>' } };
+    expect(projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 0, lineValue: row }))
+      .toMatchObject([{ messageRole: 'agent', raw: { role: 'agent', content: { type: 'acp', data: { message: text } } } }]);
+  });
+
   it('keeps shell content visible while projecting exact input identity and output semantics', () => {
     const input = { type: 'user', uuid: 'shell-input', message: { role: 'user', content: '<bash-input> echo hi</bash-input>' } };
     expect(classifyClaudeNativeTranscriptRow(input)).toMatchObject({ visibility: 'visible', messageRole: 'user',

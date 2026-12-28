@@ -387,6 +387,23 @@ describe('createClaudeGoalWorkStateSource — live usage accumulation (G-3/E)', 
     expect(goalItem(published[published.length - 1])).toMatchObject({ tokensUsed: 600 });
   });
 
+  it('checkpoints only parent usage when SDK subagent messages share the stream', () => {
+    const { source, published } = createUsageSource();
+    source.observeTranscriptMessage(activeGoalAttachment({ uuid: 'goal-1', condition: 'Verify the configuration' }));
+    const afterGoal = published.length;
+    expect(afterGoal).toBeGreaterThan(0);
+    const assistant = (uuid: string, parentToolUseId: string | null, input: number, output: number, stopReason: string) => ({
+      type: 'assistant', uuid, session_id: SESSION_ID, parent_tool_use_id: parentToolUseId,
+      message: { role: 'assistant', stop_reason: stopReason, usage: { input_tokens: input, output_tokens: output } },
+    });
+    source.observeTranscriptMessage(assistant('parent-start', null, 2, 3, 'tool_use'));
+    source.observeTranscriptMessage(assistant('child-start', 'tool-1', 17, 13, 'tool_use'));
+    source.observeTranscriptMessage(assistant('child-end', 'tool-1', 19, 11, 'end_turn'));
+    source.observeTranscriptMessage(assistant('parent-end', null, 1, 1, 'end_turn'));
+
+    expect(published.slice(afterGoal).map(snapshot => goalItem(snapshot)?.tokensUsed)).toEqual([7]);
+  });
+
   it('does not accumulate usage when there is no active goal', () => {
     const { source, published } = createUsageSource();
     source.observeTranscriptMessage(assistantWithUsage({ inputTokens: 500, outputTokens: 100, endTurn: true }));

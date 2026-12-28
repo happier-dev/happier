@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { parseClaudeUsageLimitReset } from './auth/services/runtime/reset.js';
 import { parseClaudeTaskNotification } from './transcripts/taskNotification.js';
-import { readClaudeVisibleSlashCommandText } from './transcripts/visibility.js';
+import { readClaudeVisibleLocalCommand } from './transcripts/visibility.js';
 
 const ORIGINAL_DTF = Intl.DateTimeFormat;
 const ORIGINAL_REGEXP = globalThis.RegExp;
@@ -65,7 +65,7 @@ describe('W62 claude perf cost contracts', () => {
     expect(swappedCount).toBe(1);
   });
 
-  it('compiles zero dynamic RegExp objects in parseClaudeTaskNotification and readClaudeVisibleSlashCommandText', () => {
+  it('compiles zero dynamic RegExp objects in parseClaudeTaskNotification and readClaudeVisibleLocalCommand', () => {
     let regexCompilations = 0;
     const SpyRegExp = function (pattern: string | RegExp, flags?: string) {
       regexCompilations += 1;
@@ -86,13 +86,13 @@ describe('W62 claude perf cost contracts', () => {
       message: {
         content: '<command-name>/review</command-name><command-args>--strict &amp; fast</command-args>',
       },
-    } as Parameters<typeof readClaudeVisibleSlashCommandText>[0];
+    } as Parameters<typeof readClaudeVisibleLocalCommand>[0];
 
     for (let i = 0; i < 30; i += 1) {
       const parsed = parseClaudeTaskNotification(notificationRow);
       expect(parsed?.taskId).toBe('t-1');
       expect(parsed?.status).toBe('completed');
-      expect(readClaudeVisibleSlashCommandText(slashRow)).toBe('/review --strict & fast');
+      expect(readClaudeVisibleLocalCommand(slashRow)).toEqual({ kind: 'slash_command', text: '/review --strict & fast' });
     }
     expect(regexCompilations).toBe(0);
   });

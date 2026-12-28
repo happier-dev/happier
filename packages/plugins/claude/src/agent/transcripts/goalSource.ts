@@ -1,4 +1,5 @@
 import { readClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';
+import { isClaudeSidechainRuntimeEvidence } from '../hooks/sidechain.js';
 import { readClaudeNativeSlashCommands } from './nativeCommands.js';
 import { isClaudeSyntheticNoResponseRow } from './nativeSemanticProjection.js';
 import { isSlashCommandSupported } from '@happier-dev/plugin-sdk/sessions';
@@ -105,19 +106,10 @@ function readEstablishingClaudeSessionIdFromMessage(message: unknown): string | 
  * deliberately excluding `cache_read_input_tokens` (re-reading the growing context each turn would
  * multiply-count it). The provider's authoritative `goal_status.tokens` WINS on completion, so this
  * mid-run figure is an honest estimate, not a precise accounting.
- *
- * MAIN-CHAIN ONLY. A subagent's assistant rows ride the SAME raw transcript channel as the parent's,
- * distinguished by `isSidechain: true`, and their cost belongs to the CHILD. Refusing them as turn
- * BOUNDARIES (`isCompletedTurnBoundaryRow`) is not enough on its own: without this guard their tokens
- * still accrue into `pendingTurnTokens` and are folded at the next PARENT boundary, billing a
- * subagent's budget to the parent goal's meter (measured on a real transcript: 42,277 sidechain
- * tokens against 13,955 main-chain, a 3x overstatement). The two guards answer different questions —
- * "is this a boundary?" and "whose tokens are these?" — and both are required.
  */
 function readAssistantTurnTokens(message: unknown): number {
   const record = asRecord(message);
   if (!record || record.type !== 'assistant') return 0;
-  if (record.isSidechain === true) return 0;
   const inner = asRecord(record.message);
   const usage = asRecord(inner?.usage);
   if (!usage) return 0;
@@ -148,7 +140,6 @@ function isTranscriptRowNewerThanMs(message: unknown, basisMs: number): boolean 
 function isCompletedTurnBoundaryRow(message: unknown): boolean {
   const record = asRecord(message);
   if (!record) return false;
-  if (record.isSidechain === true) return false;
   if (record.type === 'assistant') {
     const inner = asRecord(record.message);
     const stopReason = inner && typeof inner.stop_reason === 'string' ? inner.stop_reason : '';
@@ -257,6 +248,8 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
 
   // G-3/E: on a turn boundary, fold the accrued turn tokens + elapsed wall-time into the active goal.
   const foldTurnUsageOnBoundary = (message: unknown): void => {
+    // Subagent rows contribute neither tokens nor a completion boundary to the parent Goal.
+    if (isClaudeSidechainRuntimeEvidence(message)) return;
     // Skip turns already accounted for by the reseed floor (historical rows re-fed by transcript
     // initial-replay after a restart). Fail-closed: a row without a parseable timestamp cannot be
     // proven newer than the floor basis, so it is treated as already-counted and does not re-fold.

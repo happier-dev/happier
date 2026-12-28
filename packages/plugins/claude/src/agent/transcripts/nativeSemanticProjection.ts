@@ -21,8 +21,7 @@ import {
   isClaudeInternalTranscriptMessage,
   isClaudeLocalCommandCaveatTranscriptMessage,
   readClaudeVisibleCompactSummaryText,
-  readClaudeVisibleLocalCommandOutputText,
-  readClaudeVisibleSlashCommandText,
+  readClaudeVisibleLocalCommand,
 } from './visibility.js';
 
 const STOP_HOOK_FEEDBACK_PREFIX = 'Stop hook feedback:\n';
@@ -503,27 +502,15 @@ export function classifyClaudeNativeTranscriptRow(
     });
   }
 
-  const slashCommand = readClaudeVisibleSlashCommandText(row);
-  if (slashCommand) {
+  const localCommand = readClaudeVisibleLocalCommand(row);
+  if (localCommand) {
     return createBaseClassification({
       rawObject,
       rawType,
       row,
       visibility: 'sanitized',
-      messageRole: 'user',
-      content: { kind: 'slash_command', text: slashCommand },
-    });
-  }
-
-  const localCommandOutput = readClaudeVisibleLocalCommandOutputText(row);
-  if (localCommandOutput) {
-    return createBaseClassification({
-      rawObject,
-      rawType,
-      row,
-      visibility: 'sanitized',
-      messageRole: 'agent',
-      content: { kind: 'local_command_output', text: localCommandOutput },
+      messageRole: localCommand.kind === 'slash_command' ? 'user' : 'agent',
+      content: localCommand,
     });
   }
 
