@@ -198,6 +198,7 @@ function WebRouteModalStackNavigator({
   initialRouteName,
   children,
   layout,
+  screenLayout,
   screenOptions,
   UNSTABLE_router,
 }: WebRouteModalStackNavigatorProps) {
@@ -212,6 +213,7 @@ function WebRouteModalStackNavigator({
       initialRouteName,
       children,
       layout,
+      screenLayout,
       screenOptions,
       UNSTABLE_router,
     });

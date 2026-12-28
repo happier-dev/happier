@@ -143,14 +143,14 @@ describe('web route-modal stack', () => {
     vi.unstubAllGlobals();
   });
 
-  const mount = async (guard = false) => {
+  const mount = async (guard = false, screenLayout?: React.ComponentProps<typeof WebRouteModalStack>['screenLayout']) => {
     const pickerOptions = {
       presentation: 'modal' as const, title: 'Select machine',
       webModalStyle: { height: 'var(--happier-route-modal-max-height)' },
     } satisfies WebRouteModalOptions;
     const context = getMockContext({
       _layout: () => (
-        <WebRouteModalStack initialRouteName="home">
+        <WebRouteModalStack initialRouteName="home" screenLayout={screenLayout}>
           <Stack.Screen name="home" />
           <Stack.Screen name="picker" options={pickerOptions} />
           <Stack.Screen name="browse" options={{
@@ -193,6 +193,17 @@ describe('web route-modal stack', () => {
       vi.advanceTimersByTime(50);
     });
   };
+
+  it('wraps an Expo-owned page in the screen layout once', async () => {
+    installViewport(1440);
+    await mount(false, ({ children }) => (
+      <div data-testid="screen-frame" style={{ paddingLeft: 44, paddingRight: 21 }}>{children}</div>
+    ));
+    const stack = document.querySelector('[data-testid="page-stack"]');
+    const frames = stack?.querySelectorAll('[data-testid="screen-frame"]');
+    expect(frames).toHaveLength(1);
+    expect(frames?.[0]?.querySelector('[data-testid="open-picker"]')).not.toBeNull();
+  });
 
   it('keeps preloaded modal routes out of the presenter and preserves their URL and browser history on activation and Back', async () => {
     installViewport(1440);
