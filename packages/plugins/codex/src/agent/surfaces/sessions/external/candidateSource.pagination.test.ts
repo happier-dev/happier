@@ -848,11 +848,12 @@ describe('Codex external-session candidate pagination', () => {
       if (!first.ok || !first.value.nextCursor) throw new Error('Expected the next rollout window');
       const second = await search('full', first.value.nextCursor);
       expect(second).toMatchObject({ ok: true, value: {
-        candidates: [{ remoteSessionId: titleHit }], nextCursor: expect.any(String), searchIncomplete: true,
+        candidates: [{ remoteSessionId: titleHit }], nextCursor: null, searchIncomplete: true,
       } });
-      if (!second.ok || !second.value.nextCursor) throw new Error('Expected the native continuation');
-      expect(second.value.nextCursor).not.toBe(first.value.nextCursor);
-      expect(await search('full', second.value.nextCursor)).toMatchObject({ ok: false, code: 'agent_unavailable', retryable: true });
+      const missing = searchPages(root, 'nowhere');
+      const empty = await missing('full');
+      if (!empty.ok || !empty.value.nextCursor) throw new Error('Expected the next rollout window');
+      expect(await missing('full', empty.value.nextCursor)).toMatchObject({ ok: false, code: 'agent_unavailable', retryable: true });
       expect(appServerProbe.transports).toEqual([]);
     } finally {
       rolloutFsProbe.nativeProxyAvailable = true;

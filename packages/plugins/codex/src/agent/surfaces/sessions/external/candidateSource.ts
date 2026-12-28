@@ -11,7 +11,7 @@ import { findExternalSessionContentMatchRange } from '@happier-dev/plugin-sdk/se
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { resolveCodexRuntimeHomeEnvironment } from '../../../auth/services/state/sharing/files.js';
-import { assertCodexNativeProxyAvailable } from './nativeProxy.js';
+import { assertCodexNativeProxyAvailable, CodexNativeProxyUnavailableError } from './nativeProxy.js';
 import { readCodexNativeCandidateTitle } from './candidateMetadata.js';
 
 import {
@@ -130,6 +130,8 @@ type CodexAppServerCandidatePages = Readonly<{
   active: CodexAppServerCandidatePage | null;
   archived: CodexAppServerCandidatePage | null;
   incomplete: boolean;
+  /** No Codex server runs for this home, so a retry of the same page cannot help. */
+  serverAbsent?: boolean;
 }>;
 
 function readNextCursor(raw: unknown): string | null {
@@ -355,7 +357,9 @@ async function listCodexSessionCandidatesViaAppServerWithBudget(params: Readonly
       });
     } catch (error) {
       throwIfCodexExternalSessionInvocationStopped(params);
-      return null;
+      return error instanceof CodexNativeProxyUnavailableError
+        ? Object.freeze({ active: null, archived: null, incomplete: true, serverAbsent: true })
+        : null;
     } finally {
       await disposeCodexAppServerClientBestEffort(client);
     }
@@ -374,6 +378,7 @@ async function listCodexSessionCandidatesViaAppServerWithBudget(params: Readonly
   if (!result) {
     return Object.freeze({ active: null, archived: null, incomplete: true });
   }
+  if (result.serverAbsent) return result;
 
   const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm, 'invariant', 'space-separated');
   const applySourceAndSearch = (
@@ -1293,9 +1298,14 @@ export async function listCodexSessionCandidates(input: Readonly<{
       }
       completedContentRows = processedRows;
     } else candidates = await buildCodexMergedOrderingPage(page.rows, params);
+    // Without a running Codex server the local sessions are all there is to
+    // search. Their last page ends the search as incomplete, not as a failure.
+    const endsWithLocalRows = appServerListing.serverAbsent === true
+      && page.rows.length > 0 && rolloutOrdering.nextBoundary === null
+      && cursor.rolloutOffset + page.rows.length === rolloutOrdering.rows.length;
     const result: CodexCandidateListPage = {
       candidates,
-      nextCursor: page.hasMore
+      nextCursor: page.hasMore && !endsWithLocalRows
         ? encodeCodexExternalSessionIndexCursor({ ...page.cursor, search, ...(contentProgress ? { contentProgress } : {}),
           ...(params.preparation && (contentProgress || completedContentRows === 0) ? { preparation: params.preparation.state } : {}) })
         : null,
