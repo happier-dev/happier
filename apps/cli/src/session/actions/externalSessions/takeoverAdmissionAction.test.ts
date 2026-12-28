@@ -1317,6 +1317,102 @@ describe('external-session persisted takeover admission action', () => {
     }
   });
 
+  it('completes runtime binding when passive observer retirement fails after admission', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-passive-release-'));
+    const { retryTargetPhase: _retryTargetPhase, ...base } = admissionReadyRecord();
+    const initial: ExternalSessionOperationRecordV1 = {
+      ...base,
+      status: 'running',
+      bindings: { operationClaimId: 'admission-claim-1', targetRuntimeAttemptId: 'attempt-1' },
+    };
+    const correlation = persistedAdmissionCorrelation({
+      sessionId: initial.request.sessionId,
+      operationId: initial.operationId,
+      attemptId: 'attempt-1',
+    });
+    const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
+    const registration = admissionWaiter.register(persistedAdmissionWaiterCorrelation({
+      operationId: correlation.operationId,
+      attemptId: correlation.attemptId,
+    }));
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      expect(new URL(url).pathname).toBe('/v1/account/encryption/currentness');
+      return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+    });
+    ambientCredentials.current = { token: 'test-token', encryption: null };
+    const linked: LoadedLinkedExternalSession = {
+      rawSession: {
+        ...createSessionRecordFixture({
+          id: correlation.sessionId,
+          encryptionMode: 'plain',
+          metadataLayoutVersion: 1,
+          metadata: JSON.stringify({ v: 1 }),
+          metadataVersion: initial.canonicalOwnerEvidence.linkedSessionRevision,
+          ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({ v: 1 })),
+          seq: base.publication!.publishedThroughServerSeq,
+          active: true,
+        }),
+        currentStorageState: 'snapshot_complete',
+        acceptedThroughServerSeq: null,
+      },
+      metadata: {},
+      sessionPath: '/workspace',
+      agentId: 'example',
+      machineId: initial.request.source.machineId,
+      remoteSessionId: initial.request.source.remoteSessionId,
+      linkGeneration: initial.request.source.linkGeneration,
+      source: { kind: 'claudeConfig', projectId: 'project-1' },
+    };
+    const reconcilePassiveFollowSession = vi.fn(async () => {
+      throw new Error('injected observer release failure');
+    });
+    try {
+      await writeExternalSessionOperationRecord(activeServerDir, initial);
+      const owner = createExternalSessionPersistedTakeoverAdmissionOwner({
+        activeServerDir,
+        admissionWaiter,
+        isFollowSuspended: () => true,
+        suspendFollow: async () => undefined,
+        loadCurrent: async () => ({
+          linked,
+          occurrenceId: exampleOccurrenceId,
+          quiescenceIdentity: 'stopped-source-1',
+          quiescence: createStoppedTakeoverQuiescenceFixture(initial),
+        }),
+        sendHistoricalCommand: async (command) => {
+          if (command.kind !== 'admit_persisted_takeover' || command.mode !== 'persisted') {
+            throw new Error('Expected persisted takeover admission');
+          }
+          return {
+            v: 1,
+            kind: 'takeover_admitted',
+            mode: command.mode,
+            claim: command.claim,
+            revision: command.expectedRevision,
+            attemptId: command.attemptId,
+          };
+        },
+        reconcilePassiveFollowSession,
+      });
+
+      await expect(owner.admit(correlation)).resolves.toBeUndefined();
+      expect(reconcilePassiveFollowSession).toHaveBeenCalledOnce();
+      expect(registration.readOutcome()).toBeNull();
+
+      await expect(owner.runtimeBound(correlation)).resolves.toBeUndefined();
+      await expect(registration.outcome).resolves.toEqual({ status: 'committed' });
+      await expect(readExternalSessionOperationRecord(activeServerDir, initial.operationId)).resolves.toMatchObject({
+        status: 'completed',
+        currentStorageState: 'hosted',
+        terminalResult: { kind: 'completed' },
+      });
+    } finally {
+      registration.cancel();
+      get.mockRestore();
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('durably converges an admitted attempt to hosted-offline when runtime_bound times out', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-runtime-timeout-'));
     const waiter = createPersistedTakeoverAdmissionWaiter();

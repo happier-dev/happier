@@ -1666,7 +1666,14 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
           }
         }
 
-        await dependencies.reconcilePassiveFollowSession?.(input.sessionId);
+        try {
+          await dependencies.reconcilePassiveFollowSession?.(input.sessionId);
+        } catch (error) {
+          logExternalSessionsInternalError(
+            'external_session.persisted_takeover_passive_retirement',
+            error,
+          );
+        }
 
         if (!dependencies.admissionWaiter.isPending(correlation)) {
           await markHostedOffline(input);
