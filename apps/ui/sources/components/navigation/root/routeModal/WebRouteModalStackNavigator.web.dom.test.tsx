@@ -196,7 +196,7 @@ describe('web route-modal stack', () => {
 
   it('wraps an Expo-owned page in the screen layout once', async () => {
     installViewport(1440);
-    await mount(false, ({ children }) => (
+    await mount(false, ({ children }: React.PropsWithChildren) => (
       <div data-testid="screen-frame" style={{ paddingLeft: 44, paddingRight: 21 }}>{children}</div>
     ));
     const stack = document.querySelector('[data-testid="page-stack"]');

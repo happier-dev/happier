@@ -111,8 +111,8 @@ describe('workspace Action qualified addresses', () => {
             } });
         try {
             const saved = serializePersistedPaneScope(paneState.scopes[scopeId], { preserveDesktopVisibility: false });
-            expect(saved.details.tabsByKey[sourceKey]?.key).toBe(sourceKey);
-            expect(saved.details.tabsByKey[viewer.key]).toBeUndefined();
+            expect(saved.details).toHaveProperty(['tabsByKey', sourceKey, 'key'], sourceKey);
+            expect(saved.details).not.toHaveProperty(['tabsByKey', viewer.key]);
             paneUiState.set(scopeId, saved);
 
             const listed = WorkspaceTabsListOutputSchema.parse(await execute('workspace.tabs.list', {}));

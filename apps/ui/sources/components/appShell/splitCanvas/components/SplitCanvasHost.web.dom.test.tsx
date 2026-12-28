@@ -109,8 +109,8 @@ describe('keyboard ownership across retained Details', () => {
         const root = createRoot(container);
         scratch.push(async () => { await act(async () => root.unmount()); container.remove(); });
         const leaf = (id: string): SplitCanvasLeafNode<string> => ({ kind: 'leaf', id, leafKind: 'test', payload: id });
-        const outerStart = createSplitCanvasState({ root: leaf('outer'), focusedLeafId: 'outer' });
-        const innerStart = createSplitCanvasState({
+        const outerStart = createSplitCanvasState<string>({ root: leaf('outer'), focusedLeafId: 'outer' });
+        const innerStart = createSplitCanvasState<string>({
             root: { kind: 'split', id: 'details', axis: 'row', ratio: 0.5, first: leaf('left'), second: leaf('right') },
             focusedLeafId: 'left',
         });

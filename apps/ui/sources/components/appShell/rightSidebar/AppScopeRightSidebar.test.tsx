@@ -458,7 +458,7 @@ describe('AppScopeRightSidebar', () => {
             expect(push).toHaveBeenCalledWith('/plugins/panels?pluginId=acme.preview&destinationId=detail-panel');
             routerState.pathname = '/plugins/panels';
             await screen.update(screenFor(true));
-            expect(latestMountFor('detail-panel')?.placement.binding.destination).toEqual(destination);
+            expect(latestMountFor('detail-panel')?.placement.binding).toHaveProperty('destination', destination);
             expect(latestMountFor('detail-panel')?.launchInput).toEqual(opener === 'plugin' ? input : undefined);
         } finally {
             await screen.unmount();
