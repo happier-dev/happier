@@ -428,7 +428,7 @@ import { buildStructuredInputMetaOverrides, mergeMessageMetaOverrides } from "@/
 import { type SessionAuthSurfaceState } from "@/components/sessions/shell/sessionAuthSurfaceState";
 import { selectSessionViewShellSessionForRouteState } from "@/components/sessions/shell/sessionViewStableSession";
 import { useSessionRuntimeStatusSource } from "@/components/sessions/shell/useSessionRuntimeStatusSource";
-import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type SessionUsageLimitRecoveryState, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
+import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
 import { SessionUsageLimitRecoveryCard } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
 import { buildMultiProviderPoolSettingsRoute } from "@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes";
 import { readConversationGoneIssue, resolveSessionStartFailureNotice } from "@/components/sessions/startFailure/sessionStartFailureNotice";
@@ -528,21 +528,6 @@ function readObjectRecord(value: unknown): Record<string, unknown> | null {
     return value && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown>
         : null;
-}
-
-function readFiniteNumber(value: unknown): number | null {
-    return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function readUsageLimitRecoveryResetAtMs(params: Readonly<{
-    issue: unknown;
-    recoveryState: SessionUsageLimitRecoveryState | null;
-}>): number | null {
-    const recoveryResetAtMs = readFiniteNumber(params.recoveryState?.resetAtMs);
-    if (recoveryResetAtMs !== null) return recoveryResetAtMs;
-    const issue = readObjectRecord(params.issue);
-    const usageLimit = readObjectRecord(issue?.usageLimit);
-    return readFiniteNumber(usageLimit?.resetAtMs);
 }
 
 const EMPTY_AGENT_INPUT_STATUS_BADGES: readonly AgentInputStatusBadge[] = Object.freeze([]);
@@ -2223,10 +2208,6 @@ export function useSessionComposerController({
         }),
         [session.active, sessionId, staleSessionRunnerMachineId, staleSessionRunnerMetadata],
     );
-    const usageLimitRecoveryResetAtMs = React.useMemo(() => readUsageLimitRecoveryResetAtMs({
-        issue: session.lastRuntimeIssue ?? null,
-        recoveryState: usageLimitRecoveryState,
-    }), [session.lastRuntimeIssue, usageLimitRecoveryState]);
     const [usageLimitRecoveryNowMs, setUsageLimitRecoveryNowMs] = React.useState(() => nowServerMs());
     const [usageLimitRecoveryOperationStatus, setUsageLimitRecoveryOperationStatus] = React.useState<Readonly<{
         issueFingerprint: string;
@@ -2254,19 +2235,6 @@ export function useSessionComposerController({
             ? controlMachineTarget?.machineId : null,
         machine => machine?.access?.custodian.accountId,
     );
-    React.useEffect(() => {
-        const refreshNow = () => setUsageLimitRecoveryNowMs(nowServerMs());
-        refreshNow();
-
-        if (usageLimitRecoveryResetAtMs === null) return;
-        const delayMs = usageLimitRecoveryResetAtMs - nowServerMs();
-        if (delayMs <= 0 || delayMs > MAX_USAGE_LIMIT_RECOVERY_READY_TIMER_MS) return;
-
-        const timer = setTimeout(refreshNow, delayMs);
-        return () => {
-            clearTimeout(timer);
-        };
-    }, [sessionId, usageLimitRecoveryResetAtMs]);
     const hasInterruptedWorkToResume = session.active !== true;
     // The Session's provider usage (quota source, recovery credits, gauge) has one owner,
     // shared with the Session Companion; the composer consumes its result.
@@ -2421,6 +2389,20 @@ export function useSessionComposerController({
         keepsNoUsageLimitWait,
         usageLimitRecoveryState,
     ]);
+    const usageLimitRecoveryResetAtMs = usageLimitRecoveryPresentation?.banner.resetAtMs ?? null;
+    React.useEffect(() => {
+        const refreshNow = () => setUsageLimitRecoveryNowMs(nowServerMs());
+        refreshNow();
+
+        if (usageLimitRecoveryResetAtMs === null) return;
+        const delayMs = usageLimitRecoveryResetAtMs - nowServerMs();
+        if (delayMs <= 0 || delayMs > MAX_USAGE_LIMIT_RECOVERY_READY_TIMER_MS) return;
+
+        const timer = setTimeout(refreshNow, delayMs);
+        return () => {
+            clearTimeout(timer);
+        };
+    }, [sessionId, usageLimitRecoveryResetAtMs]);
     const visibleUsageLimitRecoveryPresentation = usageLimitRecoveryBanner.collapsed
         ? null
         : usageLimitRecoveryPresentation;

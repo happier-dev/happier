@@ -158,6 +158,44 @@ describe('overload recovery countdown', () => {
         expect(checkNow).toHaveBeenCalledOnce();
     });
 
+    it('offers Stop, account selection and Retry now together during a short wait', async () => {
+        const now = Date.now();
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_status_error', code: 'agent_status_error',
+            agentId: 'claude', occurredAt: now, sanitizedPreview: 'Rate limited',
+            temporaryThrottle: { v: 1, retryAfterMs: 30_000, recoverability: 'retry' },
+        });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', nowMs: now,
+            recoveryState: { status: 'waiting', issueFingerprint: 'temporary-throttle:test', armedAtMs: now,
+                nextCheckAtMs: now + 30_000, attemptCount: 0, resetAtMs: null },
+            checkNowSupported: true, settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryPresentationKey,
+        });
+        if (!presentation) throw new Error('Expected recovery');
+        const { secondaryActions, ...banner } = presentation.banner;
+        const stop = vi.fn();
+        const pickAccount = vi.fn();
+        const retry = vi.fn();
+        const renderBanner = (onUseAnotherAccount?: () => void) => <SessionUsageLimitRecoveryBanner
+            {...banner} runtimeIssue={issue} deliveryRecovery="choose_account" waiting={presentation.waiting}
+            onActionPress={stop} onUseAnotherAccount={onUseAnotherAccount}
+            secondaryActions={secondaryActions.map(action => ({ ...action, key: action.kind, onPress: retry }))} />;
+        const screen = await renderScreen(renderBanner(pickAccount));
+        await screen.pressByTestIdAsync('session-usageLimit-recovery-cancel');
+        await screen.pressByTestIdAsync('session-usageLimit-recovery-switch-account');
+        await screen.pressByTestIdAsync('session-usageLimit-recovery-retryTemporaryThrottle');
+        expect(stop).toHaveBeenCalledOnce();
+        expect(pickAccount).toHaveBeenCalledOnce();
+        expect(retry).toHaveBeenCalledOnce();
+
+        await act(async () => { screen.tree.update(renderBanner()); });
+        expect(screen.findByTestId('session-usageLimit-recovery-switch-account')).toBeNull();
+        expect(screen.findAllByTestId('session-usageLimit-recovery-retryTemporaryThrottle')
+            .filter(node => typeof node.type === 'string')).toHaveLength(1);
+        await screen.pressByTestIdAsync('session-usageLimit-recovery-retryTemporaryThrottle');
+        expect(retry).toHaveBeenCalledTimes(2);
+    });
+
     it('shows the reset it is given, and says when the provider gave none', async () => {
         const banner = (resetAtMs?: number | null) => <SessionUsageLimitRecoveryBanner testID="recovery"
             title="Usage limit reached" body="Wait and resume" resetAtMs={resetAtMs} />;

@@ -99,7 +99,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         // Without an account the reset starts the line, so it starts with a capital.
         accountLabel ? accountLine : accountLine.charAt(0).toLocaleUpperCase() + accountLine.slice(1), retryBody].filter(Boolean).join('\n');
     // One primary and one secondary: the account recovery when offered, else the first recovery the caller
-    // ranked. A running wait adds a quieter Check now. The quiet Hide is the composer banner's own dismissal, not a recovery.
+    // ranked. A running wait adds a quieter Check now or Retry now. The quiet Hide is the composer banner's own dismissal, not a recovery.
     const onAccountAction = switchPool ?? onUseAnotherAccount;
     const accountAction = accountRecoveryLabel && onAccountAction && !accountRecoveryIsPrimary ? {
         key: 'use-another-account', label: accountRecoveryLabel, accessibilityLabel: accountRecoveryLabel,
@@ -110,9 +110,10 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     // Beside a pool switch the wait is the other way on; a second switch would only repeat the first.
     const waitAction = recoveryActions.find(action => action.key === 'enable');
     const recoveryAction = waitAction ?? accountAction ?? (onManagePool ? undefined : recoveryActions[0]);
-    const checkNow = waiting ? recoveryActions.find(action => action.key === 'check_now') : undefined;
+    const immediateAction = waiting ? recoveryActions.find(action =>
+        action.key === 'check_now' || action.key === 'retry_temporary_throttle') : undefined;
     const secondaryActions = [...callerActions.filter(action => action.key === 'hide'),
-        ...(checkNow && checkNow !== recoveryAction ? [{ ...checkNow, variant: 'quiet' as const }] : []),
+        ...(immediateAction && immediateAction !== recoveryAction ? [{ ...immediateAction, variant: 'quiet' as const }] : []),
         ...(onManagePool ? [{ key: 'manage-pool', label: t('multiProviderPools.manage'), accessibilityLabel: t('multiProviderPools.manage'),
             testID: `${props.testID}-manage-pool`, onPress: onManagePool }] : []),
         ...(recoveryAction ? [recoveryAction] : [])];

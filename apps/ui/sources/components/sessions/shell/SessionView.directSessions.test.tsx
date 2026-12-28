@@ -3653,6 +3653,40 @@ describe('SessionView (direct sessions)', () => {
     expect(storage.getState().settings.usageLimitRecoverySettingsV1).toEqual(recoverySettingsBeforeSend);
   });
 
+  it('offers Resume now and updates the recovery badge at the current reset', async () => {
+    featureEnabledState['sessions.usageLimitRecovery'] = true;
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask' };
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const now = Date.now();
+    const resetAtMs = now + 60_000;
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      active: false,
+      metadata: {
+        ...storageState.sessions.s1.metadata,
+        sessionUsageLimitRecoveryV1: {
+          v: 1, status: 'cancelled', issueFingerprint: 'usage-limit:codex:previous-turn:1:no-reset',
+          armedAtMs: now - 60_000, resetAtMs: now + 3_600_000, nextCheckAtMs: null,
+          attemptCount: 0, maxAttempts: 1, lastProbeError: null, selectedAuth: { kind: 'native' },
+        },
+      },
+      lastRuntimeIssue: {
+        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+        occurredAt: now, agentId: 'codex',
+        usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
+      },
+    };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    expect(screen.findByTestId('session-usageLimit-recovery-resumeNow')).toBeNull();
+    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-hide'));
+    expect(findUsageLimitStatusBadge(screen)?.label).toBe('session.usageLimitRecovery.status.ready');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(findUsageLimitStatusBadge(screen)?.label).toBe('session.usageLimitRecovery.status.resumeReady');
+    await act(async () => { findUsageLimitStatusBadge(screen)?.onPress(); });
+    expect(screen.findByTestId('session-usageLimit-recovery-resumeNow')).toBeTruthy();
+  });
+
   it('clears inactive ready usage-limit recovery without surfacing a resume failure', async () => {
     installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true, usageLimitRecovery: { active: ['checkNow'], inactive: ['checkNow'] } } } });
     featureEnabledState['sessions.usageLimitRecovery'] = true;
