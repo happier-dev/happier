@@ -32,8 +32,8 @@ import type { ActionId } from '@happier-dev/protocol/actions';
 import { isExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import {
-    LocalHistoryDueListInputV1Schema,
-    LocalHistoryItemsInputV1Schema, LocalHistoryRetentionSetInputV1Schema, LocalHistorySessionsListInputV1Schema,
+    LocalHistoryCleanupPreviewInputV1Schema, LocalHistoryCleanupSetInputV1Schema, LocalHistoryDueListInputV1Schema,
+    LocalHistoryItemsInputV1Schema, LocalHistoryManagementCapabilityV1Schema, LocalHistoryRetentionSetInputV1Schema, LocalHistorySessionsListInputV1Schema,
     LocalHistoryStatusInputV1Schema, type LocalHistorySessionRowV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
 
@@ -135,7 +135,8 @@ async function callStorageOwner<T>(invoke: () => Promise<T>, beforeDisclosure: (
     catch (error) {
         if (isExternalSessionProviderFailureError(error)) throw new RpcError(error.code, error.code);
         if (typeof error === 'object' && error !== null && 'code' in error
-            && typeof error.code === 'string' && error.code.startsWith('local_history_')) {
+            && typeof error.code === 'string' && (error.code.startsWith('local_history_')
+                || LocalHistoryManagementCapabilityV1Schema.safeParse({ allowed: false, reason: error.code }).success)) {
             throw new RpcError(error.code, error.code);
         }
         if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'unauthorized') {
@@ -320,7 +321,11 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         return history;
     }
     registerOperation(LOCAL_HISTORY_ACTION.status, LocalHistoryStatusInputV1Schema,
-        async (service, request, { signal }) => (await requireLocalHistory(service)).status(request, signal), true);
+        (service, request, { signal }) => service.localHistoryStatus(request, signal), true);
+    registerOperation(LOCAL_HISTORY_ACTION.preview, LocalHistoryCleanupPreviewInputV1Schema,
+        (service, request, operation) => service.localHistoryCleanupPreview(request, operation), true);
+    registerOperation(LOCAL_HISTORY_ACTION.setCleanup, LocalHistoryCleanupSetInputV1Schema,
+        (service, request, operation) => service.localHistoryCleanupSet(request, operation), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.due, LocalHistoryDueListInputV1Schema,
         async (service, request, { actor, signal }) =>
             projectLocalHistoryRows(await (await requireLocalHistory(service)).due(request, signal), actor), true);

@@ -3958,7 +3958,7 @@ export async function startDaemon(
             readStoppedSessions: sessionIds => readStorageStoppedSessions({ credentials: capturedCredentials, machineId: target.machineId, sessionIds }),
             agentSessions: {
               roots: async () => (await getLocalHistory()).inventory.roots(),
-              find: async paths => (await getLocalHistory()).inventory.find(paths),
+              find: async (paths, management) => (await getLocalHistory()).inventory.find(paths, management),
               invalidate: () => { void localHistory?.then(owner => owner.inventory.invalidate(), () => {}); },
             },
             readAcpCatalog: () => getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(capturedCredentials)

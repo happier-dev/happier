@@ -86,6 +86,7 @@ export function foldStorageDescendantVerdicts(item: StorageCategoryVerdict & Pic
 export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
     const dataRoots = () => [deps.happyHomeDir, deps.activeServerDir, getHappierTempRoot(deps.tempRoot)].filter((path, index, paths) =>
         !paths.slice(0, index).some(previous => canonicalAbsolutePathsEqual(previous, path)));
+    type FindAgentSessions = StorageCategoryContext['findAgentSessions'];
     const { context, selectedCategories } = createStorageCategoryDiscovery(deps, categories);
     async function projectSnapshot(facts: StorageCategoryContext): Promise<StorageCategoryDiscoverySnapshot> {
         const denied = new Set<HappierStorageCategoryIdV1>();
@@ -171,19 +172,19 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
             const facts = await context();
             return categories.map(category => ({ categoryId: category.id, paths: category.roots(facts) }));
         },
-        async discoverSnapshot(paths: readonly string[] = [], inUse?: StoragePathUse): Promise<StorageCategoryDiscoverySnapshot> {
-            return projectSnapshot(await context(paths, inUse));
+        async discoverSnapshot(paths: readonly string[] = [], inUse?: StoragePathUse, findAgentSessions?: FindAgentSessions): Promise<StorageCategoryDiscoverySnapshot> {
+            return projectSnapshot({ ...await context(paths, inUse), findAgentSessions });
         },
-        async discoverPage(paths: readonly string[], inUse: StoragePathUse): Promise<readonly StorageCategoryItem[]> {
+        async discoverPage(paths: readonly string[], inUse: StoragePathUse, findAgentSessions?: FindAgentSessions): Promise<readonly StorageCategoryItem[]> {
             // An ancestor of own data is already Forbidden; do not walk its entire
             // inventory just to prove that again. ownData still contributes that fact.
             const roots = (await Promise.all(dataRoots().map(async root =>
                 await exists(root) ? await realStoragePathWithAbsentSuffix(root) : undefined))).filter(root => root !== undefined);
             const scope = paths.filter(path => !roots.some(root => storagePathContains(path, root)));
             const [facts, agentSessionRoots] = await Promise.all([
-                context([], inUse, scope), scope.length ? deps.agentSessions?.roots() : [],
+                context([], inUse, scope), scope.length ? findAgentSessions ? scope : deps.agentSessions?.roots() : [],
             ]);
-            const snapshot = await projectSnapshot({ ...facts, agentSessionRoots });
+            const snapshot = await projectSnapshot({ ...facts, agentSessionRoots, findAgentSessions });
             return (await Promise.all(snapshot.items.map(async item => {
                 // Discovery already recorded denied ancestry as Check. Probing
                 // it again cannot prove more and would fail the readable page.
@@ -194,8 +195,9 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
                     ? { ...item, path: physical } : undefined;
             }))).filter(item => item !== undefined);
         },
-        async discover(paths: readonly string[] = [], current?: readonly StorageCategoryItem[], suppliedInUse?: StoragePathUse): Promise<readonly StorageCategoryItem[]> {
-            if (!current) return (await catalog.discoverSnapshot(paths, suppliedInUse)).items;
+        async discover(paths: readonly string[] = [], current?: readonly StorageCategoryItem[], suppliedInUse?: StoragePathUse,
+            findAgentSessions?: FindAgentSessions): Promise<readonly StorageCategoryItem[]> {
+            if (!current) return (await catalog.discoverSnapshot(paths, suppliedInUse, findAgentSessions)).items;
             // Indexed aliases keep the same freshly inspected SCM path, even when their item ids differ.
             const missingPaths = paths.filter(path => !current.some(item => item.categoryId === 'worktrees'
                 && canonicalAbsolutePathsEqual(item.path, path)));
@@ -231,8 +233,11 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
         async cleanupLimitation(path: string, items: readonly StorageCleanupItem[]): Promise<StorageReasonV1 | null> {
             // An indexed path can overlap a native store even when the provider
             // could not classify the specific file as a session.
-            const nativeRoots = await deps.agentSessions?.roots() ?? [];
-            if (nativeRoots.some(root => contains(root, path) || contains(path, root))) return { code: 'facts_unavailable' };
+            const exactSession = items.some(item => item.categoryId === agentSessions.id && storagePathsEqual(item.path, path));
+            if (!exactSession) {
+                const nativeRoots = await deps.agentSessions?.roots() ?? [];
+                if (nativeRoots.some(root => contains(root, path) || contains(path, root))) return { code: 'facts_unavailable' };
+            }
             const managedInstall = await managedAcpCacheCleanupLimitation(path, deps);
             if (managedInstall) return managedInstall;
             const projects = await deps.readProjects?.();

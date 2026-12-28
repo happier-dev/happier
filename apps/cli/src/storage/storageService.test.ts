@@ -222,7 +222,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         } finally { service.dispose(); }
     });
 
-    it('keeps live and apparently idle Agent logs out of the Storage pile and hides linkage', async () => {
+    it('trashes a whole idle file Session and restores the paths and mtimes, with protected Sessions held', async () => {
         const root = join(scratch, 'agent-sessions');
         const home = join(root, 'home');
         const project = join(root, 'agent', 'project');
@@ -240,7 +240,10 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         const actor: StorageOperationActor = { accountId: 'owner', kind: 'person', custodianAccountId: 'owner',
             assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
         let running = true;
-        let annotation: 'clear' | 'linked_without_transcript' = 'clear';
+        let annotation: 'clear' | 'linked_without_transcript' | 'unknown' = 'clear';
+        let keptAtMs: number | null = null;
+        let usedPaths: string[] = [];
+        let agentId = 'claude';
         let scopedReads = 0;
         type TestCatalog = StorageServiceDeps['catalog'];
         const provider = {
@@ -248,15 +251,15 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             find: async (paths: readonly string[]) => {
                 scopedReads++;
                 return paths.includes(log) && await lstat(log).catch(() => null) ? [{
-                    agentId: 'claude', sourceKey: 'fixture', title: 'Agent session', remoteSessionId: 'external-session',
-                    paths: [log, attachments] as const, updatedAtMs: modified.getTime(), keptAtMs: null, sizeBytes: 18,
+                    agentId, sourceKey: 'fixture', title: 'Agent session', remoteSessionId: 'external-session',
+                    paths: [log, attachments] as const, updatedAtMs: modified.getTime(), keptAtMs, sizeBytes: 18,
                     annotation, project, subagentTranscripts: 1, leavesAtMs: null, linkedSessionId: null,
                 }] : [];
             },
         };
         const catalog = {
             happyHomeDir: home, activeServerDir: home, tempRoot: join(root, 'absent-temp'),
-            readProjects: () => ({ status: 'ready' as const, projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }),
+            readProjects: () => ({ status: 'ready' as const, projects: [] }), readInUsePaths: () => ({ reliable: true, paths: usedPaths }),
             agentSessions: provider,
             readTrackedSessions: () => [{ sessionId: 'happier-session', cwd: root, running,
                 agentId: 'claude', nativeSessionId: 'external-session' }],
@@ -271,20 +274,30 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect((await service.itemsCheck([ref], { actor })).staying)
                 .toMatchObject([{ reason: { code: 'in_use' } }]);
             running = false;
-            const reviewed = (await service.itemsCheck([ref], { actor })).items[0];
-            expect(reviewed.verdict).toBe('forbidden');
-            await expect(service.pileSet({ machineId: 'machine', add: [ref] }, { actor }))
-                .rejects.toMatchObject({ code: 'storage_item_not_collectable' });
+            usedPaths = [subagent];
+            expect((await service.itemsCheck([ref], { actor })).staying)
+                .toMatchObject([{ reason: { code: 'in_use' } }]);
+            usedPaths = [];
             annotation = 'linked_without_transcript';
-            const sharedActor = { ...actor, accountId: 'shared-manager' };
-            expect((await service.itemsCheck([ref], { actor: sharedActor })).staying)
-                .toMatchObject([{ reason: { code: 'facts_unavailable' } }]);
-            expect(JSON.stringify((await service.itemsCheck([ref], { actor: sharedActor })).staying))
-                .not.toContain('linked_without_transcript');
+            expect((await service.itemsCheck([ref], { actor })).staying).toHaveLength(1);
+            annotation = 'unknown';
+            expect((await service.itemsCheck([ref], { actor })).staying).toHaveLength(1);
+            annotation = 'clear';
+            keptAtMs = modified.getTime();
+            expect((await service.itemsCheck([ref], { actor })).staying).toHaveLength(1);
+            keptAtMs = null;
+            agentId = 'codex';
+            expect((await service.itemsCheck([ref], { actor })).staying).toHaveLength(1);
+            agentId = 'claude';
+            await service.pileSet({ machineId: 'machine', add: [ref] }, { actor });
+            const reviewed = (await service.itemsCheck([ref], { actor })).items[0];
             const moved = await service.trashMove({ machineId: 'machine', items: [{ ref: reviewed.ref, expect: reviewed.expect,
                 claimedVerdict: reviewed.verdict }] }, { actor });
-            expect(moved.outcomes[0]?.status).not.toBe('moved');
-            expect(await service.trashEntries()).toEqual([]);
+            expect(moved.outcomes).toMatchObject([{ status: 'moved' }]);
+            await expect(lstat(log)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(lstat(subagent)).rejects.toMatchObject({ code: 'ENOENT' });
+            expect((await service.trashRestore({ machineId: 'machine', entryIds: moved.trashEntryIds }, { actor })).outcomes)
+                .toMatchObject([{ status: 'restored' }]);
             expect(await readFile(log, 'utf8')).toBe('transcript');
             expect(await readFile(subagent, 'utf8')).toBe('subagent');
             expect((await lstat(log)).mtimeMs).toBe(modified.getTime());

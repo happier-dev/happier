@@ -59,6 +59,7 @@ export async function readLocalHistorySource<T>(
 
 export type AgentSessionInventoryItem = Readonly<{
     paths: readonly string[] | null;
+    storage?: LocalHistorySource['storage'];
     agentId: string;
     sourceKey: string;
     remoteSessionId: string;
@@ -180,7 +181,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         };
     }
 
-    function walk(sources: readonly LocalHistorySource[], signal: AbortSignal): Promise<InventorySnapshot> {
+    function walk(sources: readonly LocalHistorySource[], signal?: AbortSignal): Promise<InventorySnapshot> {
         return Promise.all(sources.map(source => readLocalHistorySource(source, async () =>
             (await source.listMetadata(signal)).map(candidate => ({ source, candidate })), signal)));
     }
@@ -227,7 +228,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
     async function enrich(
         selected: readonly InventoryEntry[],
         options: Readonly<{
-            hydrate: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
+            hydrate: boolean; annotate?: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
             dates?: ReadonlyMap<LocalHistorySource, ReadLeavesAt>;
             onSourceFailure?: (outcome: SourceFailure) => void;
         }>,
@@ -235,8 +236,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         if (!selected.length) return [];
         const records = keptIndex(options.records ?? await deps.readKept());
         const groups = bySource(selected);
-        // Generic Storage classification has no use for Account link facts.
-        const annotations = options.hydrate ? await annotateInventoryRows(groups, options.signal) : new Map<string, Annotation>();
+        const annotations = options.hydrate || options.annotate ? await annotateInventoryRows(groups, options.signal) : new Map<string, Annotation>();
         const items = new Map<string, AgentSessionInventoryItem>();
         const stale: KeptSession[] = [];
         for (const [source, sourceRows] of groups) {
@@ -270,7 +270,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
                     const activeRecord = keptActivity === null ? undefined : retained;
                     if (retained && !activeRecord) stale.push(retained);
                     items.set(key, {
-                        ...source.key,
+                        ...source.key, storage: source.storage,
                         paths: log.paths, remoteSessionId: candidate.remoteSessionId,
                         title: candidate.title ?? null, project: candidate.cwd ?? null,
                         updatedAtMs: Math.floor(keptActivity ?? currentActivity),
@@ -308,17 +308,17 @@ export function createAgentSessionsInventory(deps: Readonly<{
     }
 
     async function findWithin(
-        paths: readonly string[], rows: readonly InventoryEntry[],
+        paths: readonly string[], rows: readonly InventoryEntry[], annotate = false,
     ): Promise<readonly AgentSessionInventoryItem[]> {
         if (paths.length === 0) return [];
         // The same primary-path projection is used for a table row and Storage's
         // path identity. A containing path can match several owned sessions.
         const pathIndex = createStoragePathIndex(paths, path => path);
         const known = rows.filter(entry => candidatePaths(entry).some(path => pathIndex.overlaps(path)));
-        return (await enrich(known, { hydrate: false })).filter(row => row.paths?.some(path => pathIndex.overlaps(path)));
+        return (await enrich(known, { hydrate: false, annotate })).filter(row => row.paths?.some(path => pathIndex.overlaps(path)));
     }
 
-    async function find(paths: readonly string[]): Promise<readonly AgentSessionInventoryItem[]> {
+    async function find(paths: readonly string[], management = false): Promise<readonly AgentSessionInventoryItem[]> {
         if (!paths.length) return [];
         const watchedSnapshot = viewCount > 0 ? snapshot?.task : undefined;
         const watchedEntries = watchedSnapshot ? (await watchedSnapshot).flatMap(outcome => {
@@ -327,7 +327,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
             if (outcome.source.storage === 'files') throw outcome.failure;
             return [];
         }) : [];
-        const known = await findWithin(paths, watchedEntries);
+        const known = await findWithin(paths, watchedEntries, management);
         const knownPaths = createStoragePathIndex(known.flatMap(row => row.paths ?? []), path => path);
         const remaining = paths.filter(path => !knownPaths.hasAncestor(path));
         if (!remaining.length) return known;
@@ -337,6 +337,9 @@ export function createAgentSessionsInventory(deps: Readonly<{
             const roots = await source.resolveRoots?.() ?? [];
             const related = remaining.filter(path => roots.some(root =>
                 storagePathContains(root, path) || storagePathContains(path, root)));
+            if (management && !source.findCandidates && (related.length || roots.length === 0) && !watchedSnapshot) {
+                return (await source.listMetadata()).map(candidate => ({ source, candidate }));
+            }
             if (!related.length) return [];
             const exactPaths = related.filter(path => !roots.some(root => storagePathContains(path, root)));
             const exact = exactPaths.length
@@ -353,7 +356,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
             if (!directories.some(Boolean)) return exact;
             return (await source.listMetadata()).map(candidate => ({ source, candidate }));
         }));
-        const supplemental = await findWithin(remaining, scoped.flat());
+        const supplemental = await findWithin(remaining, scoped.flat(), management);
         return [...new Map([...known, ...supplemental].map(row => [keptSessionKey(row), row])).values()];
     }
 
@@ -433,7 +436,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         };
     }
 
-    return { retainView, invalidate, readSnapshot, enrich, roots, find, list };
+    return { retainView, invalidate, readSnapshot, walk, enrich, roots, find, findWithin, list };
 }
 
 export type AgentSessionsInventory = ReturnType<typeof createAgentSessionsInventory>;

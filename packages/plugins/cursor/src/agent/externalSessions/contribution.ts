@@ -200,7 +200,9 @@ export const cursorExternalSessionsContribution: AgentExternalSessionsContributi
             entry ? readCursorCandidateLog(entry, request.includeCompanions !== false) : null))).filter(log => log !== null);
           logs.push({ remoteSessionId, exists: facts.length > 0,
             sizeBytes: facts.length ? facts.reduce((sum, log) => sum + log.sizeBytes, 0) : null,
-            subagentTranscripts: null, paths: facts.length ? facts.flatMap(log => log.segments.map(segment => segment.path)) : null,
+            subagentTranscripts: null,
+            // SQLite conversations still appear in history, but the Trash cannot move a database and its WAL.
+            paths: !cli && facts.length ? facts.flatMap(log => log.segments.map(segment => segment.path)) : null,
             mtimeMs: facts.length ? Math.max(...facts.map(log => log.mtimeMs)) : null });
         }
         return ok({ logs });

@@ -8,7 +8,7 @@ import {
     type LocalHistorySessionsListInputV1, type LocalHistorySessionsListResultV1,
     type LocalHistorySourceV1, type LocalHistoryStatusInputV1, type LocalHistoryStatusResultV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
-import type { StorageItemRefV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
+import type { MachineStoragePolicyV1, StorageItemRefV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 
 import { configuration } from '@/configuration';
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
@@ -20,6 +20,7 @@ import {
     createAgentSessionsInventory, localHistoryEntryKey, localHistorySourceKey, readLeavesSoon, readLocalHistorySource,
     type AgentSessionInventoryItem, type LocalHistorySource,
 } from './inventory';
+import { agentSessionBulkRemove, agentSessionCleanup, readAgentCleanupDays } from './management';
 import { createKeptSessionsStore, keptSessionKey, readKeptSessionActivity, type KeptSession } from './keptSessions';
 
 const dayMs = 86_400_000;
@@ -32,6 +33,7 @@ type ProjectItems = (rows: readonly AgentSessionInventoryItem[]) => Promise<read
 }> | null)[]>;
 /** A null period is an explicit Never. An absent source has no current fact. */
 type Periods = ReadonlyMap<string, number | null>;
+type CleanupPeriods = MachineStoragePolicyV1['agentSessionCleanup'];
 
 const sameSource = (a: LocalHistorySourceV1, b: LocalHistorySourceV1) =>
     localHistorySourceKey(a) === localHistorySourceKey(b);
@@ -272,7 +274,8 @@ export function createLocalHistoryService(deps: Readonly<{
         });
     }
 
-    async function status(input: Unrouted<LocalHistoryStatusInputV1>, signal?: AbortSignal): Promise<LocalHistoryStatusResultV1> {
+    async function status(input: Unrouted<LocalHistoryStatusInputV1>, signal?: AbortSignal,
+        cleanupPeriods: CleanupPeriods = {}): Promise<LocalHistoryStatusResultV1> {
         const preview = input.retentionPreview;
         const previewOnly = preview && !input.includeTotals ? preview.source : undefined;
         const discovered = await discover(previewOnly ? [previewOnly.agentId] : undefined, signal);
@@ -328,7 +331,11 @@ export function createLocalHistoryService(deps: Readonly<{
                     canKeep: Boolean(source.keep),
                     retention: projectRetention(retention),
                     ...('failure' in outcome && { unavailableCode: outcome.failure.code }),
-                    olderThanDays: null, count: total?.count ?? null,
+                    ...(input.includeCleanupCapabilities && {
+                        bulkRemove: agentSessionBulkRemove(source.key.agentId, source.storage),
+                        cleanup: agentSessionCleanup(source),
+                    }),
+                    olderThanDays: readAgentCleanupDays(cleanupPeriods, source.key.agentId), count: total?.count ?? null,
                     sizeBytes: total?.sizeBytes ?? null,
                 };
             }),
@@ -414,7 +421,36 @@ export function createLocalHistoryService(deps: Readonly<{
         return result;
     }
 
-    return { inventory, status, list, due: async (_input?: unknown, signal?: AbortSignal) => readDue(signal), keep, letGo, setRetention, refreshKeptNotices,
+    async function cleanupSources(agentId: string, signal?: AbortSignal) {
+        const sources = await discover([agentId], signal);
+        const permitted = sources.filter(source => agentSessionCleanup(source).allowed);
+        if (!permitted.length) {
+            const capability = sources[0] ? agentSessionCleanup(sources[0]) : agentSessionBulkRemove(agentId, 'files');
+            throw Object.assign(new Error('Automatic Agent Session cleanup is unavailable'), {
+                code: capability.allowed ? 'local_history_source_unavailable' : capability.reason,
+            });
+        }
+        return permitted;
+    }
+
+    async function prepareCleanup(periods: CleanupPeriods, sources: readonly LocalHistorySource[], signal = lifetime.signal) {
+        const at = now();
+        const cutoff = (agentId: string) => at - (readAgentCleanupDays(periods, agentId) ?? Infinity) * dayMs;
+        const outcomes = await inventory.walk(sources, signal);
+        const selected = outcomes.flatMap(outcome => {
+            if ('failure' in outcome) throw outcome.failure;
+            return outcome.value.filter(({ candidate, source }) => candidate.updatedAtMs <= cutoff(source.key.agentId));
+        });
+        const rows = (await inventory.enrich(selected, { hydrate: false, annotate: true, signal }))
+            .filter(row => row.updatedAtMs <= cutoff(row.agentId));
+        const annotationsIncomplete = rows.some(row => row.annotation === 'unknown');
+        return { rows, annotationsIncomplete, find: (paths: readonly string[]) => inventory.findWithin(paths, selected, true) };
+    }
+
+    return { inventory, status, list, cleanupSources, prepareCleanup,
+        discoverCleanupSources: async (periods: CleanupPeriods) => (await discover(Object.keys(periods), lifetime.signal))
+            .filter(source => agentSessionCleanup(source).allowed && readAgentCleanupDays(periods, source.key.agentId) !== null),
+        due: async (_input?: unknown, signal?: AbortSignal) => readDue(signal), keep, letGo, setRetention, refreshKeptNotices,
         dispose() {
             lifetime.abort();
             for (const stop of watches.values()) stop();

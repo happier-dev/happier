@@ -138,6 +138,7 @@ export type StorageCategoryContext = Readonly<{
     discoveryPaths?: readonly string[];
     requestedPaths?: readonly string[];
     agentSessionRoots?: readonly string[];
+    findAgentSessions?: AgentSessionsInventory['find'];
     deps: StorageCategoryCatalogDeps;
     now: number;
     unusedBefore: number;

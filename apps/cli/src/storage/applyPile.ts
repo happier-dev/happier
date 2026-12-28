@@ -38,6 +38,9 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             const reviewedFacts = preloadedFacts ?? await readPileFacts(checked.ref, deps);
             if (reviewedFacts.classification.verdict === 'forbidden') throw new PileFactError('storage_forbidden', reviewedFacts.classification.reason);
             if (reviewedFacts.refusal) throw reviewedFacts.refusal;
+            if (reviewedFacts.item.categoryId === 'agentSessions' && (input.mode === 'delete' || input.emptyAfter)) {
+                throw new PileFactError('storage_forbidden', { code: 'unsupported', detail: { cause: 'agent_session_trash_required' } });
+            }
             if (reviewedFacts.expect !== checked.expect) throw new PileFactError('changed_since_review');
             const assertTrashAvailable = (facts: typeof reviewedFacts) => {
                 if (input.mode === 'trash' && !facts.trashAvailable) throw new PileFactError('storage_forbidden',

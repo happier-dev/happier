@@ -4552,7 +4552,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (listed.input !== admittedInput) parsed = { success: true as const, data: admittedInput = listed.input };
     }
     if (!existingAdmission && !options?.approvalReplay
-      && actionId === LOCAL_HISTORY_ACTION.setRetention) {
+      && (actionId === LOCAL_HISTORY_ACTION.setCleanup || actionId === LOCAL_HISTORY_ACTION.setRetention)) {
       const serverId = readRecord(admittedInput).serverId;
       if (ctx.serverId && typeof serverId === 'string' && !isSameHome(serverId, ctx.serverId, ctx)) {
         return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
@@ -5924,7 +5924,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (!review) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
       if ('ok' in review) return review;
       if (computeActionReviewDigestV1(actionId, review) !== confirmedReviewDigest) return reviewRefusal(review);
-      if (actionId === 'machines.pools.delete') admittedInput = review.actionArgs;
+      if (actionId === 'machines.pools.delete' || actionId === LOCAL_HISTORY_ACTION.setCleanup) admittedInput = review.actionArgs;
       const serviceStartReview = readNativeServiceStartApproval(actionId, review.actionArgs, review.preview);
       if (serviceStartReview?.ok === false) return serviceStartReview;
       if (serviceStartReview?.ok) ctx = { ...ctx, nativeServiceStartApproval: serviceStartReview.review };

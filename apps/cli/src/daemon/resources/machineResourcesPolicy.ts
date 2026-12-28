@@ -9,7 +9,7 @@ export type MachineResourcesPolicyRuntime = Readonly<{
   reload: () => Promise<void>;
   subscribe: (listener: () => void) => () => void;
   subscribeKey: (key: keyof MachineResourcesPolicyV1, listener: () => void) => () => void;
-  set: (input: unknown, options?: Readonly<{ signal?: AbortSignal }>) => Promise<MachineResourcesPolicyMutationResultV1>;
+  set: (input: unknown, options?: Parameters<typeof mutateMachineResourcesPolicyV1>[2]) => Promise<MachineResourcesPolicyMutationResultV1>;
   stop: () => void;
 }>;
 export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
