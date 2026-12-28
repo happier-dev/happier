@@ -1580,11 +1580,12 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
 
 /** Managed acquire admits submitted Session authoring before a Machine exists. */
 export function buildManagedAcquireAgentStartV1FromAuthoringDraft(
-    params: SessionSpawnNewInputFromAuthoringParams,
+    params: SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'authoringOrigin'>,
 ): ManagedAcquireAgentStartV1 {
     return ManagedAcquireAgentStartV1Schema.parse({
         ...resolveSessionAuthoringSpawnInput(params),
         ...resolveSessionAuthoringCreationInput(params),
+        ...(params.authoringOrigin ? { authoringOrigin: params.authoringOrigin } : {}),
     });
 }
 

@@ -1338,6 +1338,7 @@ export function useCreateNewSession(params: Readonly<{
                             initialReviewComments: opts.initialInputReviewComments,
                             sourceContext: submitted.sourceContext ?? null,
                             agentInstallConsent,
+                            authoringOrigin: submitted.authoringOrigin ?? undefined,
                             sideChatUiRouteV1: embeddedHost?.sideChatUiRouteV1,
                         }) }, captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: account.accountLifetime.scope,
                         credentialKey: resolveAuthCredentialsScopeKey(account.credentials) }));

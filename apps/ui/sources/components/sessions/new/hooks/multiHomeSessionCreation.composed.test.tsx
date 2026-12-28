@@ -1056,19 +1056,20 @@ describe('multi-Home Session creation composition', () => {
     it.each(['send', 'route-send', 'manual-send', 'preset-renamed', 'preset-renamed-reopened', 'preset-edited',
         'home-preset-renamed', 'home-preset-resized', 'home-preset-setup-changed', 'preset-read-pending', 'preset-read-pending-changed',
         'preset-read-cancelled', 'preset-read-pending-failed', 'preset-read-failed', 'preset-read-deleted', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
-        'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay',
+        'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay', 'encrypted-project-preset',
         'instructions-cancel', 'instructions-failure'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         const withInstructions = intent.startsWith('instructions-');
         const appStartsAfterEnrollment = intent === 'instructions-after-enrollment';
+        const encryptedProjectPreset = intent === 'encrypted-project-preset';
         const presetRenamed = intent === 'preset-renamed' || intent === 'preset-renamed-reopened';
         const presetEdited = intent === 'preset-edited';
         const replays = intent === 'instructions-replay';
         const homePreset = intent.startsWith('home-preset-');
         const reopenedBeforeRead = intent.startsWith('preset-read-');
         const presetStart = intent === 'instructions-preset' || appStartsAfterEnrollment || presetRenamed || presetEdited
-            || replays || homePreset || reopenedBeforeRead;
+            || replays || homePreset || reopenedBeforeRead || encryptedProjectPreset;
         const cancelsBeforeAcquisition = intent === 'instructions-cancel';
-        const secret = appStartsAfterEnrollment || homePreset ? new Uint8Array(32).fill(17) : null;
+        const secret = appStartsAfterEnrollment || homePreset || encryptedProjectPreset ? new Uint8Array(32).fill(17) : null;
         const { createLegacyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
         const { Encryption } = await import('@/sync/encryption/encryption');
@@ -1119,7 +1120,12 @@ describe('multi-Home Session creation composition', () => {
             accountHttpSettings = { collectionSpacesV1: catalog };
             storage.getState().applySettingsLocal({ collectionSpacesV1: catalog });
         }
-        const draftId = seedNewSessionDraftV1({ scope, seed: appStartsAfterEnrollment ? { sessionName: 'Guest session' } : { spaceMembership } });
+        const projectOrigin = encryptedProjectPreset ? {
+            kind: 'project', purpose: 'session', accountId: scope.accountId, page: 'overview',
+            workspace: { serverId: homeA.serverIdentityId!, workspaceId: 'original-project', machineId: 'machine-b', rootPath: '/workspace/project' },
+        } as const : undefined;
+        const draftId = seedNewSessionDraftV1({ scope, seed: appStartsAfterEnrollment ? { sessionName: 'Guest session' }
+            : { spaceMembership, ...(projectOrigin ? { origin: projectOrigin } : {}) } });
         if (!draftId) throw new Error('Expected captured managed draft');
         const seeded = readNewSessionDraftFromRepository({ scope, draftId });
         if (!seeded) throw new Error('Expected retained managed draft');
@@ -1421,7 +1427,7 @@ describe('multi-Home Session creation composition', () => {
                         });
                     } else {
                         picker().props.onSelectManagedMachine?.(selection, prewarms ? { prewarmAccountId: 'account-a' }
-                            : intent === 'send' || intent === 'cancel-start' || refusesStart ? { send: true } : undefined);
+                            : intent === 'send' || intent === 'cancel-start' || refusesStart || encryptedProjectPreset ? { send: true } : undefined);
                         if (intent === 'cancel') hook.getCurrent().managedMachineDraft?.cancel?.();
                     }
                 });
@@ -1556,6 +1562,11 @@ describe('multi-Home Session creation composition', () => {
                     requests: socketBoundary.fetches.mock.calls,
                 })).toBe(1);
             });
+            if (projectOrigin) {
+                expect(acquisitions[0]?.input).toHaveProperty('agentStart.authoringOrigin', projectOrigin);
+                expect(spawned).toEqual([]);
+                return;
+            }
             if (presetRenamed || reopenedBeforeRead || homePreset) {
                 expect(acquisitions[0]?.input).toHaveProperty('selection.revision', 2);
                 if (reopenedBeforeRead) expect(presetReads.filter(revision => revision === 2)).toHaveLength(1);
@@ -5201,7 +5212,11 @@ describe('multi-Home Session creation composition', () => {
         { edit: 'replace', launchHome: 'origin', birth: true, retireSource: false },
         { edit: 'replace', launchHome: 'other', birth: true, retireSource: false },
         { edit: 'replace', launchHome: 'other', birth: true, retireSource: true },
+        { edit: 'replace', launchHome: 'other', birth: 'missing', retireSource: false },
     ] as const)('explicit Send retains the seeded Project setup origin after $edit prompt editing and $launchHome launch Home selections (birth=$birth, retireSource=$retireSource)', async ({ edit, launchHome, birth, retireSource }) => {
+        const { log } = await import('@/log');
+        const originDiagnosticCount = () => log.getLogs().filter(line => line.startsWith('[SessionAuthoringOrigin]')).length;
+        const missingBirth = birth === 'missing';
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('', { applyConnectionManager: true }));
         await arrangeHomeB();
         const launchServerId = launchHome === 'origin' ? homeAScopeId : homeBScopeId;
@@ -5315,7 +5330,7 @@ describe('multi-Home Session creation composition', () => {
         };
         socketBoundary.emits.mockClear();
         const createHook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: launchServerId, draftId,
-            authoringOriginAtBirth: birth });
+            authoringOriginAtBirth: Boolean(birth) });
         try {
             // Send inherits the selected launch Account's defaults.
             // Let the real scoped reader admit its HTTP row before pressing the production action.
@@ -5368,7 +5383,7 @@ describe('multi-Home Session creation composition', () => {
             socketBoundary.result = { type: 'success', disposition: 'created', sessionId: record.id,
                 executionTarget: { serverId: launchServerId, machineId: 'machine-b' },
                 organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'origin-first-turn' } };
-            if (birth) {
+            if (birth && !missingBirth) {
                 const born = createSessionOwnerMetadataV1({ metadata: { ...metadata,
                     work: { ...metadata.work, authoringOriginV1: origin } } });
                 if (!born.ok) throw new Error('Expected admitted daemon birth owner fixture');
@@ -5386,6 +5401,7 @@ describe('multi-Home Session creation composition', () => {
                 } });
             }
             socketBoundary.emits.mockClear();
+            const diagnosticsBeforeSend = originDiagnosticCount();
             await act(async () => { await readProductionCreateAction(createHook.getCurrent())(); });
             const spawn = sessionSpawnCalls()[0];
             expect(spawn, JSON.stringify({ alerts: modalBoundary.alert.mock.calls,
@@ -5400,12 +5416,13 @@ describe('multi-Home Session creation composition', () => {
             });
             if (!birth) expect(spawn?.input).not.toHaveProperty('authoringOrigin');
             expect(record.ownerMetadata).toMatchObject({ t: 'plain', v: { work: {
-                memoryEnabled: false, viewPreferences: { toolCalls: 'shown' }, authoringOriginV1: origin,
+                memoryEnabled: false, viewPreferences: { toolCalls: 'shown' },
+                ...(!missingBirth ? { authoringOriginV1: origin } : {}),
             } } });
             if (birth) expect(originWrites).toHaveLength(0);
             else expect(writes.some(({ patch }) => patch.mode === 'owner' && patch.ownerMetadata.t === 'plain'
                 && patch.ownerMetadata.v.work?.authoringOriginV1?.comparisonId === origin.comparisonId)).toBe(true);
-            expect(relationships).toEqual([{ key: { kind: 'workspace-ref', serverId: homeAScopeId, id: origin.workspace.workspaceId },
+            expect(relationships).toEqual(missingBirth ? [] : [{ key: { kind: 'workspace-ref', serverId: homeAScopeId, id: origin.workspace.workspaceId },
                 session: { serverId: launchServerId, sessionId: record.id } }]);
             expect(record.metadata).not.toContain('original-comparison');
             expect(record.metadata).not.toContain('/original/project');
@@ -5425,6 +5442,13 @@ describe('multi-Home Session creation composition', () => {
                 draft: readNewSessionDraftFromRepository({ scope, draftId }), route: routeBoundary.params,
                 settingsScope: storage.getState().settingsScope,
             })).toHaveBeenCalled();
+            if (missingBirth) {
+                expect(originDiagnosticCount()).toBe(diagnosticsBeforeSend + 1);
+                expect(modalBoundary.alert).not.toHaveBeenCalled();
+                const cleared = readNewSessionDraftFromRepository({ scope, draftId });
+                expect(cleared?.input ?? '').toBe('');
+                expect(cleared?.launchUserAttemptId).toBeUndefined();
+            }
             if (edit === 'replace') {
                 await createHook.unmount();
                 const recoveredDraftId = crypto.randomUUID();
@@ -5474,25 +5498,30 @@ describe('multi-Home Session creation composition', () => {
                         return await boundaryBeforeRetirement?.(url, init) ?? null;
                     };
                 }
+                const diagnosticsBeforeRecovery = originDiagnosticCount();
                 const recovery = await renderHook(() => useNewSessionActionOperationReconciliation({
                     draftId: recoveredDraftId, requestId: recoveredAttemptId, draftScope: scope,
                     localCreationInFlight: false, disableDraftPersistence, resetLaunchRequestId, router,
                 }));
                 try {
                     if (retireSource) {
-                        await vi.waitFor(() => expect(observabilityBoundary.capture.mock.calls.some(([error]) =>
-                            typeof error === 'object' && error !== null && 'phase' in error && error.phase === 'authoring_origin')).toBe(true));
+                        await vi.waitFor(() => expect(originDiagnosticCount()).toBe(diagnosticsBeforeRecovery + 1));
                         expect(relationships).toHaveLength(1);
                         expect(originWrites).toHaveLength(originWritesBeforeRecovery);
                         expect(disableDraftPersistence).not.toHaveBeenCalled();
                         expect(readNewSessionDraftFromRepository({ scope, draftId: recoveredDraftId })).not.toBeNull();
                         return;
                     }
-                    await vi.waitFor(() => expect(relationships).toHaveLength(2));
+                    if (missingBirth) {
+                        await vi.waitFor(() => expect(originDiagnosticCount()).toBe(diagnosticsBeforeRecovery + 1));
+                        expect(relationships).toHaveLength(0);
+                    } else {
+                        await vi.waitFor(() => expect(relationships).toHaveLength(2));
+                    }
                     await vi.waitFor(() => expect(disableDraftPersistence).toHaveBeenCalledOnce());
                     expect(originWrites.length - originWritesBeforeRecovery).toBe(birth ? 0 : 1);
                     expect(sessionSpawnCalls()).toHaveLength(spawnCount);
-                    expect(record.ownerMetadata).toMatchObject({ t: 'plain', v: { work: { authoringOriginV1: origin } } });
+                    if (!missingBirth) expect(record.ownerMetadata).toMatchObject({ t: 'plain', v: { work: { authoringOriginV1: origin } } });
                 } finally { await recovery.unmount(); }
             }
         } finally {
@@ -5500,7 +5529,7 @@ describe('multi-Home Session creation composition', () => {
         }
     });
 
-    it('publishes the persisted origin during cold Session-shell Temporary computer recovery before retiring creator custody', async () => {
+    it.each([false, true])('settles cold Session-shell Temporary computer recovery when origin publication is refused=%s', async (refusePublication) => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();
         await selectHomeView({ version: 1, activeTargetKind: 'server', activeTargetId: homeBScopeId, groups: [] });
@@ -5567,7 +5596,8 @@ describe('multi-Home Session creation composition', () => {
             effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities },
             responsibleAccountId: null, responsibleAccount: null,
         });
-        let refusePublication = true;
+        const { log } = await import('@/log');
+        const logStart = log.getCount();
         let publicationAttempts = 0;
         sessionHttpBoundary = (url, init) => {
             if (new URL(url).pathname === ephemeralRunnerActivationPathV1(activationId)) return Response.json(projection);
@@ -5594,19 +5624,19 @@ describe('multi-Home Session creation composition', () => {
         });
         // Session-shell recovery already owns presentation; the real cold
         // recovery admits its retained draft through HTTP and canonical custody.
-        await expect(recover()).rejects.toMatchObject({ code: 'forbidden' });
-        expect(publicationAttempts).toBeGreaterThan(0);
-        expect(readNewSessionDraftFromRepository({ scope, draftId })?.authoringOrigin).toEqual(origin);
-        await expect(readAcceptedRunnerCreatorActivationBinding(scope, activationId)).resolves.toMatchObject({ sessionId: record.id });
-        refusePublication = false;
         await expect(recover()).resolves.toBe('settled');
-        expect(record.ownerMetadata).toMatchObject({ t: 'plain', v: { work: {
-            memoryEnabled: false, authoringOriginV1: origin,
-        } } });
+        expect(publicationAttempts).toBeGreaterThan(0);
+        if (record.ownerMetadata?.t !== 'plain') throw new Error('Expected plain owner metadata');
+        expect(record.ownerMetadata.v.work?.memoryEnabled).toBe(false);
+        expect(record.ownerMetadata.v.work?.authoringOriginV1).toEqual(refusePublication ? undefined : origin);
+        expect(log.getLogs().slice(logStart).filter(line => line.startsWith('[SessionAuthoringOrigin]'))).toEqual(
+            refusePublication ? [expect.stringContaining('"phase":"authoring_origin","code":"forbidden"')] : [],
+        );
         await expect(readAcceptedRunnerCreatorActivationBinding(scope, activationId)).rejects.toBeDefined();
         expect(record.metadata).not.toContain('/original/scripts');
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.temporaryComputerActivationRef ?? null).toBeNull();
 
+        if (refusePublication) return;
         // A live Send supplies its own completion. Canonical recovery must
         // not add a second provenance writer after that caller's checkpoint.
         const hotDraftId = `${draftId}-hot`;
