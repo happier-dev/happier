@@ -9,10 +9,7 @@ import { workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 
 import {
     projectAutomationRunState,
-    isTerminalAutomationRunState,
     type AutomationAssignmentInput,
-    type AutomationExecutionDispatchState,
-    type AutomationRunState,
     type AutomationTriggerKind,
 } from "./automationTypes";
 import { AutomationValidationError } from "./automationValidation";
@@ -40,18 +37,6 @@ import { runnableAutomationScheduleWhere } from './automationSchedulingService';
 import { listAccountEnvironmentControllersInTx } from '@/app/deployments/deploymentAdmission';
 import { emitAutomationAssignmentUpdated, publishAutomationAssignmentResidencyChangesInTx, readAutomationAssignmentResidencyChangesInTx, type AutomationAssignmentResidencyTarget } from './automationChangePublisher';
 import { listAssignedAutomationSourceMachinesForAccount, listAssignedAutomationSourceOwnerIds } from './automationEventStoredDefinitionService';
-
-type AutomationAssignmentWakeRun = Readonly<{
-    triggerId: string | null;
-    causeKind: "trigger" | "manual" | "conversation";
-    causeTriggerKind: AutomationTriggerKind | null;
-    state: AutomationRunState;
-    dueAt: Date;
-    leaseExpiresAt: Date | null;
-    executionDispatchState: AutomationExecutionDispatchState | null;
-    /** Omitted only by focused helper callers; persisted projections set it explicitly. */
-    assignedToMachine?: boolean;
-}>;
 
 const automationDaemonWakeAutomationScalarSelect = {
     id: true,
@@ -113,58 +98,6 @@ function earlierDate(left: Date | null, right: Date | null): Date | null {
     if (left === null) return right;
     if (right === null) return left;
     return left.getTime() < right.getTime() ? left : right;
-}
-
-/**
- * Canonical durable worker wake projection. It is a minimum of only facts
- * that can make this assignment claimable without relying on a socket hint.
- */
-export function resolveAutomationAssignmentNextClaimAt(params: Readonly<{
-    schedules: ReadonlyArray<{ triggerId: string; nextRunAt: Date | null }>;
-    runs: ReadonlyArray<AutomationAssignmentWakeRun>;
-}>): Date | null {
-    const candidates: Date[] = [];
-    const openScheduleTriggerIds = new Set<string>();
-    for (const run of params.runs) {
-        const triggerId = run.triggerId;
-        if (
-            triggerId !== null
-            && run.causeKind === "trigger"
-            && run.causeTriggerKind === "schedule"
-            && !isTerminalAutomationRunState(run.state)
-        ) {
-            openScheduleTriggerIds.add(triggerId);
-        }
-    }
-    for (const schedule of params.schedules) {
-        if (schedule.nextRunAt === null) continue;
-        if (!openScheduleTriggerIds.has(schedule.triggerId)) candidates.push(schedule.nextRunAt);
-    }
-    for (const run of params.runs) {
-        if (run.assignedToMachine === false || isTerminalAutomationRunState(run.state)) {
-            continue;
-        }
-        // Run lifecycle owns wake authority. A queued retry uses its retry dueAt,
-        // while a claimed/running Run must remain dormant until lease recovery,
-        // regardless of stale dispatch metadata.
-        if (run.state === "queued") {
-            candidates.push(run.dueAt);
-            continue;
-        }
-        if (
-            (run.state === "claimed" || run.state === "running")
-            && run.leaseExpiresAt !== null
-        ) {
-            // Reclaim follows workerLeaseContract (`leaseExpiresAt <= now`).
-            candidates.push(run.leaseExpiresAt);
-        }
-    }
-    if (candidates.length === 0) {
-        return null;
-    }
-    return candidates.reduce((earliest, candidate) =>
-        candidate.getTime() < earliest.getTime() ? candidate : earliest,
-    );
 }
 
 async function assertMachineAssignmentsCanBeWritten(params: {
