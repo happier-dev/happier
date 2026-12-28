@@ -42,6 +42,8 @@ type TerminalVendor = SimulatedVendor & {
   readDraftCaptures(): number;
   readAppliedEffort(): string | null;
   failNextSettingSubmit(): void;
+  showQuestion(screen: string, input: { questions: readonly unknown[] }, observedAnswers: Record<string, string>): Promise<string>;
+  readQuestionSubmissions(): number;
 };
 
 const withTerminal = (
@@ -72,11 +74,18 @@ const withTerminal = (
     ['╭───────────────────────────────────────────────╮', `│ > ${draft} │`, '╰───────────────────────────────────────────────╯', '  ' + modeMarkers[permissionMode]].join('\n');
   let permissionMode = 'default';
   const modeChanges: string[] = [];
+  let questionScreen: string | undefined;
+  let submitQuestion: (() => Promise<void>) | undefined;
+  let questionSubmissions = 0;
   const terminalModes = ['default', 'acceptEdits', 'plan', 'auto'];
   const control = createFakeControlPort({
     captures: [],
     onSendLiteralText(text) { draft += text; },
-    onSendSpecialKey(key) {
+    async onSendSpecialKey(key) {
+      if (key === 'Enter' && submitQuestion) {
+        await submitQuestion();
+        return;
+      }
       if (key === 'Escape') draft = '';
       if (key === 'Enter' && draft.startsWith('/effort ')) {
         if (failSettingSubmit) {
@@ -103,7 +112,7 @@ const withTerminal = (
       const result = await control.captureScreen();
       if (result.status !== 'captured') return result;
       const text = appliedEffort === null ? captureComposer() : `Set effort level to ${appliedEffort}\n${captureComposer()}`;
-      return { ...result, capture: { ...result.capture, text } };
+      return { ...result, capture: { ...result.capture, text: questionScreen ?? text } };
     },
   } : null);
   vi.mocked(terminal.service.captureInputState).mockImplementation(async () => ({
@@ -245,6 +254,23 @@ const withTerminal = (
       readDraftCaptures: () => draftCaptures,
       readAppliedEffort: () => appliedEffort,
       failNextSettingSubmit() { failSettingSubmit = true; },
+      readQuestionSubmissions: () => questionSubmissions,
+      async showQuestion(screen, toolInput, observedAnswers) {
+        await input;
+        const tool = { ...scope(), tool_name: 'AskUserQuestion', tool_input: toolInput,
+          tool_use_id: randomUUID(), permission_mode: permissionMode };
+        const before = { hook_event_name: 'PreToolUse', ...tool };
+        await hook(before);
+        await hooks?.onPermissionHook?.(before, { signal: new AbortController().signal });
+        questionScreen = screen;
+        submitQuestion = async () => {
+          questionScreen = undefined;
+          submitQuestion = undefined;
+          await hook({ hook_event_name: 'PostToolUse', ...tool, tool_response: { answers: observedAnswers } });
+          questionSubmissions++;
+        };
+        return tool.tool_use_id;
+      },
       async askForTool({ name, input }, runAllowedTool) {
         const tool = { ...scope(), tool_name: name, tool_input: input, tool_use_id: randomUUID(), permission_mode: permissionMode };
         await hook({ hook_event_name: 'PreToolUse', ...tool });
@@ -582,4 +608,54 @@ it('clears the command left in the composer by a failed App setting submit', () 
       expect(vendor.readDraft()).toBe('');
       expect(failed).toMatchObject({ status: 'failed' });
     } finally { await session.dispose(); }
+  }, true));
+
+it.each(['Amber', 'Blue'])('settles an App answer while Claude reports %s from its terminal', observedAnswer =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const question = 'Which probe color?';
+    const screen = await readFile(new URL(
+      '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.304-question-single.txt',
+      import.meta.url,
+    ), 'utf8');
+    const session = await openSession(engine, 'Ask which color to use');
+    let appResult: 'accepted' | Error | undefined;
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      expect(session.working).toBe(true);
+      const requestId = await vendor.showQuestion(screen, { questions: [{
+        question, header: 'Header Color', multiSelect: false,
+        options: [{ label: 'Amber', description: 'Warm amber probe color.' }, { label: 'Blue', description: 'Cool blue probe color.' }],
+      }] }, { [question]: observedAnswer });
+      await vi.waitFor(() => expect(Object.keys(session.pendingAsks)).toEqual([requestId]));
+
+      const answer = session.answerQuestions(['Amber']).then(
+        () => { appResult = 'accepted'; },
+        (error: Error) => { appResult = error; },
+      );
+      await vi.waitFor(() => {
+        if (vendor.readQuestionSubmissions() === 0 && appResult instanceof Error) throw appResult;
+        expect(vendor.readQuestionSubmissions(), 'Claude must report the submitted tool use').toBe(1);
+      }, { timeout: 5_000 });
+      await vi.waitFor(() => expect(appResult, 'The App must receive a result after the native hook returns').toBeDefined());
+      await answer;
+      if (observedAnswer === 'Amber') expect(appResult).toBe('accepted');
+      else expect(appResult).toMatchObject({ message: 'claude_unified_dialog_terminal_answer_failed' });
+      await vi.waitFor(() => {
+        const { requests, completedRequests } = session.readAppTranscriptSources().agentState;
+        expect(requests?.[requestId]).toBeUndefined();
+        expect(Object.keys(completedRequests ?? {})).toEqual([requestId]);
+        expect(completedRequests?.[requestId]).toMatchObject({
+          status: 'approved', structuredAnswersV1: { [question]: [observedAnswer] },
+        });
+      });
+      await vendor.say('The terminal question has been answered.');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    } finally {
+      const dispose = session.dispose();
+      // A hung acknowledgement can also hold Session shutdown. Report the assertion first.
+      if (vendor.readQuestionSubmissions() > 0 && appResult === undefined) void dispose.catch(() => undefined);
+      else await dispose;
+    }
   }, true));

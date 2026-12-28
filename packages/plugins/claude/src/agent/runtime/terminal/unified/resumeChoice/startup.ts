@@ -323,7 +323,14 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
     if (!prompt) return;
     prompt.observedApproved = approved;
     if (answers !== undefined) prompt.observedAnswers = answers;
-    if (applyingDecision) return;
+    if (applyingDecision) {
+      // The provider observation must reach the host before verification finishes.
+      // Host settlement may wait for that acknowledgement, so the observer cannot.
+      void settleNativePrompt(prompt).catch(() => {
+        params.ctx.logger.warn('[ClaudeUnifiedTerminal] Native prompt settlement failed');
+      });
+      return;
+    }
     await settleNativePrompt(prompt);
     if (nativePrompt === prompt) nativePrompt = null;
     if (pendingNativePrompt === prompt) await cancelPending();
@@ -576,10 +583,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
         } finally {
           applyingDecision = false;
           const prompt = pendingNativePrompt;
-          if (prompt?.observedApproved !== undefined) {
-            await settleNativePrompt(prompt);
-            if (nativePrompt === prompt) nativePrompt = null;
-          }
+          if (prompt?.observedApproved !== undefined && nativePrompt === prompt) nativePrompt = null;
         }
       },
     }).then(async (result) => {

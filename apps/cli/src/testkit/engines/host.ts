@@ -1,4 +1,5 @@
 import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -605,7 +606,7 @@ export async function openSession(
     async answerQuestions(labels) {
       const { requestId: id } = await readAnswer(readState, 'approved');
       const response = labels === null ? { approved: false }
-        : { approved: true, answers: readQuestionAnswers(readState().requests![id]!.arguments, labels) };
+        : { approved: true, answers: readQuestionAnswers(readState().requests![id]!, labels) };
       const result = await rpc.handlers.get('session.user_action.answer')!({ id, ...response });
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
@@ -690,10 +691,16 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
 }
 
 /** The background Run path: the Run owner a person's or Workflow's start reaches, with the same declaration and plugin runtime. */
-function readQuestionAnswers(input: unknown, labels: readonly string[]): Record<string, string[]> {
-  const form = input as { questions: readonly { id: string; options: readonly { id: string; label: string }[] }[] };
-  return Object.fromEntries(form.questions.map((question, index) => [question.id,
-    [question.options.find(({ label }) => label === labels[index])!.id]]));
+function readQuestionAnswers(request: NonNullable<AgentState['requests']>[string], labels: readonly string[]): Record<string, string[]> {
+  const { questions } = buildAgentRequestSemanticSummary({
+    kind: 'user_action', toolName: request.tool, toolInput: request.arguments, questionV1: request.questionV1,
+  });
+  if (questions.length !== labels.length) throw new Error(`Expected ${labels.length} questions, found ${questions.length}`);
+  return Object.fromEntries(questions.map((question, index) => {
+    const choice = question.choices.find(({ label }) => label === labels[index]);
+    if (!choice) throw new Error(`The person is not offered '${labels[index]}' for '${question.question}'`);
+    return [question.answerKey, [choice.value]];
+  }));
 }
 
 export async function startRun(
@@ -908,7 +915,7 @@ export async function startRun(
       async answerQuestions(labels) {
         const { requestId } = await readAnswer(readAskState, 'approved');
         const response = labels === null ? { approved: false }
-          : { answers: readQuestionAnswers(readAskState().requests![requestId]!.arguments, labels) };
+          : { answers: readQuestionAnswers(readAskState().requests![requestId]!, labels) };
         const result = await host.completePermissionRequest(runId, { requestId, ...response },
           { kind: 'accountUser', relationship: 'owner', accountId: 'engine-test-person' });
         if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);
