@@ -46,17 +46,27 @@ function comparisonStatus(changeType: string): string {
   return changes.includes('edit') ? 'modified' : changeType;
 }
 
-/** Resolve the newest recorded iteration for this exact head, independent of the target tip. */
+/** Prefer the recorded source and target pair. A moving target may have no iteration of its own. */
 export async function readAzureComparisonIteration(
   address: Parameters<typeof readAzureIterationObservation>[0],
-  headOid: string,
+  revision: Revision,
   dependencies: AzureDetailReadDependenciesV1,
 ) {
   const iterations = await readAzureIterationObservation(address, dependencies);
   if (!iterations.ok) return { kind: 'unavailable' as const, failure: projectAzureSourceFailure(iterations.failure) };
-  const iteration = iterations.value.rows
-    .filter(({ raw }) => readCommitId(raw.sourceRefCommit)?.toLowerCase() === headOid.toLowerCase())
-    .reduce<(typeof iterations.value.rows)[number] | null>((latest, next) => latest && latest.id > next.id ? latest : next, null);
+  const headOid = revision.headOid.toLowerCase();
+  const baseOid = revision.baseOid.toLowerCase();
+  let latestHead: (typeof iterations.value.rows)[number] | undefined;
+  let latestPair: typeof latestHead;
+  for (const candidate of iterations.value.rows) {
+    if (readCommitId(candidate.raw.sourceRefCommit)?.toLowerCase() !== headOid) continue;
+    if (!latestHead || candidate.id > latestHead.id) latestHead = candidate;
+    if (readCommitId(candidate.raw.targetRefCommit)?.toLowerCase() === baseOid
+      && (!latestPair || candidate.id > latestPair.id)) {
+      latestPair = candidate;
+    }
+  }
+  const iteration = latestPair ?? latestHead;
   const beforeOid = iteration && readCommitId(iteration.raw.commonRefCommit)?.toLowerCase();
   if (!iteration || !beforeOid || !FULL_COMMIT.test(beforeOid)) return { kind: 'missing' as const };
   return { kind: 'recorded' as const, id: iteration.id, beforeOid };
@@ -75,7 +85,7 @@ export async function readAzureComparison(input: Readonly<{
   url: string | undefined;
 }>, dependencies: AzureDetailReadDependenciesV1): Promise<AzureIterationChangesResultV1> {
   const { address, revision, row } = input;
-  const iteration = await readAzureComparisonIteration(address, revision.headOid, dependencies);
+  const iteration = await readAzureComparisonIteration(address, revision, dependencies);
   if (iteration.kind === 'unavailable') return iteration;
   if (iteration.kind === 'missing') {
     return { kind: 'unavailable', failure: createAzureSourceFailure({

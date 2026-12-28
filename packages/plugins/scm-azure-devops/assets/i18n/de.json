@@ -297,6 +297,7 @@
   "plugins.azureDevops.ui.publication.reply.publish": "Antwort veröffentlichen",
   "plugins.azureDevops.ui.publication.reply.title": "Eine vorgeschlagene Antwort veröffentlichen",
   "plugins.azureDevops.ui.publication.summaryRequired": "Füge eine Zusammenfassung hinzu, bevor du dieses Urteil veröffentlichst.",
+  "plugins.azureDevops.ui.publication.settlementUnrecorded": "Auf Azure DevOps veröffentlicht, aber Happier konnte es nicht speichern.",
   "plugins.azureDevops.ui.publication.threadMissing": "Es wurde nichts veröffentlicht, weil dieser Thread nicht mehr vorhanden ist.",
   "plugins.azureDevops.ui.publication.title": "Review veröffentlichen",
   "plugins.azureDevops.ui.publication.verdict": "Review-Urteil",

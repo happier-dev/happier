@@ -86,6 +86,7 @@ export const AzureReviewPublicationResultV1Schema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('settled'),
     publication: ReviewCommentPublicationResultV1ProtocolSchema,
+    settlement: defineProtocolLiteral('unrecorded').optional(),
     observation: TriageSourceObservationV1Schema.optional(),
     failure: TriageSourceFailureV1Schema.optional(),
   }, { policy: 'closed' }),

@@ -297,6 +297,7 @@
   "plugins.azureDevops.ui.publication.reply.publish": "Publish reply",
   "plugins.azureDevops.ui.publication.reply.title": "Publish a proposed reply",
   "plugins.azureDevops.ui.publication.summaryRequired": "Add a summary before publishing this verdict.",
+  "plugins.azureDevops.ui.publication.settlementUnrecorded": "已发布到 Azure DevOps，但 Happier 未能记录。",
   "plugins.azureDevops.ui.publication.threadMissing": "Nothing was published because this thread no longer exists.",
   "plugins.azureDevops.ui.publication.title": "Publish review",
   "plugins.azureDevops.ui.publication.verdict": "Review verdict",

@@ -1063,15 +1063,16 @@ async function readCurrentAzureReviewWorkspaceProviderProof(input: Readonly<{
     if (!sameAzureRevision(observed.headSha, observed.nativeRevision)) {
       return { kind: 'refused', reason: 'observedHeadMoved' };
     }
+    const revision = { baseOid: observed.baseSha, headOid: observed.headSha };
     const iteration = await readAzureComparisonIteration({
       project: scope.projectName, repositoryId: scope.repository.id, pullRequestId: row.pullRequestId,
-    }, observed.headSha, { client: authorized.client, signal: input.signal });
+    }, revision, { client: authorized.client, signal: input.signal });
     if (iteration.kind === 'unavailable') return { kind: 'unavailable', reason: 'account', failure: iteration.failure };
     if (iteration.kind === 'missing') return { kind: 'refused', reason: 'observedHeadMoved' };
 
     const comparisonSource = buildAzureComparisonSource({
       instance: request.instance, localRef, repository: route.routingToken, routingToken: route.routingToken, row,
-      revision: { baseOid: observed.baseSha, headOid: observed.headSha },
+      revision,
     });
     const sourceTip = readAzurePreparedSourceTip(row);
     if (comparisonSource === null || sourceTip === null) return { kind: 'refused', reason: 'pullRequestMoved' };

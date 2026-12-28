@@ -99,7 +99,7 @@ export const AZURE_DETAIL_TABS_V1: readonly AzureDetailTabDeclarationV1[] = Obje
     retainedState: 'nothing: statuses, policy and build projections, scroll and expansion'
       + ' remount from defaults',
     readPlane: 'policies' as const,
-    scrollOwner: 'list' as const,
+    scrollOwner: 'scrollArea' as const,
   }),
   Object.freeze({
     id: 'review' as const,

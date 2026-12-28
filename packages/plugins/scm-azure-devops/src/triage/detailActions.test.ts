@@ -408,6 +408,44 @@ describe('Azure iteration changes plane', () => {
     expect(await read({ ...pinned, headOid: 'f'.repeat(40) })).toMatchObject({ kind: 'unavailable' });
   });
 
+  it('uses the recorded target for two iterations with the same source commit', async () => {
+    const headOid = 'a'.repeat(40);
+    const earlierBase = 'b'.repeat(40);
+    const retargetedBase = 'c'.repeat(40);
+    const earlierCommon = 'd'.repeat(40);
+    const retargetedCommon = 'e'.repeat(40);
+    const seam = harness((url) => {
+      if (new URL(url).pathname.endsWith('/iterations')) return collection([
+        { id: 1, sourceRefCommit: { commitId: headOid }, targetRefCommit: { commitId: earlierBase }, commonRefCommit: { commitId: earlierCommon } },
+        { id: 2, sourceRefCommit: { commitId: headOid }, targetRefCommit: { commitId: retargetedBase }, commonRefCommit: { commitId: retargetedCommon }, reason: 'retarget' },
+      ]);
+      if (url.includes('/iterations/1/changes')) {
+        return { body: { changeEntries: [{ changeType: 'edit', item: { path: '/src/before.ts' } }] } };
+      }
+      if (url.includes('/iterations/2/changes')) {
+        return { body: { changeEntries: [{ changeType: 'edit', item: { path: '/src/after.ts' } }] } };
+      }
+      return undefined;
+    });
+    const read = async (baseOid: string) => AzureIterationChangesResultV1Schema.parse(
+      await listAzureDevOpsIterationChanges(planeInput({ comparison: { baseOid, headOid } }), seam.context),
+    );
+
+    expect(await read(earlierBase)).toMatchObject({
+      kind: 'changedFiles', rows: [{ path: 'src/before.ts' }],
+      comparison: { baseOid: earlierBase, headOid, beforeOid: earlierCommon },
+    });
+    expect(await read(retargetedBase)).toMatchObject({
+      kind: 'changedFiles', rows: [{ path: 'src/after.ts' }],
+      comparison: { baseOid: retargetedBase, headOid, beforeOid: retargetedCommon },
+    });
+    const advancedBase = 'f'.repeat(40);
+    expect(await read(advancedBase)).toMatchObject({
+      kind: 'changedFiles', rows: [{ path: 'src/after.ts' }],
+      comparison: { baseOid: advancedBase, headOid, beforeOid: retargetedCommon },
+    });
+  });
+
   it('uses compareTo=0 while never path-addressing iteration 0', async () => {
     const seam = harness(() => undefined);
     // A `0` iteration id is refused by the published input shape, before a URL
@@ -660,6 +698,25 @@ describe('Azure policies plane', () => {
 /* ------------------------------------------------------------------- threads */
 
 describe('Azure threads read', () => {
+  it('omits deleted threads and comments without counting malformed rows', async () => {
+    const seam = harness((url) => url.includes('/threads') ? collection([
+      { id: 7, comments: [
+        { id: 1, content: 'Live comment' },
+        { id: 2, isDeleted: true, content: 'Deleted comment' },
+        { isDeleted: true },
+      ] },
+      { id: 8, isDeleted: true, comments: [{ id: 1, content: 'Deleted thread' }] },
+    ]) : undefined);
+
+    const settled = AzureThreadsResultV1Schema.parse(
+      await readAzureDevOpsThreads(planeInput(), seam.context),
+    );
+
+    if (settled.kind !== 'threads') throw new Error('the threads read must settle');
+    expect(settled.rows).toEqual([{ id: '7', comments: [{ id: '1', content: 'Live comment' }], omittedCommentCount: 0 }]);
+    expect(settled.omittedRowCount).toBe(0);
+  });
+
   it('keeps an unanchored remark instead of dropping it', async () => {
     const seam = harness((url) => (
       url.includes('/threads')

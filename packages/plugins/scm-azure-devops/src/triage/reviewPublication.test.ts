@@ -178,7 +178,7 @@ function verdictMarker(correlation = VERDICT_CORRELATION): string {
   return `<!-- happier-review-verdict:v1:${correlation} -->`;
 }
 
-function thread(id: number, comments: readonly Readonly<{ id: number; content: string }>[]) {
+function thread(id: number, comments: readonly Readonly<{ id: number; content: string; isDeleted?: boolean }>[]) {
   return { id, comments };
 }
 
@@ -483,6 +483,7 @@ describe('Azure DevOps Reviews publication', () => {
 
   it('treats a malformed raw thread row as incomplete reconciliation and never risks a duplicate', async () => {
     const { context, requests } = harness({
+      claimDisposition: 'reconcile',
       threadReads: [
         { value: [{ id: 'not-an-integer', comments: [{ id: 4, content: 'possibly the marker' }] }] },
       ],
@@ -514,6 +515,7 @@ describe('Azure DevOps Reviews publication', () => {
     // at all, and would skip the mandatory post-mutation observation entirely.
     expect(result).toMatchObject({
       kind: 'settled',
+      settlement: 'unrecorded',
       publication: { entries: [{ outcome: { kind: 'published', externalRef: '900:901' } }] },
       failure: { code: 'azure-devops/publication-settlement-unconfirmed' },
     });
@@ -522,6 +524,41 @@ describe('Azure DevOps Reviews publication', () => {
     // state, and an internal settlement failure is not an exception.
     expect(new URL(requests.at(-1)!.url).pathname.toLowerCase())
       .toMatch(/\/pullrequests\/17$/u);
+  });
+
+  it.each(['entry', 'summary'] as const)('retries an unsent %s when its initial thread read fails', async (route) => {
+    const isSummary = route === 'summary';
+    const publicationPlan = plan(isSummary ? {
+      entries: [summaryEntry('summary')],
+      verdict: { kind: 'comment', body: 'Overall summary' },
+    } : {});
+    let reads = 0;
+    const { context, requests, claimedPlans } = harness({
+      respond: ({ method, url }) => {
+        if (method === 'GET' && new URL(url).pathname.endsWith('/threads') && reads++ === 0) {
+          return { status: 503, body: { message: 'Thread inventory unavailable' } };
+        }
+        return undefined;
+      },
+    });
+
+    const publicationRequest = request(publicationPlan);
+    const failure = { kind: 'failed', code: 'azure-devops/server-error' };
+    const expected = {
+      entries: [{ outcome: failure }],
+      verdict: isSummary ? { outcome: failure } : { kind: 'notRequested' },
+    };
+    await expect(submitAzureDevOpsPullRequestReview(publicationRequest, context)).resolves.toMatchObject({
+      kind: 'settled', publication: expected, failure: { code: failure.code },
+    });
+    expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: expected } });
+    expect(providerWrites(requests)).toHaveLength(0);
+
+    await expect(submitAzureDevOpsPullRequestReview(publicationRequest, context)).resolves.toMatchObject({
+      kind: 'settled',
+      publication: { entries: [{ outcome: { kind: 'published', externalRef: '900:901' } }] },
+    });
+    expect(threadWrites(requests)).toHaveLength(1);
   });
 
   it('reports an accepted but undecodable entry write as uncertain, never as failed', async () => {
@@ -753,6 +790,41 @@ describe('Azure DevOps Reviews publication', () => {
     });
     expect(claimedPlans).toHaveLength(0);
     expect(threadWrites(requests)).toHaveLength(0);
+  });
+
+  it.each([false, true])('uses inline reads only for inline entries (inline work: %s)', async (mixed) => {
+    const finding = { ...entry('summary-finding'), placement: 'summary' as const };
+    const { context, requests } = harness({
+      respond: ({ method, url }) => method === 'GET' && new URL(url).pathname.endsWith('/iterations')
+        ? { status: 503, body: { message: 'Iteration unavailable' } }
+        : undefined,
+    });
+    const result = await submitAzureDevOpsPullRequestReview(request(plan({
+      entries: mixed ? [finding, entry('inline-comment')] : [finding],
+      verdict: { kind: 'comment', body: 'Overall summary' },
+    })), context);
+
+    expect(result).toMatchObject(mixed ? {
+      kind: 'settled',
+      publication: {
+        entries: [
+          { outcome: { kind: 'skippedPriorFailure' } },
+          { outcome: { kind: 'failed', code: 'azure-devops/server-error' } },
+        ],
+        verdict: { outcome: { kind: 'skippedPriorFailure' } },
+      },
+    } : {
+      kind: 'settled',
+      publication: {
+        entries: [{ outcome: { kind: 'published', externalRef: '900:901' } }],
+        verdict: { outcome: { kind: 'published', externalRef: '900:901' } },
+      },
+    });
+    expect(requests.filter(({ url }) => new URL(url).pathname.endsWith('/iterations'))).toHaveLength(mixed ? 1 : 0);
+    if (mixed) expect(threadWrites(requests)).toHaveLength(0);
+    else expect(threadWrites(requests)).toMatchObject([{
+      body: { comments: [{ content: expect.stringContaining(finding.body) }] },
+    }]);
   });
 
   it('folds diff-less entries into one verdict summary in plan order while publishing inline entries first', async () => {
@@ -1158,7 +1230,7 @@ describe('Azure DevOps Reviews publication', () => {
     expect(requests).toHaveLength(0);
   });
 
-  it('rejects a missing exact reply parent before the canonical claim and any write', async () => {
+  it('rejects a reply parent deleted after loading before the canonical claim and any write', async () => {
     const replyPlan = plan({
       target: {
         ...plan().target,
@@ -1170,7 +1242,10 @@ describe('Azure DevOps Reviews publication', () => {
       verdict: null,
     });
     const { context, requests, claimedPlans } = harness({
-      threadReads: [{ value: [thread(7, [{ id: 11, content: 'The only current parent' }])] }],
+      threadReads: [{ value: [thread(7, [
+        { id: 11, content: 'The only current parent' },
+        { id: 12, content: 'The parent selected at load', isDeleted: true },
+      ])] }],
     });
 
     const result = await replyAzureDevOpsPullRequestThread({

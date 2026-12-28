@@ -615,10 +615,13 @@ function FilesPanel({
 /* -------------------------------------------------------------------- Policies */
 
 function StandalonePoliciesPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
-  return <PoliciesPanel controller={useAzurePolicies(input)} />;
+  return <PoliciesPanel controller={useAzurePolicies(input)} refreshInPanel />;
 }
 
-function PoliciesPanel({ controller }: Readonly<{ controller: ReturnType<typeof useAzurePolicies> }>): React.ReactElement {
+function PoliciesPanel({ controller, refreshInPanel }: Readonly<{
+  controller: ReturnType<typeof useAzurePolicies>;
+  refreshInPanel?: true;
+}>): React.ReactElement {
   const text = usePluginTranslation();
   const state: AzureReadStateV1<AzurePoliciesViewV1> = controller.state;
 
@@ -751,7 +754,7 @@ function PoliciesPanel({ controller }: Readonly<{ controller: ReturnType<typeof 
             <ItemGroup>{builds.map((row) => <React.Fragment key={row.evaluationId}>{renderEvaluation(row)}</React.Fragment>)}</ItemGroup>
           </List>
         )}
-        <Row gap="small">
+        {refreshInPanel ? <Row gap="small">
           <Action.Refresh
             onRefresh={controller.refresh}
             disabled={state.pending}
@@ -759,7 +762,7 @@ function PoliciesPanel({ controller }: Readonly<{ controller: ReturnType<typeof 
             accessibilityLabel="Re-read the policies from Azure DevOps"
             accessibilityLabelKey="plugins.azureDevops.ui.rereadPolicies"
           />
-        </Row>
+        </Row> : null}
     </Stack>
   );
 }
@@ -1087,7 +1090,9 @@ function AzureDetailBody({
   const iterations = useAzureIterations(input, activePanel === 'overview' || activePanel === 'activity' || activePanel === 'files');
   const offerStatus = useTriageEvidenceDisclosure().primaryWrite?.offerStatus;
   const publishesStatus = offerStatus !== undefined && mountedPanel !== undefined && mountedPanel !== 'actions';
-  const policies = useAzurePolicies(input, { active: publishesStatus || mountedPanel === 'overview' || mountedPanel === 'checks' });
+  const policiesActive = publishesStatus || mountedPanel === 'overview' || mountedPanel === 'checks';
+  const policies = useAzurePolicies(input, { active: policiesActive });
+  useTriagePageRefresh(policiesActive ? policies.refresh : undefined);
   const policyView = policies.state.kind === 'ready' && policies.state.failure === null ? policies.state.value : null;
   const policyRollup = React.useMemo(() => policyView === null ? null : projectAzurePolicyRollup(policyView), [policyView]);
   const checksReading = policies.state.kind === 'loading';

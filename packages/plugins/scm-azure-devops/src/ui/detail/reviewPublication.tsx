@@ -150,6 +150,12 @@ const buildSingleThreadInput = (input: TriageDetailSurfaceInputV1, { proposals: 
 function readPublicationAnswer(value: unknown, text: PluginTranslate): TriageReviewPublicationAnswerV1 | null {
   const parsed = AzureReviewPublicationResultV1Schema.safeParse(value);
   if (!parsed.success) return null;
+  if (parsed.data.kind === 'settled' && parsed.data.settlement === 'unrecorded') {
+    return { ...parsed.data, unrecorded: {
+      title: text('plugins.azureDevops.ui.publication.settlementUnrecorded', 'Published on Azure DevOps, but Happier could not record it.'),
+      description: text('plugins.triage.publication.reload', 'Reload this entry before deciding whether to try again.'),
+    } };
+  }
   return parsed.data.kind === 'rejected' && parsed.data.reason === 'thread-not-found'
     ? { ...parsed.data, title: text('plugins.azureDevops.ui.publication.threadMissing', 'Nothing was published because this thread no longer exists.') }
     : parsed.data;

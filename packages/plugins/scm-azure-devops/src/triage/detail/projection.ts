@@ -139,6 +139,7 @@ export type AzurePageProjectionV1<TRow> = Readonly<{
 function projectRows<TRow>(
   values: readonly unknown[],
   projectOne: (row: JsonRecord) => Readonly<{ row: TRow; truncated: boolean }> | null,
+  skip?: (row: JsonRecord) => boolean,
 ): AzurePageProjectionV1<TRow> {
   const rows: TRow[] = [];
   let omitted = 0;
@@ -148,6 +149,7 @@ function projectRows<TRow>(
       omitted += 1;
       continue;
     }
+    if (skip?.(candidate)) continue;
     const projected = projectOne(candidate);
     if (projected === null) {
       omitted += 1;
@@ -449,6 +451,10 @@ export type AzureProjectedThreadRowV1 = Readonly<{
   truncated?: true;
 }>;
 
+export function isDeletedAzureThreadEntry(row: JsonRecord | null): boolean {
+  return row?.isDeleted === true;
+}
+
 export function projectAzureThreadRows(
   rows: readonly unknown[],
   bounds: AzureDetailBoundsV1,
@@ -487,6 +493,7 @@ export function projectAzureThreadRows(
           truncated: commentTruncated,
         };
       },
+      isDeletedAzureThreadEntry,
     );
 
     const truncated = (status?.truncated ?? false)
@@ -504,5 +511,5 @@ export function projectAzureThreadRows(
       }),
       truncated,
     };
-  });
+  }, isDeletedAzureThreadEntry);
 }
