@@ -96,7 +96,7 @@ Bundled and externally installed plugins reach these Actions through the same `a
 
 ### Input guidance
 
-- `includeChildren` (boolean): Include children
+- `includeChildren` (boolean): Include tokens made by other tokens
 - `tokenId` (text): Token id
 
 ## `account.apiTokens.revoke`
@@ -2045,8 +2045,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `sort` (select): Sort
+- `audience` (select): Show
 - `artifactIds` (text_list): Artifact ids
-- `audience` (text): Audience
 - `sharedWithTeamId` (text): Shared with team id
 - `sharedFolderId` (text): Shared folder id
 - `teamResourceKind` (select): Team resource kind
@@ -2156,6 +2156,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `preserveExisting` (boolean): Keep the link that is already there
 - `artifactId` (text, required): Artifact id
 - `expiresAt` (integer): Expires at
 - `maxUses` (integer): Max uses
@@ -2163,7 +2164,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `commentMode` (select): Comment mode
 - `commentVisibility` (select): Comment visibility
 - `networkOff` (boolean): Network off
-- `preserveExisting` (boolean): Preserve existing
 - `audience` (select): Audience
 - `cloudDestination` (json): Cloud destination
 - `clientId` (text): Client id
@@ -7360,7 +7360,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `projectSourceId` (text): Project source
 - `machineId` (text): Machine
 - `environmentIds` (json): Exact Environment headers
-- `includeDeleted` (boolean): Include deleted
+- `includeDeleted` (boolean): Include deleted Environments
 - `includeTotal` (boolean): Include total
 - `includeNativePreviewAvailability` (boolean): Include native preview availability
 - `projection` (select): Projection
@@ -7437,7 +7437,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `hostedEvents` (boolean): Collect hosted Product events
 - `collector` (json): Collector, or null to turn off
 - `publicCollectorDomain` (json): Public HTTPS Domain on the collector App
-- `rotate` (boolean): Rotate the ingest token
+- `rotate` (boolean): Replace the ingest token; the old one stops working
 - `confirmDelete` (boolean): Delete telemetry on the previous collector
 - `capabilities` (json): Capabilities
 
@@ -7456,7 +7456,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text, required): Home
 - `environmentId` (text, required): Environment
 - `expectedRevision` (number, required): Environment revision
-- `mode` (text): Preview without saving
+- `mode` (select): Preview without saving
 - `patch.buildMachineId` (text): Build Machine
 - `patch.protection` (text): Protection
 - `patch.deployerMode` (text): Who can deploy
@@ -7584,10 +7584,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text, required): Home
 - `environmentId` (text, required): Environment
+- `live` (boolean): Ask the platform what it is doing now
+- `variables` (boolean): Include the variables
 - `targetLinkId` (text, required): Target link id
 - `deploymentId` (text): Deployment id
-- `variables` (boolean): Variables
-- `live` (boolean): Live
 
 ## `deployments.prepare`
 
@@ -7692,6 +7692,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text, required): Home
 - `environmentId` (text, required): Environment
+- `inProgressOnly` (boolean): Only deployments in progress
+- `attemptsOnly` (boolean): Leave out skipped deployments
 - `teardownRequestKey` (text): Teardown request key
 - `state` (select): State
 - `actorAccountId` (text): Actor account id
@@ -7699,8 +7701,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `requestedAtToMs` (integer): Requested at to ms
 - `operation` (select): Operation
 - `orderBy` (select): Order by
-- `inProgressOnly` (boolean): In progress only
-- `attemptsOnly` (boolean): Attempts only
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
 
@@ -7886,7 +7886,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text, required): Home
 - `environmentId` (text, required): Environment
 - `reason` (text, required): Teardown reason
-- `mode` (text): Preview without applying
+- `mode` (select): Preview without applying
 - `removeEnvironment` (boolean): Remove saved Environment
 - `targetLinkId` (text): Deployment target
 - `requestKey` (text): Request identity
@@ -7912,6 +7912,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `projectSourceId` (text): Existing Project source
 - `newProject` (json): New Project and owner
 - `templateRef` (json, required): Pinned registry app
+- `intent` (select): If the app is already installed
 - `environment` (json, required): Environment
 - `target` (json, required): Runtime target
 - `destination` (json, required): Stored definition
@@ -7922,7 +7923,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `domainBindings` (json): Domain bindings
 - `deploy` (json): Deploy after committing the definition and bindings
 - `appMappingCorrection` (json): App mapping correction
-- `intent` (text): Intent
 - `managedRetention` (select): Managed retention
 - `volumeBindings` (json): Volume bindings
 - `companions` (text_list): Companions
@@ -7971,7 +7971,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `target` (json, required): Destination
 - `windowId` (text): Existing window
-- `chrome` (text): Chrome
+- `chrome` (select): Window
 - `clientId` (text): Client id
 
 ## `devices.simulator.accessibility.press`
@@ -8838,7 +8838,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cursor` (text): Page cursor
 - `limit` (integer): Page size
 - `anchorTask` (json): Task reference
-- `scope` (text): Scope
+- `scope` (select): Show
 - `sharedWithTeamId` (text): Shared with team id
 - `anchorKinds` (json): Anchor kinds
 - `anchorSessionId` (text): Anchor session id
@@ -9388,10 +9388,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `modelId` (text): Model id — Optional explicit model for the run backend. Assign the model option.value string, not the &#123;value,label&#125; choice object or a stamped Session snapshot. Attached omission inherits the applied parent choice; independent starts use defaults. A model named alone stays on the Provider its caller runs on; name another Provider with providerConnectionId beside it, or both in modelSelection &#123;agentTargetKey, providerConnectionId, modelId&#125;.
 - `configOptions` (json): Config options (e.g. reasoning effort) — Optional scalar overrides keyed by config-option ids, e.g. &#123;"reasoning_effort":"high"&#125;. Supply draftInput.modelId for model-scoped choices. Config-option choices name ids; read agents.config_options.list with modelId for their value choices. These are not stamped Session configuration fields. Merged into sessionConfigOptionOverrides at the boundary; a conflict fails with invalid_parameters.
 - `connectedServices` (textarea): Connected services (json) — Optional connected-services selection for the run backend. Accepts "native", a per-service string ("&lt;service&gt;" for its saved Account default, "&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.
+- `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
 - `allowedTools` (text_list): Allowed tools
 - `unlistedTools` (select): Unlisted tools
-- `workspaceWrites` (text): Workspace writes
 - `kind` (select): Kind
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
@@ -9981,10 +9981,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `billingHistory` (boolean): Billing history of one Account
 - `cursor` (json): Cursor
 - `limit` (integer): Limit
 - `targetId` (text): Target id
-- `billingHistory` (boolean): Billing history
 
 ## `home.billing.bulk.apply`
 
@@ -10768,9 +10768,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `resetAll` (boolean): Put every plan limit back to its default
 - `expectedRevision` (integer, required): Expected revision
 - `changes` (json, required): Changes
-- `resetAll` (boolean): Reset all
 - `effectiveAt` (text): Effective at
 
 ## `home.plans.editor.preview`
@@ -10785,8 +10785,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `resetAll` (boolean): Put every plan limit back to its default
 - `changes` (json, required): Changes
-- `resetAll` (boolean): Reset all
 - `effectiveAt` (text): Effective at
 
 ## `home.plans.editor.read`
@@ -10822,11 +10822,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `authenticationPolicy.permittedAccountModes` (text_list): Permitted Account modes
 - `authenticationPolicy.recommendedProvisioningMode` (text): Recommended Account mode
 - `authenticationPolicy.admission` (text): Account admission
-- `authenticationPolicy.signInService.mode` (text): Sign-in service
+- `authenticationPolicy.signInService.mode` (select): Sign-in service
 - `teamProviderPolicy.allowedTeamProviderKinds` (text_list): Allowed Team provider kinds
 - `teamProviderPolicy.teamJitAllowed` (boolean): Team JIT allowed
 - `teamProviderPolicy.approvedGitHubEnterpriseOrigins` (text_list): Approved GitHub Enterprise origins
-- `identityNetworkPolicy.mode` (text): Identity network mode
+- `identityNetworkPolicy.mode` (select): Identity network mode
 - `identityNetworkPolicy.hostnames` (text_list): Allowed hostnames
 - `identityNetworkPolicy.cidrs` (text_list): Allowed CIDRs
 - `identityNetworkPolicy.ports` (text_list): Allowed ports
@@ -11014,6 +11014,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `expectedRevision` (integer, required): Expected revision
+- `discardPendingRestart` (boolean): Discard changes that wait for a restart
 - `secrets.HAPPIER_AUTH_EMAIL_SMTP_PASSWORD.replace` (secret, required): HAPPIER_AUTH_EMAIL_SMTP_PASSWORD
 - `secrets.HAPPIER_GSC_OAUTH_WEB_CLIENT.replace` (secret, required): HAPPIER_GSC_OAUTH_WEB_CLIENT
 - `secrets.HAPPIER_COMPUTE_PROVIDER_KEYS.replace` (secret, required): HAPPIER_COMPUTE_PROVIDER_KEYS
@@ -11037,7 +11038,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `secrets.S3_SECRET_KEY.replace` (secret, required): S3_SECRET_KEY
 - `secrets.REDIS_URL.replace` (secret, required): REDIS_URL
 - `values` (json, required): Values
-- `discardPendingRestart` (boolean): Discard pending restart
 - `mtlsMappingConfirmation` (text): Mtls mapping confirmation
 - `mtlsMappingCursor` (text): Mtls mapping cursor
 
@@ -12422,7 +12422,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text): Home ID
 - `machineId` (text, required): Machine ID
 - `enabled` (boolean, required): Enable separate Agent user
-- `memberProvisioning` (text): Member provisioning
+- `memberProvisioning` (select): Sharing
 
 ## `machines.agentIsolation.set`
 
@@ -12541,8 +12541,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text): Home id (optional)
 - `agentId` (text): Agent id (optional)
 - `refresh` (boolean): Refresh inventory
+- `sessionSource` (select): Where Sessions run
 - `definitionId` (text): Definition id
-- `sessionSource` (text): Session source
 
 ## `machines.agents.signIn.cancel`
 
@@ -13338,8 +13338,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `homeId` (text, required): Home
 - `managedId` (text, required): Managed machine id
 - `expectedIntentRevision` (integer, required): Expected intent revision
+- `signInAgain` (boolean): Sign your Account in again on this computer, with full access
 - `guestCli` (json): Guest cli
-- `signInAgain` (boolean): Sign in again
 
 ## `machines.managed.cancel`
 
@@ -13816,7 +13816,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `capture.sources` (json): Retained Setup source references
 - `capture.omittedItems` (json): Items to omit
 - `contentEncryptionMode` (text): Content encryption mode
-- `content.t` (text): Content
+- `content.t` (select): Content
 - `content.v` (json, required): Preset configuration
 - `recipients.[].accountId` (text): Recipients
 - `controller` (json): Controller
@@ -13915,7 +13915,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `id` (text, required): Preset id
 - `expectedRevision` (integer, required): Expected revision
 - `patch.contentEncryptionMode` (text): Content encryption mode
-- `patch.content.t` (text): Content
+- `patch.content.t` (select): Content
 - `patch.content.v` (json, required): Preset configuration
 - `patch.recipients.[].accountId` (text): Recipients
 - `patch.controller` (json): Controller
@@ -14589,11 +14589,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `homeId` (text, required): Home
 - `machineId` (text, required): Machine id
 - `sources.0.setup.items.0.selection.ref` (select): Software
+- `checkAccess` (select): Check access
 - `candidatePreset` (json): Candidate preset
 - `exclusions` (json): Exclusions
 - `removeItemKeys` (text_list): Remove item keys
 - `mode` (select): Mode
-- `checkAccess` (text): Check access
 - `appChildren` (json): App children
 - `updates` (json): Updates
 - `candidateCheckRecipes` (json): Candidate check recipes
@@ -14768,7 +14768,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text, required): Machine ID
 - `add` (json): Add served item references
 - `remove` (json): Remove item ids
-- `clear` (boolean): Clear the pile
+- `clear` (boolean): Take every item out of the pile
 - `acknowledgeDropped` (json): Acknowledge dropped item ids
 
 ## `machines.storage.protected.add`
@@ -15040,8 +15040,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text, required): Home ID
 - `machineId` (text, required): Machine ID
+- `machineShell` (boolean): Include whether a shell can be opened
 - `workspace` (json): Workspace
-- `machineShell` (boolean): Machine shell
 
 ## `machines.terminal.open`
 
@@ -15475,7 +15475,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `scope` (json, required): Account scope
 - `target` (json, required): Picture occurrence
 - `operations` (json): Mark operations
-- `reset` (boolean): Restore original
+- `reset` (boolean): Remove every mark and restore the original picture
 - `into` (json): Copy destination
 - `cause` (select): Cause
 - `clientId` (text): Client id
@@ -16554,10 +16554,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `onlyIfUnused` (boolean): Leave it when a trigger still uses it
 - `webhookEndpointId` (text, required): Webhook endpoint id
 - `expectedRevision` (integer, required): Expected revision
 - `idempotencyKey` (text, required): Idempotency key
-- `onlyIfUnused` (boolean): Only if unused
 
 ## `plugin.webhook.endpoint.routingPolicy.update`
 
@@ -18014,11 +18014,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `observeHealthChecks` (boolean): Include the last health check result
 - `serverId` (text, required): Server id
 - `machineId` (text, required): Machine id
 - `projectId` (text, required): Project id
 - `environments` (json, required): Environments
-- `observeHealthChecks` (boolean): Observe health checks
 
 ## `projects.script.run`
 
@@ -20838,6 +20838,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `allPages` (boolean): Read all pages
 - `reviewId` (text): Review id
 - `commentIds` (text_list): Comment ids
 - `roundOrdinal` (integer): Round ordinal
@@ -20858,7 +20859,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeHistory` (boolean): Include history
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
-- `allPages` (boolean): All pages
 - `checkerShare` (json): Checker share
 
 ## `reviews.comments.redact`
@@ -22065,7 +22065,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `limit` (text): limit
 - `skip` (text): skip
 - `query` (text): query
-- `range` (text): range
+- `range` (select): Commits
 - `gitIdentity` (json): Git identity
 - `gitIdentityOfTurn` (json): Git identity of turn
 - `backendPreference` (json): Backend preference
@@ -22409,9 +22409,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `destinationParentPath` (text, required): Destination parent directory
 - `destinationDirectoryName` (text, required): Destination directory name
 - `protocol` (select, required): Clone protocol
+- `authentication` (select): Sign in with
 - `confirmed` (boolean, required): Confirm repository clone
 - `authorizationToken` (text, required): Authorization token
-- `authentication` (text): Authentication
 - `initialCheckout` (json): Initial checkout
 - `managedCheckout` (json): Managed checkout
 
@@ -23209,11 +23209,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `onlyIfUnshared` (boolean): Leave it when it is still shared
 - `resourceId` (text, required): Resource id
 - `expectedRevision` (integer, required): Expected revision
 - `expectedSettingsVersion` (integer, required): Expected settings version
 - `referenceCensus` (json, required): Reference census
-- `onlyIfUnshared` (boolean): Only if unshared
 - `managedResourceDispositions` (json): Managed resource dispositions
 
 ## `secrets.shared.disclosures.list`
@@ -24201,7 +24201,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (select, required): Session id
 - `originInputLocalId` (text, required): Original input id
 - `decision` (select, required): Control
-- `additionalTurns` (number): Additional turns
+- `additionalTurns` (select): Additional turns
 - `observedRevision` (text): Observed revision
 
 ## `session.export`
@@ -24525,7 +24525,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (select, required): Session id
 - `localId` (text, required): Input local id
-- `projection` (select): Projection
+- `projection` (select): What to read
 
 ## `session.instructions.set`
 
@@ -26352,7 +26352,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `decision` (select): Decision — Use approve or reject for general user actions, or request_changes when you need the coding assistant to revise something first.
 - `reason` (textarea): Reason — Required when requesting changes. Optional extra context for a rejection.
 - `answers` (json): Answers — Structured answers for question-style user-action requests such as AskUserQuestion.
-- `disposition` (text): Disposition
+- `disposition` (select): Instead of answering
 - `updatedPermissions` (json): Updated permissions
 - `turnId` (text): Turn id
 
@@ -27122,10 +27122,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `includeFileContents` (boolean): Include file contents
 - `skillId` (json): Skill id
 - `sessionId` (select): Session id
 - `file` (json): File
-- `includeFileContents` (boolean): Include file contents
 - `name` (json): Name
 
 ## `skills.rules.set`
@@ -27212,9 +27212,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `sort` (select): Sort
 - `scope` (json): Scope
 - `kinds` (multiselect): Kinds
-- `sort` (text): Sort
 - `cursor` (text): Cursor
 - `rowsOnly` (boolean): Rows only
 
@@ -27467,11 +27467,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Requires one Agent backend target.
+- `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
 - `configOptions` (json): Config options (e.g. reasoning effort) — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
 - `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
-- `workspaceWrites` (text): Workspace writes
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
@@ -27502,11 +27502,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `permissionMode` (select): Permission mode — For reading and planning. Some agents can still make edits.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Mutually exclusive with modelSelection.
+- `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
 - `configOptions` (json): Config options (e.g. reasoning effort) — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
 - `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
-- `workspaceWrites` (text): Workspace writes
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
@@ -29135,7 +29135,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `recipientEmail` (text): Recipient email
 - `role` (text, required): Team role
 - `historyAccess` (text, required): History access
-- `approveSeat` (text): Approve the seat’s charge
+- `approveSeat` (boolean): Approve the seat’s charge
 - `v` (number): V
 - `requestKey` (text, required): Request key
 - `purchaseShown` (text): Purchase shown
@@ -29260,7 +29260,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `teams.members.add`
 
-**Add Team member** — Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin waits for an owner.
+**Add Team member** — Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin waits until an owner approves the seat under Seats in the Team's settings, where the price is shown.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `deferred` flow.
@@ -29274,7 +29274,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `accountId` (text, required): Account ID
 - `role` (text, required): Team role
 - `historyAccess` (text, required): History access
-- `approveSeat` (text): Approve the seat’s charge
+- `approveSeat` (boolean): Approve the seat’s charge
 - `renewalShown` (text): Renew a plan that is set to end
 - `purchaseShown` (text): Plan shown for a seat purchase
 - `v` (number): V
@@ -29402,7 +29402,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `teams.members.reactivate`
 
-**Reactivate Team member** — Lift a suspension and restore that membership's access.
+**Reactivate Team member** — Lift a suspension and restore that membership's access. If that needs a new paid seat, it waits until an owner approves it under Seats in the Team's settings, where the price is shown.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `deferred` flow.
@@ -29414,7 +29414,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `teamId` (text, required): Team ID
 - `membershipId` (text, required): Membership ID
-- `approveSeat` (text): Approve the seat’s charge
+- `approveSeat` (boolean): Approve the seat’s charge
 - `renewalShown` (text): Renew a plan that is set to end
 - `purchaseShown` (text): Plan shown for a seat purchase
 - `v` (number): V
@@ -29437,7 +29437,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `teams.members.role.set`
 
-**Set Team member role** — Change one member's Team role. The Team refuses to strand its final active owner.
+**Set Team member role** — Change one member's Team role. The Team refuses to strand its final active owner. A role that needs a new paid seat waits until an owner approves it under Seats in the Team's settings, where the price is shown.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `deferred` flow.
@@ -29450,7 +29450,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team ID
 - `membershipId` (text, required): Membership ID
 - `role` (text, required): Team role
-- `approveSeat` (text): Approve the seat’s charge
+- `approveSeat` (boolean): Approve the seat’s charge
 - `renewalShown` (text): Renew a plan that is set to end
 - `purchaseShown` (text): Plan shown for a seat purchase
 - `v` (number): V
@@ -29491,7 +29491,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `admissionMode` (text): Admission mode
 - `autoApproveSeats` (text): Charge new seats without asking
 - `usageBudgets` (json): Monthly budgets in US dollars, for information only
-- `authenticationPolicy.mode` (text): Authentication policy
+- `authenticationPolicy.mode` (select): Authentication policy
 - `authenticationPolicy.accepted` (json): Accepted sign-in methods
 - `managedDefaults` (json): Team member defaults
 - `managedTeamDefaults` (json): Team member defaults
@@ -29678,10 +29678,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `copy` (boolean): Save as a separate draft
 - `sourceSessionRef` (json, required): Source session ref
 - `draftArtifactId` (text): Draft artifact id
 - `owner` (json): Owner
-- `copy` (boolean): Copy
 - `expectedRevision` (json): Expected revision
 - `content` (json, required): Content
 - `candidates` (json): Candidates
@@ -31021,7 +31021,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `modelIds` (text_list): Exact model ids
-- `includeCatalog` (boolean): Include catalog
+- `includeCatalog` (boolean): Include the whole price list
 
 ## `usage.prices.refresh`
 
@@ -31036,7 +31036,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `modelIds` (text_list): Exact model ids
-- `includeCatalog` (boolean): Include catalog
+- `includeCatalog` (boolean): Include the whole price list
 
 ## `usage.query`
 
@@ -31308,9 +31308,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for the Happier-managed voice agent run; this is not parallelism capacity.
 - `instructions` (textarea, required): Instructions — Initial instructions for the voice agent run.
+- `workspaceWrites` (select): Workspace writes
 - `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (json): Connected services per target (json) — Optional per-target override using the exact selected backend target key.
-- `workspaceWrites` (text): Workspace writes
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
@@ -32038,16 +32038,16 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `starter` (select): Started by
+- `attention` (select): Needs attention
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
 - `runId` (text): Run id
 - `runIds` (text_list): Run ids
 - `sourceArtifactId` (text): Source artifact id
 - `sourceArtifactIds` (text_list): Source artifact ids
-- `starter` (text): Starter
 - `origin` (select): Origin
 - `states` (multiselect): States
-- `attention` (text): Attention
 - `originSessionId` (text): Origin session id
 - `automationId` (text): Automation id
 - `triggerId` (text): Trigger id
@@ -32592,6 +32592,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sourceArtifactId` (text): Saved definition source — Filter by the accepted saved definition identity; use workflow.definition.list to discover it.
 - `targetSessionId` (text): Destination Session — Filter Runs that write into this Session; this does not change their execution placement.
+- `starter` (select): Started by
+- `attention` (select): Needs attention
 - `subject` (json): Subject
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
@@ -32600,10 +32602,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `runIds` (text_list): Run ids
 - `invocationProvenance` (json): Invocation provenance
 - `sourceArtifactIds` (text_list): Source artifact ids
-- `starter` (text): Starter
 - `origin` (select): Origin
 - `states` (multiselect): States
-- `attention` (text): Attention
 - `originSessionId` (text): Origin session id
 - `includeActiveWaits` (boolean): Include active waits
 - `originDiscussionId` (text): Origin discussion id
@@ -32993,7 +32993,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `automationId` (text, required): Saved Workflow trigger set — Use automationId from workflow.trigger.list; this identifies the saved trigger set, not a Workflow Run.
 - `triggerId` (text): Child trigger to remove — Supply a child trigger id to remove only it. Omit to delete the entire Account trigger set and its saved recipe. Past runs stay for 30 days or forever according to your history setting, unless your Home has a shorter limit.
-- `mayStillStart` (boolean): Delete without telling its Broker — Set true only after the person was told that its private Broker can’t be told, for a Workflow signed for one that this device can no longer open.
+- `mayStillStart` (boolean): Delete it even though the service that runs it can’t be told — Set true only after the person was told that its private Broker can’t be told, for a Workflow signed for one that this device can no longer open.
 
 ## `workflow.trigger.run_now`
 
