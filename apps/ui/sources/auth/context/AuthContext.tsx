@@ -469,7 +469,9 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                     serverId: activeServerId || undefined,
                     ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
                     ...((shouldRevoke || options?.deliberateSignOut) && activeCredentials ? {
-                        expectedCredentials: activeCredentials, deliberateSignOut: true, onDeliberateSignOutPersistenceFailure,
+                        expectedCredentials: activeCredentials,
+                        ...(!options?.expectedCredentials ? { acceptRenewedSignIn: true as const } : {}),
+                        deliberateSignOut: true, onDeliberateSignOutPersistenceFailure,
                     } : {}),
                     ...(erasureAccountId ? { confirmedErasureAccountId: erasureAccountId } : {}),
                 });

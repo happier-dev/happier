@@ -1,6 +1,6 @@
 import type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, RotatedContentAuthCredentials } from './authCredentials';
 export type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, RotatedContentAuthCredentials, AccountE2eeMaterialCustody } from './authCredentials';
-import { isSameAuthBearerSignIn } from './resolveAuthCredentialsScopeKey';
+import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from './resolveAuthCredentialsScopeKey';
 import { Platform } from 'react-native';
 import tweetnacl from 'tweetnacl';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -106,6 +106,8 @@ export type ServerCredentialLookupOptions = Readonly<{
 }>;
 
 type ServerCredentialRemovalOptions = ServerCredentialLookupOptions & Readonly<{
+    /** A focused sign-out also withdraws a renewed bearer in the same sign-in and key custody. */
+    acceptRenewedSignIn?: true;
     confirmedErasureAccountId?: string;
     deliberateSignOut?: true;
     onDeliberateSignOutPersistenceFailure?: () => void;
@@ -3510,11 +3512,15 @@ export async function removeHomeCredentialsUnderMutationAuthority(
                     try { raws = await Promise.all(targetKeys.map(key => readCredentialRawByKey(key, 'surface'))); }
                     catch { return false; }
                     const currentCredentials = raws.map(parseCredentialsRaw).find((value): value is AuthCredentials => value !== null) ?? null;
-                    // An absent credential is already removed. Changed or unreadable bytes
-                    // are not custody the original caller is authorized to discard.
-                    if (options.expectedCredentials && (currentCredentials
-                        ? !areCredentialsEqual(currentCredentials, options.expectedCredentials)
-                        : raws.some(raw => raw !== null))) return false;
+                    const expected = options.expectedCredentials;
+                    if (expected) {
+                        if (currentCredentials) {
+                            const matches = areCredentialsEqual(currentCredentials, expected)
+                                || (options.acceptRenewedSignIn
+                                    && resolveAuthCredentialsScopeKey(currentCredentials) === resolveAuthCredentialsScopeKey(expected));
+                            if (!matches) return false;
+                        } else if (raws.some(raw => raw !== null)) return false;
+                    }
                     const scope = homeAccountCredentialScope(
                         target?.serverId ?? null, currentCredentials?.token);
                     if (scope) await retireDesktopAccountWindowsBeforeCredentialChange([scope]);

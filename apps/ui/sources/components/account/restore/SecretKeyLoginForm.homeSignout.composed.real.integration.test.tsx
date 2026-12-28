@@ -234,7 +234,7 @@ it.each([
         expect(currentness.mode).toBe('plain');
     }
     expect(retained).toEqual({ token: retained!.token, secret: restoredKey,
-        ...(mode === 'plain' ? { custody: 'historical' } : { encryptionOffAtMs: expect.any(Number) }) });
+        encryptionOffAtMs: expect.any(Number), ...(mode === 'plain' ? { custody: 'historical' } : {}) });
     expect(getCurrentAuth()?.credentials).toEqual(retained);
     expect(getActiveServerSnapshot().serverId).toBe(homeIdentity);
     expect(requests.filter(request => request.path === '/v1/auth/challenge' || request.path === '/v1/auth'))
