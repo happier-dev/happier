@@ -175,7 +175,7 @@ export function useExpectedHealthActionOperations(scope: ServerAccountScope | nu
         ? actionOperationSelectors.selectActive(actionOperationStore.getSnapshot())
             .filter(operation => isExpectedHealthOperationCandidate(operation, scope))
         : []);
-    return useActionOperationSelector(select);
+    return useActionOperationSelector(() => select(undefined));
 }
 
 export function useMachineRebootActionOperations(scope: Readonly<{ serverId: string; accountId: string }> | null) {

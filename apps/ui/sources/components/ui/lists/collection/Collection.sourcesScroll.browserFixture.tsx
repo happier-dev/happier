@@ -15,6 +15,8 @@ const initial = [first];
 const loaded = [first, ...Array.from({ length: 10 }, (_, index) => ({ key: `source-${index}`, title: `Source ${index + 1}` }))];
 const keyOf = (item: typeof first) => item.key;
 const splitHost: PluginUiPresentationHost = {
+    renderMarkdown: () => null,
+    renderCodeBlock: () => null,
     renderIcon: ({ size }) => <View style={{ width: size, height: size }} />,
     renderPopover: () => null,
 };
