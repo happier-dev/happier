@@ -1,7 +1,7 @@
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
-import { BING_SERVICE, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { BING_SERVICE, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_ENVIRONMENT_SEARCH_VIEW_ID, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { readSite, readSiteAndPlacement, removeMachineSite, requireMachineHistory, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
 import { saveSite } from './saveSite.js';
 import { prepareSiteRebind } from './siteTriggerEnrollment.js';
@@ -272,9 +272,13 @@ export const plugin = definePlugin({
             id: 'growth', container: 'appPage', target: { kind: 'app' },
             title: { key: 'bundledPlugins.seo.growth.title', fallback: 'Growth' }, icon: 'chart',
             placement: { kind: 'rail' }, renderer: 'seo-site-page', column: { renderer: 'seo-growth-column' },
+        }, {
+            id: SEO_ENVIRONMENT_SEARCH_VIEW_ID, container: 'appPage', target: { kind: 'deploymentEnvironment' },
+            title: { key: 'plugins.seo.ui.search', fallback: 'Search' }, renderer: 'seo-environment-search',
         }],
         renderers: [
             { id: 'seo-site-page', kind: 'reactNative', artifact: 'seo-site-page-native', requiredHostMethods: ['executeAction', 'openNewSession'] },
+            { id: 'seo-environment-search', kind: 'reactNative', artifact: 'seo-site-page-native', requiredHostMethods: ['executeAction', 'openSurface', 'openNewSession'] },
             { id: 'seo-growth-column', kind: 'reactNative', artifact: 'seo-growth-column-native', requiredHostMethods: ['executeAction', 'openSurface'] },
         ],
     },

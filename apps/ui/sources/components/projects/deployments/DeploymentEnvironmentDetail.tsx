@@ -491,7 +491,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       } : null,
       [environmentServerId, environmentSourceId, detailEnvironmentId, controllerMachineId, pluginTargetMachineId],
     );
-    // The plugins this Environment deploys through: only their Environment pages belong on it.
+    // Deployment-linked plugins supply the Environment's navigable plugin pages.
     const targetPluginIdsKey = [...new Set(detail?.targetLinks.flatMap(({ targetLink }) => targetLink.source.kind === 'plugin'
       && targetLink.state !== 'detached' && targetLink.detachedAtMs === undefined && targetLink.deletedAtMs === undefined
       ? [targetLink.source.contribution.pluginId] : []) ?? [])].sort().join('\n');
@@ -502,6 +502,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       target: canPresentPluginPage && (detail?.content || pluginPageSelection.destination) ? pluginTarget : null,
       lifetime: props.lifetime ?? null,
       targetPluginIdsKey: detail?.content ? targetPluginIdsKey : '',
+      includeOverviewSearch: overview && pluginPageSelection.destination === null && Boolean(detail?.content),
     });
     const selectedPluginPage = pluginPageSelection.destination
       ? resolvePluginPageForRoute({ pages: pluginPageCatalog.pages, ...pluginPageSelection.destination }) : null;

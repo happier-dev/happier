@@ -8,7 +8,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import type { PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { RenderSurface, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import en from '../i18n/en.json' with { type: 'json' };
@@ -47,6 +47,7 @@ export async function mountSeoSurface(
   launchInput?: JsonValue,
   accountEncryptionMode?: 'plain' | 'e2ee',
   machineExecutionReady?: boolean,
+  target?: SurfaceContext['target'],
 ): Promise<MountedSeo> {
   let fixture: PluginUiTestkit | undefined;
   await act(async () => {
@@ -56,6 +57,7 @@ export async function mountSeoSurface(
       surface,
       launchInput,
       surfaceContext: createSurfaceContextFixture({ colorScheme: 'light',
+        ...(target ? { target } : {}),
         ...(accountEncryptionMode ? { accountEncryptionMode } : {}),
         ...(machineExecutionReady === undefined ? {} : { machineExecutionReady }),
       }),

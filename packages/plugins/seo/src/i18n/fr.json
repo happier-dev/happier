@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "Les positions, les clics et les pages cibles appartiennent à chaque site, jamais à la liste.",
   "plugins.seo.ui.attached": "Associées : {lists}",
   "plugins.seo.ui.noListAttachedToThis": "Aucune liste associée à ce site pour l’instant.",
+  "plugins.seo.ui.openInSeo": "Ouvrir dans SEO",
   "plugins.seo.ui.openInLibrary": "Ouvrir dans la bibliothèque",
   "plugins.seo.ui.attachList": "Associer une liste",
   "plugins.seo.ui.targetPages": "Pages cibles",

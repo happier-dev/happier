@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "Pozycje, kliknięcia i strony docelowe należą do każdej witryny, nigdy do listy.",
   "plugins.seo.ui.attached": "Przypisane: {lists}",
   "plugins.seo.ui.noListAttachedToThis": "Do tej witryny nie przypisano jeszcze listy.",
+  "plugins.seo.ui.openInSeo": "Otwórz w SEO",
   "plugins.seo.ui.openInLibrary": "Otwórz w bibliotece",
   "plugins.seo.ui.attachList": "Przypisz listę",
   "plugins.seo.ui.targetPages": "Strony docelowe",

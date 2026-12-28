@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "順位、クリック数、ターゲットページは各サイトのもので、リストのものではありません。",
   "plugins.seo.ui.attached": "関連付け済み：{lists}",
   "plugins.seo.ui.noListAttachedToThis": "このサイトに関連付けられたリストはまだありません。",
+  "plugins.seo.ui.openInSeo": "SEOで開く",
   "plugins.seo.ui.openInLibrary": "ライブラリで開く",
   "plugins.seo.ui.attachList": "リストを関連付ける",
   "plugins.seo.ui.targetPages": "ターゲットページ",

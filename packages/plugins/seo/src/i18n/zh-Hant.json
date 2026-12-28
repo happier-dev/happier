@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "排名、點擊次數和目標頁面屬於各個網站，絕不屬於清單。",
   "plugins.seo.ui.attached": "已附加：{lists}",
   "plugins.seo.ui.noListAttachedToThis": "此網站尚未附加清單。",
+  "plugins.seo.ui.openInSeo": "在 SEO 中開啟",
   "plugins.seo.ui.openInLibrary": "在字詞庫中開啟",
   "plugins.seo.ui.attachList": "附加清單",
   "plugins.seo.ui.targetPages": "目標頁面",

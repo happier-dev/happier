@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "Позиции, клики и целевые страницы принадлежат каждому сайту, а не списку.",
   "plugins.seo.ui.attached": "Привязаны: {lists}",
   "plugins.seo.ui.noListAttachedToThis": "К этому сайту ещё не привязан список.",
+  "plugins.seo.ui.openInSeo": "Открыть в SEO",
   "plugins.seo.ui.openInLibrary": "Открыть в библиотеке",
   "plugins.seo.ui.attachList": "Привязать список",
   "plugins.seo.ui.targetPages": "Целевые страницы",

@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "Las posiciones, los clics y las páginas de destino pertenecen a cada sitio, nunca a la lista.",
   "plugins.seo.ui.attached": "Vinculadas: {lists}",
   "plugins.seo.ui.noListAttachedToThis": "Aún no hay ninguna lista vinculada a este sitio.",
+  "plugins.seo.ui.openInSeo": "Abrir en SEO",
   "plugins.seo.ui.openInLibrary": "Abrir en la biblioteca",
   "plugins.seo.ui.attachList": "Vincular lista",
   "plugins.seo.ui.targetPages": "Páginas de destino",

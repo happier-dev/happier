@@ -1,3 +1,4 @@
+import { SEO_ENVIRONMENT_SEARCH_VIEW_ID, SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 
 import { createPluginPageOpenSurfaceHandler, type CreatePluginPageDestinationHandlerInput } from '@/components/plugins/pages/pluginPageNavigation';
@@ -11,7 +12,8 @@ import {
     resolveServerCredentialAccountScope,
 } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import type { PluginUiProjectionModel, PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 
@@ -20,7 +22,19 @@ export function selectDeploymentEnvironmentPluginPagePlacements(
     linkedPluginIds: ReadonlySet<string>,
 ) {
     return selectPluginPagePlacements(projection, { container: 'appPage', targetKind: 'deploymentEnvironment' })
-        .filter(placement => isBundledEnvironmentDatabasePlacement(placement.pluginId, placement) || linkedPluginIds.has(placement.pluginId));
+        .filter(placement => !isEnvironmentSearchPlacement(placement)
+            && (isBundledEnvironmentDatabasePlacement(placement.pluginId, placement) || linkedPluginIds.has(placement.pluginId)));
+}
+
+function isEnvironmentSearchPlacement(placement: PluginUiSurfacePlacementProjection): boolean {
+    const { destination } = placement.binding;
+    return destination.pluginId === SEO_PLUGIN_ID && destination.localId === SEO_ENVIRONMENT_SEARCH_VIEW_ID;
+}
+
+export function selectDeploymentEnvironmentSearchPlacement(projection: PluginUiProjectionModel | null) {
+    return selectPluginPagePlacements(projection, { container: 'appPage', targetKind: 'deploymentEnvironment' })
+        .find(placement => isEnvironmentSearchPlacement(placement) && placement.renderer.kind === 'reactNative'
+            && readPluginUiAccountExecutableOrigin(placement) !== null);
 }
 
 /** An addressed database opens the ordinary Environment page even from an unmounted Session Action. */

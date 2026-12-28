@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "Positionen, Klicks und Zielseiten gehören zu jeder Website, nie zur Liste.",
   "plugins.seo.ui.attached": "Angefügt: {lists}",
   "plugins.seo.ui.noListAttachedToThis": "An diese Website ist noch keine Liste angefügt.",
+  "plugins.seo.ui.openInSeo": "In SEO öffnen",
   "plugins.seo.ui.openInLibrary": "In der Bibliothek öffnen",
   "plugins.seo.ui.attachList": "Liste anfügen",
   "plugins.seo.ui.targetPages": "Zielseiten",

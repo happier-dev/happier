@@ -334,6 +334,23 @@ export function chartDays(
 }
 
 /** Deploys inside the plotted days, each on the day Search Console counts it under. */
+export function projectSearchCardHistory(
+  report: SeoReport,
+  observations: SeoReport['daily'],
+  period: SeoPeriod,
+  options: Parameters<typeof deployMarkers>[2],
+  words: SeoWords,
+  retainedDays = observations,
+) {
+  const days = chartDays(observations, period, words, retainedDays);
+  return {
+    kpis: overviewKpis(observations, period, words, retainedDays),
+    days,
+    markers: deployMarkers(report, days, options, words),
+    finalThrough: report.latestFinalDate ? formatDay(report.latestFinalDate, words.locale) : null,
+  };
+}
+
 export function deployMarkers(
   report: SeoReport,
   days: readonly SeoChartDay[],

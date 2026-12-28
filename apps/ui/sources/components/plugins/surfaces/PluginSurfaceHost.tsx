@@ -1983,7 +1983,7 @@ export function PluginSurfaceHost(props: PluginSurfaceHostProps): React.ReactEle
     const compactComposerSlot = composerRole === 'region'
         || composerRole === 'controlCompact'
         || composerRole === 'attachmentDisplay';
-    const inlineContent = props.inlineMount?.presentation === 'content' && !insideWidgetFrame;
+    const inlineContent = (props.optionalContent || props.inlineMount?.presentation === 'content') && !insideWidgetFrame;
     const unsizedEmbeddedContent = enclosingSize === undefined
         && props.targetedMount?.request.mount.mount.presentation === 'content';
     const size = inlineContent || compactComposerSlot || unsizedEmbeddedContent ? 'line' : enclosingSize;
@@ -2071,6 +2071,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     isHostCurrent?: () => boolean;
     policyContext?: PluginUiPolicyEvaluationContext;
     reactNativeLoaderBackend?: PluginReactNativeLoaderBackend;
+    /** Optional content in a host page leaves no chrome when it cannot render. */
+    optionalContent?: boolean;
     /** Exact host-owned inline placement; admission remains in the Surface Registry. */
     inlineMount?: Readonly<{
         role: PluginUiInlineSurfaceRoleV1;
@@ -3984,6 +3986,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         onRetry?: () => void,
         diagnosticDetail?: string,
     ): React.ReactElement => {
+        if (props.optionalContent) return <></>;
         const offlineReason = reason === 'renderer_unavailable' && renderer.kind === 'hostedWeb'
             && selectedSurfaceBinding?.kind === 'destination' && selectedSurfaceBinding.container === 'appPage'
             && selectionOffline ? t('pluginSurfaces.state.offline.titleNothingLoaded') : undefined;
@@ -4034,11 +4037,11 @@ function PluginSurfaceHostMount(props: Readonly<(
         );
     };
     if (pluginDisabled) {
-        return renderPluginSurfaceUnavailable('plugin_disabled', props.unavailableAction,
-            'unavailable', undefined, projectedBrand?.displayName);
+        return renderUnavailable('plugin_disabled');
     }
     if (mountedTargetRead.recoveringOccurrence) return renderMountedTargetProjectionFallback();
     if (!renderGate.canRender) {
+        if (props.optionalContent) return null;
         if (renderGate.state === 'loading') {
             const { reason, state } = renderGate;
             return <PluginSurfacePresentation lifetime={controller}
@@ -4635,6 +4638,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         const reactNativeInteractionEnabled = controller.interactive
             && rendererInteractionEnabled
             && generatedArtifactAdmissionSatisfied;
+        if (props.optionalContent && !reactNativeInteractionEnabled) return null;
         if (!generatedV2 || !artifactGraph || !requestSurface) {
             return renderUnavailable('canonical_render_context_unavailable');
         }
@@ -4716,7 +4720,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     ? {}
                     : { boundaryResetKey: composerBoundaryResetKey ?? ephemeralBoundaryResetKey })}
                 snapshotTitle={snapshotTitle}
-                framedByOwner={hasEmbeddedRendererMount}
+                framedByOwner={hasEmbeddedRendererMount || props.optionalContent}
                 requestSurface={requestSurface}
                 decision={runtime?.decision ?? {
                     state: 'fallback',
@@ -4736,6 +4740,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 runPress={runPress}
                 actionControls={controller.actionControls}
                 readMachineResourceRecovery={readMachineResourceRecovery}
+                {...(props.optionalContent ? { targetedFallback: null } : {})}
                 {...(targetedBinding || composerBinding || ephemeralBinding ? {
                     ...(embeddedFallback !== undefined && composerRole !== 'controlCompact'
                         ? { targetedFallback: embeddedFallback }
@@ -4751,7 +4756,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 resourceStore={controller.resourceStore}
                 interactionEnabled={reactNativeInteractionEnabled}
                 focusEligible={presentationFocusEligible}
-                embeddedPresentation={surfaceMount.kind === 'embedded' ? surfaceMount.presentation : undefined}
+                embeddedPresentation={props.optionalContent ? 'content' : surfaceMount.kind === 'embedded' ? surfaceMount.presentation : undefined}
                 {...(cacheIdentity && renderOccurrenceId ? {
                     loadedRuntimeIdentity: {
                         pluginId: cacheIdentity.pluginId,
@@ -4806,7 +4811,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             pluginUiProjection={mountedPresentationUiProjection} pluginUiMachineId={machineId ?? null}
             accountLifetime={accountLifetime ?? undefined} isCurrent={controller.isCurrent}
             contextKey={surfaceTargetAuthorityKey ?? undefined}>
-            {pluginExecution.canChooseMachine && (showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery)) ? (
+            {!props.optionalContent && pluginExecution.canChooseMachine && (showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery)) ? (
                 <WidgetFrameHeaderAction>{inHeader => {
                     const chip = <PluginMachineExecutionOriginSelectorView selection={pluginExecution.selection}
                         // A picker's chip answers its host's "Choose another Machine"; placements keep their own picker.
@@ -4823,9 +4828,9 @@ function PluginSurfaceHostMount(props: Readonly<(
             ) : null}
         {/* A framed widget’s Machine-dependent data has its own recovery chip. Account bodies keep reading while
             optional Machine Actions connect. A page with a Machine chip owns the connection status in its header. */}
-        {machineConnectionPending && !widgetOwnsMachineConnection && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
+        {!props.optionalContent && machineConnectionPending && !widgetOwnsMachineConnection && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
         <PluginSurfaceSourceCauseContext.Provider value={sourceCause}>
-        <PluginSurfaceMachineRecoveryContext.Provider value={machineRecovery ?? null}>
+        <PluginSurfaceMachineRecoveryContext.Provider value={props.optionalContent ? null : machineRecovery ?? null}>
             {/* Always mounted: an upload starting after first paint must not remount the surface. */}
             <PluginArtifactHostingStatusProvider isCurrent={controller.isCurrent}
                 completion={accountHosting?.owner === controller ? accountHosting.completion : null}>
@@ -4880,6 +4885,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
     isHostCurrent?: () => boolean;
     policyContext?: PluginUiPolicyEvaluationContext;
     reactNativeLoaderBackend?: PluginReactNativeLoaderBackend;
+    optionalContent?: boolean;
     inlineMount?: Readonly<{
         role: PluginUiInlineSurfaceRoleV1;
         presentation: 'content' | 'fill';
@@ -4921,6 +4927,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
             isHostCurrent={props.isHostCurrent}
             policyContext={props.policyContext}
             reactNativeLoaderBackend={props.reactNativeLoaderBackend}
+            optionalContent={props.optionalContent}
             inlineMount={props.inlineMount}
             reviewContext={props.reviewContext}
         />

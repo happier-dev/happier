@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "Les posicions, els clics i les pàgines de destinació són de cada lloc, mai de la llista.",
   "plugins.seo.ui.attached": "Vinculades: {lists}",
   "plugins.seo.ui.noListAttachedToThis": "Encara no hi ha cap llista vinculada a aquest lloc.",
+  "plugins.seo.ui.openInSeo": "Obre a SEO",
   "plugins.seo.ui.openInLibrary": "Obre a la biblioteca",
   "plugins.seo.ui.attachList": "Vincula una llista",
   "plugins.seo.ui.targetPages": "Pàgines de destinació",

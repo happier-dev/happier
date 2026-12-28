@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "排名、点击次数和目标页面属于各个站点，绝不属于列表。",
   "plugins.seo.ui.attached": "已关联：{lists}",
   "plugins.seo.ui.noListAttachedToThis": "此站点尚未关联列表。",
+  "plugins.seo.ui.openInSeo": "在 SEO 中打开",
   "plugins.seo.ui.openInLibrary": "在词库中打开",
   "plugins.seo.ui.attachList": "关联列表",
   "plugins.seo.ui.targetPages": "目标页面",

@@ -5,6 +5,7 @@
  */
 import { useSeoWords } from './useSeoWords.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
+import { SeoEnvironmentSearch, seoAgentSessionRequest } from './EnvironmentSearch.js';
 import { formatSeoNumber } from './seoIntlCache.js';
 import { inSentence } from './words.js';
 import * as React from 'react';
@@ -34,10 +35,8 @@ import {
   comparisonWindow,
   formatDay,
   changeRows,
-  chartDays,
   crawlRows,
   crawledPageRow,
-  deployMarkers,
   diffBanners,
   fixCriticalIntent,
   fixIssueIntent,
@@ -46,7 +45,7 @@ import {
   issueCounts,
   missingTags,
   shareTags,
-  overviewKpis,
+  projectSearchCardHistory,
   pagePath,
   pagesText,
   queryRow,
@@ -405,14 +404,7 @@ export function SeoSiteSurface(
   };
   const openAgent = React.useCallback(
     (intent: SeoAgentIntent) => {
-      void hostApi.openNewSession({
-        sessionName: intent.title,
-        prompt: intent.prompt,
-        ...(intent.skill ? { skills: [intent.skill] } : {}),
-        ...(site ? { placement: { kind: 'exactTarget' as const, serverId: site.serverId,
-          machineId: site.workspaceTarget?.machineId ?? site.homeMachineId,
-          ...(site.workspaceTarget ? { directory: site.workspaceTarget.directory } : {}) } } : {}),
-      });
+      void hostApi.openNewSession(seoAgentSessionRequest(intent, site));
     },
     [hostApi, site],
   );
@@ -478,15 +470,12 @@ export function SeoSiteSurface(
   const chartReport = (hasSelection ? selectedReport : null) ?? report;
   const observations = country ? selectedReport?.daily ?? [] : chartReport?.daily ?? [];
   const retainedDays = country ? report?.daily ?? observations : observations;
-  const days = chartDays(observations, period, words, retainedDays);
   const comparedWith = (!country || observations.length) ? comparisonWindow(retainedDays, period, words) : null;
   const history: SeoOverviewHistory = chartReport
     ? {
         kind: 'ready',
-        kpis: overviewKpis(observations, period, words, retainedDays),
-        days,
-        markers: deployMarkers(chartReport, days, { now, labels: deployLabels, hideImpressions: !!country && !selectedReport }, words),
-        finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate, words.locale) : null,
+        ...projectSearchCardHistory(chartReport, observations, period,
+          { now, labels: deployLabels, hideImpressions: !!country && !selectedReport }, words, retainedDays),
         health: audit ? siteHealth(audit, issues) : null,
         ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, failure: auditRead.failure, onRetry: retryAudit } }
           : auditRead.kind === 'loading' ? { healthRead: { kind: 'loading' as const } } : {}),
@@ -936,6 +925,7 @@ function SeoGrowthLanding({ removedSiteId, addSite = false }: Readonly<{ removed
  * `view: 'addSite'` opens the landing view of an Account without a Site with its form (Social asks for it).
  */
 export const renderSurface: RenderSurface = defineUiSurface((context) => {
+  if (context.surface.target.kind === 'deploymentEnvironment') return <SeoEnvironmentSearch />;
   const input = context.launchInput as { siteId?: unknown; view?: unknown; listId?: unknown } | undefined;
   if (input?.view === 'keywords') {
     const listId = typeof input.listId === 'string' && input.listId.length > 0 ? input.listId : null;

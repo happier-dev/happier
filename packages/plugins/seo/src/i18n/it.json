@@ -217,6 +217,7 @@
   "plugins.seo.ui.positionsClicksAndTargetPages": "Posizioni, clic e pagine di destinazione appartengono a ciascun sito, mai all’elenco.",
   "plugins.seo.ui.attached": "Associati: {lists}",
   "plugins.seo.ui.noListAttachedToThis": "Nessun elenco ancora associato a questo sito.",
+  "plugins.seo.ui.openInSeo": "Apri in SEO",
   "plugins.seo.ui.openInLibrary": "Apri nella raccolta",
   "plugins.seo.ui.attachList": "Associa elenco",
   "plugins.seo.ui.targetPages": "Pagine di destinazione",

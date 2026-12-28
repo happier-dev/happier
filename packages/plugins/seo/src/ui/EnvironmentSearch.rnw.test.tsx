@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { SEO_ACTION_IDS } from '../seoActionIds.js';
+import type { Site } from '../sites.js';
+import { FATHOM, AUDIT, REPORT } from './fixtures.testSupport.js';
+import { mountSeoSurface, type MountedSeo } from './mount.test-support.js';
+import { renderSurface } from './SeoSurface.js';
+import { SEO_SITES_RESOURCE } from './siteReads.js';
+
+const target = {
+  kind: 'deploymentEnvironment', serverId: FATHOM.serverId,
+  environmentId: FATHOM.environmentId!, controllerMachineId: 'environment-controller',
+  projectSourceId: 'project-source',
+} as const;
+
+function inventory(items: readonly Site[]) {
+  const snapshot = () => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ items }));
+    return { contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes), bytes };
+  };
+  return {
+    read: vi.fn(async () => snapshot()),
+    watch: vi.fn(() => ({ digest: snapshot().digest })),
+    unlink: () => { items = items.map(site => ({ ...site, environmentId: null })); },
+    digest: () => snapshot().digest,
+  };
+}
+
+describe('Search on the Environment Overview', () => {
+  let screen: MountedSeo | undefined;
+  afterEach(async () => {
+    if (screen) await act(async () => screen?.dispose());
+    screen = undefined;
+  });
+
+  async function open(source: ReturnType<typeof inventory>, serverId = target.serverId) {
+    const openSurface = vi.fn();
+    const openNewSession = vi.fn();
+    const executeAction = vi.fn(async ({ action }: { action: unknown }): Promise<JsonValue> => {
+      const localId = typeof action === 'object' && action !== null && 'localId' in action ? action.localId : null;
+      if (localId === SEO_ACTION_IDS.gscReport) return JSON.parse(JSON.stringify(REPORT));
+      if (localId === SEO_ACTION_IDS.audit) return JSON.parse(JSON.stringify(AUDIT));
+      throw new PluginError({ code: 'unexpected_action' });
+    });
+    screen = await mountSeoSurface(renderSurface, {
+      readSitesResource: source.read, watchResource: source.watch, executeAction, openNewSession, openSurface,
+    }, undefined, 'plain', undefined, { ...target, serverId });
+    return { openSurface, openNewSession, executeAction };
+  }
+
+  it('shows one Search card and opens the linked Site and its workspace from one inventory read', async () => {
+    const source = inventory([FATHOM]);
+    const host = await open(source);
+    await vi.waitFor(() => expect(screen?.byTestId('seo-search-card')).not.toBeNull());
+    expect(document.querySelectorAll('[data-testid="seo-search-card"]')).toHaveLength(1);
+    await screen!.pressByName('Open in SEO');
+    await screen!.pressByName('Fix with agent');
+    expect(host.openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { siteId: FATHOM.id } }));
+    expect(host.openNewSession).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({
+        placement: { kind: 'exactTarget', serverId: FATHOM.serverId, machineId: FATHOM.homeMachineId },
+      }),
+    }));
+    expect(source.read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['unlinked', [ { ...FATHOM, environmentId: null } ], target.serverId, false],
+    ['same Environment ID on another Home', [FATHOM], 'other-home', false],
+    ['failed or refused inventory read', [FATHOM], target.serverId, true],
+  ] as const)('leaves the slot empty when %s', async (_case, items, serverId, fails) => {
+    const source = inventory(items);
+    if (fails) source.read.mockRejectedValue(new PluginError({ code: 'access_denied' }));
+    const host = await open(source, serverId);
+    await vi.waitFor(() => expect(source.read).toHaveBeenCalledTimes(1));
+    expect(screen?.text()).toBe('');
+    expect(host.executeAction).not.toHaveBeenCalled();
+  });
+
+  it('removes the card when the Account inventory publishes an unlink', async () => {
+    const source = inventory([FATHOM]);
+    await open(source);
+    await vi.waitFor(() => expect(screen?.byTestId('seo-search-card')).not.toBeNull());
+    await vi.waitFor(() => expect(source.watch).toHaveBeenCalledTimes(1));
+    source.unlink();
+    await act(async () => screen!.kit.invalidateResource(SEO_SITES_RESOURCE, source.digest()));
+    await vi.waitFor(() => expect(screen?.text()).toBe(''));
+    expect(source.read).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves the replacement Account empty on the same Home and Environment', async () => {
+    const first = inventory([FATHOM]);
+    await open(first);
+    await vi.waitFor(() => expect(screen?.byTestId('seo-search-card')).not.toBeNull());
+    await act(async () => screen!.dispose());
+    const replacement = inventory([]);
+    await open(replacement);
+    await vi.waitFor(() => expect(replacement.read).toHaveBeenCalledTimes(1));
+    expect(screen?.text()).toBe('');
+    expect(first.read).toHaveBeenCalledTimes(1);
+  });
+});

@@ -45,7 +45,7 @@ import { SeoStateText, SeverityDot } from './parts.js';
 import { formatCount, formatPercent, sourceSetup } from './sources.js';
 
 export type SeoDevice = 'all' | 'desktop' | 'mobile';
-export type SeoOverviewHistory =
+type SeoSearchHistory =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'offline'; machine: string; lastSeen: string | null }>
   | Readonly<{
@@ -60,6 +60,11 @@ export type SeoOverviewHistory =
       days: readonly SeoChartDay[];
       markers: readonly SeoDeployMarker[];
       finalThrough: string | null;
+    }>;
+
+export type SeoOverviewHistory =
+  | Exclude<SeoSearchHistory, { kind: 'ready' }>
+  | (Extract<SeoSearchHistory, { kind: 'ready' }> & Readonly<{
       offlineCrawlMachine?: string;
       /** Null until the first crawl finishes. */
       health: SeoHealth | null;
@@ -69,7 +74,7 @@ export type SeoOverviewHistory =
       /** The site crawls again after each deploy of its Environment. */
       crawlsAfterDeploy?: boolean;
       crawls: readonly SeoCrawlRow[];
-    }>;
+    }>);
 
 export type SeoOverviewProps = Readonly<{
   period: SeoPeriod;
@@ -298,7 +303,7 @@ const kpiLabel = (id: SeoKpiId, text: PluginTranslate): string =>
 
 /** The deploy popover's three lines: version and title with ↗, commit and time, then what the deploy did. */
 export function SeoDeployPopoverBody(
-  props: Readonly<{ marker: SeoDeployMarker; onOpen: () => void; children?: React.ReactNode }>,
+  props: Readonly<{ marker: SeoDeployMarker; onOpen?: (() => void) | undefined; children?: React.ReactNode }>,
 ) {
   const text = usePluginTranslation();
   const { marker } = props;
@@ -312,11 +317,11 @@ export function SeoDeployPopoverBody(
         <Text variant="label" emphasis="semiBold" value={marker.version} />
         {marker.title ? <Text variant="label" value={marker.title} /> : null}
         <Stack grow />
-        <IconButton
+        {props.onOpen ? <IconButton
           accessibilityLabel={text('plugins.seo.ui.openDeployDiff', 'Open deploy diff')}
           icon={<Icon name="external" size="small" />}
           onPress={props.onOpen}
-        />
+        /> : null}
       </Row>
       <Text
         variant="meta"
@@ -357,7 +362,7 @@ function DeployMarkers(
     markers: readonly SeoDeployMarker[];
     openId: string | null;
     onOpenChange: (id: string | null) => void;
-    onOpenDiff: (id: string) => void;
+    onOpenDiff?: ((id: string) => void) | undefined;
     onOpenSearchImpact?: ((crawlId: string) => void) | undefined;
   }>,
 ) {
@@ -411,7 +416,7 @@ function DeployMarkers(
               >
                 <SeoDeployPopoverBody
                   marker={marker}
-                  onOpen={() => props.onOpenDiff(marker.id)}
+                  onOpen={props.onOpenDiff ? () => props.onOpenDiff?.(marker.id) : undefined}
                 >
                   {props.onOpenSearchImpact ? (
                     <Button title={text('plugins.seo.ui.searchImpact', 'Search impact')} variant="plain" size="small" onPress={() => {
@@ -434,7 +439,7 @@ function SearchChart(
     days: readonly SeoChartDay[];
     plotted: readonly SeoKpiId[];
     markers: readonly SeoDeployMarker[];
-    onOpenDiff: (id: string) => void;
+    onOpenDiff?: ((id: string) => void) | undefined;
     onOpenSearchImpact?: ((crawlId: string) => void) | undefined;
   }>,
 ) {
@@ -535,7 +540,12 @@ function SearchChart(
   );
 }
 
-function SearchCard(props: SeoOverviewProps) {
+export function SearchCard(props: Readonly<{
+  history: SeoSearchHistory;
+  onOpenDeployDiff?: SeoOverviewProps['onOpenDeployDiff'];
+  renderDeploySearchImpact?: SeoOverviewProps['renderDeploySearchImpact'];
+  action?: React.ReactNode;
+}>) {
   const text = usePluginTranslation();
   const theme = usePluginTheme();
   const [plotted, setPlotted] =
@@ -551,7 +561,7 @@ function SearchCard(props: SeoOverviewProps) {
         : [...current, id],
     );
   return (
-    <ItemGroup testID="seo-search-card">
+    <ItemGroup testID="seo-search-card" title={props.action ? text('plugins.seo.ui.search', 'Search') : undefined} action={props.action}>
       <Row gap="none" wrap>
         {KPI_IDS.map((id) => (
           <KpiTile
