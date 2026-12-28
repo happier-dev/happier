@@ -354,14 +354,19 @@ function useSentryPagedWalk<TRow>(
       requested.current = new Set();
       dispatch({ kind: 'panelLeft' });
     }
-    if (!active) return undefined;
-    interval.current = activeSignal;
+    if (!active || activeSignal.aborted) return undefined;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    activeSignal.addEventListener('abort', abort);
+    interval.current = controller.signal;
     if (readerChanged || !retainSettledPages || currentState.current.kind !== 'ready') {
       requested.current = new Set();
       dispatch({ kind: 'panelLeft' });
-      void runPage(1, null, activeSignal);
+      void runPage(1, null, controller.signal);
     }
     return () => {
+      abort();
+      activeSignal.removeEventListener('abort', abort);
       interval.current = null;
       if (retainSettledPages && currentState.current.kind === 'ready') {
         if (currentState.current.pending && currentState.current.continuation !== null) {

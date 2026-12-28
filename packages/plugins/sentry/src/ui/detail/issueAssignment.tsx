@@ -95,7 +95,8 @@ export function SentryIssueAssignment({ input, current, held, settle }: Readonly
   const readyWithCandidates = requested && !pending && !readFailed && candidates.length > 0;
   // Single-select Menu radio groups require at least one radio item; keep the resting Unassigned state checked while loading.
   const effectiveChoices = choices.length > 0 ? choices : [{ id: UNASSIGNED_CHOICE_ID, label: unassigned }];
-  const editorValue = choices.length > 0 ? (assignee === null ? null : `${assignee!.type}:${assignee!.id}`) : UNASSIGNED_CHOICE_ID;
+  const editorValue = choices.length === 0 ? UNASSIGNED_CHOICE_ID
+    : assignee == null ? null : `${assignee.type}:${assignee.id}`;
   const directory = {
     status: pending ? 'loading' as const : readFailed ? 'unavailable' as const : 'ready' as const,
     onOpen: openDirectory,
@@ -109,7 +110,7 @@ export function SentryIssueAssignment({ input, current, held, settle }: Readonly
       editor: { kind: 'choice', searchable: true, value: editorValue, choices: effectiveChoices,
         directory,
         onCommit: async next => {
-          if (held || pending || readFailed) return;
+          if (held || pending || (next === null && !readyWithCandidates)) return;
           const selected = next === null ? null : candidates.find(candidate => `${candidate.type}:${candidate.id}` === next);
           if (selected === undefined) return;
           const execution = await assign({ v: 1, ...request, assignee: selected === null ? null : { type: selected.type, id: selected.id } });

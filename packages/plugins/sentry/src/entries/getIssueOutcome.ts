@@ -141,7 +141,7 @@ export function resolveSentryGetOutcome(input: SentryGetOutcomeInputV1): SentryG
     kind: 'present' as const,
     localRef: mapped.snapshot.localRef,
     snapshot: mapped.snapshot,
-    ...(input.includeOverview ? { overview: projectIssueOverview(body) } : {}),
+    ...(input.includeOverview ? { overview: projectIssueOverview(body, input.nowMs) } : {}),
     nativeStatus: typeof body.status === 'string' ? body.status : '',
     nativeSubstatus: typeof body.substatus === 'string' ? body.substatus : null,
     assignedTo,

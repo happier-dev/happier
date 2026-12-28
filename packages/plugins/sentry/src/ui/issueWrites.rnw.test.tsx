@@ -338,16 +338,19 @@ describe('Sentry issue writes in the detail panel', () => {
     expect(reads.requests).toHaveLength(7);
   });
 
-  it('shows named members and teams, assigns through the existing Action and refreshes the confirmed value', async () => {
+  it.each([
+    { directory: 'complete', teams: { status: 200, body: [{ id: '7', name: 'Payments' }], headers: teamsExhausted } },
+    { directory: 'partial', teams: { status: 403, body: { detail: 'You do not have permission to perform this action.' } } },
+  ])('assigns a member from a $directory directory and refreshes the confirmed value', async ({ directory, teams }) => {
     const member = { type: 'user', id: '88', name: 'Ada' };
     const summary = { status: 200, body: { ...issueDetail.body, assignedTo: null } };
     const reads = providerBoundary([
       summary, summary,
       { status: 200, body: [{ id: 'membership-4', user: { id: '88', name: 'Ada' } }] },
-      { status: 200, body: [{ id: '7', name: 'Payments' }], headers: teamsExhausted },
+      teams,
       { status: 200, body: { ...issueDetail.body, assignedTo: member } },
       { status: 200, body: [{ id: 'membership-4', user: { id: '88', name: 'Ada' } }] },
-      { status: 200, body: [{ id: '7', name: 'Payments' }], headers: teamsExhausted },
+      teams,
     ]);
     const boundary = providerBoundary([
       summary, { status: 200, body: {} }, { status: 200, body: { ...issueDetail.body, assignedTo: member } },
@@ -358,12 +361,33 @@ describe('Sentry issue writes in the detail panel', () => {
     const assignee = await page.fixture.getByRole('button', { name: 'Assignee, Unassigned' });
     await act(async () => { await page.fixture.press(assignee); });
     await vi.waitFor(async () => expect(await page.fixture.getByText('Member')).toBeDefined());
-    await expect(page.fixture.getByText('Team')).resolves.toBeDefined();
+    if (directory === 'partial') {
+      await expect(page.fixture.getByText('Could not load people.')).resolves.toBeDefined();
+      await expect(page.fixture.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+    } else {
+      await expect(page.fixture.getByText('Team')).resolves.toBeDefined();
+    }
     await act(async () => { await page.fixture.press(await page.fixture.getByRole('menuitemradio', { name: 'Ada · Member' })); });
     await vi.waitFor(async () => expect(await page.fixture.getByRole('button', { name: 'Assignee, Ada' })).toBeDefined());
     expect(boundary.requests.map((request) => request.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET']);
     expect(completions.count).toBe(1);
     expect(reads.requests).toHaveLength(7);
+  });
+
+  it('hides an unknown assignee after a directory read omits the assignment', async () => {
+    const issueWithoutAssignment = { ...issueDetail.body, assignedTo: undefined };
+    const unassigned = { status: 200, body: { ...issueWithoutAssignment, assignedTo: null } };
+    const reads = providerBoundary([
+      unassigned, { status: 200, body: issueWithoutAssignment },
+      { status: 200, body: [{ user: { id: '88', name: 'Ada' } }] },
+      { status: 200, body: [], headers: teamsExhausted },
+    ]);
+    const page = await mountOverview('active', providerBoundary([]), { count: 0 }, 'actions', reads);
+    const trigger = await vi.waitFor(() => page.fixture.getByRole('button', { name: 'Assignee, Unassigned' }));
+    await act(async () => { await page.fixture.press(trigger); });
+    expect(page.producerResults.at(-1)).toMatchObject({ kind: 'assignment', candidates: [{ id: '88' }] });
+    const buttons = await page.fixture.queryAllByRole('button');
+    expect(buttons.some(button => button.name?.startsWith('Assignee,'))).toBe(false);
   });
 
   it('keeps a current person outside the directory readable and lets the person clear assignment', async () => {

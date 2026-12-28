@@ -22,6 +22,7 @@ import { SENTRY_ACTION_IDS, SENTRY_PLUGIN_ID } from '../sentryContracts.js';
 import { activate as activateAccount } from '../accountRuntime.js';
 import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
+import { projectIssueOverview } from '../detail/detailReads.js';
 import { encodeSentryInstanceConfiguration } from '../instances/sentryInstanceConfiguration.js';
 import { projectSentryEventForDisplay } from '../privacy/sentryEventProjection.js';
 import { fitSentryEventResult } from '../source/detailOperations.js';
@@ -1046,6 +1047,89 @@ describe('the mounted Sentry issue detail body', () => {
     expect(eventPages()[2]?.input).not.toHaveProperty('sample');
   });
 
+  it.each(['tag', 'event order'] as const)('pages only the selected %s when the superseded response arrives last', async (selection) => {
+    const tags = selection === 'tag';
+    const oldResponse = Promise.withResolvers<void>();
+    let oldPageStarted = false;
+    const consumedCursors: string[] = [];
+    const respond = (body: unknown, link?: string) => ({
+      status: 200,
+      headers: { 'content-type': 'application/json', ...(link === undefined ? {} : { link }) },
+      body: new TextEncoder().encode(JSON.stringify(body)),
+    });
+    const plugin = await createPluginTestkit({
+      manifest: PLUGIN_MANIFEST,
+      module: { activate, activateAccount },
+      services: {
+        connectedAccounts: {
+          async materializeListedAccount() {
+            return { kind: 'httpHeaders', headers: { authorization: 'Bearer test-only-placeholder' } };
+          },
+        },
+        http: createPluginHttpFixture({
+          async request(request) {
+            const url = new NodeURL(request.url);
+            if (url.pathname.endsWith('/issues/1234/')) {
+              return respond({ id: '1234', status: 'unresolved', tags: [
+                { key: 'environment', name: 'Environment', totalValues: 1 },
+                { key: 'browser', name: 'Browser', totalValues: 2 },
+              ] });
+            }
+            if (url.pathname.endsWith('/issues/1234/tags/')) {
+              return respond([
+                { key: 'environment', name: 'Environment', topValues: [{ value: 'production', count: 10 }] },
+                { key: 'browser', name: 'Browser', topValues: [{ value: 'Chrome', count: 5 }] },
+              ]);
+            }
+            const cursor = url.searchParams.get('cursor');
+            const old = tags ? url.pathname.endsWith('/environment/values/') : !url.searchParams.has('sample');
+            const next = old ? '1:0:0' : '2:0:0';
+            if (cursor !== null) consumedCursors.push(cursor);
+            if (old && cursor === null) {
+              oldPageStarted = true;
+              await oldResponse.promise;
+            }
+            const label = cursor !== null ? 'Second selected row' : old ? 'Superseded row' : 'First selected row';
+            const row = tags ? { value: label, count: 1 } : { eventID: (cursor !== null ? 'c' : old ? 'a' : 'b').repeat(32), title: label };
+            url.searchParams.set('cursor', next);
+            return respond([row], `<${url}>; rel="next"; results="${cursor === null}"; cursor="${next}"`);
+          },
+        }),
+      },
+    });
+    try {
+      const page = await mountDetail({
+        ...createHarness(),
+        executeAction: async ({ action, input, signal }) => {
+          const { localId } = action as { localId: string };
+          return (await plugin.invokeAction(localId, input as JsonValue, { surface: 'ui', signal })) ?? null;
+        },
+      });
+      const press = async (name: string | RegExp) => {
+        const button = typeof name === 'string' ? await page.getByRole('button', { name })
+          : (await page.getAllByRole('button')).find(candidate => name.test(candidate.name ?? ''));
+        if (button === undefined) throw new Error(`Button ${name} was not found`);
+        await act(async () => { await page.press(button); });
+      };
+      if (tags) await press(/^Environment/);
+      else await selectTab(page, 'Occurrences');
+      await vi.waitFor(() => expect(oldPageStarted).toBe(true));
+
+      await press(tags ? /^Browser/ : 'Show a spread of events');
+      await expect(page.getByText('First selected row')).resolves.toBeDefined();
+      await act(async () => { oldResponse.resolve(); });
+      await expect(page.queryByText('Superseded row')).resolves.toBeUndefined();
+
+      await press(tags ? 'Load more values' : 'Load more retained events');
+      await expect(page.getByText('Second selected row')).resolves.toBeDefined();
+      await expect(page.getByText('First selected row')).resolves.toBeDefined();
+      expect(consumedCursors).toEqual(['2:0:0']);
+    } finally {
+      oldResponse.resolve();
+      await plugin.dispose();
+    }
+  });
+
   it('issues no selected-evidence candidate when disclosure confirmation is declined', async () => {
     const disclose = vi.fn();
     const harness = createHarness();
@@ -1177,17 +1261,13 @@ describe('the mounted Sentry issue detail body', () => {
 
   it('renders a 24h/14d mini bar volume histogram with toggle and zero extra requests', async () => {
     const harness = createHarness({
-      readSummary: async () => ({
-        ...(ISSUE_BODY as Readonly<Record<string, JsonValue>>),
-        eventTrend: [
-          { atMs: 1_760_000_000_000 - 3_600_000, count: 15 },
-          { atMs: 1_760_000_000_000, count: 45 },
-        ],
-        eventTrend14d: [
-          { atMs: 1_759_000_000_000, count: 120 },
-          { atMs: 1_759_086_400_000, count: 280 },
-        ],
-      }),
+      readSummary: async () => projectIssueOverview({
+        status: 'unresolved',
+        stats: {
+          '24h': [[1_759_996_400, 15], [1_760_000_000, 45]],
+          '30d': [[1_758_000_000, 1_800], [1_759_000_000, 120], [1_759_086_400, 280]],
+        },
+      }, 1_760_000_000_000),
     });
     const page = await mountDetail(harness);
 
@@ -1202,6 +1282,8 @@ describe('the mounted Sentry issue detail body', () => {
 
     await expect(page.getByText('Last 14 days')).resolves.toBeDefined();
     await expect(page.getByText('400 total · peak 280')).resolves.toBeDefined();
+    expect(document.querySelector('[data-testid="sentry-volume-chart"]')?.getAttribute('aria-label'))
+      .toContain('Events per day · Last 14 days: 400 total · peak 280');
     expect(harness.countOf(SENTRY_ACTION_IDS.readIssue)).toBe(issueReadsBeforeToggle);
   });
 
