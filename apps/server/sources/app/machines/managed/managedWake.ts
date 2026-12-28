@@ -400,12 +400,18 @@ async function resolveManagedWakeTargetsInTx(tx: Tx, inputs: readonly ManagedWak
 /** Same binding and power-role owner as wake admission; this read cannot arm or start anything. */
 export async function readManagedPendingActivationHoldReasonInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; machineId: string; homeId: string; resumeRequested: boolean;
-    /** An Embed's visitor reads: they learn only that nobody can answer until somebody starts this computer. */
+    /** An Embed's visitor reads: they learn only that nobody can answer until this computer is on again. */
     forEmbedVisitor?: Readonly<{ sender: InputStartSender | undefined }>;
     /** The waiting start was refused to an Embed's visitor: with waking on, the owner's press is what starts it. */
     startRefused?: boolean;
 }>): Promise<PendingActivationHoldReasonV1 | undefined> {
     const current = await readManagedWakeTargetBindingInTx(tx, input);
+    if (!current && input.forEmbedVisitor) {
+        // The person's own computer: no message can start it, so a waiting start goes on only while it is on.
+        const machine = await tx.machine.findUnique({ where: { id: input.machineId },
+            select: { active: true, lastActiveAt: true, managedResource: { select: { id: true } } } });
+        return machine && !machine.managedResource && !isMachineReachableV1({ machine: serializeMachinePresence(machine) }) ? 'waits_for_person' : undefined;
+    }
     if (!current?.inspectionRequired || current.binding.homeId !== input.homeId) return undefined;
     if (input.forEmbedVisitor) {
         return current.wakeState !== 'asleep' || input.resumeRequested && current.wakeOnAcceptedMessage

@@ -263,7 +263,7 @@ A visitor's request that would need a start is answered at once with `waits_for_
 puts the message in Home's queue. A new chat's first message has no Session that could keep it, so there the
 request still waits for the owner's Ask, or is refused on a computer that Home runs. A visitor reading the
 queue gets one hold reason, `waits_for_person`, only while the computer is stopped and their message may not
-start it, after a start failed, or when no start is on its way because
+start it, while the owner's own computer is off, after a start failed, or when no start is on its way because
 somebody stopped the chat. The frame then says that nobody can answer right now and that the message
 waits. It never names a computer, provider or price, and shows none of the wake's stages. The text goes with the reason.
 The frame also puts the message in Home's queue when a start is refused for something only the owner can
