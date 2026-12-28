@@ -99,7 +99,7 @@ import type { AutomationSubjectV1, AutomationSubjectContextV1 } from "@happier-d
 
 import { readGithubPullRequestChecks } from "../../../../../packages/plugins/scm-github/src/triage/checks";
 import { githubChecksSourceInstanceId, projectGithubChecksEventObservation, projectGithubChecksSourceEvents } from "../../../../../packages/plugins/scm-github/src/observations/githubChecksSource";
-import { GITHUB_AUTOMATION_EVENT_CATALOG, GITHUB_AUTOMATION_EVENT_LOCAL_IDS, githubAutomationEventRef } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
+import { GITHUB_AUTOMATION_EVENT_CATALOG } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
 import { normalizeGithubWebhookDelivery } from "../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization";
 import { buildTriageEntryRouteSegmentV1, TriageIssueTransitionV1Schema } from "@happier-dev/triage-protocol/v1";
 import { POSTHOG_PLUGIN_ID, POSTHOG_SOURCE_CONTRIBUTION_ID } from "../../../../../packages/plugins/posthog/src/posthogContracts";
@@ -2458,24 +2458,33 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
     });
 
-    it("admits different failed GitHub jobs on one PR head and rejoins redelivery", async () => {
+    it("investigates a new GitHub check identity on the same PR head and rejoins redelivery", async () => {
+        const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === "check-first-ci-failure");
+        if (!starter?.eventSeed) throw new Error("Missing CI Failure starter");
+        const definition = withoutWorkflowStepRole({
+            ...starter.definition,
+            defaults: { ...starter.definition.defaults,
+                agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.test", localId: "test" } } },
+        }, "investigate-ci");
         const repository = { v: 1 as const, repositoryId: "77", owner: "acme", name: "widgets", nameWithOwner: "acme/widgets" };
         const selection = { headSha: "a".repeat(40), pullRequestNumber: 7, selection: "all" as const };
         const sourceInstanceId = githubChecksSourceInstanceId(repository.repositoryId, selection);
-        const declaration = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksCompleted);
+        const eventRef = starter.eventSeed.eventRef;
+        const declaration = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.localId === eventRef.localId);
         if (!declaration) throw new Error("Missing GitHub checks event");
-        const eventRef = githubAutomationEventRef("checksCompleted");
         const { payloadSchema } = declaration;
         await seed({ eventRef, payloadSchema, sourceInstanceId });
 
         const receivedAt = 1_786_363_201_000;
-        const read = async (id: string, name: string, observedAt = receivedAt) => {
+        const read = async (buildId: string, observedAt = receivedAt) => {
             const request = async ({ url }: { url: string }) => {
                 expect(url).toBe("https://api.github.com/graphql");
                 const contexts = {
-                    nodes: [{ __typename: "CheckRun", id, name, status: "COMPLETED", conclusion: "FAILURE",
+                    nodes: [{ id: "check-lint", name: "lint" }, { id: buildId, name: "build" }].map(check => ({
+                        ...check, __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE",
                         isRequired: true, detailsUrl: null, startedAt: null, completedAt: "2026-08-10T12:00:00Z",
-                        checkSuite: { createdAt: "2026-08-10T12:00:00Z" } }],
+                        checkSuite: { createdAt: "2026-08-10T12:00:00Z" },
+                    })),
                     pageInfo: { hasNextPage: false, endCursor: null },
                 };
                 const pullRequest = { headRefOid: selection.headSha, commits: { nodes: [
@@ -2496,9 +2505,9 @@ describe("Automation Event admission", () => {
             return projectGithubChecksEventObservation(event, { sourceInstanceId, sourceContractVersion: 1 }, observedAt);
         };
 
-        const first = await read("check-a", "build");
-        const second = await read("check-b", "lint");
-        const duplicate = await read("check-b", "lint", receivedAt + 1_000);
+        const first = await read("check-build-a");
+        const second = await read("check-build-b");
+        const duplicate = await read("check-build-b", receivedAt + 1_000);
         const admit = (reading: typeof first) => admitAutomationEventV1({
             accountId: ACCOUNT_ID, caller: { ...caller, pluginId: eventRef.pluginId },
             input: {
@@ -2506,33 +2515,94 @@ describe("Automation Event admission", () => {
                 occurredAt: reading.occurredAt, observationReceivedAt: reading.observationReceivedAt,
             },
         });
-        const original = (await admit(first)).results[0];
-        if (original?.kind !== "admitted") throw new Error(`Expected to admit the first job, got ${JSON.stringify(original)}`);
-        await db.automationRun.update({
-            where: { id: original.runId },
-            data: { state: "succeeded", finishedAt: new Date() },
-        });
-        const outcome = (await admit(second)).results[0];
-        if (outcome?.kind !== "admitted") throw new Error(`Expected to admit the second job, got ${JSON.stringify(outcome)}`);
-        await expect(admit(duplicate)).resolves.toMatchObject({ results: [{ kind: "rejoined", runId: outcome.runId }] });
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
+            createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: process.cwd(), prompt: "Investigate the failed check" }));
+        if (recipe.kind !== "available") throw new Error("Invalid Workflow recipe fixture");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null,
+        } });
+
+        const investigations: unknown[] = [];
+        async function runAdmittedCheck(reading: typeof first) {
+            const admission = (await admit(reading)).results[0];
+            if (admission?.kind !== "admitted") throw new Error(`Expected admitted CI observation, got ${JSON.stringify(admission)}`);
+            const { run, accountCurrentness } = await claimAutomationRun({
+                accountId: ACCOUNT_ID, machineId: MACHINE_ID, leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent",
+                claimRequest: { machineInstallationId: MACHINE_INSTALLATION_ID, nonce: randomUUID(),
+                    expiresAt: new Date(Date.now() + 300_000) },
+            });
+            if (!run || !accountCurrentness) throw new Error("Expected claimed Event Run");
+            expect(run.id).toBe(admission.runId);
+            const stored = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+            if (!stored.triggerEvidenceEnvelope) throw new Error("Missing admitted Event evidence");
+            const envelope = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(stored.triggerEvidenceEnvelope));
+            if (envelope.t !== "plain") throw new Error("Expected plain Event evidence");
+            const evidence = AutomationOccurrenceEvidenceV1Schema.parse(envelope.v);
+            if (evidence.kind !== "pluginEvent") throw new Error("Expected plugin Event evidence");
+            const result = await createTestWorkflowCoordinator({
+                store: createInMemoryWorkflowCoordinatorStore(),
+                resolveWorkspace: async () => ({ ok: true, workspace: { machineId: MACHINE_ID,
+                    directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+                executeStep: async ({ input, beforeInputAdmission }) => {
+                    await beforeInputAdmission();
+                    const target = input.values[0];
+                    if (typeof target !== "string") throw new Error("Missing CI investigation context");
+                    expect(input.text).toContain(JSON.stringify(target));
+                    investigations.push(JSON.parse(target));
+                    return { kind: "completed", result: "investigated" };
+                },
+            }).run({
+                runId: run.id, definition, inputs: {}, executionTarget: { kind: "session" },
+                automationCause: decodeAutomationRunCause(run),
+                authorization: { principal: { kind: "host" } },
+                triggerEventValues: sealWorkflowTriggerEventValuesV1([definition], { event: evidence.eventRef, payload: evidence.payload }),
+                reserveObservation: async reading => (await reserveWorkflowRunObservation({
+                    accountId: ACCOUNT_ID, runId: run.id, machineId: MACHINE_ID, parentAttempt: run.attempt,
+                    accountCurrentness, key: createHash("sha256").update(reading).digest("base64url"),
+                })).reserved,
+            });
+            if (result.state !== "succeeded" && result.state !== "skipped") throw new Error(`Unexpected Run outcome ${result.state}`);
+            const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, purpose: "checkpoint", accountId: ACCOUNT_ID, runId: run.id },
+                checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: "root", nextSequence: "1",
+                    frontier: { nextBlockOrdinal: 1, paused: false },
+                    ...(result.state === "succeeded" && result.observationFingerprint !== undefined
+                        ? { observationFingerprint: result.observationFingerprint } : {}) },
+            }));
+            await transitionWorkflowRun({
+                accountId: ACCOUNT_ID, runId: run.id, machineId: MACHINE_ID, parentAttempt: run.attempt,
+                expectedRevision: run.revision, accountCurrentness, checkpointEnvelope,
+                state: result.state, custodyState: "settled",
+                ...(result.state === "skipped" ? { errorCode: result.skippedReason } : {}),
+            });
+            return { runId: run.id, result, payload: evidence.payload };
+        }
+
+        const original = await runAdmittedCheck(first);
+        const rerun = await runAdmittedCheck(second);
+        await expect(admit(duplicate)).resolves.toMatchObject({ results: [{ kind: "rejoined", runId: rerun.runId }] });
         await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(2);
 
-        async function readAdmittedPayload(runId: string) {
-            const run = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
-            if (!run.triggerEvidenceEnvelope) throw new Error("Missing GitHub Event evidence");
-            const envelope = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(run.triggerEvidenceEnvelope));
-            if (envelope.t !== "plain") throw new Error("Expected plain GitHub Event evidence");
-            const evidence = AutomationOccurrenceEvidenceV1Schema.parse(envelope.v);
-            if (evidence.kind !== "pluginEvent") throw new Error("Expected GitHub Event evidence");
-            return evidence.payload;
-        }
-        await expect(readAdmittedPayload(original.runId)).resolves.toMatchObject({
-            checks: { failedChecks: [{ key: "github-check-run:check-a", name: "build" }] },
+        expect(original.payload).toMatchObject({
+            checks: { failedChecks: [
+                { key: "github-check-run:check-build-a", name: "build" },
+                { key: "github-check-run:check-lint", name: "lint" },
+            ] },
         });
-        await expect(readAdmittedPayload(outcome.runId)).resolves.toMatchObject({
-            checks: { failedChecks: [{ key: "github-check-run:check-b", name: "lint" }] },
+        expect(rerun.payload).toMatchObject({
+            checks: { failedChecks: [
+                { key: "github-check-run:check-build-b", name: "build" },
+                { key: "github-check-run:check-lint", name: "lint" },
+            ] },
         });
         expect(duplicate.payload).toEqual(second.payload);
+        expect.soft(original.result).toMatchObject({ state: "succeeded" });
+        expect.soft(rerun.result).toMatchObject({ state: "succeeded" });
+        const investigation = {
+            repository: repository.nameWithOwner, pullRequestNumber: selection.pullRequestNumber,
+            headSha: selection.headSha, selection: selection.selection, failedCheckNames: ["build", "lint"],
+        };
+        expect(investigations).toEqual([investigation, investigation]);
     });
 
     it("starts Sentry investigations once for each open transition across a resolved issue", async () => {

@@ -193,10 +193,10 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
         },
       }).run(input);
     const first = await run({ ...original.snapshot, runId: 'ci-first' });
-    expect(first, JSON.stringify(first)).toMatchObject({ state: 'succeeded', observationFingerprint: expect.any(String) });
-    if (!first.observationFingerprint) throw new Error('Expected the CI fingerprint');
+    const previousFingerprint = JSON.stringify(['acme/widgets', 42, headSha, 'required', 'failed']);
+    expect(first, JSON.stringify(first)).toMatchObject({ state: 'succeeded', observationFingerprint: previousFingerprint });
     const skipped = await run({ ...original.snapshot, runId: 'ci-unchanged',
-      previousObservationFingerprint: { fingerprint: first.observationFingerprint } });
+      previousObservationFingerprint: { fingerprint: previousFingerprint } });
     expect(skipped).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     expect(conversations).toHaveLength(1);
 

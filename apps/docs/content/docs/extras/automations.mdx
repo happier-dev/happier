@@ -602,8 +602,10 @@ result for the current PR head starts a read-only Scout to investigate the check
 
 To check without waiting for the next change, open the saved trigger and choose
 **Run check now**. Happier reads the checks once on the computer that watches
-them and starts a run if they match, or tells you why nothing started. The same
-check status never starts a second run.
+them and starts a run if they match, or tells you why nothing started. Repeated
+deliveries of the same failed checks rejoin the existing run. A different failed
+check identity can start another run on the same PR head, even if its name and
+the overall check status stay the same.
 
 In 0.3 development builds, start **Check-first dependency advisory** or
 **Check-first flaky test evidence** with a list of findings for that run.

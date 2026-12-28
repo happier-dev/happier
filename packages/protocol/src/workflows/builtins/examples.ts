@@ -462,26 +462,28 @@ function createCheckFirstStarterWorkflowV1(params: Readonly<{
 const checkFirstCiFailure = createCheckFirstStarterWorkflowV1({
   checkName: 'Check CI status',
   checkInput: [
-    ['repository', 'nameWithOwner'], ['checks', 'pullRequestNumber'], ['checks', 'headSha'],
-    ['checks', 'currentHeadSha'], ['checks', 'selection'], ['checks', 'state'], ['checks', 'complete'],
+    ['repository', 'nameWithOwner'], ['checks'],
   ].map(path => ({ kind: 'trigger_event', event: checksCompleted.eventRef, path })),
   checkCode: `
-const [repository, pullRequestNumber, headSha, currentHeadSha, selection, state, complete] = Array.isArray(input) ? input : [];
+const [repository, checks] = Array.isArray(input) ? input : [];
+const { pullRequestNumber, headSha, currentHeadSha, selection, state, complete, failedChecks } = checks ?? {};
 if (!repository || !pullRequestNumber || !headSha || headSha !== currentHeadSha || !selection || !complete
     || !['passed', 'failed', 'neutral'].includes(state)) {
   throw Object.assign(new Error('Completed CI checks for the current pull request head are required'), {
     code: 'source_unavailable',
   });
 }
-const fingerprint = JSON.stringify([repository, pullRequestNumber, headSha, selection, state]);
-if (state !== 'failed') return { outcome: 'no_work', fingerprint, summary: 'No failing CI checks' };
-return { outcome: 'continue', fingerprint, summary: 'Failing CI checks',
-  checkTarget: JSON.stringify({ repository, pullRequestNumber, headSha, selection }) };
+const fingerprintFields = [repository, pullRequestNumber, headSha, selection, state];
+if (state !== 'failed') return { outcome: 'no_work', fingerprint: JSON.stringify(fingerprintFields), summary: 'No failing CI checks' };
+if (failedChecks !== undefined) fingerprintFields.push(failedChecks.map(check => check.key));
+return { outcome: 'continue', fingerprint: JSON.stringify(fingerprintFields), summary: 'Failing CI checks',
+  checkTarget: JSON.stringify({ repository, pullRequestNumber, headSha, selection,
+    failedCheckNames: failedChecks?.map(check => check.name) }) };
 `,
   dataField: 'checkTarget',
   agentId: 'investigate-ci',
   agentName: 'Investigate failing CI checks',
-  agentPrompt: 'Read-only first: find the failed CI jobs and logs for the supplied repository, pull request and head commit. Explain the root cause with file/line evidence and propose at most one focused repair round in a draft pull request. Never merge automatically.',
+  agentPrompt: 'Read-only first: investigate the supplied failed check names and their logs for this repository, pull request and head commit. If no names were supplied, identify the failed checks for that head. Explain the root cause with file/line evidence and propose at most one focused repair round in a draft pull request. Never merge automatically.',
 });
 
 const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({

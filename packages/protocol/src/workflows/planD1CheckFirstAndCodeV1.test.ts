@@ -549,7 +549,9 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       await expect(runCheck(key === 'check-first-sentry-regression' ? [] : undefined, {}, null), `${key} missing source data`)
         .rejects.toMatchObject({ code: 'source_unavailable' });
       if (key === 'check-first-ci-failure') {
-        await expect(runCheck(['acme/widgets', 42, 'old', 'new', 'required', 'failed', true], {}, null))
+        await expect(runCheck(['acme/widgets', {
+          pullRequestNumber: 42, headSha: 'old', currentHeadSha: 'new', selection: 'required', state: 'failed', complete: true,
+        }], {}, null))
           .rejects.toMatchObject({ code: 'source_unavailable' });
       }
       if (key === 'check-first-sentry-regression') {
