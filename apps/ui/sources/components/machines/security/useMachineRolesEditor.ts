@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { MachineRolesMutationResultV1Schema } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { MachineRolesMutationResultV1Schema, type MachineRolesPolicyV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
@@ -11,7 +11,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 
 /** A settled choice stays visible until its matching Machine publication arrives. */
-type PendingRoles = Readonly<{ active: readonly string[]; settledAtVersion: number | null }>;
+type PendingRoles = Readonly<{ policy: MachineRolesPolicyV1; settledAtVersion: number | null }>;
 
 export function useMachineRolesEditor(input: Readonly<{
     scope: ServerAccountScope | string;
@@ -33,23 +33,28 @@ export function useMachineRolesEditor(input: Readonly<{
     const readOnlyReason = !canManage ? t('machineDetailPage.roles.notManager')
         : online !== true ? t('machineDetailPage.roles.offline', { machine: machineName }) : null;
     const busy = pending !== null && pending.settledAtVersion === null;
-    const shownActive = new Set(pending?.active ?? (list.status === 'ready' ? list.roles.filter(role => role.selected).map(role => role.id) : []));
+    const settled = pending?.settledAtVersion != null && (syncedVersion === null || pending.settledAtVersion > syncedVersion)
+        ? pending : null;
+    const shownActive = new Set((busy ? pending : settled)?.policy.active
+        ?? (list.status === 'ready' ? list.roles.filter(role => role.selected).map(role => role.id) : []));
     const setRole = React.useCallback(async (roleId: string, on: boolean) => {
         if (list.status !== 'ready' || !machine) return false;
-        const current = list.policy.active.filter(id => id !== roleId);
-        const next = on ? [...current, roleId] : current;
-        setPending({ active: next, settledAtVersion: null });
+        const expectedPolicy = settled?.policy ?? list.policy;
+        const expectedMetadataVersion = settled?.settledAtVersion ?? list.metadataVersion;
+        const current = expectedPolicy.active.filter(id => id !== roleId);
+        const policy = { active: on ? [...current, roleId] : current };
+        setPending({ policy, settledAtVersion: null });
         const result = await execute('machines.roles.set', {
-            serverId, machineId: machine.id, expectedMetadataVersion: list.metadataVersion,
-            expectedPolicy: list.policy, policy: { active: next },
+            serverId, machineId: machine.id, expectedMetadataVersion, expectedPolicy, policy,
         // The press was the whole wish: it still counts when its page closes before the machine answers.
         }, { retainEffectResult: true });
         const parsed = result.ok ? MachineRolesMutationResultV1Schema.safeParse(result.result) : null;
         if (parsed?.success && (parsed.data.status === 'applied' || parsed.data.status === 'satisfied' || parsed.data.status === 'unchanged')) {
-            setPending({ active: parsed.data.policy.active, settledAtVersion: parsed.data.metadataVersion });
+            setPending({ policy: parsed.data.policy, settledAtVersion: parsed.data.metadataVersion });
             return true;
         }
-        setPending(null);
+        setPending(parsed?.success && parsed.data.status === 'conflict'
+            ? { policy: parsed.data.policy, settledAtVersion: parsed.data.metadataVersion } : settled);
         if (parsed?.success) {
             switch (parsed.data.status) {
                 case 'conflict':
@@ -74,7 +79,7 @@ export function useMachineRolesEditor(input: Readonly<{
         Modal.alert(t('machineDetailPage.roles.saveFailed'), result.ok ? undefined
             : resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
         return false;
-    }, [execute, list, machine, serverId]);
+    }, [execute, list, machine, serverId, settled]);
 
     return { list, shownActive, canManage, readOnlyReason, busy, setRole };
 }
