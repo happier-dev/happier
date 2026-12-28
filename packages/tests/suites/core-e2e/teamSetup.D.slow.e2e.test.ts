@@ -154,7 +154,7 @@ it('TS.D.join continues the admitted Account into setup instead of ending at Ope
     expect(await ui!.execute('teams.get', { v: 1, teamId }, context))
       .toMatchObject({ ok: true, result: { id: teamId, hasSetup: true } });
     await vi.waitFor(() => expect(joinScreen.findByTestId('team-join-joined-summary-projectSources')).not.toBeNull(), { timeout: 60_000 });
-    await joinScreen.pressByTestIdAsync('team-auth-entry-admission-complete-action');
+    await joinScreen.pressByTestIdAsync('team-auth-entry-admission-complete-setup');
     await waitFor(() => navigation.mock.calls.length > 0, { timeoutMs: 60_000 });
     expect(navigation).toHaveBeenCalledExactlyOnceWith(teamSetupPath({ serverId: ui!.serverId, teamId }));
     expect(requests.filter(path => path === '/v1/team-invitations/accept')).toHaveLength(1);
@@ -380,8 +380,8 @@ async function seedUnrelatedInventory(accountId: string) {
       expect(await tx.sessionDataKeyEnvelope.createMany({ data: sessions.map(({ id }) => ({
         sessionId: id, recipientAccountId: accountId, encryptedDataKey: wrapped,
       })) })).toEqual({ count: 1_000 });
-      expect(await tx.$executeRawUnsafe(`INSERT INTO "ProjectSource" ("id", "createdByAccountId", "name", "audience", "attachments", "updatedAt")
-        SELECT $1 || '-' || n::text, $2, 'Unrelated Source', '[]'::jsonb, '[]'::jsonb, now()
+      expect(await tx.$executeRawUnsafe(`INSERT INTO "ProjectSource" ("id", "createdByAccountId", "owner", "name", "audience", "attachments", "updatedAt")
+        SELECT $1 || '-' || n::text, $2, jsonb_build_object('kind', 'account', 'accountId', $2::text), 'Unrelated Source', '[]'::jsonb, '[]'::jsonb, now()
         FROM generate_series(1, 2000) AS series(n)`, randomUUID(), accountId)).toBe(2_000);
     });
   } finally { await db.$disconnect(); }
