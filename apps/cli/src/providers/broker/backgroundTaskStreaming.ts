@@ -189,7 +189,7 @@ function projectTools(protocol: GenerationProtocol, tools: readonly BackgroundTa
     });
 }
 
-type Round = Readonly<{ continueWith: JsonObject[]; calls: ToolArguments[] }>;
+type Round = Readonly<{ continueWith: JsonObject[]; calls: ToolArguments[]; finishedAnswer: boolean }>;
 
 async function readRound(
     protocol: GenerationProtocol,
@@ -212,7 +212,10 @@ async function readRound(
             const calls = continueWith.filter(item => item.type === 'function_call').map(item => ({
                 id: readString(item.call_id), name: readString(item.name), arguments: readString(item.arguments),
             }));
-            return { continueWith, calls };
+            const finishedAnswer = continueWith.every(item => item.type === 'reasoning'
+                || item.type === 'message' && Array.isArray(item.content)
+                && item.content.every(part => record(part)?.type === 'output_text'));
+            return { continueWith, calls, finishedAnswer };
         }
         throw invalidStream();
     }
@@ -220,6 +223,7 @@ async function readRound(
     if (protocol === 'openai_chat_completions') {
         let text = '';
         let finishReason: unknown = null;
+        let refused = false;
         const pending = new Map<number, { id?: string; name?: string; arguments: string }>();
         for await (const frame of frames) {
             if (frame === '[DONE]') {
@@ -228,9 +232,10 @@ async function readRound(
                 const calls = [...pending.entries()].sort(([a], [b]) => a - b).map(([, call]) => {
                     return { id: readString(call.id), name: readString(call.name), arguments: call.arguments };
                 });
-                return { calls, continueWith: [{ role: 'assistant', content: text || null, ...(calls.length ? {
+                return { calls, finishedAnswer: finishReason === 'stop' && !refused,
+                    continueWith: text.trim() || calls.length ? [{ role: 'assistant', content: text || null, ...(calls.length ? {
                     tool_calls: calls.map(({ id, name, arguments: args }) => ({ id, type: 'function', function: { name, arguments: args } })),
-                } : {}) }] };
+                } : {}) }] : [] };
             }
             const event = readJson(frame);
             if (event.error) throw invalidStream();
@@ -238,6 +243,7 @@ async function readRound(
             if (!choice) continue;
             finishReason = choice.finish_reason ?? finishReason;
             const delta = record(choice.delta);
+            if (delta?.refusal) refused = true;
             if (typeof delta?.content === 'string') {
                 text += delta.content;
                 publishText(delta.content);
@@ -270,7 +276,8 @@ async function readRound(
             const calls = content.filter(block => block.type === 'tool_use').map(block => ({
                 id: readString(block.id), name: readString(block.name), arguments: JSON.stringify(block.input),
             }));
-            return { continueWith: [{ role: 'assistant', content }], calls };
+            return { continueWith: content.length ? [{ role: 'assistant', content }] : [], calls,
+                finishedAnswer: stopReason === 'end_turn' || stopReason === 'stop_sequence' };
         }
         if (event.type === 'content_block_start') {
             const index = readIndex(event.index);
@@ -372,7 +379,10 @@ export function createBackgroundTaskStreaming(input: Readonly<{
                 return { id: call.id, name: call.name, args };
             });
             const ids = new Set(toolCalls.map(call => call.id));
-            if (ids.size !== toolCalls.length || (!text.trim() && ids.size === 0)) throw invalidStream();
+            const silent = !text.trim() && ids.size === 0;
+            if (ids.size !== toolCalls.length || (silent && (!('toolResults' in turn) || !round.finishedAnswer))) {
+                throw invalidStream();
+            }
             const items = [...next, ...round.continueWith];
             if (ids.size) {
                 pendingTurn = { items, toolIds: ids };
@@ -380,7 +390,7 @@ export function createBackgroundTaskStreaming(input: Readonly<{
                 history.push(...items);
                 pendingTurn = null;
             }
-            return { text, toolCalls };
+            return { text: silent ? '' : text, toolCalls };
         } finally {
             sending = false;
         }

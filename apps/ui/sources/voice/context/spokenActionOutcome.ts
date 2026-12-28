@@ -23,6 +23,9 @@ const [approvalRequestDecideActionId] = DECISION_ACTION_IDS;
 
 export type SpokenActionOutcome = string | Readonly<{ kind: 'delegated_reply' }>;
 
+export const VOICE_FINISH_AFTER_READOUT_INSTRUCTION = 'The app has already told the person how this ended, so do not repeat the readout or the Action, '
+  + 'never call a queued message delivered, and do what remains of the person’s request or end silently if nothing remains.';
+
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
@@ -109,8 +112,7 @@ export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | 
   const envelope = record(result);
   if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
-  const { title, delivery } = readSendPresentation(body);
-  const sent = SessionMessageSendActionResultV1Schema.safeParse(record(body.execution)?.result ?? delivery);
+  const sent = SessionMessageSendActionResultV1Schema.safeParse(record(body.execution)?.result ?? readSendPresentation(body).delivery);
   if (!sent.success) return readGitReport(result)?.worked === true ? 'told' : undefined;
   if ('kind' in sent.data) {
     if (sent.data.results.some(({ result }) => !result.ok || isWaitingOrRefused(result.result.status))) return 'end';
@@ -118,7 +120,7 @@ export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | 
   }
   if (sent.data.status === 'held') return 'told';
   if (isWaitingOrRefused(sent.data.status)) return 'end';
-  if (title && (sent.data.status === 'accepted' || sent.data.status === 'alreadyAccepted')) return 'told';
+  if (sent.data.status === 'accepted' || sent.data.status === 'alreadyAccepted') return 'told';
 }
 const isWaitingOrRefused = (status: string) => status === 'held' || status === 'rejected' || status === 'outcomeUnknown';
 

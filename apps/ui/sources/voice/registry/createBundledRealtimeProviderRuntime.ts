@@ -25,6 +25,7 @@ import {
 } from '@/voice/session/types';
 import type { VoiceConnectionCloseReason } from '@/voice/runtime/connection/VoiceRealtimeConnection';
 import type { VoiceToolFollowUp } from '@/voice/runtime/controller/VoiceConversationController';
+import { VOICE_FINISH_AFTER_READOUT_INSTRUCTION } from '@/voice/context/spokenActionOutcome';
 import { cleanupBoundAgentSessionRealtimeService } from '@/voice/runtime/agentRealtime/createAgentSessionRealtimeService';
 import type {
   VoiceRealtimePreparedSession,
@@ -94,9 +95,6 @@ export function readRequestedTargetSessionAddress(
 const askToFinishRequest = (toolNames: readonly string[]): string => `You used ${toolNames.join(' and ')} for an earlier request, `
   + 'but the person went on speaking before you answered it. Finish that request now. If its result does not answer it yet, use more tools first; never guess. '
   + 'Then answer in one short sentence, without repeating what you already said.';
-
-const finishAfterReadout = 'The app has already told the person how this ended, so do not repeat the readout or the Action, '
-  + 'never call a queued message delivered, and do what remains of the person’s request or end silently if nothing remains.';
 
 function abortIfRequested(signal: AbortSignal): void {
   if (signal.aborted) throw Object.assign(new Error('voice_attempt_aborted'), { name: 'AbortError' });
@@ -2187,7 +2185,7 @@ export function createBundledRealtimeProviderRuntime(
           waitingRequests.splice(waitingRequests.indexOf(next), 1);
           continue;
         }
-        const [first, ...rest] = afterReadout ? config.encodeTextTurn(finishAfterReadout)
+        const [first, ...rest] = afterReadout ? config.encodeTextTurn(VOICE_FINISH_AFTER_READOUT_INSTRUCTION)
           : result.isOvertaken() ? config.encodeTextTurn(askToFinishRequest(toolNames)) : [config.encodeToolContinuation(responseId)];
         if (afterReadout) result.noteTold();
         void runtime!.sendClientControl(first!, { turnOrigin, continuation: true, personTurnSeq, followUp: result }).then(() => sendEvents(rest))

@@ -122,7 +122,8 @@ describe('default realtime tool barrier integration', () => {
     { told: 'a discard with nothing more to say', toolName: 'action_execute', actionId: 'approval.request.decide',
       result: { ok: true, result: { status: 'executed', artifactId: 'request-1', execution: { ok: true, result: { success: true, entries: [],
         outcome: { v: 1, kind: 'succeeded', nextActions: [] } } } } }, says: undefined },
-    { told: 'a message that was sent', result: { ok: true, status: 'accepted', localId: 'message-1' }, says: undefined },
+    { told: 'a message that was sent without sharing the title', result: { ok: true, status: 'accepted', localId: 'message-1' },
+      says: 'Sent', continuesAfterReadout: true },
     { told: 'a call the model can correct', result: { ok: false, errorCode: 'invalid_parameters' }, says: undefined },
   ])('reports the Action outcome and settles its readout: $told', async ({ toolName = 'sendSessionMessage', actionId = 'session.message.send', result, says, continuesAfterReadout }) => {
     const readouts: unknown[] = [];

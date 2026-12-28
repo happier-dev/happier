@@ -53,6 +53,8 @@ const fixtures = [
             chat({}, 'tool_calls'), '[DONE]',
         ],
         reply: [chat({ content: 'Done.' }, 'stop'), '[DONE]'],
+        silent: [chat({}, 'stop'), '[DONE]'],
+        refused: [chat({ refusal: 'Refused.' }, 'stop'), '[DONE]'],
         toolResult: { messages: expect.arrayContaining([
             { role: 'assistant', content: 'Café is ready. Next.', tool_calls: [{ id: 'call_1', type: 'function',
                 function: { name: tool.name, arguments: '{"value":42}' } }] },
@@ -75,6 +77,8 @@ const fixtures = [
         ],
         reply: [{ type: 'response.output_text.delta', delta: 'Done.' },
             { type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] }] } }],
+        silent: [{ type: 'response.completed', response: { output: [] } }],
+        refused: [{ type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'Refused.' }] }] } }],
         toolResult: { store: false, input: expect.arrayContaining([
             { ...call, arguments: '{"value":42}' },
             { type: 'function_call_output', call_id: 'call_1', output: '{"ok":true}' },
@@ -93,6 +97,8 @@ const fixtures = [
             claudeDelta(1, { type: 'input_json_delta', partial_json: '42}' }),
             { type: 'content_block_stop', index: 1 }, { type: 'message_stop' } ],
         reply: [claudeStart(0, { type: 'text', text: 'Done.' }), { type: 'content_block_stop', index: 0 }, { type: 'message_stop' }],
+        silent: [{ type: 'message_delta', delta: { stop_reason: 'end_turn' } }, { type: 'message_stop' }],
+        refused: [{ type: 'message_delta', delta: { stop_reason: 'refusal' } }, { type: 'message_stop' }],
         toolResult: { messages: expect.arrayContaining([
             { role: 'assistant', content: [{ type: 'text', text: 'Café is ready. Next.' },
                 { type: 'tool_use', id: 'call_1', name: tool.name, input: { value: 42 } }] },
@@ -143,7 +149,7 @@ describe('Broker streaming generation', () => {
         });
     });
 
-    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'stop during repair'] as const)(
+    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair'] as const)(
         'handles a direct Voice batch through the manager and broker (%s)', async scenario => {
             const send = { t: 'sendSessionMessage', args: { message: 'Please continue.' } };
             const list = { t: 'listSessions', args: { limit: 2 } };
@@ -153,6 +159,7 @@ describe('Broker streaming generation', () => {
             const calls = scenario === 'invalid alone' ? [invalidCall]
                 : scenario === 'invalid first' ? [invalidCall, sendCall]
                   : scenario === 'valid batch' ? [sendCall, { id: 'initial-list', action: list }]
+                    : scenario === 'silent after send' ? [sendCall]
                     : [sendCall, invalidCall];
             const toolResponse = (batch: typeof calls) => [
                 chat({ tool_calls: batch.map(({ id, action }, index) => ({
@@ -171,6 +178,8 @@ describe('Broker streaming generation', () => {
                 res.writeHead(200, { 'content-type': 'text/event-stream' });
                 if (requests.length === 1) {
                     res.end(toolResponse(calls));
+                } else if (requests.length === 2 && scenario === 'silent after send') {
+                    res.end(sse(chat({}, 'stop')) + sse('[DONE]'));
                 } else if (requests.length === 2 && scenario !== 'valid batch') {
                     repairRequested.resolve();
                     if (scenario === 'stop during repair') await releaseRepair.promise;
@@ -229,16 +238,22 @@ describe('Broker streaming generation', () => {
                         : [scenario === 'invalid alone' ? list : send];
                     const { actions } = await answer;
                     expect(actions).toEqual(expected);
-                    if (scenario !== 'valid batch') expectRefusal();
+                    if (scenario !== 'valid batch' && scenario !== 'silent after send') expectRefusal();
                     else expect(requests).toHaveLength(1);
                     const clientResults = expected.map(action => ({ ...action, result: { ok: true, action: action.t } }));
                     await expect(manager.sendTurn({ voiceAgentId, userText: formatVoiceToolResultsFollowUp({
                         toolResults: actions?.map((action, index) => ({ ...action, result: clientResults[index].result })) ?? [],
-                    }) })).resolves.toEqual({ assistantText: 'Done.' });
+                    }) })).resolves.toEqual({ assistantText: scenario === 'silent after send' ? '' : 'Done.' });
                     const lastResults = requests.at(-1)?.messages.filter(message => message.role === 'tool').slice(-expected.length);
-                    const resultIds = scenario === 'valid batch' ? ['initial-send', 'initial-list'] : ['repaired'];
+                    const resultIds = scenario === 'valid batch' ? ['initial-send', 'initial-list']
+                        : scenario === 'silent after send' ? ['initial-send'] : ['repaired'];
                     expect(lastResults?.map(message => [message.tool_call_id, JSON.parse(message.content)]))
                         .toEqual(clientResults.map(({ result }, index) => [resultIds[index], result]));
+                    if (scenario === 'silent after send') {
+                        await expect(manager.sendTurn({ voiceAgentId, userText: 'What time is it?' }))
+                            .resolves.toEqual({ assistantText: 'Done.' });
+                        expect(requests[2]?.messages).not.toContainEqual({ role: 'assistant', content: null });
+                    }
                 } finally {
                     releaseRepair.resolve();
                     await manager.dispose();
@@ -298,6 +313,35 @@ describe('Broker streaming generation', () => {
         expect(bodies[3]).toMatchObject({ model: 'text-model', messages: [{ role: 'user', content: 'First turn' }] });
         expect(JSON.stringify(bodies.slice(1))).not.toContain(picture.base64);
         expect(JSON.stringify(bodies.slice(2))).not.toContain('BAUG');
+    });
+
+    it.each(fixtures)('accepts silence in a finished $protocol tool continuation only', async fixture => {
+        let responseIndex = 0;
+        const responses = [
+            fixture.silent, [...fixture.text, ...fixture.toolCall], fixture.silent.slice(0, -1), fixture.refused, fixture.silent, fixture.reply,
+        ];
+        await withUpstream((_req, res) => {
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.end(responses[responseIndex++]?.map(sse).join(''));
+        }, async endpointUrl => {
+            const signal = new AbortController().signal;
+            const send = bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1(fixture.protocol)!, modelId: 'selected-model', tools: [tool],
+                request: bindBackgroundTaskBrokerRequest({
+                    endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+                }),
+            });
+            const continuation = { toolResults: [{ id: 'call_1', output: '{"ok":true}' }], signal };
+            const invalid = { code: 'provider_probe_response_invalid' };
+            await expect(send({ text: 'First utterance', signal })).rejects.toMatchObject(invalid);
+            await expect(send({ text: 'Run the Action.', signal })).resolves.toMatchObject({
+                toolCalls: [expect.objectContaining({ id: 'call_1' })],
+            });
+            await expect(send(continuation)).rejects.toMatchObject(invalid);
+            await expect(send(continuation)).rejects.toMatchObject(invalid);
+            await expect(send(continuation)).resolves.toEqual({ text: '', toolCalls: [] });
+            await expect(send({ text: 'Next utterance', signal })).resolves.toEqual({ text: 'Done.', toolCalls: [] });
+        });
     });
 
     it.each(fixtures)('streams $protocol and continues with the correlated tool result', async fixture => {

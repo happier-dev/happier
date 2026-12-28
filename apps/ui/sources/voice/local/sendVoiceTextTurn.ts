@@ -572,29 +572,30 @@ async function dispatchVoiceTextTurn(
 
       const speakAssistantReply = async (
         assistantText: string,
-        _turnIndex: number,
         assistantEntryId: string | null,
+        readout?: true,
       ) => {
-        if (!assistantText.trim()) return;
+        if (!assistantText.trim()) return false;
         if (!autoSpeak) {
           // The whole reply stands in the conversation at once.
-          decisionLedger.markReadoutFinished();
-          return;
+          if (!readout) decisionLedger.markReadoutFinished();
+          return false;
         }
-        if (streamingSpeechEnabled && currentOutputTurnId && canonicalTurnFinalized) return;
-        noteAssistantFinal(assistantEntryId);
-        if (streamingSpeechEnabled && currentOutputTurnId) {
+        if (readout) await finalizeStreamedTurn();
+        if (!readout && streamingSpeechEnabled && currentOutputTurnId && canonicalTurnFinalized) return false;
+        if (!readout) noteAssistantFinal(assistantEntryId);
+        if (!readout && streamingSpeechEnabled && currentOutputTurnId) {
           if (queuedChunkCount === 0) {
             queueSpokenChunk(toSpeechText(assistantText));
           }
           await finalizeStreamedTurn();
-          return;
+          return false;
         }
 
-        if (await params.waitForPendingReadout?.()) return;
+        if (await params.waitForPendingReadout?.()) return false;
         throwIfAborted();
-        if (!params.playbackController.isEpochCurrent(playbackEpoch)) return;
-        const pendingAtSpeakStart = decisionLedger.snapshotPendingReadout();
+        if (!params.playbackController.isEpochCurrent(playbackEpoch)) return false;
+        const pendingAtSpeakStart = readout ? undefined : decisionLedger.snapshotPendingReadout();
         let started = false;
         await speakAssistantText({
           sessionId,
@@ -605,12 +606,14 @@ async function dispatchVoiceTextTurn(
           onPlaybackCancelled: () => { started = false; },
           onSpeaking: () => {
             started = true;
-            decisionLedger.markReadoutBegun(pendingAtSpeakStart);
+            if (pendingAtSpeakStart) decisionLedger.markReadoutBegun(pendingAtSpeakStart);
             seedReplyTtsGuard(assistantText);
             voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
           },
         });
-        if (started && isPlaybackUninterrupted()) decisionLedger.markReadoutFinished(pendingAtSpeakStart);
+        const completed = started && isPlaybackUninterrupted();
+        if (completed && pendingAtSpeakStart) decisionLedger.markReadoutFinished(pendingAtSpeakStart);
+        return completed;
       };
 
       await runVoiceAgentTurnWithTools({
@@ -638,7 +641,14 @@ async function dispatchVoiceTextTurn(
           if (params.signal?.aborted || !params.playbackController.isEpochCurrent(playbackEpoch)) return;
           voiceConversationRuntimeMachine.setPreparedInstructionsFor({ controlSessionId: sessionId, preparedInstructionsFor });
         },
-        onAssistantTurn: async ({ assistantText, turnIndex }) => {
+        onActionReadout: async text => {
+          try {
+            return await speakAssistantReply(text, null, true);
+          } finally {
+            clearReplyTtsGuard();
+          }
+        },
+        onAssistantTurn: async ({ assistantText }) => {
           throwIfAborted();
           let assistantEntryId = nativeAnswerTurnId;
           if (projectedConversationSessionId && uiOwnsTranscriptProjection) {
@@ -647,7 +657,7 @@ async function dispatchVoiceTextTurn(
               text: assistantText,
             });
           }
-          await speakAssistantReply(assistantText, turnIndex, assistantEntryId);
+          await speakAssistantReply(assistantText, assistantEntryId);
         },
         // The Action owner resumes its captured invocation after host playback.
         // A model follow-up is never responsible for delivering confirmation.

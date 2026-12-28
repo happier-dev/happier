@@ -1,4 +1,4 @@
-import { readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
+import { readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
@@ -154,6 +154,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   onOutputEvent?: (output: VoiceAgentAcceptedOutputV1) => void | Promise<void>;
   onPreparedInstructionsFor?: VoiceAgentSendTurnOptions['onPreparedInstructionsFor'];
   onUserTranscriptAccepted?: () => void | Promise<void>;
+  onActionReadout?: (text: string) => Promise<boolean>;
   onAssistantTurn?: (params: Readonly<{
     assistantText: string;
     actions: ReadonlyArray<unknown>;
@@ -323,7 +324,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   const toolResultBatches: Array<ReadonlyArray<LocalVoiceAgentToolResultEntry>> = [];
   let totalActions = 0;
   let nextPrompt = params.userText;
-  let spokenActionOutcome: string | null = null;
+  let endingReadout: string | null = null;
   let ownerPresentsOutcome = false;
 
   try {
@@ -371,9 +372,11 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       if (actions.length === 0) {
         // Action-bearing text precedes execution and cannot confirm an outcome.
         // Only the follow-up informed by the real result is a spoken answer.
-        const assistantText = spokenActionOutcome ?? String(response.assistantText ?? '').trim();
-        assistantTurns.push(assistantText);
-        await params.onAssistantTurn?.({ assistantText, actions, turnIndex });
+        const assistantText = endingReadout ?? (ownerPresentsOutcome ? '' : String(response.assistantText ?? '').trim());
+        if (!ownerPresentsOutcome || endingReadout !== null) {
+          assistantTurns.push(assistantText);
+          await params.onAssistantTurn?.({ assistantText, actions, turnIndex });
+        }
         return {
           disposition: 'completed',
           assistantTurns,
@@ -387,24 +390,24 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       const toolResults = actionRun.results;
       toolResultBatches.push(toolResults);
       const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
-      const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(entry => resolveVoiceToolResultHumanSummary({
-        toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
-        shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
-        outcomeOnly: true,
+      const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(entry => ({
+        result: entry.result,
+        outcome: resolveVoiceToolResultHumanSummary({
+          toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
+          shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
+          outcomeOnly: true,
+        }),
       }));
-      const spokenOutcomes = outcomes.filter(outcome => typeof outcome === 'string');
-      if (spokenOutcomes.length > 0) {
-        ownerPresentsOutcome = true;
-        spokenActionOutcome = [spokenActionOutcome, ...spokenOutcomes].filter(Boolean).join(' ');
-      }
-      const delegatedReplyPositions = outcomes.flatMap((outcome, index) =>
+      const spokenOutcomes = outcomes.flatMap(({ result, outcome }) => typeof outcome === 'string'
+        ? [{ text: outcome, disposition: readActionReadoutDisposition(result) }] : []);
+      const delegatedReplyPositions = outcomes.flatMap(({ outcome }, index) =>
         outcome && typeof outcome !== 'string' && outcome.kind === 'delegated_reply' ? [index + 1] : []);
       await params.onToolResults?.({
         toolResults,
         turnIndex,
       });
 
-      const delegatedEntireReply = !spokenActionOutcome && outcomes.length > 0
+      const delegatedEntireReply = endingReadout === null && outcomes.length > 0
         && delegatedReplyPositions.length === outcomes.length;
       if (actionRun.interruptedAfterRetainedOutcome || delegatedEntireReply) {
         return {
@@ -424,11 +427,28 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         };
       }
 
-      nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs());
+      let afterReadout = false;
+      ownerPresentsOutcome = endingReadout !== null;
+      if (spokenOutcomes.length > 0) {
+        const text = spokenOutcomes.map(outcome => outcome.text).join(' ');
+        if (endingReadout !== null) {
+          endingReadout += ` ${text}`;
+        } else if (params.onActionReadout && spokenOutcomes.every(outcome => outcome.disposition === 'told')
+          && !outcomes.some(({ result }) => isVoiceActionApprovalPending(result))) {
+          throwIfAborted(params.signal);
+          afterReadout = await params.onActionReadout(text);
+          if (afterReadout) assistantTurns.push(text);
+        } else {
+          endingReadout = text;
+          ownerPresentsOutcome = true;
+        }
+      }
+
+      nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs(), afterReadout);
       if (delegatedReplyPositions.length > 0) {
         // The delegated reply has its own playback. Let the model answer the remaining results.
-        if (spokenActionOutcome === null) ownerPresentsOutcome = false;
-        nextPrompt += ` The host handles the reply for tool result positions ${delegatedReplyPositions.join(', ')} (counting from 1). Do not announce or repeat those replies. Answer the other parts of the person's request.`;
+        if (afterReadout && outcomes.every(({ outcome }) => outcome !== null)) ownerPresentsOutcome = true;
+        nextPrompt += ` The host handles the reply for tool result positions ${delegatedReplyPositions.join(', ')} (counting from 1). Do not announce or repeat those replies. Do not run those Actions again. Answer the other parts of the person's request.`;
       }
     }
   } finally {
