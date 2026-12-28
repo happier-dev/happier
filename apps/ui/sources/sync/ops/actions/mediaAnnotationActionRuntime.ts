@@ -133,7 +133,7 @@ export async function executeMediaAnnotationAction(request: MediaAnnotationActio
             if (request.actionId === 'media.annotation.read') return { image, hasBlur: false };
             const next = applyImageMarksOperations(document, request.input.reset ? [{ kind: 'reset' }] : request.input.operations!);
             const result = await copyAnnotatedPicture({ source: picture.source, document: next, name: picture.name,
-                sessionTarget: { ...input.scope, sessionId: request.input.into!.sessionId },
+                sessionTarget: { ...input.scope, sessionId: request.input.into!.sessionId }, signal: request.signal,
                 ...(picture.caption ? { caption: picture.caption } : {}) });
             return result.ok ? { status: result.status, imageNumber: result.imageNumber } : annotationFailure(result.reason);
         } finally { await picture.dispose(); }

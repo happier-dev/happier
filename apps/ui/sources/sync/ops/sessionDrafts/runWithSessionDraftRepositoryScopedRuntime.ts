@@ -16,7 +16,13 @@ import {
     type ServerAccountRequestOptions,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
-import type { SessionDraftRepositoryScopedRuntime } from './sessionDraftRepository';
+import {
+    ensureSessionDraftRepositoryHydrated,
+    flushSessionDraft,
+    flushSessionDraftLocally,
+    materializeExactSessionDraftWithScopedRuntime,
+    type SessionDraftRepositoryScopedRuntime,
+} from './sessionDraftRepository';
 import { SessionDraftContextUnavailableError } from './sessionDraftCipherError';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 
@@ -111,5 +117,33 @@ export async function runWithSessionDraftRepositoryScopedRuntime<TResult>(params
                 }),
             },
         });
+    });
+}
+
+/** Materialize, apply and save an existing Session draft on its exact inactive Home. */
+export async function mutateInactiveSessionDraft<TResult extends { status: string }>(params: Readonly<{
+    binding: Pick<ServerCredentialAccountScopeBinding, 'scope' | 'isCurrent'>;
+    activeRequest: ActiveRequest;
+    sessionId: string;
+    apply: (binding: Readonly<{ scope: ServerAccountScope; session: NonNullable<ScopedDraftSession>; isCurrent: () => boolean }>) => Promise<TResult>;
+}>): Promise<TResult | null> {
+    return await runWithSessionDraftRepositoryScopedRuntime({
+        binding: params.binding,
+        activeRequest: params.activeRequest,
+        sessionId: params.sessionId,
+        operation: async ({ scope, runtime, isCurrent, session, syncEnabled }) => {
+            if (!session) return null;
+            const address = { kind: 'session' as const, sessionId: params.sessionId };
+            if (syncEnabled) await materializeExactSessionDraftWithScopedRuntime({ scope, address, runtime, isCurrent });
+            else await ensureSessionDraftRepositoryHydrated(scope);
+            if (!isCurrent()) return null;
+
+            const result = await params.apply({ scope, session, isCurrent });
+            if (result.status === 'applied') {
+                if (syncEnabled) await flushSessionDraft({ scope, address, scoped: { runtime, isCurrent } });
+                else await flushSessionDraftLocally({ scope });
+            }
+            return result;
+        },
     });
 }

@@ -15,10 +15,9 @@ import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { sessionSetManualReadStateWithServerScope } from '@/sync/ops';
 import {
     deleteSessionDraft, deleteSessionDraftWithScopedRuntime, getSessionDraftSnapshot,
-    materializeExactSessionDraftWithScopedRuntime, flushSessionDraft, flushSessionDraftLocally,
-    ensureSessionDraftRepositoryHydrated,
+    materializeExactSessionDraftWithScopedRuntime,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import { runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
+import { mutateInactiveSessionDraft, runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { appendHostComposerAttachment, applyRegisteredNewSessionAgentIntent, applyRegisteredNewSessionDirectoryIntent, applyRegisteredNewSessionModelIntent } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -127,19 +126,18 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                 const createdAtMs = Date.now();
                 const scope = account.accountOnlyLifetime.scope;
                 if (!areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) {
-                    return await runWithSessionDraftRepositoryScopedRuntime({ binding: account.accountOnlyLifetime,
-                        activeRequest: account.request, sessionId, operation: async ({ scope, runtime, isCurrent, session, syncEnabled }) => {
-                            if (!session) return { status: 'unavailable' as const };
-                            const address = { kind: 'session' as const, sessionId };
-                            if (syncEnabled) await materializeExactSessionDraftWithScopedRuntime({ scope, address, runtime, isCurrent });
-                            else await ensureSessionDraftRepositoryHydrated(scope);
+                    const appended = await mutateInactiveSessionDraft({
+                        binding: account.accountOnlyLifetime,
+                        activeRequest: account.request,
+                        sessionId,
+                        apply: async binding => {
                             account.assertCurrent();
-                            const appended = await appendActionInputToSessionDraft(parsed, scope, { scope, session, isCurrent });
-                            if (appended.status !== 'applied') return { status: 'unavailable' as const };
-                            if (syncEnabled) await flushSessionDraft({ scope, address, scoped: { runtime, isCurrent } });
-                            else await flushSessionDraftLocally({ scope });
-                            return { status: 'appended' as const, sessionId, createdAtMs };
-                        } }) ?? { status: 'unavailable' };
+                            return await appendActionInputToSessionDraft(parsed, binding.scope, binding);
+                        },
+                    });
+                    return appended?.status === 'applied'
+                        ? { status: 'appended', sessionId, createdAtMs }
+                        : { status: 'unavailable' };
                 }
                 return await appendToActiveSessionDraft(parsed,
                     account.accountOnlyLifetime, createdAtMs, context.signal, account.assertAccountCurrent);

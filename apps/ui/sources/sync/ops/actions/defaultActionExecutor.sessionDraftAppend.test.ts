@@ -1,8 +1,10 @@
 import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildUiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
@@ -26,7 +28,9 @@ const native = vi.hoisted(() => ({ label: 'main',
     beforeForward: undefined as (() => void) | undefined,
     holdResultListener: undefined as Promise<void> | undefined,
     records: [] as AppWindowRecord[],
+    invokeSecureStorage: undefined as ((command: string, args?: Readonly<Record<string, unknown>>) => Promise<unknown>) | undefined,
 }));
+
 // Human approval presentation is an external interaction; unexpected questions are declined.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: false }).module);
 // Separate renderer labels and Tauri events are the process boundary. All Action and draft owners run for real.
@@ -38,6 +42,7 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     useDesktopHostRoleAvailability: () => null,
     getDesktopHostAvailability: async () => ({ windows: { kind: 'available' } }),
     invokeDesktopHost: async (command: string, args: { payload: Record<string, unknown> }) => {
+        if (command.startsWith('desktop_secure_storage_')) return await native.invokeSecureStorage?.(command, args);
         if (command === 'desktop_app_window_restore') return native.records;
         if (command === 'desktop_window_emit_action') {
             native.forwarded.push(args.payload);
@@ -90,7 +95,7 @@ let serverId: string;
 const actionId = 'session.draft.append';
 const executor = () => createDefaultActionExecutor();
 
-beforeEach(async () => {
+async function prepareDraftHome() {
     storage.setState(originalState, true);
     await homes.reset();
     serverId = await homes.addHome({ name: 'Draft destination', serverUrl: 'https://draft-destination.test', accountId: 'alice' });
@@ -124,8 +129,9 @@ beforeEach(async () => {
         const agentState = patch.mode === 'owner_migration' ? patch.source!.agentState.version : patch.agentState!.expectedVersion;
         return { body: { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: metadata + 1 }, agentState: { version: agentState + 1 } } };
     } });
-});
-afterEach(async () => {
+}
+
+async function cleanDraftHome() {
     await standardCleanup();
     native.label = 'main'; native.forwarded.length = 0; native.listeners.clear(); native.beforeForward = undefined; native.records = [];
     native.holdResultListener = undefined;
@@ -134,9 +140,11 @@ afterEach(async () => {
     await homes.reset();
     resetSessionDraftValueCachesForTests();
     storage.setState(originalState, true);
-});
+}
 
 describe('Session draft append through the real Action executor', () => {
+    beforeEach(prepareDraftHome);
+    afterEach(cleanDraftHome);
     it.each(['current', 'stale'] as const)('handles a %s reviewed prompt link without repeating its preflight snapshot', async (review) => {
         const scope = { serverId, accountId: 'alice' };
         const ref = { kind: 'session' as const, sessionId: 'lead' };
@@ -657,5 +665,83 @@ describe('Session draft append through the real Action executor', () => {
             expect(result).toMatchObject({ ok: false });
             expect(homes.requestsFor('/v2/sessions/lead').filter(request => request.input != null).length).toBe(0);
         } finally { account.dispose(); }
+    });
+});
+
+describe('Marked picture copy through the desktop Media stage', () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+
+    beforeEach(async () => {
+        Object.defineProperty(Platform, 'OS', { value: 'web' });
+        await prepareDraftHome();
+    });
+    afterEach(async () => {
+        try {
+            await cleanDraftHome();
+        } finally {
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
+    });
+
+    it('copies a marked stage picture to a same-id Session on an inactive Home', async () => {
+        const destinationScope = { serverId, accountId: 'alice' };
+        const target = { ...destinationScope, sessionId: 'lead' };
+        writeExistingSessionDraft({ scope: destinationScope, sessionId: target.sessionId, patch: { text: 'Destination draft' } });
+        const visibleServerId = await homes.addHome({ name: 'Visible Home', serverUrl: 'https://visible-draft.test', accountId: 'bob' });
+        await connection?.dispose();
+        connection = await restoreServerAccountForTest({ serverUrl: 'https://visible-draft.test', accountId: 'bob',
+            additionalRequestOrigins: ['https://draft-destination.test'],
+            request: createSessionReadBatchFetchBoundary(homes.request) });
+        const visibleScope = { serverId: visibleServerId, accountId: 'bob' };
+        storage.getState().activateProfileScope(visibleScope);
+        await storage.getState().activateSettingsScope(visibleScope);
+        storage.getState().activateSessionLocalStateScope(visibleScope);
+        installSessionActionFixture({ homes, storage, serverId: visibleServerId, session: { id: target.sessionId } });
+        writeExistingSessionDraft({ scope: visibleScope, sessionId: target.sessionId, patch: { text: 'Visible draft' } });
+
+        const { useMediaStageAnnotation } = await import('@/components/ui/media/stage/useMediaStageAnnotation');
+        const { installImageAnnotationCanvasBoundary } = await import('@/dev/testkit/mocks/imageAnnotationCanvas');
+        const { createDesktopSecureStorageBoundary } = await import('@/dev/testkit/mocks/desktopSecureStorage');
+        const files = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+        const { loadAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+        native.invokeSecureStorage = createDesktopSecureStorageBoundary().invoke;
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: native.invokeSecureStorage });
+        const canvas = installImageAnnotationCanvasBoundary();
+        const source = { uri: 'blob:marked-picture', width: 40, height: 30, scale: 1 };
+        const stage = await renderHook(() => useMediaStageAnnotation({ kind: 'image', title: 'Review.png',
+            source: { enabled: true, source: { kind: 'uri', uri: source.uri } } }));
+        try {
+            await act(async () => { await stage.getCurrent().enter(source); });
+            const { uri: _uri, ...image } = source;
+            await act(async () => { await stage.getCurrent().done({ v: 1, image, marks: [{
+                id: 'step', kind: 'step', at: { x: 20, y: 15 }, note: 'Verify the total', color: 'red', size: 's',
+            }] }); });
+            expect(stage.getCurrent().choosingSession).toBe(true);
+            let copied = false;
+            await act(async () => {
+                copied = await stage.getCurrent().copyToSession({ serverId, sessionId: target.sessionId });
+            });
+            expect(copied, stage.getCurrent().failure ?? undefined).toBe(true);
+            const attachmentScope = files.resolveSessionAttachmentDraftScope(target);
+            expect(files.readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
+            await loadAttachmentDraftsForKey(files.sessionAttachmentDraftKey(attachmentScope));
+            expect(files.readSessionAttachmentDrafts(attachmentScope)).toMatchObject([{
+                source: { kind: 'memory', name: 'Review.png', bytes: new Uint8Array([9, 8, 7]) },
+            }]);
+            expect(files.readSessionAttachmentDrafts(files.resolveSessionAttachmentDraftScope({
+                ...visibleScope, sessionId: target.sessionId,
+            }))).toEqual([]);
+            const destination = createExistingSessionComposerDocumentOwner({ scope: destinationScope, ref: { kind: 'session', sessionId: target.sessionId } });
+            expect(destination.read().document.text).toContain('Destination draft\n\n[Review.png]');
+            expect(destination.read().document.text).toContain('Numbered marks:\n1. Verify the total');
+            expect(readComposerPresentationSnapshot({ kind: 'session', sessionId: target.sessionId })?.text).toBe('Visible draft');
+            expect(storage.getState().profileScope).toEqual(visibleScope);
+            expect(canvas.encodeCount()).toBe(1);
+        } finally {
+            await stage.unmount();
+            vi.unstubAllGlobals();
+            native.invokeSecureStorage = undefined;
+        }
     });
 });
