@@ -2,7 +2,7 @@
 
 ## Channels Automation ingress (unreleased 0.3)
 
-Telegram, Slack and Discord Automation source setup reuses the webhook endpoint
+Telegram and Slack Automation source setup reuses the webhook endpoint
 from the matching enabled Channels connection. The caller-filtered connection
 projection carries its endpoint id and routing source instance; source setup
 returns these separately from the native chat or conversation source identity.
@@ -21,8 +21,10 @@ Controllerless durable-push delivery uses Home's existing managed wake and
 webhook claim owners. The Telegram webhook handler forwards conversation input
 to Channels and admits Workflow Events through the SDK with the active webhook
 claim. Telegram polling forwards its Event candidate to Channels for checkpoint
-custody. Slack and Discord push handlers forward Event candidates to Channels
-observation ingress. Email declares no Automation Event source.
+custody. Slack push handlers forward Event candidates to Channels observation
+ingress. Discord Workflow Events use the personal bot’s Gateway. The Home’s
+Discord connection serves Channels conversations. Email declares no Automation
+Event source.
 
 
 ## MCP webhook source selection (unreleased 0.3)
