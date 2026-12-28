@@ -1,47 +1,42 @@
-// A second opinion as a balance: one question on top, the agent you asked underneath, and every piece of evidence is a weight. What it
-// could not check lies on the ground, where it counts for nothing. Take a weight off and the answer goes with it.
+// Not sure? Everything is a blur until somebody else puts their glasses on. The wall is your files, too far away to read; the glasses belong
+// to the agent you asked, and what its answer is based on is what you see through them. The rest stays a blur, and it says so.
 import { reserveHTML } from '../../engines/reserve.js';
-import { STILL, clamp, ease, press, set, timeline } from '../scene.js';
+import { STILL, hash, clamp, ease, lerp, press, set, timeline } from '../scene.js';
 import { who } from './read.js';
 
-/** `side` is where the evidence pushes the answer: 1 is "Not yet", -1 is "Yes". */
 const ASKED = [
-  { about: 'About a change', by: 'codex', name: 'Codex', q: 'Is the retry in charge() safe to run twice?', side: 1,
+  { about: 'About a change', by: 'codex', name: 'Codex', q: 'Is the retry in charge() safe to run twice?', at: 5,
     found: [['payments/charge.ts:88', 'Retries without an idempotency key'], ['providerClient.ts:41', 'Times out after the request is sent']],
-    open: 'Whether the provider dedupes by order id', answer: ['Not safe yet.', 'A timeout after the provider accepts the first call can lead to a second charge.'] },
-  { about: 'About a plan', by: 'claude', name: 'Claude', q: 'Will old links still work after step 4?', side: -1,
+    answer: ['Not safe yet.', 'A timeout after the provider accepts the first call can lead to a second charge.'], open: 'Whether the provider dedupes by order id' },
+  { about: 'About a plan', by: 'claude', name: 'Claude', q: 'Will old links still work after step 4?', at: 11,
     found: [['plan.md, step 4', 'The old addresses stay in the table'], ['routes/legacy.ts:12', 'Sends each old address to its new page']],
-    open: 'Whether partners copied the old addresses', answer: ['Yes, they will.', 'The plan keeps the old addresses, and the code already sends them on.'] },
+    answer: ['Yes, they will.', 'The plan keeps the old addresses, and the code already sends them on.'], open: 'Whether partners copied the old addresses' },
 ];
-const HALF = ['Half an answer.', 'One reason alone doesn’t settle it.'], NONE = ['No answer.', 'Nothing in your files says so, one way or the other.'], WAIT = ['Reading your files.', 'It can look at everything and change nothing.'];
-const said = ([a, b]) => `<b>${a}</b> ${b}`, TURN = 13, FALL = [1.5, 2.6], OPEN = 3.7, SAID = 4.4, LEAN = 4;
+/** The wall: files side by side, each as wide as a lens. Four of them are the evidence. */
+const FILES = 18, CODE = ['const total = sum(lines)', 'if (!user) return null', 'await save(order)', 'export function price(', 'return { ok: true }', '} catch (error) {', 'for (const row of rows)', 'log.info("sent", id)', 'const seen = new Set()', 'next(request)', 'type Order = {', 'import { db } from "./db"'];
+const evidence = (f) => ASKED.flatMap((a) => a.found.map((x, i) => (a.at + i === f ? x : null))).find(Boolean);
+const wall = Array.from({ length: FILES }, (_, f) => { const e = evidence(f); return `<p>${e ? `<b><code>${e[0]}</code>${e[1]}</b>` : ''}</p>`; }).join('');
+/** Everything else on the wall is only there to be too far away. */
+const code = (f, from, n) => Array.from({ length: n }, (_, i) => `<i aria-hidden="true">${CODE[Math.floor(hash(f * 7 + i + from, 3) * CODE.length)]}</i>`).join('');
+const TURN = 11, said = (a) => `<b>${a.answer[0]}</b> ${a.answer[1]}`, left = (a) => `Not checked: ${a.open.toLowerCase()}`;
 
-const weight = ([where, what]) => `<button type="button" aria-pressed="true"><code>${where}</code><span>${what}</span></button>`;
-export const html = `<div class="so" data-side="1"><div class="so__k" role="group" aria-label="What you ask about">${ASKED.map((a, i) => `<button type="button" aria-pressed="${!i}">${a.about}</button>`).join('')}</div>
-  <p class="so__q ed-reserve"><span>${ASKED[0].q}</span>${reserveHTML(ASKED.map((a) => a.q))}</p>
-  <div class="so__s"><div class="so__b" style="--lean: ${LEAN}deg"><b>Yes</b><b>Not yet</b><div class="so__w">${ASKED[0].found.map(weight).join('')}</div></div><p class="so__m">${ASKED.map((a) => who(a.by)).join('')}</p></div>
-  <div class="so__g"><p class="so__o"><b>Not checked</b><span>${ASKED[0].open}</span></p><p class="so__n"><b>${ASKED[0].name}</b> · Second opinion · read-only</p></div>
-  <p class="so__a ed-reserve"><span>${said(ASKED[0].answer)}</span>${reserveHTML([...ASKED.map((a) => a.answer), HALF, NONE, WAIT].map(said))}</p></div>`;
+export const html = `<div class="gl"><div class="gl__k" role="group" aria-label="What you ask about">${ASKED.map((a, i) => `<button type="button" aria-pressed="${!i}">${a.about}</button>`).join('')}</div>
+  <p class="gl__q ed-reserve"><span>${ASKED[0].q}</span>${reserveHTML(ASKED.map((a) => a.q))}</p>
+  <div class="gl__s" style="--at: ${ASKED[0].at}"><div class="gl__f"><div class="gl__w">${wall}</div></div>
+    <svg class="gl__g" viewBox="-460 -160 920 320" aria-hidden="true"><path d="M-280 -40C-340 -78 -430 -84 -520 -66C-556 -58 -578 -40 -588 -8M280 -40C340 -78 430 -84 520 -66C556 -58 578 -40 588 -8"/><circle cx="-150" r="136"/><circle cx="150" r="136"/><path d="M-20 -30Q0 -52 20 -30"/><path class="gl__shine" d="M-268 -30A122 122 0 0 1 -224 -97M32 -30A122 122 0 0 1 76 -97"/></svg><p class="gl__m">${ASKED.map((a) => who(a.by)).join('')}</p></div>
+  <p class="gl__a ed-reserve"><span>${said(ASKED[0])}</span>${reserveHTML(ASKED.map(said))}</p><p class="gl__o ed-reserve"><span>${left(ASKED[0])}</span>${reserveHTML(ASKED.map(left))}</p></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.so'), keys = [...el.querySelectorAll('.so__k button')], question = el.querySelector('.so__q span'), beam = el.querySelector('.so__b'), weights = [...el.querySelectorAll('.so__w button')], marks = [...el.querySelectorAll('.so__m .mk')], open = el.querySelector('.so__o'), name = el.querySelector('.so__n b'), says = el.querySelector('.so__a span');
-  let now = -1, held = false, lean = STILL ? LEAN : 0, speed = 0, shown = ''; const off = new Set();
-  const show = (i) => {
-    if (now === i) return; now = i; const a = ASKED[i]; off.clear(); press(keys, i); el.dataset.side = a.side;
-    set(question, a.q); set(name, a.name); set(open.lastElementChild, a.open); marks.forEach((m, k) => { m.hidden = k !== i; });
-    weights.forEach((w, k) => { set(w.firstElementChild, a.found[k][0]); set(w.lastElementChild, a.found[k][1]); w.setAttribute('aria-pressed', 'true'); });
-  };
-  const scene = timeline({ el, len: Infinity, still: SAID + 1, frame(t, dt) {
-    if (!held && !STILL) show(Math.floor(t / TURN) % ASKED.length); else if (now < 0) show(0);
-    const at = held || STILL ? 99 : t % TURN, a = ASKED[now], on = weights.filter((w, k) => !off.has(k) && at > FALL[k] + 0.35).length;
-    weights.forEach((w, k) => { const v = ease((at - FALL[k]) / 0.4), up = off.has(k); w.style.opacity = up ? 0.55 : v; w.style.transform = `translateY(${up ? -46 : ((v - 1) * 64).toFixed(1)}px)`; });
-    const v = ease((at - OPEN) / 0.5); open.style.opacity = v; open.style.transform = `translateY(${((1 - v) * -16).toFixed(1)}px)`;
-    // The beam swings a little before it rests, like the real thing.
-    const to = (a.side * LEAN * on) / 2; if (STILL) lean = to; else { speed += ((to - lean) * 46 - speed * 5.2) * dt; lean = clamp(lean + speed * dt, -8, 8); }
-    beam.style.setProperty('--lean', `${lean.toFixed(2)}deg`);
-    const text = said(at < SAID ? WAIT : on === 2 ? a.answer : on ? HALF : NONE); if (text !== shown) { shown = text; says.innerHTML = text; }
+  const el = host.querySelector('.gl'), stage = el.querySelector('.gl__s'), keys = [...el.querySelectorAll('.gl__k button')], question = el.querySelector('.gl__q span'), marks = [...el.querySelectorAll('.gl__m .mk')], says = el.querySelector('.gl__a span'), open = el.querySelector('.gl__o span');
+  const sharp = el.querySelector('.gl__f'); sharp.querySelectorAll('p').forEach((p, f) => { const e = p.innerHTML; p.innerHTML = e ? code(f, 0, 5) + e + code(f, 8, 5) : code(f, 0, 13); });
+  const blur = sharp.cloneNode(true); blur.className = 'gl__b'; blur.setAttribute('aria-hidden', 'true'); sharp.before(blur); const walls = [...stage.querySelectorAll('.gl__w')];
+  let now = -1, held = false, since = 0, from = ASKED[0].at - 3, at = from;
+  const show = (i, t) => { if (now === i) return; if (now >= 0) from = at; now = i; since = t; press(keys, i); set(question, ASKED[i].q); marks.forEach((m, k) => { m.hidden = k !== i; }); says.innerHTML = said(ASKED[i]); set(open, left(ASKED[i])); };
+  const scene = timeline({ el, still: 99, frame(t) {
+    if (!held) show(STILL ? 0 : Math.floor(t / TURN) % ASKED.length, STILL ? 0 : Math.floor(t / TURN) * TURN);
+    // The files go past behind the lenses, and stop at what matters.
+    const u = t - since, k = STILL ? 1 : ease((u - 0.5) / 2.2); at = lerp(from, ASKED[now].at, k); walls.forEach((w) => { w.style.transform = `translateX(${(-(at + 1) / FILES * 100).toFixed(4)}%)`; });
+    const heard = STILL ? 1 : clamp((u - 2.8) / 0.5); says.parentElement.style.opacity = heard; open.parentElement.style.opacity = STILL ? 1 : clamp((u - 4) / 0.5);
   } });
-  const hold = () => { held = true; says.setAttribute('aria-live', 'polite'); };
-  keys.forEach((key, i) => { key.onclick = () => { hold(); show(i); scene.redraw(); }; });
-  weights.forEach((w, k) => { w.onclick = () => { hold(); if (!off.delete(k)) off.add(k); w.setAttribute('aria-pressed', String(!off.has(k))); scene.redraw(); }; });
+  keys.forEach((key, i) => { key.onclick = () => { held = true; says.setAttribute('aria-live', 'polite'); show(i, scene.t); scene.redraw(); }; });
 }

@@ -1,2 +1,0 @@
-// The words under a scene: what it means, then its points side by side.
-export const words = ({ id, title = '', text = '', points, link = '' }) => `<article class="ed-spot ed-spot--wide rw"${id ? ` id="${id}"` : ''}>${title ? `<div class="ed-spot__text"><h3>${title}</h3><p>${text}</p></div>` : ''}<ul class="ed-spot__pts">${points.map((p) => `<li>${p}</li>`).join('')}</ul>${link ? `<a class="ed-quiet" href="${link.href}">${link.label}</a>` : ''}</article>`;
