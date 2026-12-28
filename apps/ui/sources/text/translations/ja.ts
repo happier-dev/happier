@@ -3008,7 +3008,7 @@ export const ja: TranslationStructure = {
             sudo: {
                 title: '管理者パスワード',
                 description: 'この手順は管理者として実行されます。パスワードはこのマシンにのみ送られ、保存されません。',
-                passwordFor: ({ username }: { username: string }) => `${username} のパスワード`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `${machine ? `${machine} の` : ''}ユーザー ${username} のパスワード`,
                 send: '送信',
                 sentTitle: 'パスワードを送信しました',
                 sentHint: 'マシンが続行するとすぐに更新されます。',

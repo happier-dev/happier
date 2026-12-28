@@ -325,7 +325,7 @@ export function SeparateUsersChangeStep(
       <View testID={`${testID}-review`}>
         {/* It waits for the person, not the other way round: the question leads and the pressed button is gone. */}
         {change.asking && question ? (
-          <ActionOperationSudoQuestion key={question.id} operation={change.asking} />
+          <ActionOperationSudoQuestion key={question.id} operation={change.asking} machineName={machine} />
         ) : null}
         <AgentIsolationEffectsGroup
           enabled={change.enabled}

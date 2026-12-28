@@ -618,6 +618,7 @@ describe('a Key flow check names its routes and reads its trend from the collect
 
   it('uses a saved custom check name as the title while preserving kind, and falls back to Kind · Subject when unnamed', async () => {
     const { projectServiceCheckDefinition, serviceCheckTitle } = await import('./serviceCheckPresentation');
+    const { t } = await import('@/text');
     const source = { v: 1 as const, subject: { kind: 'environment' as const, environmentId: 'env-w3a' }, checks: [] };
     const envNames = new Map([['env-w3a', 'W3A Live']]);
     const named = projectServiceCheckDefinition(source, {
@@ -637,5 +638,9 @@ describe('a Key flow check names its routes and reads its trend from the collect
       periodMs: 60_000,
     }, { kindName: () => 'HTTP' });
     expect(serviceCheckTitle(unnamed, envNames)).toEqual({ title: 'HTTP · W3A Live', identifier: false });
+    // A kind this App can't name adds nothing to its subject; "Check" stands alone only when nothing else is known.
+    expect(serviceCheckTitle({ ...unnamed, name: null }, envNames)).toEqual({ title: 'W3A Live', identifier: false });
+    expect(serviceCheckTitle({ ...unnamed, name: null, titleTarget: null }, envNames))
+      .toEqual({ title: t('projects.deployments.services.checkPageTitle'), identifier: false });
   });
 });

@@ -188,7 +188,8 @@ function describeManagedProviderUnreachable(code: string | undefined): string | 
 }
 
 function isMissingConnectionCode(code: string | undefined): boolean {
-    return code === 'connected_service_credential_reconnect_required' || code === 'credential_unavailable';
+    return code === 'connected_service_credential_reconnect_required' || code === 'credential_unavailable'
+        || code === 'plugin_connected_account_binding_unavailable';
 }
 
 function ManagedMachineFullSections(props: FullSectionProps) {
@@ -245,10 +246,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
     const pendingRef = React.useRef(false);
     const submittedDeleteApprovalIdRef = React.useRef<string | null>(null);
-    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; placement?: 'recovery' | 'check' | 'start' | 'receipt'; mayRunAtProvider?: boolean; missesConnection?: boolean }> | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; placement?: 'recovery' | 'check' | 'start' | 'receipt'; mayRunAtProvider?: boolean; missesConnection?: boolean; title?: string }> | null>(null);
     const error = failure?.diagnostic ?? null;
-    const setError = React.useCallback((diagnostic: string | null, reason?: string, placement?: 'recovery' | 'check' | 'start' | 'receipt', mayRunAtProvider?: boolean, missesConnection?: boolean) =>
-        setFailure(diagnostic === null ? null : { diagnostic, reason, placement, mayRunAtProvider, missesConnection }), []);
+    const setError = React.useCallback((diagnostic: string | null, reason?: string, placement?: 'recovery' | 'check' | 'start' | 'receipt', mayRunAtProvider?: boolean, missesConnection?: boolean, title?: string) =>
+        setFailure(diagnostic === null ? null : { diagnostic, reason, placement, mayRunAtProvider, missesConnection, title }), []);
     const [resizeReview, setResizeReview] = React.useState<Readonly<{
         snapshot: ManagedMachineFullV1;
         observation: ManagedMachineFullV1['observation'];
@@ -471,18 +472,22 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                         : actionId === 'machines.managed.power.set' ? stopping ? 'receipt' : 'start' : undefined;
             const stoppingOrDeleting = actionId === MANAGED_DELETE_ACTION_ID_V1 || stopping;
             setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause),
-                (actionId === 'machines.managed.bootstrap.respond' ? describeMachineSignInRefusal(code) : null)
+                ((actionId === 'machines.managed.bootstrap.respond' ? describeMachineSignInRefusal(code) : null)
                     ?? (stoppingOrDeleting ? describeManagedProviderUnreachable(code) : undefined) ?? (code === 'computer_key_unavailable' ? describeManagedComputerKeyUnavailable(machine, providerName) : resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
+                    // A cause it can't name stays empty: the title alone says what failed.
                     // Everything but Setup is carried by the managing computer: a refusal for one that's away names it.
-                    t('common.requestFailed'), { closedCodesOnly: true, machine: { displayName: actionId === 'machines.setup.apply' ? machineName : controllerName }, ...(actionId === 'machines.setup.apply'
-                        ? { targetUnavailableMessage: t('errors.machineNotAnsweringNamed', { machine: machineName }) } : {}) })) ?? undefined,
+                    '', { closedCodesOnly: true, machine: { displayName: actionId === 'machines.setup.apply' ? machineName : controllerName }, ...(actionId === 'machines.setup.apply'
+                        ? { targetUnavailableMessage: t('errors.machineNotAnsweringNamed', { machine: machineName }) } : {}) }))) || undefined,
                 placement,
                 // Its managing computer is away, so nothing reached the provider and the computer may run on there.
                 canManage && machine.controller !== undefined && readMachineAvailabilityReason(failure?.details) === 'machine_offline'
                     && stoppingOrDeleting
                     && billing?.location === 'cloud' && !isManagedMachineResourceAbsent(machine)
                     && machine.observation?.power !== 'stopped' && machine.observation?.power !== 'suspended',
-                actionId === MANAGED_DELETE_ACTION_ID_V1 && isMissingConnectionCode(code));
+                (actionId === MANAGED_DELETE_ACTION_ID_V1 || placement === 'start') && isMissingConnectionCode(code),
+                // The answer names the press that failed; why comes after it.
+                actionId === MANAGED_DELETE_ACTION_ID_V1 ? t('managedMachines.creation.removalFailedTitle', { name: machineName })
+                    : placement === 'start' ? t('managedMachines.creation.startFailed', { name: machineName }) : undefined);
             onFailed?.();
             if (code === 'intent_changed') props.onChanged();
             // The native owner can complete the controller CAS before its
@@ -971,7 +976,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     };
     // Without a usable connection or retained provider scope, the computer can only be deleted at its provider.
     const canReconnectDelete = canReconnectManagedDeleteConnection(machine);
-    const connectionRemoved = useProfile(profile => missesConnection && recordedAccount !== undefined && profile.id === machine.custodianAccountId
+    const connectionRemoved = useProfile(profile => missesConnection && failure?.placement !== 'start' && recordedAccount !== undefined && profile.id === machine.custodianAccountId
         && profile.connectedAccountsV4?.every(candidate => !sameQualifiedConnectedAccountRef(candidate.ref, recordedAccount)) === true, ['id', 'connectedAccountsV4'])
         && !canReconnectDelete ? t('managedMachines.creation.connectionRemoved', { provider: providerName }) : undefined;
     const removedInBanner = connectionRemoved !== undefined && deleteOperationMissesConnection
@@ -981,10 +986,16 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         ? { label: t('managedMachines.actions.reconnect'), onPress: () => connectProviderAccount(recordedProfile ? recordedAccount : undefined) } : undefined;
     // A failure answers beside the control that was pressed: Start stands on the state row or in the receipt, Stop and
     // Delete in the receipt. The others close the page.
-    const failureCard = removedInBanner ? null : error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
-        ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
-            ? t('managedController.moveIncomplete') : connectionRemoved ?? failure?.reason ?? t('common.requestFailed')} diagnosticCode={error}
-        reason={failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : missesConnection && !connectionRemoved ? connectionName : undefined} action={reconnectAction}
+    const failureTitle = error === 'intent_changed' ? t('managedRetention.conflict')
+        : error === 'managed_binding_move_incomplete' ? t('managedController.moveIncomplete')
+            : connectionRemoved ?? failure?.title;
+    // Only the account it was made with can sign in there again; anyone else reads the plain cause.
+    const failureCause = missesConnection && connectionName && props.binding?.accountId === machine.custodianAccountId
+        ? t('managedMachines.creation.checkSignIn', { connection: connectionName }) : failure?.reason;
+    const consoleHelp = failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : undefined;
+    const failureCard = removedInBanner ? null : error ? <SurfaceStateCard kind="error" size="line"
+        title={failureTitle ?? failureCause ?? t('common.requestFailed')} diagnosticCode={error}
+        reason={[failureTitle && failureTitle === failure?.title ? failureCause : undefined, consoleHelp].filter(Boolean).join(' ') || undefined} action={reconnectAction}
         testID="managed-machine.control-error" /> : missesConnection ? <SurfaceStateCard kind="error" size="line"
             title={connectionRemoved ?? connectionName ?? t('managedMachines.creation.signInEnded')} action={reconnectAction} testID="managed-machine.missing-connection" /> : null;
     const failurePlace = !failure ? 'receipt' : failure.placement === 'start' ? offerStartOnRow ? 'check' : 'receipt' : failure.placement;

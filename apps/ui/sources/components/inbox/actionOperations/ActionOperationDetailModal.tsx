@@ -502,7 +502,7 @@ export const ActionOperationDetailModal = React.memo(
 
         {/* Keyed by the Machine's question: a new question never inherits a draft, error or receipt. */}
         {sudoPrompt ? (
-          <ActionOperationSudoQuestion key={sudoPrompt.id} operation={sudoOperation} />
+          <ActionOperationSudoQuestion key={sudoPrompt.id} operation={sudoOperation} machineName={sourceContext.machineTitle} />
         ) : null}
         {snapshot.domainRef?.kind === 'systemTask' && snapshot.domainRef.prompt ? (
           <ActionOperationSshQuestion key={snapshot.domainRef.id} operation={operation} />

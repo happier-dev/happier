@@ -4551,6 +4551,28 @@ describe('WorkflowRunContent', () => {
     await screen.unmount();
   });
 
+  it.each(['queued', 'claimed', 'running'] as const)('leads a %s Run on a sleeping computer with its one Start button and keeps Stop secondary', async (state) => {
+    const run = createWorkflowRunSummaryFixture({ state });
+    const start = vi.fn();
+    const screen = await renderContent({
+      run: { ...run, availability: { ...run.availability, cancel: true } }, onCancel: vi.fn(),
+      machineName: 'Build box', machineReachable: false,
+      machineStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Asleep' },
+      waitingMachine: { title: 'Waiting for Build box', tone: 'neutral', action: { label: 'Start Build box', onPress: start } },
+    });
+    const buttons = screen.findAllByType(ToolbarButton).map((button) => [button.props.testID, button.props.tone]);
+    expect(buttons).toContainEqual(['workflow-run-machine-start', 'primary']);
+    expect(buttons.filter(([, tone]) => tone === 'primary')).toHaveLength(1);
+    expect(buttons.map(([id]) => id)).toContain('workflow-run-cancel');
+    await screen.pressByTestIdAsync('workflow-run-machine-start');
+    expect(start).toHaveBeenCalledOnce();
+    await screen.unmount();
+    // Starting already, or not theirs to start: nothing to press, so no button stands there busy.
+    const starting = await renderContent({ run, machineName: 'Build box', machineReachable: false,
+      waitingMachine: { title: 'Starting Build box', tone: 'neutral' } });
+    expect(starting.findByTestId('workflow-run-machine-start')).toBeNull();
+  });
+
   it('reserves the queued Run Machine fact while its name is pending', async () => {
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'queued' }),

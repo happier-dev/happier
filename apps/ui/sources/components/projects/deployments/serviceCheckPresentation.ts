@@ -745,7 +745,7 @@ export function formatServiceCheckPeriod(ms: number): string {
 }
 
 /**
- * The heading uses the Check's saved name or its kind and checked subject.
+ * The heading uses the Check's saved name or its kind and checked subject, the subject alone when the kind has no name.
  * A picker option can use its saved display name when the definition or its Environment title is unavailable.
  */
 export function serviceCheckTitle(
@@ -764,7 +764,7 @@ export function serviceCheckTitle(
   if (keyFlow && targetLabel) return { title: targetLabel, identifier: true };
   const kind = definition.name ?? fallback;
   const subject = titleTarget?.kind === 'environment' ? environmentNames?.get(titleTarget.id) : titleTarget?.label;
-  if (subject) return { title: [kind, subject].join(' · '), identifier: false };
+  if (subject) return { title: [definition.name, subject].filter(Boolean).join(' · '), identifier: false };
   return { title: titleTarget?.kind === 'environment' ? savedName ?? kind : kind, identifier: false };
 }
 

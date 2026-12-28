@@ -266,12 +266,15 @@ describe('canStartWorkflowRunAgain', () => {
 });
 
 describe('resolveWorkflowRunPrimaryAction', () => {
-    it('leads an interrupted Run on a sleeping computer with the press that starts it and goes on', () => {
+    it('leads a Run on a sleeping computer with the press that starts it', () => {
         const asleep = { state: 'interrupted' as const, terminalOutcome: null, canResume: false, canRunAgain: false, canStop: true,
             resumeChoicesPending: true };
         expect(resolveWorkflowRunPrimaryAction({ ...asleep, canStartMachine: true })).toBe('start_machine');
         expect(resolveWorkflowRunPrimaryAction(asleep)).toBeNull();
-        expect(resolveWorkflowRunPrimaryAction({ ...asleep, state: 'running', canStartMachine: true })).toBeNull();
+        for (const state of ['queued', 'claimed', 'running'] as const) {
+            expect(resolveWorkflowRunPrimaryAction({ ...asleep, state, canStartMachine: true })).toBe('start_machine');
+            expect(resolveWorkflowRunPrimaryAction({ ...asleep, state })).toBeNull();
+        }
     });
 
     const base = { terminalOutcome: null, canResume: false, canRunAgain: true, canStop: false } as const;

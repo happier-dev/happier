@@ -1564,7 +1564,9 @@ describe('managed Machine detail', () => {
                 expect(screen.getTextContent()).toContain(message);
                 expect(screen.findByTestId('managed-machine.missing-connection')).toBeNull();
             } else {
-                expect(card?.props.title).toBe(message);
+                // The answer names the press that failed, then why.
+                expect(card?.props.title).toBe(t('managedMachines.creation.removalFailedTitle', { name: 'Work computer' }));
+                expect(card?.props.reason).toBe(message);
                 expect(card?.props.action).toBeUndefined();
             }
             await press('managed-machine.delete');
@@ -1573,14 +1575,14 @@ describe('managed Machine detail', () => {
             await screen.unmount();
             return;
         }
-        if (helps) expect(card?.props.title).toBe(t('managedMachines.creation.signInEnded'));
+        if (helps) expect(card?.props.title).toBe(t('managedMachines.creation.removalFailedTitle', { name: 'Work computer' }));
         else {
             // Signing in again can't bring a removed connection back: the page says once what the person can do instead.
             const page = screen.getTextContent();
             expect(page.split(t('managedMachines.creation.connectionRemoved', {})).length - 1, page).toBe(1);
             expect(page).not.toContain(t('managedMachines.creation.signInEnded'));
         }
-        if (!removed) expect(card?.props.reason).toBe('Work cloud');
+        if (!removed) expect(card?.props.reason).toBe(t('managedMachines.creation.checkSignIn', { connection: 'Work cloud' }));
         if (helps) {
             expect(card?.props.action.label).toBe(t('managedMachines.actions.reconnect'));
             await act(async () => card!.props.action.onPress());
@@ -4346,8 +4348,8 @@ describe('managed Machine detail', () => {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error')
-                    .some(node => node.props.title === t('common.requestFailed')
-                        && node.props.diagnosticCode.includes(authority === 'controller-refusal' ? 'intent_changed' : 'MACHINE_RPC_TIMEOUT'))).toBe(true);
+                    .some(node => node.props.title === t('managedMachines.creation.removalFailedTitle', { name: launch.name })
+                        && node.props.reason === undefined && node.props.diagnosticCode.includes(authority === 'controller-refusal' ? 'intent_changed' : 'MACHINE_RPC_TIMEOUT'))).toBe(true);
             });
             expect(deleted).toEqual([]);
             return;
@@ -5993,6 +5995,7 @@ describe('managed Machine detail', () => {
             const reason = words.indexOf(t('session.startFailure.cause.provider_unavailable'));
             expect(reason).toBeGreaterThan(-1);
             expect(reason).toBeLessThan(words.indexOf(t('managedRetention.keepIt')));
+            expect(words).toContain(t('managedMachines.creation.startFailed', { name: 'Stopped resource' }));
             await screen.unmount();
             return;
         }

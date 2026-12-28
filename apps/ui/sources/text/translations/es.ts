@@ -3028,7 +3028,7 @@ export const es: TranslationStructure = {
             sudo: {
                 title: 'Contraseña de administrador',
                 description: 'Este paso se ejecuta como administrador. La contraseña solo llega a esta máquina y no se guarda.',
-                passwordFor: ({ username }: { username: string }) => `Contraseña de ${username}`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `Contraseña del usuario ${username}${machine ? ` en ${machine}` : ''}`,
                 send: 'Enviar',
                 sentTitle: 'Contraseña enviada',
                 sentHint: 'Esto se actualiza en cuanto la máquina continúe.',

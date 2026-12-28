@@ -2844,7 +2844,7 @@ export const it: TranslationStructure = {
             sudo: {
                 title: 'Password di amministratore',
                 description: 'Questo passaggio viene eseguito come amministratore. La password va solo a questa macchina e non viene salvata.',
-                passwordFor: ({ username }: { username: string }) => `Password di ${username}`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `Password dell’utente ${username}${machine ? ` su ${machine}` : ''}`,
                 send: 'Invia',
                 sentTitle: 'Password inviata',
                 sentHint: 'Si aggiorna non appena la macchina prosegue.',

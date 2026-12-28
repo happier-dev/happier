@@ -1044,6 +1044,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // setting its typed refusal names when running again unchanged would fail the same way.
     const failureRemedy = props.run.state === 'failed' && props.onOpenMachineRemedy !== undefined
         ? failurePresentation?.recovery.remedy ?? null : null;
+    // A Run on a sleeping computer goes on with this press; an interrupted one keeps it, busy, until its computer is up.
+    const startMachine = props.waitingMachine != null && (props.waitingMachine.action !== undefined || props.run.state === 'interrupted')
+        ? props.waitingMachine : null;
     const primaryAction = resolveWorkflowRunPrimaryAction({
         state: props.run.state,
         terminalOutcome: terminalOutcome?.kind ?? null,
@@ -1052,7 +1055,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         canStop: props.run.availability.cancel && props.onCancel !== undefined && props.cancelRequested !== true,
         remedy: failureRemedy,
         resumeChoicesPending: props.machineReachable === false,
-        canStartMachine: props.waitingMachine != null,
+        canStartMachine: startMachine !== null,
     });
     // The failure is already open beside the Run: its step carries the way forward as the pane's primary, so
     // the header's stays visible but bordered, and See failures would only point at the step already showing.
@@ -1363,16 +1366,14 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             size="md"
         />
     ) : null;
-    // An interrupted Run goes on with this press; it stays in its place, busy, until its computer is up.
-    const interruptedStart = props.run.state === 'interrupted' ? props.waitingMachine ?? null : null;
-    const startMachineAction = interruptedStart ? (
+    const startMachineAction = startMachine ? (
         <ToolbarButton
             key="start-machine"
             testID={`${testIDPrefix}-machine-start`}
-            disabled={interruptedStart.action === undefined}
-            busy={interruptedStart.action === undefined}
-            onPress={interruptedStart.action?.onPress}
-            label={interruptedStart.action?.label ?? t('workflows.recovery.retry')}
+            disabled={startMachine.action === undefined}
+            busy={startMachine.action === undefined}
+            onPress={startMachine.action?.onPress}
+            label={startMachine.action?.label ?? t('workflows.recovery.retry')}
             {...(headerPrimaryAction === 'start_machine' ? { tone: 'primary' as const } : {})}
             size="md"
         />
@@ -1537,8 +1538,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         />
     ) : null;
     // Keep Stop fixed on an active phone Run when Pause at boundary changes to Resume.
-    // An interruption that can go on starts with its primary Continue or Retry action.
-    const stopLeads = phonePage && !(props.run.state === 'interrupted' && (primaryAction === 'resume' || primaryAction === 'start_machine'));
+    // An interruption that can go on, or a sleeping computer to start, leads with that primary action.
+    const stopLeads = phonePage && primaryAction !== 'start_machine' && !(props.run.state === 'interrupted' && primaryAction === 'resume');
     const stateControls = (
         <>
             {stopLeads ? stopControl : null}
@@ -1652,11 +1653,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {props.waitingMachine?.reason ? <Text testID={`${testIDPrefix}-machine-reason`} style={[styles.provenance, styles.outcomeDetail]}>
                     {props.waitingMachine.reason}
                 </Text> : null}
-                {interruptedStart === null && props.waitingMachine?.action ? <HappierPressable testID={`${testIDPrefix}-machine-start`} accessibilityRole="button"
-                    onPress={props.waitingMachine.action.onPress}
-                    style={({ pressed }) => [styles.actionTarget, styles.outcomeDetail, pressed ? styles.pressed : null]}>
-                    <Text style={styles.action}>{props.waitingMachine.action.label}</Text>
-                </HappierPressable> : null}
                 {/* The failed step the outcome names by its number, by its title (WAVE-ACCEPT-1118D c1). */}
                 {failedStep?.title ? <Text testID={`${testIDPrefix}-failed-step-title`} numberOfLines={1}
                     style={[styles.provenance, styles.outcomeDetail]}>{failedStep.title}</Text> : null}

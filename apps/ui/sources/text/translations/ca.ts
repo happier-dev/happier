@@ -2864,7 +2864,7 @@ export const ca: TranslationStructure = {
             sudo: {
                 title: 'Contrasenya d’administrador',
                 description: 'Aquest pas s’executa com a administrador. La contrasenya només va a aquesta màquina i no es desa.',
-                passwordFor: ({ username }: { username: string }) => `Contrasenya de ${username}`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `Contrasenya de l’usuari ${username}${machine ? ` a ${machine}` : ''}`,
                 send: 'Envia',
                 sentTitle: 'Contrasenya enviada',
                 sentHint: 'Això s’actualitza tan bon punt la màquina continuï.',

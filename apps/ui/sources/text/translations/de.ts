@@ -2626,7 +2626,7 @@ export const de: TranslationStructure = {
             sudo: {
                 title: 'Administratorpasswort',
                 description: 'Dieser Schritt läuft als Administrator. Das Passwort geht nur an diesen Rechner und wird nicht gespeichert.',
-                passwordFor: ({ username }: { username: string }) => `Passwort für ${username}`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `Passwort für den Benutzer ${username}${machine ? ` auf ${machine}` : ''}`,
                 send: 'Senden',
                 sentTitle: 'Passwort gesendet',
                 sentHint: 'Die Anzeige aktualisiert sich, sobald der Rechner weitermacht.',

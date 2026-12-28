@@ -2856,7 +2856,7 @@ export const fr: TranslationStructure = {
             sudo: {
                 title: 'Mot de passe administrateur',
                 description: 'Cette étape s’exécute en tant qu’administrateur. Le mot de passe va uniquement à cette machine et n’est pas enregistré.',
-                passwordFor: ({ username }: { username: string }) => `Mot de passe de ${username}`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `Mot de passe de l’utilisateur ${username}${machine ? ` sur ${machine}` : ''}`,
                 send: 'Envoyer',
                 sentTitle: 'Mot de passe envoyé',
                 sentHint: 'Cet affichage se met à jour dès que la machine reprend.',

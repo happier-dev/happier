@@ -271,10 +271,12 @@ describe('separate users reviewed setup', () => {
             expect(screen.findAllByTestId('action-operation-sudo-password')).toHaveLength(0);
             await screen.pressByTestIdAsync('machine-security-separate-users-confirm');
             await vi.waitFor(() => expect(screen.findAllByTestId('action-operation-sudo-password').length).toBeGreaterThan(0));
-            expect(screen.getTextContent()).toContain(t('inbox.actionOperations.sudo.passwordFor', { username: 'operator' }));
+            expect(screen.getTextContent()).toContain(t('inbox.actionOperations.sudo.passwordFor', { username: 'operator', machine: 'Devbox' }));
+            // The password is that computer's user's, so the question names the computer too.
+            expect(screen.findHostByTestId('action-operation-sudo-password')?.props.accessibilityLabel).toContain('Devbox');
             // It waits for the person: the question stands first, and nothing spins as if it worked.
             const words = screen.getTextContent();
-            expect(words.indexOf(t('inbox.actionOperations.sudo.passwordFor', { username: 'operator' })))
+            expect(words.indexOf(t('inbox.actionOperations.sudo.passwordFor', { username: 'operator', machine: 'Devbox' })))
                 .toBeLessThan(words.indexOf(t('inbox.actionOperations.isolationReview.descriptionOn')));
             expect(screen.findByTestId('machine-security-separate-users-confirm')).toBeNull();
             await act(async () => { release(); });

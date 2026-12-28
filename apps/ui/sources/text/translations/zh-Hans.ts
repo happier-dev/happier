@@ -2842,7 +2842,7 @@ export const zhHans: TranslationStructure = {
             sudo: {
                 title: '管理员密码',
                 description: '此步骤会以管理员身份运行。密码只会发送给这台机器，不会被保存。',
-                passwordFor: ({ username }: { username: string }) => `${username} 的密码`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `${machine ? `${machine} 上` : ''}用户 ${username} 的密码`,
                 send: '发送',
                 sentTitle: '已发送密码',
                 sentHint: '机器继续后这里会立即更新。',

@@ -3062,7 +3062,7 @@ export const pt: TranslationStructure = {
             sudo: {
                 title: 'Senha de administrador',
                 description: 'Esta etapa é executada como administrador. A senha vai apenas para esta máquina e não é salva.',
-                passwordFor: ({ username }: { username: string }) => `Senha de ${username}`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `Senha do usuário ${username}${machine ? ` em ${machine}` : ''}`,
                 send: 'Enviar',
                 sentTitle: 'Senha enviada',
                 sentHint: 'Isto é atualizado assim que a máquina continuar.',

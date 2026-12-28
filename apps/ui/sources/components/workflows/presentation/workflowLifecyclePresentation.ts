@@ -94,7 +94,7 @@ export function resolveWorkflowRunPrimaryAction(params: Readonly<{
     remedy?: WorkflowFailureRemedy | null;
     /** The Run's Machine is away, so what it could resume is not known until it reconnects. */
     resumeChoicesPending?: boolean;
-    /** The page offers to start the Run's sleeping Machine; an interrupted Run goes on from there. */
+    /** The page offers to start the Run's sleeping Machine; the Run goes on from there. */
     canStartMachine?: boolean;
 }>): WorkflowRunPrimaryAction {
     if (params.state === 'failed') {
@@ -102,7 +102,7 @@ export function resolveWorkflowRunPrimaryAction(params: Readonly<{
         if (params.canResume) return 'resume';
         if (params.canRunAgain) return 'run_again';
     }
-    if (params.state === 'interrupted' && params.canStartMachine === true && !params.canResume) return 'start_machine';
+    if (params.canStartMachine === true && !params.canResume) return 'start_machine';
     if (params.terminalOutcome === 'result_absent') return null;
     if (params.terminalOutcome !== null) return 'outcome';
     if (params.canResume) return 'resume';

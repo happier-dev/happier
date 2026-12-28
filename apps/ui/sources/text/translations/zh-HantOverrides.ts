@@ -3119,7 +3119,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             sudo: {
                 title: '管理員密碼',
                 description: '此步驟會以管理員身分執行。密碼只會傳給這台機器，不會被儲存。',
-                passwordFor: ({ username }: { username: string }) => `${username} 的密碼`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `${machine ? `${machine} 上` : ''}使用者 ${username} 的密碼`,
                 send: '傳送',
                 sentTitle: '已傳送密碼',
                 sentHint: '機器繼續後這裡會立即更新。',

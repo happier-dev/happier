@@ -2862,7 +2862,7 @@ export const pl: TranslationStructure = {
             sudo: {
                 title: 'Hasło administratora',
                 description: 'Ten krok działa jako administrator. Hasło trafia tylko do tej maszyny i nie jest zapisywane.',
-                passwordFor: ({ username }: { username: string }) => `Hasło dla ${username}`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `Hasło użytkownika ${username}${machine ? ` na ${machine}` : ''}`,
                 send: 'Wyślij',
                 sentTitle: 'Hasło wysłane',
                 sentHint: 'Widok zaktualizuje się, gdy tylko maszyna będzie kontynuować.',

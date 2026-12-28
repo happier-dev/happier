@@ -2863,7 +2863,7 @@ export const ru: TranslationStructure = {
             sudo: {
                 title: 'Пароль администратора',
                 description: 'Этот шаг выполняется от имени администратора. Пароль передаётся только этой машине и не сохраняется.',
-                passwordFor: ({ username }: { username: string }) => `Пароль для ${username}`,
+                passwordFor: ({ username, machine }: { username: string; machine?: string }) => `Пароль пользователя ${username}${machine ? ` на ${machine}` : ''}`,
                 send: 'Отправить',
                 sentTitle: 'Пароль отправлен',
                 sentHint: 'Это обновится, как только машина продолжит работу.',

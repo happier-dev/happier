@@ -138,7 +138,7 @@ export const actionOperationInboxTranslations = {
         sudo: {
             title: 'Administrator password',
             description: 'This step runs as administrator. The password goes only to this machine and isn\'t saved.',
-            passwordFor: ({ username }: { username: string }) => `Password for ${username}`,
+            passwordFor: ({ username, machine }: { username: string; machine?: string }) => `Password for the user ${username}${machine ? ` on ${machine}` : ''}`,
             send: 'Send',
             sentTitle: 'Password sent',
             sentHint: 'This updates as soon as the machine continues.',
