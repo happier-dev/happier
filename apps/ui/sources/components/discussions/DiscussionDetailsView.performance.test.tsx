@@ -129,7 +129,7 @@ it.each(['gallery', 'failed preview'] as const)('saves the committed Item PNG fr
     homes.answer(serverId, `GET ${route}`, { select: () => unavailable
         ? { status: 409, body: { error: 'binary_content_unavailable' } }
         : { body: { blobId: file.blobId, content: { t: 'plain', v: encodeBase64(bytes) } } } });
-    const save = vi.spyOn(await import('@/sync/runtime/files/saveFileBytes'), 'saveFileBytes').mockResolvedValue(undefined);
+    const save = vi.spyOn(await import('@/sync/runtime/files/saveFileBytes'), 'saveFileBytes').mockResolvedValue('saved');
     const show = vi.spyOn(Modal, 'show').mockReturnValue('item-image-gallery');
     const screen = await renderScreen(<AppPaneProvider><ItemDiscussionThread serverId={serverId} anchor={anchor.entry} /></AppPaneProvider>);
     try {
@@ -422,7 +422,7 @@ it.each(['gallery', 'failed preview'] as const)('opens the exact Discussion PNG 
     const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
     const { hashBinaryContent } = await import('@/sync/encryption/binaryContent');
     const { DiscussionMessageAttachments } = await import('./DiscussionMessageAttachments');
-    const save = vi.spyOn(await import('@/sync/runtime/files/saveFileBytes'), 'saveFileBytes').mockResolvedValue(undefined);
+    const save = vi.spyOn(await import('@/sync/runtime/files/saveFileBytes'), 'saveFileBytes').mockResolvedValue('saved');
     const show = vi.spyOn(Modal, 'show').mockReturnValue('attachment-gallery');
     const discussionId = 'committed-thread';
     const messageId = 'committed-root';
@@ -911,9 +911,9 @@ it('requires a title for a standalone Discussion with only a file', async () => 
     const composer = () => screen.root.findByType(AgentInput).props;
     try {
         await vi.waitFor(() => expect(composer().onAttachmentsAdded).toBeTypeOf('function'));
-        await act(async () => composer().onAttachmentsAdded!([], { sources: [
+        await act(async () => { composer().onAttachmentsAdded!([], { sources: [
             { kind: 'memory', name: 'notes.txt', bytes: new TextEncoder().encode('notes') },
-        ] }));
+        ] }); });
         expect(composer().attachmentRowItems).toEqual([expect.objectContaining({ label: 'notes.txt' })]);
         await act(async () => composer().onSend!());
         expect(screen.findByTestId('session-discussion-title-required')).not.toBeNull();
@@ -956,7 +956,7 @@ it('settles only the uploaded files when an unconfirmed Discussion send is retri
     const first = await renderScreen(view);
     const addFile = async (screen: typeof first, name: string) => {
         const composer = screen.root.findByType(AgentInput);
-        await act(async () => composer.props.onAttachmentsAdded!([], { sources: [{ kind: 'memory', name, bytes: new TextEncoder().encode(name) }] }));
+        await act(async () => { composer.props.onAttachmentsAdded!([], { sources: [{ kind: 'memory', name, bytes: new TextEncoder().encode(name) }] }); });
     };
     const attachments = (screen: typeof first) => screen.root.findByType(AgentInput).props.attachmentRowItems;
     await vi.waitFor(() => expect(first.root.findByType(AgentInput).props.onAttachmentsAdded).toBeTypeOf('function'));
