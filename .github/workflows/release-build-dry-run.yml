@@ -2,7 +2,13 @@ name: RELEASE — Weekly non-publishing build
 on:
   schedule:
     - cron: 17 4 * * 1
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "Exact commit to build, such as the one with all generated files; blank builds v0.3"
+        required: false
+        default: ''
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -20,7 +26,7 @@ jobs:
     with:
       channel: dev
       # A dispatch already carries the exact SHA. A scheduled run checks out v0.3 on the build runner.
-      source_ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || github.sha }}
+      source_ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || inputs.source_sha || github.sha }}
       build_only: true
       # Relay and dev-box consume exact published server and CLI binaries.
       build_relay: false
@@ -56,7 +62,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || github.sha }}
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || inputs.source_sha || github.sha }}
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
