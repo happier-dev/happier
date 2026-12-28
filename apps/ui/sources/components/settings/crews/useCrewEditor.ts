@@ -185,7 +185,9 @@ export function useCrewEditor(
         const crewName = row?.label ?? row?.roleId;
         const branch = crewName ? projectCrewBranchDraft(base.crew, rowId, crewName) : null;
         if (!branch?.members.length) return;
-        const result = await api.create(CrewArtifactV1Schema.parse(branch));
+        const owner = base.saved.owner;
+        const body = CrewArtifactV1Schema.parse(branch);
+        const result = owner?.kind === 'team' ? await api.create(body, owner) : await api.create(body);
         if (!result.ok) {
             showRefusal(rowId, { result });
             return;

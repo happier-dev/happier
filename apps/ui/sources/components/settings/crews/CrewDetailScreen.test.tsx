@@ -1,18 +1,33 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { resolveRoleDefinitionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 
+import { createCrewEditorActions, type CrewDetail } from './crewEditorActions';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { CREW_CREATE_ACTION_ID_V1, CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions';
 import { useCrewEditor } from './useCrewEditor';
 import { CrewEditor } from './CrewEditor';
+import { CrewDetailScreen } from './CrewDetailScreen';
+
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
 
-afterEach(standardCleanup);
+afterEach(async () => { navigation.push.mockReset(); await standardCleanup(); });
 
 it('shows inherited Automations on an expanded Session row and leaves one-job rows without them', async () => {
     const automation = SessionInitialTriggerV1Schema.parse({
@@ -97,6 +112,109 @@ it('opens a newly created Team Crew with the name and access Home reports', asyn
     await act(async () => { await editor.getCurrent().create(owner); });
     expect(editor.getCurrent().current.saved).toMatchObject({ ...saved, owner, ownerDisplayName: 'Release Team', access: 'view' });
     expect(created).toHaveBeenCalledExactlyOnceWith(saved.crewId);
+});
+
+it.each(['team', 'private', 'refused'] as const)('extracts a saved branch with its parent audience (%s)', async (mode) => {
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const owner = { kind: 'team' as const, teamId: 'release-team' };
+    const branch = { rowId: 'builder', as: 'session' as const, label: 'Builder', job: '' };
+    const child = { rowId: 'check', parentRowId: branch.rowId, as: 'subagent' as const, label: 'Check', job: '' };
+    const crew = { name: 'Release', members: [branch, child] };
+    const saved: Omit<CrewDetail, 'crew'> = {
+        crewId: 'release', revision, access: 'owner', ...(mode === 'private' ? {} : { owner }),
+    };
+    const execute = vi.fn(async (_id: string, _input: unknown): Promise<ActionExecuteResult> => ({
+        ok: true as const, result: { crewId: 'builder-crew', revision },
+    })).mockImplementationOnce(async () => mode === 'refused'
+        ? { ok: false as const, error: 'forbidden', errorCode: 'forbidden' }
+        : { ok: true as const, result: { crewId: 'builder-crew', revision } });
+    const editor = await renderHook(() => useCrewEditor({ crew, saved }, createCrewEditorActions(execute), vi.fn(), vi.fn()));
+
+    await act(async () => { await editor.getCurrent().saveBranch(branch.rowId); });
+
+    expect(execute.mock.calls[0]).toEqual([
+        CREW_CREATE_ACTION_ID_V1,
+        { crew: expect.objectContaining({ name: 'Builder' }), ...(mode === 'private' ? {} : { owner }) },
+    ]);
+    if (mode === 'refused') {
+        expect(editor.getCurrent().refusals.get(branch.rowId)?.result.errorCode).toBe('forbidden');
+        expect(editor.getCurrent().current.crew.members).toEqual([branch, child]);
+        expect(execute).toHaveBeenCalledTimes(1);
+    } else {
+        expect(execute.mock.calls[1]).toEqual([CREW_UPDATE_ACTION_ID_V1, expect.objectContaining({
+            crewId: 'release',
+            crew: expect.objectContaining({ members: [{ ...branch, setup: { kind: 'crew', crewId: 'builder-crew', crewName: 'Builder' } }] }),
+        })]);
+    }
+});
+
+it('opens an extracted Team branch and starts it from a teammate’s Account', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const owner = { kind: 'team' as const, teamId: 'release-team' };
+    const parentId = 'release';
+    const branch = { rowId: 'builder', as: 'session' as const, label: 'Builder', job: '' };
+    const child = { rowId: 'check', parentRowId: branch.rowId, as: 'subagent' as const, label: 'Check', job: '' };
+    const parent = { name: 'Release', members: [branch, child] };
+    let caller: string | null = 'editor';
+    const store = createArtifactStoreBoundary({ ownerAccountId: () => caller, encryptionMode: 'plain' });
+    store.replaceStoredRow({
+        id: parentId, owner, ownerDisplayName: 'Release Team', access: 'admin', publicAudience: 'none',
+        encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(parent)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(parent) }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    store.seedAccountGrant(parentId, 'editor', 'admin');
+    store.seedAccountGrant(parentId, 'teammate', 'view');
+    const served = await serveActionHomes({
+        homes: [{ key: 'home', serverUrl: 'https://crew-branch.test', accountId: 'editor', currentAccount: true,
+            settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                approvalWaivedSurfaces: { [CREW_CREATE_ACTION_ID_V1]: ['ui'] },
+            }) } }],
+        route: async request => {
+            caller = request.accountId;
+            const response = await store.handle(request.path + request.url.search, {
+                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+            });
+            if (!response?.ok || request.method !== 'POST' || request.path !== '/v1/artifacts') return response ?? undefined;
+            const requestedOwner = request.body && typeof request.body === 'object' && 'owner' in request.body
+                ? ArtifactOwnerV1Schema.safeParse(request.body.owner) : undefined;
+            if (!requestedOwner?.success || requestedOwner.data.kind !== 'team' || requestedOwner.data.teamId !== owner.teamId) return response;
+            const { id } = await response.json() as { id: string };
+            const { ownerAccountId: _ownerAccountId, ...stored } = store.read(id)!;
+            const row = { ...stored, owner: requestedOwner.data, ownerDisplayName: 'Release Team', access: 'admin' as const };
+            store.replaceStoredRow(row);
+            store.seedAccountGrant(id, 'editor', 'admin');
+            store.seedAccountGrant(id, 'teammate', 'view');
+            return Response.json({ ...projectArtifactBoundaryReadRow(row), created: true });
+        },
+    });
+    onTestFinished(served.dispose);
+    const serverId = served.homes.home!.id;
+    const screen = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={parentId} />);
+    await vi.waitFor(() => expect(screen.findByTestId('crew.row.builder.menu')).not.toBeNull());
+    await screen.pressByTestIdAsync('crew.row.builder.menu');
+    const branchMenu = await vi.waitFor(() => {
+        const menu = screen.findAllByType(DropdownMenu)
+            .find(node => node.props.open && node.props.items.some((item: DropdownMenuItem) => item.id === 'branch'));
+        if (!menu) throw new Error('The row menu is not open yet');
+        return menu;
+    });
+    await act(async () => branchMenu.props.onSelect('branch'));
+    const extracted = () => store.list().find(row => row.id !== parentId);
+    await vi.waitFor(() => expect(store.read(parentId)?.bodyVersion).toBe(2));
+    const crewId = extracted()!.id;
+
+    await screen.update(<></>);
+    await act(async () => served.switchAccount('home', 'teammate'));
+    await screen.update(<CrewDetailScreen serverId={serverId} crewId={crewId} />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Builder'));
+    await prepareSessionDraftPersistenceStorage();
+    await screen.pressByTestIdAsync('crew.start');
+    await vi.waitFor(() => expect(navigation.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' })));
+    const { draftId } = navigation.push.mock.calls.at(-1)![0].params;
+    expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId: 'teammate' }, draftId }))
+        .toMatchObject({ authoredAgentChoice: { kind: 'crew', crewId } });
 });
 
 it('commits a keyboard move once and blocks a branch that would exceed the work-depth limit', async () => {
