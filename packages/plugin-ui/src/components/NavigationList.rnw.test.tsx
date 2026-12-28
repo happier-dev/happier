@@ -1,4 +1,4 @@
-import { act, type ReactNode } from 'react';
+import { act, type ComponentProps, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -72,7 +72,33 @@ function textWeight(row: HTMLElement, text: string): string {
   return node.style.fontWeight;
 }
 
+const observeScrollView = vi.hoisted(() => vi.fn());
+
+vi.mock('react-native', async importOriginal => {
+  const native = await importOriginal<typeof import('react-native')>();
+  return {
+    ...native,
+    ScrollView: (props: ComponentProps<typeof native.ScrollView>) => {
+      observeScrollView(props.keyboardShouldPersistTaps);
+      return <native.ScrollView {...props} />;
+    },
+  };
+});
+
 describe('NavigationList (public plugin column anatomy)', () => {
+  it('lets the native scroller pass the first handled tap to a static search result', () => {
+    observeScrollView.mockClear();
+    const open = vi.fn();
+    const view = mount(<NavigationList title="Database" search={{ value: 'ord', onChangeText: () => {}, placeholder: 'Search' }}>
+      <NavigationList.Row title="Orders" onPress={open} testID="orders-result" />
+    </NavigationList>);
+    try {
+      expect(observeScrollView).toHaveBeenLastCalledWith('handled');
+      act(() => byTestId(view.container, 'orders-result').click());
+      expect(open).toHaveBeenCalledOnce();
+    } finally { view.unmount(); }
+  });
+
   it('lets Tab enter the grouped rows once and arrows focus across disclosures without opening rows', async () => {
     const open = vi.fn();
     const disclose = vi.fn();

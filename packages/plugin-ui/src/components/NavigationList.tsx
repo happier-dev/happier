@@ -202,7 +202,7 @@ function NavigationListText(props: Readonly<{
 }
 
 function NavigationListScroller(props: Readonly<{ style: HappierStyleProp; children: ReactNode }>): ReactElement {
-  return <ScrollView style={props.style as never}>{props.children}</ScrollView>;
+  return <ScrollView style={props.style as never} keyboardShouldPersistTaps="handled">{props.children}</ScrollView>;
 }
 
 function NavigationListSearchField(props: Readonly<{
