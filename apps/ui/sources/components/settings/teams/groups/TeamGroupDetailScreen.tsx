@@ -72,6 +72,7 @@ import { TeamMemberDefaultsSection } from '../defaults/TeamMemberDefaultsSection
 import { memberDefaultsAccess } from '../defaults/memberDefaults';
 
 const GROUP_DETAIL_CHUNK_SIZE = 12;
+const RETAINED_GROUP_DETAIL_KEYS = Object.freeze(['metadata']);
 
 /**
  * The page's one mutation notice, said where the person acted: under the roster for a roster
@@ -1185,6 +1186,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             data={rows}
             keyExtractor={teamGroupDetailRowKey}
             renderItem={renderRow}
+            retainedItemKeys={RETAINED_GROUP_DETAIL_KEYS}
             ListHeaderComponent={pageHeader}
             initialNumToRender={6}
             maxToRenderPerBatch={4}
