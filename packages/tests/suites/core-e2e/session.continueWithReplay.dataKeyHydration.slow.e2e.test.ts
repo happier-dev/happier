@@ -239,7 +239,11 @@ describe('core e2e: machine RPC session.continueWithReplay hydrates transcript i
     if (!credentials) throw new Error('Expected the daemon fixture credentials');
     const childMetadata = tryDecryptSessionOwnerMetadata({
       accountEncryptionMode: 'e2ee',
-      rawSession: childSession,
+      rawSession: {
+        encryptionMode: childSession.encryptionMode,
+        metadataLayoutVersion: childSession.metadataLayoutVersion,
+        ownerMetadata: childSession.ownerMetadata,
+      },
       credentials,
     });
     expect(childMetadata?.history?.replaySeedV1?.seedText).toContain(userText);
