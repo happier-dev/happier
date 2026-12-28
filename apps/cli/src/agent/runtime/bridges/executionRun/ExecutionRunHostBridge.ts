@@ -1221,15 +1221,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!session || !transcript?.enqueueAgentMessageCommitted || !body.sidechainId) {
       throw createExecutionRunTranscriptCustodyError();
     }
-    const options = { localId: params.localId ?? randomUUID(), ...(meta ? { meta } : {}), createdAt: finishedAtMs,
+    const options = { localId: params.localId ?? randomUUID(),
+      meta: { ...meta, runtimeEventKind: 'transcript-message-committed' }, createdAt: finishedAtMs,
       provenance: { kind: 'non_dependent' as const, source: 'external' as const },
       admission: readExecutionRunAnswerAdmission(controller) };
     const committed = await transcript.enqueueAgentMessageCommitted(provider, body, options);
     if (!isCommittedTranscriptAdmissionSatisfied(options.admission, committed)) throw createExecutionRunTranscriptCustodyError();
-    await observeExecutionRunCommittedReply({ controller, runId, session, sidechainId: body.sidechainId,
-      body, options, awaitsHome: !committed.delivered, source: 'host_structured_completion',
-      isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }),
-      isReplaced: () => this.isRunControllerReplaced(runId, controller) });
   }
 
   /** An ended Run's controller leaves the map; another one there has taken the Run over. */
@@ -4423,6 +4420,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     initialInputAdmission?: Readonly<{
       resolve: () => void;
       reject: (error: Error) => void;
+      checkpointInputWork: () => Promise<void>;
     }>;
   }, profileCatalog = this.executionRunProfileCatalog): Promise<void> {
     const { runId, sidechainId } = args;
@@ -4653,6 +4651,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           initialInputAdmission: {
             resolve: resolveAdmission,
             reject: rejectAdmission,
+            checkpointInputWork: () => this.writeActivityMarker(runId, this.getNowMs(), { force: true, checkpointOnly: true }),
           },
         }, this.readRunProfileCatalog(runId));
         try {

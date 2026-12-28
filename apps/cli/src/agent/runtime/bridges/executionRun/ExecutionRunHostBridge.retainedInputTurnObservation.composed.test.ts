@@ -1,3 +1,4 @@
+import { readExecutionRunInputTranscriptOutcome } from '@happier-dev/session-core/transcript';
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import {
@@ -486,6 +487,26 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             controller.buffer = 'The answer.';
             for (const finish of first === 'Session' ? [finishInSession, finishForSender] : [finishForSender, finishInSession]) await finish();
             expect(answers()).toHaveLength(1);
+        } finally { await attachment.release(); }
+    });
+
+    it('reads back the retained Run answer produced without streaming', async () => {
+        const { internals, attachment, emitRuntimeEvent, acceptInput, transcriptPublications } = composeRetainedRun();
+        const controller = internals.controllers.get('run-1')!;
+        try {
+            await acceptInput('no-stream-input', 'no-stream-turn');
+            controller.buffer = 'The answer.';
+            emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'no-stream-turn' });
+            await controller.pendingHostBarrier;
+            await expect(readExecutionRunInputTranscriptOutcome({
+                sidechainId: 'sidechain-1', localId: 'no-stream-input', acceptedTurnId: 'no-stream-turn', materializedSeq: 1,
+                transcript: {
+                    openContent: content => content.t === 'plain' ? content.v : null,
+                    readPage: async () => transcriptPublications.map(({ body, meta, localId }, index) => ({
+                        seq: index + 2, id: localId, content: { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider: 'test.agent', body, meta }) },
+                    })),
+                },
+            })).resolves.toMatchObject({ kind: 'completed', finalAssistantText: 'The answer.' });
         } finally { await attachment.release(); }
     });
 

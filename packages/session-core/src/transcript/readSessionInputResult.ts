@@ -11,7 +11,7 @@ import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/message
 import type { SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { TranscriptMessageLookupResult } from './sessionInputOriginal.js';
-import { readAssistantTurnOutcomeAfterCurrentUserTurn, resultFromAssistantTurnOutcome,
+import { readAssistantTurnOutcomeAfterCurrentUserTurn, readExecutionRunInputTranscriptOutcome, resultFromAssistantTurnOutcome,
     type AssistantTurnTranscriptReader } from './assistantTurnOutcome.js';
 
 type InputResultFailure = Extract<SessionInputResultGetResultV1, { ok: false }>;
@@ -77,7 +77,11 @@ export async function readSessionInputResult(params: Readonly<{
         }
         if (lookup.type !== 'found') throw lookup.error;
         const message = lookup.message;
-        if (message.localId !== localId || message.sidechainId !== null) return { ok: false, code: 'result_read_failed' };
+        if (message.localId !== localId) return { ok: false, code: 'result_read_failed' };
+        const { sidechainId, acceptedTurnId, turn, inputDeliveryIssue, notDelivered } = message;
+        if (sidechainId && (message.messageRole !== 'user' || (!acceptedTurnId && !inputDeliveryIssue && !notDelivered))) {
+            return { ok: false, code: 'result_read_failed' };
+        }
         if (params.callerPluginId) {
             try {
                 const opened = await target.transcript.openContent(message.content);
@@ -95,19 +99,21 @@ export async function readSessionInputResult(params: Readonly<{
         if (message.turn && message.turn.turnId !== (message.turnStartWitnessId ?? message.acceptedTurnId)) {
             return { ok: false, code: 'result_read_failed' };
         }
-        const outcome = message.turn ? await readAssistantTurnOutcomeAfterCurrentUserTurn({
-            localId, materializedSeq: message.seq, materializedContent: message.content,
-            hostTurn: message.turn, transcript: target.transcript, ...(params.signal ? { signal: params.signal } : {}),
-        }) : { kind: 'missing' as const };
+        const transcriptRead = { localId, materializedSeq: message.seq, transcript: target.transcript,
+            ...(params.signal ? { signal: params.signal } : {}) };
+        const result = !turn && inputDeliveryIssue ? projectBlockedInputResult('team_access_removed', inputDeliveryIssue)
+            : !turn && notDelivered ? projectWithdrawnInputResult(notDelivered)
+            : resultFromAssistantTurnOutcome(turn
+                ? await readAssistantTurnOutcomeAfterCurrentUserTurn({ ...transcriptRead, materializedContent: message.content, hostTurn: turn })
+                : sidechainId && acceptedTurnId ? await readExecutionRunInputTranscriptOutcome({ ...transcriptRead, sidechainId, acceptedTurnId })
+                : { kind: 'missing' }, target.address);
         params.signal?.throwIfAborted();
         return { ok: true, sessionId, localId,
             ...(message.acceptedTurnId ? { acceptedTurnId: message.acceptedTurnId } : {}),
             ...(message.turnStartWitnessId ? { turnStartWitnessId: message.turnStartWitnessId } : {}),
             ...(message.turn ? { turnStatus: message.turn.status } : {}),
             ...(message.followDeliveryProjection ? { followDeliveryProjection: message.followDeliveryProjection } : {}),
-            result: message.inputDeliveryIssue && !message.turn ? projectBlockedInputResult('team_access_removed', message.inputDeliveryIssue)
-                : message.notDelivered && !message.turn ? projectWithdrawnInputResult(message.notDelivered)
-                : resultFromAssistantTurnOutcome(outcome, target.address),
+            result,
         };
     } catch (error) {
         if (params.signal?.aborted) return { ok: false, code: 'cancelled' };

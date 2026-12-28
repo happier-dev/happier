@@ -89,6 +89,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
   initialInputAdmission?: Readonly<{
     resolve: () => void;
     reject: (error: Error) => void;
+    checkpointInputWork: () => Promise<void>;
   }>;
 }>): Promise<void> {
   const { runId, callId, sidechainId, startedAtMs, params } = args;
@@ -164,7 +165,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
     const dispatchTarget = { runs: args.runs, runId, backend: backendCtrl.backend };
 
-    async function sendTurnPrompt(input: AgentSessionInput, context?: ExecutionRunNativeInputContext) {
+    async function sendTurnPrompt(
+      input: AgentSessionInput,
+      context?: ExecutionRunNativeInputContext,
+      checkpointInputWork?: () => Promise<void>,
+    ) {
       beginExecutionRunTurn(backendCtrl, context?.resultContract ?? params.resultContract);
       const result = await dispatchExecutionRunInput({
         ...dispatchTarget,
@@ -172,6 +177,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
         runtimeId: backendCtrl.runtimeId!,
         input: { ...input, ...(outputSchema ? { outputSchema } : {}) },
         context,
+        ...(checkpointInputWork ? { checkpointInputWork: async () => {
+          await checkpointInputWork();
+          throwIfExecutionRunControllerFailed(backendCtrl);
+          if (!isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) {
+            throw createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running');
+          }
+        } } : {}),
       });
       if (result.status === 'admitted') resolveInitialInputAdmission();
       return result;
@@ -397,7 +409,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
               ...(managedChildJobWake ? { managedChildJobWake } : {}),
               ...(senderLimits ? { senderLimits } : {}),
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) }
-          : undefined);
+          : undefined,
+        continuing ? undefined : args.initialInputAdmission?.checkpointInputWork);
       continuing = true;
       let turnEpoch = backendCtrl.turnEpoch;
       let completionPromise = waitForTurnComplete(sendPromptPromise);

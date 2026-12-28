@@ -127,9 +127,9 @@ import {
 } from '@/session/shared/sessionTurnLifecycle';
 
 import {
-    ASSISTANT_TURN_SCAN_PAGE_LIMIT, formatStructuredTurnFailureMessage, isAssistantTurnCompletionProof,
+    ASSISTANT_TURN_SCAN_PAGE_LIMIT, formatStructuredTurnFailureMessage,
     formatBlockedPromptDeliveryFailure, projectBlockedInputResult, readSessionInputResult as readInputResult,
-    readAssistantTurnFailure, readRuntimeIssueV1, readStructuredIssuePreview, resultFromAssistantTurnOutcome,
+    readExecutionRunInputTranscriptOutcome, readRuntimeIssueV1, readStructuredIssuePreview, resultFromAssistantTurnOutcome,
     isWorkflowSessionTurnForInput, readAssistantTurnOutcomeAfterCurrentUserTurn as readAssistantTurnOutcome,
     scanAssistantTurnAfterCurrentUserTurn, type AssistantTurnFailure, type AssistantTurnOutcome, type AssistantTurnTranscriptReader,
 } from '@happier-dev/session-core/transcript';
@@ -944,12 +944,14 @@ async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messa
         : { kind: 'missing' };
 }
 
-function assistantTurnTranscript(params: CliAssistantTurnTranscript): AssistantTurnTranscriptReader {
+function assistantTurnTranscript(params: CliAssistantTurnTranscript, deadlineAtMs?: number): AssistantTurnTranscriptReader {
     const { token, sessionId, sidechainId, ctx, signal, resolveAuthorizationHeaders } = params;
     return {
-        openContent: content => decryptTranscriptRowContent({ content, ctx }),
-        readPage: ({ afterSeq, limit }) => fetchEncryptedTranscriptPageAfterSeq({
-            token, sessionId, sidechainId, signal, resolveAuthorizationHeaders, afterSeq, limit,
+        openContent: content => (content.t === 'encrypted') === (ctx !== null)
+            ? decryptTranscriptRowContent({ content, ctx }) : null,
+        readPage: ({ afterSeq, limit, sidechainId: requestedSidechainId }) => fetchEncryptedTranscriptPageAfterSeq({
+            token, sessionId, sidechainId: requestedSidechainId ?? sidechainId, signal, resolveAuthorizationHeaders,
+            afterSeq, limit, ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
         }),
     };
 }
@@ -1148,7 +1150,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         }
         if (replyOutcome?.kind === 'failed' && params.sidechainId && acceptedTurnId) {
           // Run turns are recorded in the sidechain. The Session Turn projection owns only the primary Session.
-          const runTurn = await readExecutionRunInputTranscriptOutcome({
+          const runTurn = await readExecutionRunInputTranscriptSettlement({
             ...params, sidechainId: params.sidechainId, acceptedTurnId, deadlineMs: null,
           }).catch(() => null);
           return runTurn && typeof runTurn === 'object' && runTurn.kind === 'failed'
@@ -1260,63 +1262,17 @@ function readExecutionRunInputTurnOutcome(params: Readonly<{
   return turn.state;
 }
 
-async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
-  token: string;
-  sessionId: string;
+async function readExecutionRunInputTranscriptSettlement(params: CliAssistantTurnTranscript & Readonly<{
   localId: string;
   sidechainId: string;
   acceptedTurnId: string | null;
   materializedSeq: number;
-  ctx: Readonly<{
-    encryptionKey: Uint8Array;
-    encryptionVariant: 'legacy' | 'dataKey';
-  }> | null;
   deadlineMs: number | null;
-  signal?: AbortSignal;
-  resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
 }>): Promise<ExecutionRunInputTurnOutcome | null> {
-  let afterSeq = Math.max(0, Math.trunc(params.materializedSeq) - 1);
-  while (true) {
-    if (params.signal?.aborted) return null;
-    const remainingMs = params.deadlineMs === null ? null : params.deadlineMs - Date.now();
-    if (remainingMs !== null && remainingMs <= 0) return null;
-    const rows = await fetchEncryptedTranscriptPageAfterSeq({
-      token: params.token,
-      sessionId: params.sessionId,
-      afterSeq,
-      limit: ASSISTANT_TURN_SCAN_PAGE_LIMIT,
-      sidechainId: params.sidechainId,
-      ...(remainingMs === null ? {} : { timeoutMs: Math.max(1, Math.trunc(remainingMs)) }),
-      ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.resolveAuthorizationHeaders
-        ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
-        : {}),
-    });
-    const orderedRows = [...rows].sort((left, right) => left.seq - right.seq);
-    for (const row of orderedRows) {
-      if (row.seq <= params.materializedSeq) continue;
-      const decrypted = decryptTranscriptRowContent({ content: row.content, ctx: params.ctx });
-      const decoded = decodeTranscriptBody(decrypted);
-      if (decoded?.sidechainId !== params.sidechainId) continue;
-      const record = asRecord(decrypted);
-      const meta = asRecord(record?.meta);
-      const inputTurn = createStoredReadSchema(ExecutionRunInputTurnV1Schema).safeParse(meta?.happierExecutionRunInputTurnV1);
-      if (!inputTurn.success || !inputTurn.data.inputIds.includes(params.localId)) continue;
-      if (params.acceptedTurnId !== null && inputTurn.data.turnId !== params.acceptedTurnId) continue;
-      const failure = readAssistantTurnFailure(decrypted);
-      if (failure) return failure;
-      // Streaming text carries the current (active) input identity too. It is
-      // not terminal unless the owner marks completion or emits task_complete.
-      if (isAssistantTurnCompletionProof(decrypted)
-        && (inputTurn.data.state === 'completed' || detectSessionTurnLifecycleEvent(decrypted) === 'task_complete')) {
-        return 'completed';
-      }
-    }
-    if (orderedRows.length < ASSISTANT_TURN_SCAN_PAGE_LIMIT) return null;
-    const lastSeq = orderedRows[orderedRows.length - 1]?.seq;
-    if (!Number.isSafeInteger(lastSeq) || (lastSeq ?? 0) <= afterSeq) return null;
-    afterSeq = lastSeq!;
-  }
+  const outcome = await readExecutionRunInputTranscriptOutcome({
+    ...params, transcript: assistantTurnTranscript(params, params.deadlineMs ?? undefined),
+  });
+  return outcome.kind === 'missing' ? null : outcome.kind === 'completed' ? 'completed' : outcome;
 }
 
 /** The target Run's own public state, or null while it cannot be read. */
@@ -1393,7 +1349,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
       try {
         if (params.resolveAuthorizationHeaders && !params.readExecutionRun) {
           turnState = materialized.sidechainId
-            ? await readExecutionRunInputTranscriptOutcome({
+            ? await readExecutionRunInputTranscriptSettlement({
                 token: params.credentials.token,
                 sessionId: params.sessionId,
                 localId: params.localId,
@@ -1414,7 +1370,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
               turnState === null
               && materialized.sidechainId === run.sidechainId
             ) {
-              turnState = await readExecutionRunInputTranscriptOutcome({
+              turnState = await readExecutionRunInputTranscriptSettlement({
                 token: params.credentials.token,
                 sessionId: params.sessionId,
                 localId: params.localId,

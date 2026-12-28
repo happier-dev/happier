@@ -1,3 +1,5 @@
+import { ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputLocalIdV2, readSessionInputAuthority,
@@ -14,7 +16,7 @@ import {
 
 export type AssistantTurnTranscriptReader = Readonly<{
     openContent: (content: SessionStoredMessageContent) => unknown | Promise<unknown>;
-    readPage: (input: { afterSeq: number; limit: number }) => Promise<readonly Readonly<{
+    readPage: (input: { afterSeq: number; limit: number; sidechainId?: string }) => Promise<readonly Readonly<{
         seq: number; localId?: string | null | undefined; id?: string | undefined;
         sidechainId?: string | null | undefined; content: SessionStoredMessageContent;
     }>[]>;
@@ -31,6 +33,17 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function hasCommittedAssistantMessageMeta(meta: Record<string, unknown> | null): boolean {
+  const segment = asRecord(meta?.happierStreamSegmentV1);
+  return meta?.runtimeEventKind === 'transcript-message-committed'
+    || (segment?.segmentKind === 'assistant' && segment.segmentState === 'complete');
+}
+
+export function isExecutionRunCommittedAssistantMessageMeta(meta: unknown): boolean {
+  const record = asRecord(meta);
+  return record?.phase !== 'commentary' && hasCommittedAssistantMessageMeta(record);
 }
 
 function awaitWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -138,6 +151,57 @@ export type AssistantTurnOutcome =
   | AssistantTurnFailure;
 
 export const ASSISTANT_TURN_SCAN_PAGE_LIMIT = 100;
+
+const storedExecutionRunInputTurnSchema = createStoredReadSchema(ExecutionRunInputTurnV1Schema);
+
+/** Match the Run host's witness for this original within its retained sidechain. */
+export async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
+  transcript: AssistantTurnTranscriptReader;
+  sidechainId: string;
+  localId: string;
+  acceptedTurnId: string | null;
+  materializedSeq: number;
+  signal?: AbortSignal;
+}>): Promise<AssistantTurnOutcome> {
+  const { transcript, sidechainId, localId, acceptedTurnId, materializedSeq, signal } = params;
+  let afterSeq = materializedSeq;
+  let finalAssistantText: string | null = null;
+  let finalAssistantMessageId: string | undefined;
+  while (true) {
+    signal?.throwIfAborted();
+    const rows = await transcript.readPage({ afterSeq, limit: ASSISTANT_TURN_SCAN_PAGE_LIMIT, sidechainId });
+    const orderedRows = [...rows].sort((left, right) => left.seq - right.seq);
+    for (const row of orderedRows) {
+      signal?.throwIfAborted();
+      if (row.seq <= afterSeq) continue;
+      const content = await transcript.openContent(row.content);
+      const decoded = decodeTranscriptBody(content);
+      if (decoded?.sidechainId !== sidechainId) continue;
+      const meta = asRecord(asRecord(content)?.meta);
+      const witness = storedExecutionRunInputTurnSchema.safeParse(meta?.happierExecutionRunInputTurnV1);
+      if (!witness.success || !witness.data.inputIds.includes(localId)) continue;
+      if (acceptedTurnId !== null && witness.data.turnId !== acceptedTurnId) continue;
+      const failure = readAssistantTurnFailure(content);
+      if (failure) return failure;
+      if (decoded.kind === 'tool_call') {
+        finalAssistantText = null;
+        finalAssistantMessageId = undefined;
+      }
+      if (isTranscriptAssistantReply(decoded) && isExecutionRunCommittedAssistantMessageMeta(meta)) {
+        finalAssistantText = decoded.text;
+        finalAssistantMessageId = row.id;
+      }
+      if (isAssistantTurnCompletionProof(content)
+        && (witness.data.state === 'completed' || detectSessionTurnLifecycleEvent(content) === 'task_complete')) {
+        return { kind: 'completed', finalAssistantText, ...(finalAssistantMessageId ? { finalAssistantMessageId } : {}) };
+      }
+    }
+    const lastSeq = orderedRows.at(-1)?.seq;
+    if (orderedRows.length < ASSISTANT_TURN_SCAN_PAGE_LIMIT || lastSeq === undefined
+      || !Number.isSafeInteger(lastSeq) || lastSeq <= afterSeq) return { kind: 'missing' };
+    afterSeq = lastSeq;
+  }
+}
 
 export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   transcript: AssistantTurnTranscriptReader;
@@ -268,9 +332,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       }
       const decoded = decodeTranscriptBody(decrypted);
       addTurnUsage(decrypted, meta);
-      const segment = asRecord(meta?.happierStreamSegmentV1);
-      const committedTurnText = readCommittedTurnText && (meta?.runtimeEventKind === 'transcript-message-committed'
-        || segment?.segmentKind === 'assistant' && segment.segmentState === 'complete');
+      const committedTurnText = readCommittedTurnText && hasCommittedAssistantMessageMeta(meta);
       if (isTranscriptAssistantReply(decoded) && decoded.sidechainId === undefined
         && (!params.turn || row.seq === finalAssistantSeq || committedTurnText)) {
         finalAssistantText = decoded.text;

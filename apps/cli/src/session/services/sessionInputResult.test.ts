@@ -12,6 +12,76 @@ import type { SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sess
 afterEach(() => vi.restoreAllMocks());
 
 describe('exact Session input result', () => {
+    it('reads each exact kept Run input, including a pending turn and a typed failure', async () => {
+        const sessionId = 'c1234567890123456789012345';
+        const sidechainId = 'subagent_run_own';
+        const original = (seq: number, localId: string, turnId: string) => ({
+            id: localId, seq, localId, sidechainId, messageRole: 'user', createdAt: seq, updatedAt: seq,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
+            acceptedTurnId: turnId,
+            deliveryResolution: { v: 1, kind: 'provider_accepted', content: { t: 'plain', v: {
+                v: 1, acceptedAtMs: seq, delivery: { kind: 'newTurn', turnId },
+            } } },
+        });
+        const first = original(10, 'first-input', 'first-turn');
+        const second = original(20, 'second-input', 'second-turn');
+        const third = original(30, 'third-input', 'third-turn');
+        const originals = [first, second, third];
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'provider_endpoint_rate_limited', occurredAt: 31,
+            failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 },
+        } as const;
+        const row = (seq: number, input: typeof first, state: 'active' | 'completed' | 'failed',
+            body: { type: string; message?: string }, meta: Record<string, unknown> = {}) => ({
+            id: `row-${seq}`, seq, sidechainId, localId: null, createdAt: seq,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data: { ...body, sidechainId } },
+                meta: { ...meta, runtimeTurnId: input.acceptedTurnId,
+                    happierExecutionRunInputTurnV1: { turnId: input.acceptedTurnId, inputIds: [input.localId], state } },
+            } },
+        });
+        const transcript = [
+            row(11, first, 'active', { type: 'message', message: 'First answer' }, { runtimeEventKind: 'transcript-message-committed' }),
+            row(12, first, 'completed', { type: 'task_complete' }),
+            row(21, second, 'active', { type: 'message', message: 'Still working' }),
+        ];
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const { pathname, searchParams } = new URL(String(url));
+            if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: {
+                session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain' }),
+            } };
+            const input = originals.find(candidate => pathname.endsWith(`/messages/by-local-id/${candidate.localId}`));
+            if (input) return { status: 200, data: { message: input } };
+            if (pathname === `/v1/sessions/${sessionId}/messages`) {
+                const messages = searchParams.get('scope') === 'sidechain' && searchParams.get('sidechainId') === sidechainId
+                    ? [...originals, ...transcript].filter(message => message.seq > Number(searchParams.get('afterSeq'))).sort((a, b) => a.seq - b.seq)
+                    : [];
+                return { status: 200, data: { messages, hasMore: false, nextAfterSeq: null, nextBeforeSeq: null } };
+            }
+            throw new Error(`Unexpected HTTP path: ${pathname}`);
+        });
+        const executor = createActionExecutor(createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+            sessionId, mode: 'plain', ctx: null }));
+        const read = (localId: string) => runWithServerHttpBaseUrl('https://input-result.test', () => executor.execute(
+            'session.input.result.get', { sessionId, localId }, { surface: 'agent', authority: 'account_automation' },
+        ));
+        expect(await read(second.localId)).toMatchObject({ ok: true, result: { acceptedTurnId: second.acceptedTurnId, result: { kind: 'pending' } } });
+
+        transcript.push(
+            row(22, second, 'active', { type: 'message', message: 'Second answer' }, {
+                happierStreamSegmentV1: { segmentKind: 'assistant', segmentState: 'complete' },
+            }),
+            row(23, second, 'completed', { type: 'task_complete' }),
+            row(31, third, 'failed', { type: 'turn_failed' }, { runtimeIssueV1: issue }),
+        );
+        expect(await read(first.localId)).toMatchObject({ ok: true, result: { localId: first.localId, acceptedTurnId: first.acceptedTurnId,
+            result: { kind: 'final_text', text: 'First answer', messageRef: { messageId: 'row-11' } } } });
+        expect(await read(second.localId)).toMatchObject({ ok: true, result: { localId: second.localId, acceptedTurnId: second.acceptedTurnId,
+            result: { kind: 'final_text', text: 'Second answer', messageRef: { messageId: 'row-22' } } } });
+        expect(await read(third.localId)).toMatchObject({ ok: true, result: { localId: third.localId,
+            result: { kind: 'failed', runtimeIssueV1: issue } } });
+    });
+
     it('returns the typed delivery disposition of the exact Follow input to an agent', async () => {
         const sessionId = 'c1234567890123456789012345';
         const localId = 'session-follow-wake:batch';

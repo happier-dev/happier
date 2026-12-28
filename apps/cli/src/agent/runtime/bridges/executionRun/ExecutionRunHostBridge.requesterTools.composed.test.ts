@@ -663,16 +663,20 @@ it.each([
       permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' };
     const children: Awaited<ReturnType<typeof call>>[] = [];
     const followed: Awaited<ReturnType<typeof call>>[] = [];
+    const finishContinuedTurn = Promise.withResolvers<void>();
+    let runId: string;
+    const continuedWork: { retained: Awaited<ReturnType<typeof readRetainedExecutionRunRecord>> } = { retained: null };
     let turns = 0;
     const failures = serveRunAgents(fixture, async (tools, request) => {
       opened.push(request);
       if (++turns !== 2) return;
+      continuedWork.retained = await readRetainedExecutionRunRecord(runId);
       const child = await call(tools, 'execution.run.start', start);
       children.push(child);
       // The Agent that started it can still follow it.
       if (!child.isError) followed.push(await call(tools, 'execution.run.get', { runId: (JSON.parse(child.text) as { runId: string }).runId }));
+      await finishContinuedTurn.promise;
     });
-    let runId: string;
     if (starter === 'alice') {
       const agent = await openSessionAgent(fixture, starter);
       const reply = await call(agent.client, 'execution.run.start', { ...start, modelId: 'run-model', connectedServices: ownerAccounts });
@@ -710,9 +714,13 @@ it.each([
       expect(followed).toMatchObject([{ isError: false }]);
       const [run, child] = await Promise.all([runId, childId].map(async id => (await readRetainedExecutionRunRecord(id))?.state));
       const asked = { actionRequestAttributionV1: { requester: { accountId: taker } } };
+      expect(continuedWork.retained?.state).toMatchObject({ admittedAccountId: starter, launch: asked });
       expect(run).toMatchObject({ admittedAccountId: starter, launch: asked });
       expect(child).toMatchObject({ admittedAccountId: childOwner, launch: asked });
-    } finally { await agent.close(); }
+    } finally {
+      finishContinuedTurn.resolve();
+      await agent.close();
+    }
   } });
 }, 240_000);
 

@@ -56,9 +56,20 @@ describe('what a finished Run lets its Session do', () => {
       retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true,
       status: 'running', startedAtMs: 1, launch: { workPermissionAuthority: admitted('yolo') },
     }]]);
-    // The Agent's own process is the boundary.
-    const backend = { deliverInput: async () => ({ status: outcome }) } as unknown as ExecutionRunHostRuntime;
-    await dispatchExecutionRunInput({ runs, runId: 'run', backend, runtimeId: 'native', operation: 'deliverInput', input: { text: 'Go on' }, context });
+    const checkpointed: Array<ExecutionRunState['launch']> = [];
+    // The Agent's own process and the retained record are the boundaries.
+    const backend = { deliverInput: async () => {
+      if (outcome === 'rejected') expect(checkpointed).toMatchObject([{ workPermissionAuthority: context?.causalPermissionAuthority }]);
+      return { status: outcome };
+    } } as unknown as ExecutionRunHostRuntime;
+    const result = await dispatchExecutionRunInput({
+      runs, runId: 'run', backend, runtimeId: 'native', operation: 'deliverInput', input: { text: 'Go on' }, context,
+      ...(outcome === 'rejected' ? { checkpointInputWork: async () => { checkpointed.push(runs.get('run')?.launch); } } : {}),
+    });
+    expect(result.status).toBe(outcome);
+    if (outcome === 'rejected') expect(checkpointed).toMatchObject([
+      { workPermissionAuthority: context?.causalPermissionAuthority }, { workPermissionAuthority: admitted('yolo') },
+    ]);
     return composeExecutionRunWorkerUpdate({ ...runs.get('run')!, status: 'succeeded', finishedAtMs: 2 }, 'end')?.causalPermissionAuthority;
   };
 

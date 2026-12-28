@@ -55,8 +55,9 @@ export async function readSessionInputResultForAction(input: Input, scope: Serve
                             check();
                             return opened.status === 'ready' ? opened.value : null;
                         },
-                        readPage: async ({ afterSeq, limit }) => {
-                            const page = await fetchSessionMessagesPage({ sessionId: session.id, scope: 'main', afterSeq, limit,
+                        readPage: async ({ afterSeq, limit, sidechainId }) => {
+                            const page = await fetchSessionMessagesPage({ sessionId: session.id, afterSeq, limit,
+                                ...(sidechainId ? { scope: 'sidechain', sidechainId } : { scope: 'main' }),
                                 signal: guard.signal, requestJson: async (path, signal) => {
                                     check();
                                     const response = await authority.request(path, { signal }, { retry: 'none' });

@@ -1,3 +1,4 @@
+import { isExecutionRunCommittedAssistantMessageMeta } from '@happier-dev/session-core/transcript';
 import {
     SessionMessageReplyMutationResultV1Schema,
     type SessionMessageReplyMutationResultV1,
@@ -20,10 +21,7 @@ export function readExecutionRunReplyRefusal(value: unknown): ReplyRefusal | und
 }
 
 export function isExecutionRunCommittedAssistantResult(body: ACPMessageData, options: CommittedTranscriptMessageOptions): boolean {
-    if (body.type !== 'message' || options.meta?.phase === 'commentary') return false;
-    const segment = options.meta?.happierStreamSegmentV1;
-    return options.meta?.runtimeEventKind === 'transcript-message-committed' || (segment !== null && typeof segment === 'object'
-        && Reflect.get(segment, 'segmentKind') === 'assistant' && Reflect.get(segment, 'segmentState') === 'complete');
+    return body.type === 'message' && isExecutionRunCommittedAssistantMessageMeta(options.meta);
 }
 
 /** Result identity is captured at the incumbent durable transcript writer, never by a result scanner. */
@@ -36,8 +34,6 @@ export async function observeExecutionRunCommittedReply(args: Readonly<{
     options: CommittedTranscriptMessageOptions;
     /** The row is stored here, but Home had not acknowledged it when the Run was ended. */
     awaitsHome?: boolean;
-    /** Only the canonical host completion publisher can supply this process-local fact. */
-    source?: 'host_structured_completion';
     isCurrent(): boolean;
     /** The Run may end while Home handles the reply; only a replacement controller takes it over. */
     isReplaced(): boolean;
@@ -48,8 +44,7 @@ export async function observeExecutionRunCommittedReply(args: Readonly<{
     const turn = [controller.currentInputTurn, controller.lastInputTurn].find(candidate => candidate?.turnId === turnId);
     if (!turn || (body.sidechainId !== undefined && body.sidechainId !== args.sidechainId)) return;
     if (body.type === 'message' || body.type === 'tool-call') {
-        if (body.type === 'message' && args.source !== 'host_structured_completion'
-            && !isExecutionRunCommittedAssistantResult(body, options)) return;
+        if (body.type === 'message' && !isExecutionRunCommittedAssistantResult(body, options)) return;
         const { committedResultLocalId: _previousResult, resultAwaitsHome: _previousWait, ...facts } = turn;
         const updated = { ...facts, ...(body.type === 'message' && body.message.trim().length > 0
             ? { committedResultLocalId: options.localId, committedPartialResultLocalId: options.localId,
