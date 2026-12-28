@@ -36,8 +36,8 @@ function sourceTitle(source: string): string {
 /**
  * Scheduled (machine-surfaces-1204 b3): one sheet of what the system runs on a schedule, read when shown, with Read
  * again in its head. Each job is one row: when it runs, over whose it is (the user or unit) and where it was read,
- * its next run trailing. A source that could not be read says so once, on its own row (never also "None"); empty
- * sources add nothing. Never command text; no polling. Renders the store owner's reported state only.
+ * its next run trailing. A source that could not be read says so once, on its own row at the head (never also "None"), so the
+ * list never passes for complete; empty sources add nothing. Never command text; no polling. Renders the store owner's reported state only.
  */
 export function MachineScheduledList(
   props: Readonly<{
@@ -54,12 +54,12 @@ export function MachineScheduledList(
   const offlineReason = props.offline ? t('errors.machineNotAnswering') : null;
   const [expanded, setExpanded] = React.useState(false);
   const clock = <Icon name="clock" size={ICON_SIZE.md} color={theme.colors.text.secondary} />;
-  const rows: React.ReactNode[] = [];
+  const unread: React.ReactNode[] = [];
+  const jobRows: React.ReactNode[] = [];
   for (const source of snapshot?.sources ?? []) {
-    const unreadable = source.kind === 'unavailable'
-      || (source.observation?.kind === 'unavailable' && source.jobs.length === 0);
-    if (unreadable) {
-      rows.push(
+    // Jobs of such a source are what it last read.
+    if (source.kind === 'unavailable' || source.observation?.kind === 'unavailable') {
+      unread.push(
         <Item
           key={`source:${source.source}`}
           testID={`machine-scheduled.source.${source.source}.unavailable`}
@@ -69,25 +69,11 @@ export function MachineScheduledList(
           mode="info"
         />,
       );
-      continue;
     }
     if (source.kind !== 'available') continue;
-    // Its jobs are what it last read; the row before them says the source could not be read again.
-    if (source.observation?.kind === 'unavailable') {
-      rows.push(
-        <Item
-          key={`observation:${source.source}`}
-          testID={`machine-scheduled.source.${source.source}.observation`}
-          icon={<Icon name="warning" size={ICON_SIZE.md} color={theme.colors.state.warning.textForeground} />}
-          title={sourceTitle(source.source)}
-          subtitle={t('machineScheduled.sourceUnavailable')}
-          mode="info"
-        />,
-      );
-    }
     for (const job of source.jobs) {
       const schedule = (source.source.startsWith('cron') ? formatCronSentence(job.schedule) : null) ?? job.schedule;
-      rows.push(
+      jobRows.push(
         <Item
           key={job.id}
           testID={`machine-scheduled.job.${job.id}`}
@@ -103,6 +89,7 @@ export function MachineScheduledList(
       );
     }
   }
+  const rows = [...unread, ...jobRows];
   return (
     <ItemGroup
       testID="machine-scheduled"
