@@ -1099,7 +1099,11 @@ describe('mounted Design panel result', () => {
         proposalHome.revisions.set(variant.artifactId, latest);
         const accepted = { headerVersion: latest.headerVersion + 1, bodyVersion: latest.bodyVersion + 1 };
         const written = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
-        const openSideChat = vi.fn(async (_request: unknown) => {});
+        const openSideChat = vi.fn<HostApi['openSideChat']>(async request => {
+            if (refuseProducerOpen && request.kind === 'existing' && request.sessionId === originSessionId) {
+                throw new Error('The producing Session is unavailable.');
+            }
+        });
         type HostApi = import('@happier-dev/plugin-sdk/ui').PluginUiHostApi;
         type MountedAction = Parameters<Parameters<NonNullable<HostApi['watchCurrentUiAction']>>[0]>[0];
         let notify: ((result: MountedAction) => void) | undefined;
@@ -1113,9 +1117,11 @@ describe('mounted Design panel result', () => {
         let listedProposal: RootReceipt | undefined;
         const record = { kind: 'happier.design/design-work', id: variant.artifactId };
         const prior = { serverId: session.serverId, sessionId: originSessionId, createdAt: 1 };
-        const newest = { serverId: session.serverId, sessionId: 'newest-refinement', createdAt: 2 };
+        const newest = { serverId: session.serverId, sessionId: 'newer-ordinary-edit', createdAt: 2 };
         const text = 'Make the headline explain why.';
         let priorRecordChat = false;
+        let refuseProducerComposer = false;
+        let refuseProducerOpen = false;
         const mixSelection = designSelectionAttachment({ destination: pinned('destination'), variants: [] }).value;
         const compose: ComposerSnapshotV1 = {
             revision: 3, text: 'Keep my unfinished note',
@@ -1226,7 +1232,9 @@ describe('mounted Design panel result', () => {
             surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
                 accountScope },
             launchInput, signal, hostApi: { executeAction, openSideChat, deviceState, watchCurrentUiAction, publishCurrentUiContext,
-                readComposer: async () => ({ status: 'ready', snapshot: compose }), applyComposer,
+                readComposer: async ref => refuseProducerComposer && ref.kind === 'session' && ref.sessionId === originSessionId
+                    ? { status: 'unavailable', reason: 'notFound' }
+                    : { status: 'ready', snapshot: { ...compose, ref } }, applyComposer,
                 // The open editor follows its Discussions for as long as it is mounted.
                 watchResource: async () => ({ dispose() {} }),
                 ...(improving ? { readResource: async () => ({ bytes: new TextEncoder().encode(JSON.stringify(invocations)) }) } : {}),
@@ -1247,7 +1255,7 @@ describe('mounted Design panel result', () => {
             .map(action => executeAction.mock.calls.slice(from).filter(([id]) => id === action).length);
         const whileDiscussionPending = initialReadCounts();
         await act(async () => discussion.resolve());
-        expect.soft(whileDiscussionPending).toEqual([1, 1]);
+        expect.soft(whileDiscussionPending).toEqual([1, 0]);
         expect(initialReadCounts()).toEqual([1, 1]);
         if (decision === 'decline') expect(refusedList).toBe(true);
         expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seed',
@@ -1368,9 +1376,46 @@ describe('mounted Design panel result', () => {
             await act(async () => button('Close refinement')!.click());
             listedProposal = createdProposal;
             await act(async () => button('Refine')!.click());
-            expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: newest.serverId,
-                sessionId: newest.sessionId, record }, expect.anything());
-            expect(executeAction.mock.calls.filter(([id]) => id === 'ui.side_chat.list')).toHaveLength(3);
+            expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: prior.serverId,
+                sessionId: prior.sessionId, record }, expect.anything());
+            expect(applyComposer.mock.lastCall?.[0]).toEqual({ kind: 'session', sessionId: prior.sessionId });
+            const operation = ComposerTransactionV1Schema.parse(applyComposer.mock.lastCall?.[1]).operations[0];
+            if (operation?.kind !== 'attachment.add') throw new Error('Expected the refinement badge');
+            expect(DESIGN_REFINEMENT_ATTACHMENT.value.parse(operation.value.value)).toMatchObject({
+                target: { frameId, baseRevision: latest },
+                parentMessageRef: createdProposal!.firstMessage.messageRef,
+            });
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(executeAction.mock.calls.filter(([id]) => id === 'ui.side_chat.list')).toHaveLength(2);
+            await act(async () => button('Close refinement')!.click());
+            refuseProducerComposer = true;
+            await act(async () => button('Refine')!.click());
+            expect.soft(openSideChat.mock.lastCall?.[0]).toEqual({ kind: 'existing', serverId: newest.serverId,
+                sessionId: newest.sessionId, record });
+            const fallback = ComposerTransactionV1Schema.parse(applyComposer.mock.lastCall?.[1]).operations[0];
+            if (fallback?.kind !== 'attachment.add') throw new Error('Expected the fallback refinement badge');
+            expect(DESIGN_REFINEMENT_ATTACHMENT.value.parse(fallback.value.value)).toMatchObject({
+                parentMessageRef: createdProposal!.firstMessage.messageRef,
+            });
+
+            await act(async () => button('Close refinement')!.click());
+            refuseProducerOpen = true;
+            priorRecordChat = false;
+            await act(async () => button('Refine')!.click());
+            expect.soft(openSideChat.mock.lastCall?.[0]).toMatchObject({ kind: 'seed', seed: { currentUiContext: { detail: {
+                parentMessageRef: createdProposal!.firstMessage.messageRef,
+            } } } });
+
+            await act(async () => button('Close refinement')!.click());
+            refuseProducerComposer = false;
+            refuseProducerOpen = false;
+            applyComposer.mockResolvedValueOnce({ status: 'conflict', currentRevision: 12 });
+            const chats = openSideChat.mock.calls.length;
+            await act(async () => button('Refine')!.click());
+            expect(openSideChat.mock.calls.slice(chats).map(([request]) => request)).toEqual([
+                { kind: 'existing', serverId: prior.serverId, sessionId: prior.sessionId, record },
+            ]);
+            expect(send).toHaveBeenCalledTimes(1);
             await act(async () => element.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
         }
         await act(async () => button(decision === 'accept' ? 'Accept' : 'Decline')!.click());

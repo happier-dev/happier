@@ -1415,12 +1415,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     id: recordId,
   };
 
-  async function existingRefinementSession() {
+  async function existingRefinementSession(exclude?: { serverId: string; sessionId: string }) {
     const result = SideChatListResultSchema.parse(await input.executeAction(SIDE_CHAT_ACTION_IDS.list, {
       serverId: input.serverId, record: refinementRecord,
     }, { signal: observationSignal }));
     if (result.status !== 'ready' || !('sessions' in result)) throw new Error(say('plugins.design.ui.thePreviousSideChatsCould', 'The previous Side Chats could not be read.'));
-    return result.sessions[0];
+    return result.sessions.find(session => session.serverId !== exclude?.serverId || session.sessionId !== exclude.sessionId);
   }
 
   async function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>,
@@ -1472,16 +1472,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function openRefinementSession(host: Pick<PluginUiHostApi, 'openSideChat' | 'readComposer' | 'applyComposer'>,
-    session: { serverId: string; sessionId: string }, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
+    session: { serverId: string; sessionId: string }, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef'],
+    { fallbackOnUnavailable = false } = {}) {
     const options = { signal: observationSignal };
     const { serverId, sessionId } = session;
-    await host.openSideChat({ kind: 'existing', serverId, sessionId, record: refinementRecord }, options);
-    if (observationSignal.aborted) return;
+    try {
+      await host.openSideChat({ kind: 'existing', serverId, sessionId, record: refinementRecord }, options);
+    } catch (error) {
+      if (fallbackOnUnavailable) return false;
+      throw error;
+    }
+    if (observationSignal.aborted) return false;
     const ref = { kind: 'session' as const, sessionId };
     const composer = await host.readComposer(ref, options);
-    if (observationSignal.aborted) return;
+    if (observationSignal.aborted) return false;
     const message = say('plugins.design.ui.theSessionComposerCouldNot', 'The Session composer could not verify this Design badge.');
-    if (composer.status !== 'ready') throw new PluginError({ code: composer.status, message });
+    if (composer.status !== 'ready') {
+      if (fallbackOnUnavailable) return false;
+      throw new PluginError({ code: composer.status, message });
+    }
     const applied = await host.applyComposer(ref, { expectedRevision: composer.snapshot.revision,
       operations: [{ kind: 'attachment.add',
         ...designSelectionAttachment(refinementSelection(target, parentMessageRef), DESIGN_REFINEMENT_ATTACHMENT_ID) }],
@@ -1492,6 +1501,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ? say('plugins.design.ui.theComposerChangedTryAdding', 'The composer changed. Try adding these parts again.')
           : message });
     }
+    return true;
   }
 
   async function tellAgent(target: { frameId: string; nodeId: string }, note: string): Promise<DesignCommentSubmissionResult | undefined> {
@@ -4385,7 +4395,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       void readChangedDiscussions();
     }, { signal: observationSignal }).catch(() => undefined);
   }
-  if (artifact && !input.frozenPreview) void loadDiscussions(input.initialDiscussions).then(async () => {
+  const initialDiscussionRead = artifact && !input.frozenPreview ? loadDiscussions(input.initialDiscussions) : undefined;
+  void initialDiscussionRead?.then(async () => {
     if (observationSignal.aborted) return;
     if (input.initialProposalResult !== undefined) {
       try {
@@ -4415,11 +4426,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         await openRefinementDraft(note.text, nodeRef(note), note.parentMessageRef);
         return;
       }
-      const session = await existingRefinementSession();
+      await initialDiscussionRead;
       if (observationSignal.aborted) return;
       const target = nodeRef({ frameId: initialRefinementSelection.frameId, nodeId: initialRefinementSelection.layerId });
-      if (session) await openRefinementSession(refinementHost, session, target);
-      else await openRefinementDraft('Help me refine this Design.', target);
+      const proposal = projected?.proposals.find(item => item.target.frameId === target.frameId && item.producerSessionId);
+      const producer = proposal?.producerSessionId
+        ? { serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId }
+        : undefined;
+      if (producer && await openRefinementSession(refinementHost, producer, target, proposal?.ref, { fallbackOnUnavailable: true })) return;
+      if (observationSignal.aborted) return;
+      const session = await existingRefinementSession(producer);
+      if (observationSignal.aborted) return;
+      if (session) await openRefinementSession(refinementHost, session, target, proposal?.ref);
+      else await openRefinementDraft('Help me refine this Design.', target, proposal?.ref);
     } catch (error) {
       if (!observationSignal.aborted) await presentActionFailure(error, say('plugins.design.ui.couldNotOpenSideChat', 'Could not open Side Chat.'));
     }
