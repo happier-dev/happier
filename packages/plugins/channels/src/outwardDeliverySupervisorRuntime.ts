@@ -123,7 +123,6 @@ export function createConversationOutwardDeliverySupervisorRuntime(
     let deliveryScanInvalidated = true;
     let hasPendingDeletes = false;
     let hasPendingRetainedDeliveries = false;
-    let ownDeliveryWriteDepth = 0;
     const ownDeliveryChangeCursors = new Set<number>();
     const MAX_TRACKED_OWN_CURSORS = 256;
     const recordOwnDeliveryChangeCursor = (cursor: number | undefined): void => {
@@ -135,7 +134,6 @@ export function createConversationOutwardDeliverySupervisorRuntime(
       }
     };
     const isOwnDeliveryNotice = (notice: Readonly<{ kind: string; changeCursor?: number }> | undefined): boolean => {
-      if (ownDeliveryWriteDepth > 0) return true;
       if (notice?.kind === 'changed' && typeof notice.changeCursor === 'number' && ownDeliveryChangeCursors.has(notice.changeCursor)) {
         ownDeliveryChangeCursors.delete(notice.changeCursor);
         return true;
@@ -161,33 +159,12 @@ export function createConversationOutwardDeliverySupervisorRuntime(
             if (definition.id !== CHANNEL_DELIVERIES_COLLECTION.id) return inner;
             return {
               ...inner,
-              async put(...args: Parameters<typeof inner.put>) {
-                ownDeliveryWriteDepth += 1;
-                try {
-                  return await inner.put(...args);
-                } finally {
-                  ownDeliveryWriteDepth -= 1;
-                }
-              },
-              async forget(...args: Parameters<typeof inner.forget>) {
-                ownDeliveryWriteDepth += 1;
-                try {
-                  return await inner.forget(...args);
-                } finally {
-                  ownDeliveryWriteDepth -= 1;
-                }
-              },
               async batch(...args: Parameters<typeof inner.batch>) {
-                ownDeliveryWriteDepth += 1;
-                try {
-                  const result = await inner.batch(...args);
-                  if (result.status === 'updated') {
-                    recordOwnDeliveryChangeCursor(result.changeCursor);
-                  }
-                  return result;
-                } finally {
-                  ownDeliveryWriteDepth -= 1;
+                const result = await inner.batch(...args);
+                if (result.status === 'updated') {
+                  recordOwnDeliveryChangeCursor(result.changeCursor);
                 }
+                return result;
               },
             };
           },
@@ -238,8 +215,8 @@ export function createConversationOutwardDeliverySupervisorRuntime(
           retentionInvalidated = true;
           invalidate();
         }));
-        // Watch only non-terminal deliveries and ignore own writes so
-        // claiming/settling a delivery does not self-wake the supervisor.
+        // Only a matching batch cursor proves a notice is our own. An
+        // unmatched notice may be new custody admitted during a local write.
         observations.push(account.collection(CHANNEL_DELIVERIES_COLLECTION).watch({
           index: CHANNEL_DELIVERIES_INDEX_ID.byRetryDue, prefix: [false], order: 'asc',
         }, notice => {

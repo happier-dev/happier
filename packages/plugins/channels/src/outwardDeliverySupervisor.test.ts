@@ -37,6 +37,7 @@ import {
   runConversationOutwardDeliveryCycle,
 } from './outwardDeliverySupervisor.js';
 import { deleteConversationBindingForInvocation, finalizeConversationConnectionDeletesForInvocation } from './management.js';
+import { deliverConversationAutomationResultForInvocation } from './automationResultDelivery.js';
 import { startConversationForInvocation } from './conversationStart.js';
 import { isChannelStateJsonRecord } from './accountLocalBindingPolicy.js';
 import { resolveConversationDeliveryForInvocation } from './management.js';
@@ -2058,6 +2059,98 @@ describe('Channels outward-delivery supervisor', () => {
       expect(query).toHaveBeenCalledTimes(exhaustedReads);
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
   });
+
+  it.each(['retention forget', 'settlement reply'] as const)(
+    'delivers a newly accepted Workflow reply once and parks while a %s overlaps its wake', async boundary => {
+      vi.useFakeTimers();
+      vi.setSystemTime(31 * 24 * 60 * 60 * 1_000);
+      const state = new MemoryCollection();
+      const deliveries = new MemoryCollection();
+      await seedProjectionState(state);
+      const binding = bindingRow();
+      const automationBindingId = 'automation-binding';
+      await state.put({ ...binding, id: automationBindingId, 'binding-id': automationBindingId, 'session-id': null,
+        payload: { ...binding.payload,
+          target: { kind: 'automation', automationId: 'automation-1', policy: { resultDelivery: 'finalResult' } },
+        },
+      }, { expectedRevision: 'absent' });
+      const execute = vi.fn(async (action: string) => action === 'session.permission.remote.pending.list'
+        ? emptyPendingPermissionPage()
+        : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1', scannedThroughSeq: 0,
+          nextCursor: '0', hasMore: false, items: [] });
+      const sent: string[] = [];
+      const deliver = vi.fn(async (_operation: unknown, request: unknown) => {
+        const { content } = ConversationDeliveryInputV1Schema.parse(request);
+        sent.push(content.text);
+        return { result: { kind: 'delivered', providerMessageIds: [content.text] }, executionOrigin: providerTransportOrigin };
+      });
+      const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+      const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+        deliveriesCollection: deliveries as never, signal: context.signal, now: () => 0 });
+      const predecessor = await store.ensure(retireableControlOutwardObligation('older-reply'));
+      if (predecessor.kind !== 'created') throw new Error('Expected predecessor custody');
+      const predecessorId = predecessor.record.custodyId;
+      let releaseHeld: () => void = () => {};
+      const held = new Promise<void>(resolve => { releaseHeld = resolve; });
+      let atBoundary = false;
+      if (boundary === 'retention forget') {
+        const settled = await store.compareAndSwap({ custodyId: predecessorId, expectedRevision: predecessor.record.revision,
+          custody: { state: 'delivered', attemptCount: 1, providerMessageIds: ['previously-sent'] } });
+        expect(settled.kind).toBe('updated');
+        const forget = deliveries.forget.bind(deliveries);
+        vi.spyOn(deliveries, 'forget').mockImplementation(async (id, request) => {
+          atBoundary = true;
+          await held;
+          return await forget(id, request);
+        });
+      } else {
+        const put = deliveries.put.bind(deliveries);
+        vi.spyOn(deliveries, 'put').mockImplementation(async (value, request) => {
+          const saved = await put(value, request);
+          if (saved.rowId === predecessorId && isChannelStateJsonRecord(value.payload) && value.payload.state === 'delivered') {
+            atBoundary = true;
+            await held;
+          }
+          return saved;
+        });
+      }
+      const query = vi.spyOn(deliveries, 'query');
+      const supervisor = createConversationOutwardDeliverySupervisor();
+      const running = supervisor.run(context);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(atBoundary).toBe(true);
+        const priorSends = boundary === 'retention forget' ? [] : ['retained body'];
+        expect(sent).toEqual(priorSends);
+        const accepted = await deliverConversationAutomationResultForInvocation({
+          v: 1, handoffId: 'workflow-handoff', runId: 'run-1', automationId: 'automation-1',
+          source: { kind: 'automationResult', automationRunId: 'run-1', resultId: 'workflow-handoff',
+            automationId: 'automation-1', resultDelivery: 'finalResult' },
+          result: { v: 1, kind: 'text', text: 'Workflow reply' },
+          opaqueContext: { v: 1, kind: 'conversationAutomationResultDelivery', connectionId: 'connection-1',
+            bindingId: automationBindingId, bindingRevision: 1, connectionAuthorityEpoch: 4, bindingAuthorityEpoch: 7,
+            endpoint, reply: { providerMessageId: 'workflow-input' }, linkPreviewPolicy: 'suppress' },
+        }, { ...context, caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'run-1', cause: {
+          kind: 'conversation', occurrenceKey: 'a'.repeat(43) as Extract<NonNullable<Extract<PluginInvocationContext['caller'],
+            { kind: 'automationRun' }>['cause']>, { kind: 'conversation' }>['occurrenceKey'], occurredAt: Date.now(),
+        } } });
+        if (accepted.kind !== 'accepted') throw new Error('Expected accepted Workflow reply: ' + JSON.stringify(accepted));
+        releaseHeld();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(deliveries.rows.get(accepted.custodyId)?.value.payload).toMatchObject({ state: 'delivered' });
+        expect(sent).toEqual([...priorSends, 'Workflow reply']);
+        const idleReads = query.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(query).toHaveBeenCalledTimes(idleReads);
+        expect(sent).toEqual([...priorSends, 'Workflow reply']);
+      } finally {
+        releaseHeld();
+        await supervisor.dispose();
+        await running;
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('discovers ready custody arriving behind an exhausted scan without waiting for an unrelated future retry', async () => {
     vi.useFakeTimers();
