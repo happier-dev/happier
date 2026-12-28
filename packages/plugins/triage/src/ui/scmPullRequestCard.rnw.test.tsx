@@ -270,9 +270,14 @@ describe('Git pane PR card', () => {
     await expect(fixture.queryByText('Watch this PR?')).resolves.toBeUndefined();
   });
 
-  it.each(['merge', 'dequeue'] as const)('executes the original source %s offer only for the exact bound SCM snapshot', async operation => {
+  it.each([
+    ['merge', false], ['dequeue', false], ['dequeue', true],
+  ] as const)('handles the original source %s offer in Git (stale: %s)', async (operation, stale) => {
     const original = createSessionPullRequestOperationGlanceBinding(operation);
-    const binding = { ...original, link: { ...original.link, number: 42, url } };
+    if (original.nativeStatus.kind !== 'current') throw new Error('Expected source offer');
+    const binding = { ...original, link: { ...original.link, number: 42, url }, nativeStatus: stale
+      ? { ...original.nativeStatus, kind: 'stale', failure: { class: 'transient', code: 'unavailable' } }
+      : original.nativeStatus };
     const calls: { action: unknown; input: unknown }[] = [];
     const outcome = { kind: 'applied', outcome: {
       kind: 'applied', effect: 'changed', confirmedState: null, confirmedEntryRef: null,
@@ -302,6 +307,14 @@ describe('Git pane PR card', () => {
     mounted.push(fixture);
     await act(async () => { await Promise.resolve(); });
     expect(calls).toEqual([]);
+    if (stale) {
+      const offer = controls.presentation('Leave queue');
+      expect(offer).toBeDefined();
+      if (!offer?.disabled) await act(async () => { await controls.press('Leave queue'); });
+      expect(calls).toEqual([]);
+      expect(offer?.disabled).toBe(true);
+      return;
+    }
     if (operation === 'merge') {
       await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Merge' })); });
       expect(calls).toEqual([]);

@@ -345,8 +345,14 @@ describe('Companion PR glance controls', () => {
     expect((await fixture.getByRole('button', { name: 'Leave queue' })).state?.disabled).not.toBe(true);
   });
 
-  it.each(['merge', 'dequeue', 'cancelAutoMerge'] as const)('executes the original source %s offer from the actual Companion with one shared native demand', async operation => {
-    const binding = createSessionPullRequestOperationGlanceBinding(operation);
+  it.each([
+    ['merge', false], ['dequeue', false], ['cancelAutoMerge', false], ['dequeue', true],
+  ] as const)('handles the original source %s offer in Companion (stale: %s)', async (operation, stale) => {
+    const original = createSessionPullRequestOperationGlanceBinding(operation);
+    if (original.nativeStatus.kind !== 'current') throw new Error('Expected source offer');
+    const binding = { ...original, nativeStatus: stale
+      ? { ...original.nativeStatus, kind: 'stale', failure: { class: 'transient', code: 'unavailable' } }
+      : original.nativeStatus };
     const calls: { action: unknown; input: unknown }[] = [];
     let reads = 0;
     let watches = 0;
@@ -364,6 +370,13 @@ describe('Companion PR glance controls', () => {
     });
     expect(reads).toBe(1);
     expect(watches).toBe(1);
+    if (stale) {
+      const offer = await fixture.findByRole('button', { name: 'Leave queue' });
+      if (!offer.state?.disabled) await act(async () => { await fixture.press(offer); });
+      expect(calls).toEqual([]);
+      expect(offer.state?.disabled).toBe(true);
+      return;
+    }
     if (operation === 'merge') {
       await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Merge' })); });
       expect(calls).toEqual([]); // Opening the existing method menu is not consent to a default method.
