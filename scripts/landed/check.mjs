@@ -187,6 +187,7 @@ export function diagnostics(output, folder) {
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const AGENT_CODE = /^(?:apps\/cli\/src\/agent|packages\/(?:agents|plugins))\//u;
 const ENGINE_TEST = /^apps\/cli\/src\/(?:testkit\/engines|agent\/runtime\/bridges\/executionRun)\//u;
+const APP_RUN_TEST = /^apps\/ui\/sources\/(?:components\/(?:sessions|machines)\/runs|sync\/(?:runtime|domains)\/executionRuns)\//u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
 // The browser journeys need Playwright, the slow ones a large place for up to half an hour each.
 const ON_GITHUB = /^packages\/tests\/suites\/(?:ui-e2e\/|core-e2e\/.*\.slow\.e2e\.test\.ts$)/u;
@@ -548,7 +549,9 @@ export async function tests({ entry, sha, tell, only }) {
   const mine = [...new Set([...waiting, ...failed])].filter(file => !integrationNode(file) && (!only || only === loopOf(file)));
   const [never, again] = [mine.filter(file => entry.open[file]?.since && !entry.open[file].tried), mine.filter(file => !entry.open[file]?.since || entry.open[file].tried)];
   const [fresh, repeated] = KINDS[only ?? 'ordinary'];
-  const newest = never.sort((a, b) => entry.open[b].since - entry.open[a].since).splice(0, Math.floor(fresh * 3 / 4));
+  // Changed tests of Runs and engines first: most of what people do goes through them.
+  const first = file => Number(ENGINE_TEST.test(file) || APP_RUN_TEST.test(file));
+  const newest = never.sort((a, b) => first(b) - first(a) || entry.open[b].since - entry.open[a].since).splice(0, Math.floor(fresh * 3 / 4));
   const chosen = [...newest, ...never.slice(newest.length - fresh), ...again.sort((a, b) => (entry.open[a]?.tried ?? 0) - (entry.open[b]?.tried ?? 0)).slice(0, repeated)];
   for (const file of chosen) taken.set(file, entry.open[file]?.since);
   const folderOf = file => NODE_TEST.test(file) && !STACK_TEST.test(file) ? '.' : packageOf(file);

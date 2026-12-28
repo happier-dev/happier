@@ -733,17 +733,25 @@ test('ordinary tests of several packages share two runs', async t => {
   assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\n');
 });
 
-test('a round takes the last landed files and some of the oldest, the others keep their turn through a restart', async t => {
+test('a round takes the tests of Runs, the last landed files and some of the oldest, the others keep their turn through a restart', async t => {
   const { entry, write, commit, tests } = await repositoryWithTests(t);
   const add = (name, count) => { for (let i = 0; i < count; i += 1) write(`packages/a/src/${name}${i}.test.ts`, "import { it } from 'vitest';\nit('is there', () => {});\n"); };
-  add('early', 165);
-  commit('test: add many', 'TWO');
+  add('first', 45);
+  commit('test: add some', 'TWO');
+  const run = 'apps/ui/sources/components/sessions/runs/open.test.ts';
+  write('apps/ui/package.json', '{"name":"@x/ui"}');
+  write('apps/ui/vitest.config.ts', 'export default {};\n');
+  write(run, "import { it } from 'vitest';\nit('is there', () => {});\n");
+  commit('test: add one of Runs', 'THREE');
+  add('early', 119);
+  commit('test: add many', 'FOUR');
   add('late', 3);
-  commit('test: add three', 'THREE');
+  commit('test: add three', 'FIVE');
   const first = await tests();
   const late = [0, 1, 2].map(i => `packages/a/src/late${i}.test.ts`);
   assert.ok(late.every(file => first.ran[file] === first.sha), 'the last landing is not behind the others');
-  assert.ok(first.ran['packages/a/src/early99.test.ts'], 'the one that waits longest has its turn');
+  assert.ok(first.ran['packages/a/src/first9.test.ts'], 'the one that waits longest has its turn');
+  assert.ok(first.ran[run], 'a changed test of Runs does not wait for its turn');
   assert.equal(Object.keys(first.ran).length, 160);
   assert.match(first.page, /not run: tests: 8 edited test files wait for their turn, [^\n]*; the oldest landed \d{4}-[^\n]* UTC/u);
   assert.match(untried(first), /^8 edited test files /u);
