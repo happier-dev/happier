@@ -4253,9 +4253,11 @@ describe('voice tool handlers', () => {
     expect(bound, JSON.stringify(bound)).toMatchObject({ ok: true, result: { hits: [hit] } });
     const { decodeVoiceToolInput } = await import('./voiceActionExecution');
     expect(decodeVoiceToolInput('memorySearch', { machineId, query })).toMatchObject({ ok: true });
+    // The shared fixture signs in on both Homes. This search targets a signed-out Home.
+    await restoreCredentials?.();
+    restoreCredentials = undefined;
     const foreignHome = JSON.parse(await tools.action_execute!({ actionId: 'memory.search', input: { machineId, query } }, { serverId: homeB }));
-    // Admission uses the bound Session's profile. Memory still requires the destination's exact Account scope.
-    expect(foreignHome).toMatchObject({ ok: false, errorCode: 'memory_invalid_query' });
+    expect(foreignHome).toMatchObject({ ok: false, errorCode: 'action_home_signed_out' });
     storage.setState({ projectAccountRows: null });
     expect(await search({ machineId, query })).toMatchObject({ ok: true, result: { hits: [] } });
     expect(daemonRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)
