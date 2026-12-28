@@ -328,7 +328,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     // Tabs layout (a setting, not a second design): Changes | History from the same sections.
     const displayActiveGitSubTab = resolveGitPaneActiveSubTab(paneLayout, activeGitSubTab);
     const timelineVisible = paneLayout === 'unified' || displayActiveGitSubTab === 'history';
-    const commitHistoryRefreshKey = JSON.stringify([commitHistoryInitKey, effectiveScmSnapshot?.branch.headOid ?? null]);
+    const commitHistoryRefreshKey = JSON.stringify([commitHistoryInitKey, effectiveScmSnapshot?.branch.headOid ?? null, effectiveScmSnapshot?.branch.upstreamOid ?? null]);
     React.useEffect(() => {
         if (!presented || !timelineVisible || !sessionPath) return;
         if (didInitCommitHistoryKeyRef.current === commitHistoryRefreshKey || historyLoading) return;
@@ -567,9 +567,10 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const onRunHeaderAction = React.useCallback((key: SessionGitPaneActionKey) => {
         if (key === 'push' || key === 'pull' || key === 'fetch') void runRemoteOperation(key);
         else if (key === 'publish') void publishBranch();
+        else if (key === 'resolve') onOpenReviewAllChanges();
         else if (key === 'open-pr' && openPullRequestUrl) void openResource({ kind: 'pullRequest', url: openPullRequestUrl });
         else if (key === 'create-pr') requestGitPullRequestForm(props.sessionId, props.serverId);
-    }, [openPullRequestUrl, openResource, props.serverId, props.sessionId, publishBranch, runRemoteOperation]);
+    }, [onOpenReviewAllChanges, openPullRequestUrl, openResource, props.serverId, props.sessionId, publishBranch, runRemoteOperation]);
     const undoLastCommit = React.useCallback(async (expectedHeadOid: string) => {
         if (!scmWriteEnabled || effectiveScmSnapshot?.capabilities?.writeCommitUndoLast !== true || branchBusy) return;
         await repositoryMutations.undoLastCommit(expectedHeadOid);
@@ -653,6 +654,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             ahead={effectiveScmSnapshot?.branch.ahead ?? 0}
             behind={effectiveScmSnapshot?.branch.behind ?? 0}
             upstream={effectiveScmSnapshot?.branch.upstream ?? null}
+            upstreamOid={effectiveScmSnapshot?.branch.upstreamOid}
             entries={historyEntries}
             incoming={incomingCommits}
             loading={historyLoading}

@@ -22,7 +22,7 @@ vi.mock('@/text', async () => {
 
 const { executeScmRemoteOperation } = await import('./executeScmRemoteOperation');
 
-function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ execute?: (kind: 'fetch' | 'pull' | 'push', target: unknown, call: Readonly<{ confirmedByPerson: boolean; onDispatched: () => void }>) => Promise<ScmRemoteResponse>; refresh?: () => Promise<void>; policy?: ScmRemotePolicy; leaseSupported?: boolean; pushRejectPolicy?: 'prompt_fetch' | 'auto_fetch'; kind?: 'pull' | 'push'; pushAfterPull?: boolean; shouldContinue?: () => boolean; refreshedBranch?: string | null }>) {
+function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ execute?: (kind: 'fetch' | 'pull' | 'push', target: unknown, call: Readonly<{ confirmedByPerson: boolean; onDispatched: () => void }>) => Promise<ScmRemoteResponse>; refresh?: () => Promise<void>; policy?: ScmRemotePolicy; leaseSupported?: boolean; dirty?: boolean; pushRejectPolicy?: 'prompt_fetch' | 'auto_fetch'; kind?: 'pull' | 'push'; pushAfterPull?: boolean; shouldContinue?: () => boolean; refreshedBranch?: string | null }>) {
     const reportOperation = vi.fn<Parameters<typeof executeScmRemoteOperation>[0]['reportOperation']>((report) => reportSessionScmOperation({
         ...report, sessionId: 'remote-session', surface: 'update', state: {
             appendSessionProjectScmOperation: (sessionId, entry) => { projectManager.appendSessionProjectScmOperation(sessionId, entry); },
@@ -40,7 +40,7 @@ function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ exe
         repo: { isRepo: true, rootPath: '/repo', backendId: 'git' },
         branch: { head: 'v0.3', upstream: 'origin/v0.3', upstreamOid: 'a'.repeat(40), ahead: 3, behind: behavior?.kind === 'pull' ? 2 : 0, detached: false },
         capabilities: mergeScmCapabilities({ changeSetModel: 'index', writeRemotePush: true, writeRemotePull: true, writeRemoteFetch: true, writeRemotePolicies: true, writeRemoteForceWithLease: behavior?.leaseSupported ?? true }),
-        totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+        totals: { includedFiles: 0, pendingFiles: behavior?.dirty ? 1 : 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
         entries: [],
     } satisfies ScmWorkingSnapshot;
     projectManager.clear();
@@ -106,6 +106,19 @@ describe('executeScmRemoteOperation failure feedback', () => {
         const actions: string[] = [];
         await run('outcomeLine', { kind: 'pull', pushAfterPull: true, policy: { reconcile: 'merge' }, execute: async (kind) => { actions.push(kind); return { success: true }; }, refresh: async () => { actions.push('refresh'); } }).done;
         expect(actions).toEqual(['pull', 'refresh', 'push', 'refresh']);
+    });
+
+    it.each([undefined, 'allow_git', 'autostash'] as const)('dispatches dirty Git pull with policy %s to the backend', async dirtyPolicy => {
+        const refusal: ScmRemoteResponse = {
+            success: false,
+            errorCode: SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE,
+            outcome: { v: 1, kind: 'needs_input', errorCode: SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE, nextActions: [{ kind: 'choose_dirty_policy' }] },
+        };
+        const execute = vi.fn(async () => dirtyPolicy ? { success: true as const } : refusal);
+        await run('outcomeLine', { kind: 'pull', dirty: true, policy: dirtyPolicy ? { dirtyPolicy } : undefined, execute }).done;
+        expect(execute).toHaveBeenCalledOnce();
+        expect(selectScmWriteOperation({ inFlight: null, log: projectManager.getSessionProjectScmOperationLog('remote-session'), machineReachable: true }))
+            .toMatchObject(dirtyPolicy ? { phase: 'succeeded' } : { phase: 'needs_input', outcome: refusal.outcome });
     });
 
     it('never pushes after a rejected, uncertain, or unrefreshed pull', async () => {

@@ -10,6 +10,8 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
+import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { GitNextActionMenuExtra } from './GitNextActionButton';
@@ -28,6 +30,9 @@ vi.mock('@/modal', async () => (
 ));
 
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+const pending = createSessionPendingHttpBoundary('s1');
+let rejectPending = false;
+const rejectedPending = vi.fn();
 let snapshot: ScmWorkingSnapshot;
 let actionsSettings: ReturnType<typeof normalizeActionsSettingsV1> | undefined;
 let answerUndoDescription: (() => unknown) | undefined;
@@ -61,11 +66,24 @@ await prepareSessionPaneRuntimeForTests();
 const runtime = installSessionPaneRuntimeTestHarness({
     configureSocket,
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
-    features: () => createRootLayoutFeaturesResponse(),
-    request: async (url) => new URL(String(url)).pathname === '/v2/account/settings' && actionsSettings
-        ? Response.json(AccountSettingsV2GetResponseSchema.parse({
-            content: { t: 'plain', v: { actionsSettingsV1: actionsSettings } }, version: 1,
-        })) : null,
+    features: () => {
+        const response = createRootLayoutFeaturesResponse();
+        response.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+        return response;
+    },
+    request: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v2/account/settings' && actionsSettings) {
+            return Response.json(AccountSettingsV2GetResponseSchema.parse({
+                content: { t: 'plain', v: { actionsSettingsV1: actionsSettings } }, version: 1,
+            }));
+        }
+        if (path === '/v2/sessions/s1/pending' && init?.method === 'POST' && rejectPending) {
+            rejectedPending();
+            return Response.json({ error: 'invalid-parameters' }, { status: 400 });
+        }
+        return pending.handle(url, init);
+    },
 });
 function createSnapshot(isRepo = true): ScmWorkingSnapshot {
     return {
@@ -115,6 +133,74 @@ async function renderHeader() {
     </PaneHeaderSlotScope></PaneHeaderSlotProvider></runtime.Wrapper>);
 }
 describe('SessionRightPanelGitView (remote action visibility)', () => {
+    it('shows a rejected conflict request and lets the person send it again', async () => {
+        const { GitConflictNotice } = await import('./GitConflictNotice');
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        pending.enqueued.clear();
+        rejectedPending.mockClear();
+        rejectPending = true;
+        storage.getState().applySessions([createSessionFixture({
+            id: 's1', serverId: runtime.serverId, active: true, pendingVersion: 2, pendingCount: 0,
+            accessLevel: 'edit', canApprovePermissions: false, metadata: null,
+        })]);
+        const { sync } = await import('@/sync/sync');
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: runtime.serverId, force: true });
+        storage.getState().applySettingsLocal({ sessionMessageSendMode: 'server_pending' });
+        expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
+            serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
+        })).kind).toBe('available');
+        const screen = await renderScreen(<runtime.Wrapper>
+            <GitConflictNotice sessionId="s1" serverId={runtime.serverId}
+                operation={{ kind: 'merge', unresolvedCount: 1, canContinue: false, canAbort: true }}
+                conflictPaths={['src/a.ts']} busy={false} onContinue={() => {}} onAbort={() => {}} />
+        </runtime.Wrapper>);
+        const press = () => screen.findByTestId('session-git-conflicts-ask-agent')!.props.onPress();
+        const submit = vi.spyOn(sync, 'submitMessage');
+        try {
+            await act(async () => press());
+            const send = submit.mock.results[0]?.value as Promise<unknown>;
+            const refusal = await send.catch((error: unknown) => error);
+            expect(rejectedPending, String(refusal)).toHaveBeenCalledOnce();
+            expect(Modal.alert).toHaveBeenCalledOnce();
+            expect(pending.enqueued.size).toBe(0);
+            rejectPending = false;
+            await act(async () => press());
+            await vi.waitFor(() => expect(pending.enqueued.size).toBe(1));
+            expect(Modal.alert).toHaveBeenCalledOnce();
+        } finally {
+            submit.mockRestore();
+            rejectPending = false;
+            await screen.unmount();
+        }
+    });
+
+    it('opens the working tree review from Resolve without a Git write', async () => {
+        const { SESSION_DETAILS_SCM_REVIEW_TAB_KEY } = await import('../details/sessionDetailsTabBuilders');
+        const { GitNextActionButton } = await import('./GitNextActionButton');
+        snapshot = {
+            ...snapshot,
+            hasConflicts: true,
+            entries: ['src/a.ts', 'src/b.ts'].map(path => ({
+                path, previousPath: null, kind: 'conflicted', includeStatus: 'U', pendingStatus: 'U',
+                hasIncludedDelta: true, hasPendingDelta: true,
+                stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0, isBinary: false },
+            })),
+        };
+        const screen = await renderHeader();
+        try {
+            const button = screen.findByType(GitNextActionButton);
+            expect(button.props.primary).toMatchObject({ key: 'resolve', disabled: false });
+            rpc.mockClear();
+            await act(async () => screen.findByTestId('session-git-header-action:resolve')?.props.onPress());
+            expect(runtime.pane.scopeState?.details.activeTabKey).toBe(SESSION_DETAILS_SCM_REVIEW_TAB_KEY);
+            expect(rpc.mock.calls.every(([method]) => method === RPC_METHODS.SCM_STATUS_SNAPSHOT || method === RPC_METHODS.SCM_LOG_LIST)).toBe(true);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([
         { reason: 'timeout', expected: 'COMMAND_TIMEOUT', answer: () => { throw Object.assign(new Error('Machine RPC timed out'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE }); } },
         { reason: 'refusal', expected: 'BACKEND_UNAVAILABLE', answer: () => ({ success: false, errorCode: 'BACKEND_UNAVAILABLE', error: 'Checkout cannot be reached' }) },
