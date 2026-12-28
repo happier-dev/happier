@@ -106,7 +106,7 @@ export type ManagedInventoryDirectoryProps = Readonly<{
    * inventory draws no Needs you group and no included group of its own. Only with `groupBy="kind"`.
    */
   kindSections?: readonly ManagedInventoryKindSection[];
-  /** A host's search: only rows whose title contains it are listed, and a section with none is left out. */
+  /** A host's search: only rows whose title contains it are listed. Native pages can still move between matches. */
   query?: string;
 }>;
 
@@ -172,13 +172,13 @@ function ManagedInventoryDirectoryContent(
     if (kindSections) {
       const matches = (row: InstalledRow) => needle.length === 0
         || (state.presentations.get(row.key)?.facts.title ?? row.key).toLocaleLowerCase().includes(needle);
-      return kindSections.flatMap((entry) => {
+      return kindSections.map((entry) => {
         const rows = added.filter((row) => entry.kinds.includes(row.kind) && matches(row));
-        const family = entry.kinds.length === 1 ? state.families.find((candidate) => candidate.kind === entry.kinds[0]) : undefined;
-        if (rows.length === 0 && !entry.action) return [];
-        return [{ key: entry.key, title: entry.title, ...(entry.description ? { description: entry.description } : {}),
+        const family = state.families.find(candidate => entry.kinds.includes(candidate.kind)
+          && (entry.kinds.length === 1 || candidate.kind === 'app'));
+        return { key: entry.key, title: entry.title, ...(entry.description ? { description: entry.description } : {}),
           ...(entry.descriptionPlacement ? { descriptionPlacement: entry.descriptionPlacement } : {}),
-          ...(entry.action ? { action: entry.action } : {}), rows, ...(family ? { family } : {}) }];
+          ...(entry.action ? { action: entry.action } : {}), rows, ...(family ? { family } : {}) };
       });
     }
     const shipped = new Set(included);
@@ -496,7 +496,7 @@ function InventorySection(
   ) : undefined;
   // The page rail moves only from a fully open page: under the preview, Next would skip this page's unseen rows.
   const rail = paging && !hidden && (paging.hasPreviousPage || paging.hasNextPage) ? paging : undefined;
-  if (section.rows.length === 0 && !section.action) return null;
+  if (section.rows.length === 0 && !section.action && !rail) return null;
   // A section of names alone (Agents) is a genuinely title-only collection: compact rows, not the described floor
   // its columns would otherwise stand at; one described row keeps its peers on the catalog floor (S10 §5.2).
   const titleOnly = shown.every((row) => !state.presentations.get(row.key)?.facts.context && !props.providerReasons?.has(row.key));
