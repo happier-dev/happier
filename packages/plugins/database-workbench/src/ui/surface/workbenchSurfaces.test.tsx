@@ -4823,8 +4823,39 @@ describe('Database workbench surfaces', () => {
       for (const value of ['49,900', '50,000', 'false', 'true']) expect(review).toContain(value);
     } finally { await fixture.dispose(); width.mockRestore(); }
   });
-  it('keeps reference navigation beside an editable text foreign-key cell', async () => {
+  it('offers reference navigation only for a complete composite key beside an editable field', async () => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const daemon = daemonAnswers([writable], true);
+    const destinationReads: DatabaseFilterV1[] = [];
+    const executeAction = async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      const answer = await daemon(request);
+      if (request.action !== databaseActionLocalIdV1(DATABASE_STRUCTURE_READ_ACTION_ID_V1)
+        && request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return answer;
+      const result = DatabaseOperationResultV1Schema.parse(answer);
+      if (!result.ok) return answer;
+      if (result.operation === 'relation.structure') {
+        return projectNativeJsonValueForTransport({ ...result, structure: {
+          ...result.structure,
+          columns: result.structure.columns.map(column => column.name === 'status' ? { ...column, nullable: true } : column),
+          foreignKeys: result.structure.foreignKeys.map(key => ({
+            ...key, columns: ['number', 'status'], targetColumns: ['code', 'region'],
+          })),
+        } });
+      }
+      if (result.operation === 'rows.read') {
+        const input = request.input as { relation: { name: string }; filter?: DatabaseFilterV1 };
+        if (input.relation.name === 'customers' && input.filter) destinationReads.push(input.filter);
+        return projectNativeJsonValueForTransport({ ...result, result: {
+          ...result.result,
+          columns: result.result.columns.map(column => column.name === 'status' ? { ...column, nullable: true } : column),
+          rows: [...result.result.rows, {
+            identity: { key: [{ column: 'id', value: { type: 'integer', value: '48213' } }] },
+            cells: [{ type: 'integer', value: '48213' }, { type: 'text', value: 'INV-2026-04813' }, { type: 'null' }],
+          }],
+        } });
+      }
+      return projectNativeJsonValueForTransport(result);
+    };
     const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'text-reference', mountNonce: 'text-reference' },
@@ -4832,17 +4863,25 @@ describe('Database workbench surfaces', () => {
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
-      handlers: { ...connectionResourceHandlers(writable), executeAction: daemonAnswers([writable], true), replacePageLocation },
+      handlers: { ...connectionResourceHandlers(writable), executeAction, replacePageLocation },
     });
     try {
       await settle(20);
+      await fixture.press(await fixture.getByRole('button', { name: '48213' }));
+      expect(await fixture.getByRole('textbox', { name: 'number' })).toBeTruthy();
+      expect.soft(await fixture.queryByRole('button', { name: 'Open in customers' })).toBeUndefined();
       // A key names its row: its digits stay ungrouped.
       await act(async () => { await fixture.press(await fixture.getByRole('button', { name: '48212' })); });
       await settle(20);
       expect(await fixture.getByRole('textbox', { name: 'number' })).toBeTruthy();
-      await fixture.press(await fixture.getByRole('button', { name: 'Open in customers' }));
+      const opened = await fixture.getAllByRole('button', { name: 'Open in customers' });
+      await fixture.press(opened[0]!);
       await settle(20);
       expect(replacePageLocation).toHaveBeenCalledWith(expect.objectContaining({ subPath: 'data/public/customers' }));
+      expect(destinationReads).toContainEqual({ kind: 'and', filters: [
+        { kind: 'comparison', column: 'code', operator: 'eq', value: { type: 'text', value: 'INV-2026-04812' } },
+        { kind: 'comparison', column: 'region', operator: 'eq', value: { type: 'text', value: 'open' } },
+      ] });
     } finally { await fixture.dispose(); }
   });
   it.each(['text', 'null'] as const)('edits long text and leaves unchanged NULL unstaged (original: %s)', async (original) => {

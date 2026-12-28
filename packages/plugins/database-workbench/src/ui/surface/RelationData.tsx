@@ -316,7 +316,7 @@ type ForeignKey = NonNullable<PageColumn['foreignKey']>;
 /** What the row pane can do with a loaded value: the page's own producers (D27 #3, #7). */
 type ValueTools = Readonly<{
   inspectCell: CellInspector;
-  openReference: (rowKey: string, constraintName: string) => void;
+  referenceAction: (rowKey: string, constraintName: string) => (() => void) | undefined;
   /** The rows of another table that point at this row (D41): opened through the same location and Back. */
   openIncoming: (rowKey: string, reference: DatabaseIncomingForeignKeyV1) => void;
 }>;
@@ -472,14 +472,15 @@ const RowField = React.memo(function RowField(
     props.onStage(props.column.name, sameValue(next, props.cell) ? null : next);
   // The name leads; its type (and whether it is the key, or where it points) is the quiet line under it, the value
   // stands beside it or, when long, beneath (lab dbBrowse/longValue).
-  const reference = props.foreignKey && props.cell?.type !== 'null' ? props.foreignKey : undefined;
+  const reference = props.foreignKey;
+  const openReference = reference && props.tools.referenceAction(props.rowKey, reference.name);
   const typeLine = [
     props.column.typeLabel,
     props.column.primaryKey ? props.translate('plugins.database.column.key', 'key') : null,
     // In a row that can be edited, a value that can't says so.
     tooLong ? props.translate('plugins.database.row.tooLongToEdit', 'Too long to edit here, use the Console')
       : props.editable && !editable && !props.column.primaryKey ? props.translate('plugins.database.access.readOnly', 'Read only') : null,
-  ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
+  ].filter(Boolean).join(' · ') + (reference && openReference ? ` → ${reference.table}` : '');
   const text = editable && current?.type === 'json' ? preview ?? display : shown.incomplete ? `${preview ?? shown.text}${preview === undefined ? '…' : ''}` : preview ?? shown.text;
   // One rule places a value: beside its name while it is short, otherwise beneath (and, when editable, a growing field).
   const multiline = text.includes('\n');
@@ -492,14 +493,14 @@ const RowField = React.memo(function RowField(
       loaded={preview === undefined ? text : shown.text} {...(preview === undefined ? {} : { preview })}
       inspectCell={props.tools.inspectCell} translate={props.translate} json={json}
       {...(range ? { range } : {})} canInspect={!range || props.hasIdentity} /> : null;
-    if (reference) {
+    if (reference && openReference) {
       return (
         <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={range !== undefined || preview !== undefined}>
           <Button
             variant="plain"
             size="small"
             accessibilityLabel={props.translate('plugins.database.row.openReferenceValue', 'Open {value} in {table}', { value: text, table: reference.table })}
-            onPress={() => props.tools.openReference(props.rowKey, reference.name)}
+            onPress={openReference}
           >
             <Row gap="xsmall" align="center">
               <Text value={text} tone="info" numberOfLines={1} />
@@ -608,12 +609,12 @@ const RowField = React.memo(function RowField(
                 onPress={() => { setRefused(false); stage({ type: 'null' }); }}
               />
             ) : null}
-            {reference ? (
+            {reference && openReference ? (
               <Button
                 variant="plain"
                 size="small"
                 title={props.translate('plugins.database.row.openReference', 'Open in {table}', { table: reference.table })}
-                onPress={() => props.tools.openReference(props.rowKey, reference.name)}
+                onPress={openReference}
               />
             ) : null}
           </Row>
@@ -702,9 +703,9 @@ export function RelationData(
       if (!page.inspectCell) throw new Error('Rows are not loaded');
       return page.inspectCell(rowKey, column);
     },
-    openReference: (rowKey, constraintName) => {
+    referenceAction: (rowKey, constraintName) => {
       const target = page.foreignKey?.(rowKey, constraintName);
-      if (target?.status === 'ready') void location.navigate(target.location);
+      if (target?.status === 'ready') return () => { void location.navigate(target.location); };
     },
     openIncoming: (rowKey, reference) => {
       const target = page.incomingForeignKey?.(rowKey, reference);
