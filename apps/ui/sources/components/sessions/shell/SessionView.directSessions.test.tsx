@@ -6725,6 +6725,9 @@ describe('SessionView (direct sessions)', () => {
       ...storageState.sessions.s1,
       accessLevel: 'owner',
       access: { ...createSessionAccessFixture('owner'), primaryTeamId: teamCredentialModel.teamId },
+      // The running Agent has said which model it uses, so another choice is a change.
+      metadata: { ...storageState.sessions.s1.metadata, sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 11,
+        currentModelId: 'own-model', availableModels: [{ id: 'own-model', name: 'Own model' }] } },
     };
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     // Existing Team bindings require an owner tuple. Use its real migration,
@@ -6916,6 +6919,8 @@ describe('SessionView (direct sessions)', () => {
       active: true,
       metadata: {
         ...session.metadata,
+        sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 11,
+          currentModelId: 'own-model', availableModels: [{ id: 'own-model', name: 'Own model' }] },
         modelSelectionIntentV2: {
           v: 2,
           updatedAt: Date.now(),
