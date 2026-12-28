@@ -106,7 +106,12 @@ describe('W35-D Telegram webhook pre-connectionRead admissibility short-circuit'
 
   it('still executes connectionRead and observationIngest for admissible Telegram message webhooks', async () => {
     const calls: string[] = [];
-    const execute = vi.fn(async (action: Readonly<{ localId: string }>) => {
+    const execute = vi.fn(async (action: Readonly<{ localId: string }> | string) => {
+      if (action === 'automation.event.sources.list') {
+        return { kind: 'page', revision: '1', definitions: [], nextCursor: null };
+      }
+      if (action === 'automation.event.source.status.report') return {};
+      if (typeof action === 'string') throw new Error(`Unexpected Action: ${action}`);
       calls.push(action.localId);
       if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
         return {

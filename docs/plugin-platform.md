@@ -18,8 +18,11 @@ normal authenticated Machine admission. The saved Channel binding and its
 principal policy still decide whether the provider occurrence may start a Session.
 
 Controllerless durable-push delivery uses Home's existing managed wake and
-webhook claim owners. Provider push handlers forward their Automation candidate
-to Channels observation ingress; Email declares no Automation Event source.
+webhook claim owners. The Telegram webhook handler forwards conversation input
+to Channels and admits Workflow Events through the SDK with the active webhook
+claim. Telegram polling forwards its Event candidate to Channels for checkpoint
+custody. Slack and Discord push handlers forward Event candidates to Channels
+observation ingress. Email declares no Automation Event source.
 
 
 ## MCP webhook source selection (unreleased 0.3)

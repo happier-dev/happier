@@ -157,9 +157,9 @@ export async function buildTelegramChatEventSourceSetupResult(input: Readonly<{
 }
 
 /**
- * One Event candidate that travels with the matching Channels ingress. It is
- * only evidence: Channels persists, retries, and checkpoint-covers it before
- * this provider's stateless admission Action can run.
+ * Normalized Event evidence for Telegram messages. Polling hands it to
+ * Channels for retry and checkpoint custody. Webhook delivery uses it with
+ * the daemon's active webhook claim.
  */
 export function createTelegramAutomationEventCandidate(input: Readonly<{
   identity: Pick<TelegramBotIdentity, 'id'>;

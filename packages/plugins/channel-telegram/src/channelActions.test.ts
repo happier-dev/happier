@@ -179,7 +179,7 @@ describe('Telegram Channel provider actions', () => {
     }
   });
 
-  it('passes an explicit durable-push webhook through the current connection to canonical Channels admission', async () => {
+  it('retains a verified Telegram webhook in Channels with its durable delivery reference', async () => {
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {
       const receive = kit.registration('actions', TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive);
@@ -188,6 +188,10 @@ describe('Telegram Channel provider actions', () => {
       const entries: unknown[] = [];
       const actions = {
         execute: async (action: unknown, input: unknown) => {
+          if (action === 'automation.event.sources.list') {
+            return { kind: 'page', revision: '1', definitions: [], nextCursor: null };
+          }
+          if (action === 'automation.event.source.status.report') return {};
           if (typeof action !== 'object' || action === null || !('localId' in action)) throw new Error('Expected qualified Action');
           if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
             expect(input).toEqual({ connectionId: connection.connectionId, webhookEndpointId: endpointId });
@@ -219,7 +223,7 @@ describe('Telegram Channel provider actions', () => {
         observation: { kind: 'fullText', observation: expect.objectContaining({ occurrenceId: 'telegram:update:1001',
           transport: { kind: 'webhook', providerDeliveryId: '1001', durableWebhook: { endpointId, deliveryId: 'delivery-1' } },
           message: expect.objectContaining({ text: 'Start the workflow' }) }) },
-        eventCandidate: expect.objectContaining({ sourceInstanceId: 'telegram:chat:123:456' }),
+        eventCandidate: null,
       } })]);
     } finally { await kit.dispose(); }
   });

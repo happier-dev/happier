@@ -1,4 +1,6 @@
 import { createDeferred } from '@/testkit/createDeferred';
+import { createActionExecuteFailureError, isActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
+import { AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
 import type { PluginAccountApi, PluginInvocationContext } from "@happier-dev/plugin-sdk";
 import type { BackgroundServiceContext } from "@happier-dev/plugin-sdk/background-services";
@@ -49,6 +51,7 @@ import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_INDEX_ID } from "../../../
 import { runConversationOutwardDeliveryCycle } from "../../../../../packages/plugins/channels/src/outwardDeliverySupervisor";
 import { deliverTelegramMessage, readTelegramWebhookObservation } from "../../../../../packages/plugins/channel-telegram/src/channelActions";
 import { TELEGRAM_CHANNEL_ACTION_IDS, TELEGRAM_UPDATES_WEBHOOK_ID } from "../../../../../packages/plugins/channel-telegram/src/constants";
+import { buildTelegramChatEventSourceSetupResult } from "../../../../../packages/plugins/channel-telegram/src/automationEvents";
 import { readTelegramUpdate } from "../../../../../packages/plugins/channel-telegram/src/telegramBotApi";
 import { receiveTelegramWebhook } from "../../../../../packages/plugins/channel-telegram/src/telegramWebhook";
 import { activateAccount as activateHetznerAccount, HETZNER_PLUGIN_ID, HETZNER_PROVISIONER_ID } from "../../../../../packages/plugins/machine-hetzner/src/index";
@@ -102,6 +105,7 @@ import {
 
 import { registerAutomationConversationRoutes } from "@/app/api/routes/automations/registerAutomationConversationRoutes";
 import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
+import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { claimAutomationRun } from "@/app/automations/automationClaimService";
@@ -1879,12 +1883,19 @@ describe("Channels first-party provider Automation Event composition", () => {
         { outcome: "cancelled before dispatch" },
         { outcome: "cloud 503 followed by a successful retry" },
         { outcome: "cloud 503 and lost Telegram acknowledgement followed by a successful retry" },
+        { outcome: "Webhook Workflow" },
+        { outcome: "Webhook Workflow after an interrupted admission request" },
+        { outcome: "Webhook Workflow after a lost admission response" },
         { outcome: "Home start succeeds" },
         { outcome: "Home start refused twice for the same delivery" },
     ] as const)("carries a stopped Machine's Telegram update through encrypted custody: $outcome", async ({ outcome }) => {
         const providerTimesOut = outcome === "provider timeout";
         const cloudFails = outcome.startsWith("cloud 503");
         const homeStarts = outcome.startsWith("Home start");
+        const watchesWebhook = outcome.startsWith("Webhook Workflow");
+        const admissionFailure = outcome === "Webhook Workflow after an interrupted admission request" ? "beforeWrite"
+            : outcome === "Webhook Workflow after a lost admission response" ? "afterWrite" : null;
+        let interruptedAdmission = false;
         const scenario = await loadScenario("telegram");
         const publisher = await seedComposedProviderFixture(scenario);
         await seedChannelsCoreReleaseFixture();
@@ -1994,6 +2005,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         registerAutomationConversationRoutes(app as never);
         registerAutomationEventRoutes(app as never);
         registerWorkflowRunStorageRoutes(app);
+        if (watchesWebhook) registerAutomationV3Routes(app);
         const address = await app.listen({ host: "127.0.0.1", port: 0 });
         const post = async (path: string, payload: unknown, signed = true): Promise<unknown> => {
             const response = await app.inject({ method: "POST", url: path, payload, headers: {
@@ -2019,6 +2031,32 @@ describe("Channels first-party provider Automation Event composition", () => {
             }, false,
         ));
         if (!endpoint.oneTimeGeneratedSecret) throw new Error("Missing Telegram verification secret");
+        const webhookWorkflowId = "telegram-webhook-workflow";
+        if (watchesWebhook) {
+            const source = await buildTelegramChatEventSourceSetupResult({ botId: "123", chatId: "789", label: "Ada" });
+            const eventRef = { pluginId: scenario.pluginId, localId: scenario.eventLocalId };
+            await db.automation.create({ data: {
+                id: webhookWorkflowId, accountId: ACCOUNT_ID, name: "Watch Ada's Telegram chat",
+                enabled: true, targetType: "existing_session", templateVersion: 1, templateCiphertext: definition.serialized,
+                assignments: { create: { machineId: MACHINE_ID, enabled: true } },
+                triggers: { create: {
+                    id: TRIGGER_ID, kind: "pluginEvent", enabled: true, revision: 1,
+                    eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
+                    sourceSelectorId: SOURCE_SELECTOR_ID, sourceContractVersion: source.sourceContractVersion,
+                    observationTransport: "durablePush", webhookEndpointId: endpoint.webhookEndpointId,
+                    observationStartsAt: new Date(),
+                    definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                        mode: "e2ee", writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+                        material: snapshot.material, randomBytes,
+                        binding: { v: 1, automationId: webhookWorkflowId, triggerId: TRIGGER_ID, triggerRevision: 1,
+                            triggerKind: "pluginEvent", eventRef, sourceSelectorId: SOURCE_SELECTOR_ID },
+                        definition: { v: 1, sourceInstanceId: source.sourceInstanceId, sourceConfig: source.sourceConfig,
+                            displayLabel: source.displayLabel, webhookRoutingSourceInstanceId: sourceInstanceId,
+                            filter: null, maximumObservationAgeMs: null },
+                    })),
+                } },
+            } });
+        }
         const update = { update_id: 800, message: {
             message_id: 9, date: Math.floor(Date.now() / 1_000), chat: { id: 789, type: "private" },
             from: { id: 789, first_name: "Ada", is_bot: false }, text: "Wake and check the deployment",
@@ -2187,11 +2225,15 @@ describe("Channels first-party provider Automation Event composition", () => {
         } else {
             await db.managedMachine.update({ where: { id: managed.id }, data: { observation: { ...stopped, power: "running" } } });
         }
-        const claim = PluginWebhookClaimResultV1Schema.parse(await post("/v1/daemon/plugins/webhooks/claim", {
-            v: 1, policyVersion: 1, machine: { machineId: MACHINE_ID, machineInstallationId: MACHINE_INSTALLATION_ID },
-        }));
-        expect(claim).toMatchObject({ kind: "delivery", deliveryId: delivery.id, envelope: { t: "encrypted" } });
-        if (claim.kind !== "delivery") throw new Error("Missing claimed Telegram delivery");
+        async function claimWebhook() {
+            const claim = PluginWebhookClaimResultV1Schema.parse(await post("/v1/daemon/plugins/webhooks/claim", {
+                v: 1, policyVersion: 1, machine: { machineId: MACHINE_ID, machineInstallationId: MACHINE_INSTALLATION_ID },
+            }));
+            expect(claim).toMatchObject({ kind: "delivery", deliveryId: delivery.id, envelope: { t: "encrypted" } });
+            if (claim.kind !== "delivery") throw new Error("Missing claimed Telegram delivery");
+            return claim;
+        }
+        const claim = await claimWebhook();
         const [{ processClaimedPluginWebhookDeliveryV1 }, { createAutomationConversationActionExecutor }, handoff, event, definitions] = await Promise.all([
             import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker")>,
             import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/automations/automationConversationActionExecutor.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/automations/automationConversationActionExecutor")>,
@@ -2203,20 +2245,35 @@ describe("Channels first-party provider Automation Event composition", () => {
             kind: "plugin" as const, pluginId: scenario.pluginId, contributionLocalId: scenario.admitActionLocalId,
             occurrenceId: PROVIDER_OCCURRENCE_ID, sourceCustody: PROVIDER_SOURCE_CUSTODY, materialization,
         };
-        const adoptedEvents = definitions.createAutomationEventAdoptedDefinitionSetHostV1({
+        const webhookEventCaller = { ...providerEventCaller, contributionLocalId: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive };
+        const createAdoptedEvents = (transport: { kind: "checkpointedPull" | "durablePush" }) => definitions.createAutomationEventAdoptedDefinitionSetHostV1({
             ...crypto, credentials, caller: materialization, occurrenceId: PROVIDER_OCCURRENCE_ID,
-            sourceCustody: PROVIDER_SOURCE_CUSTODY, transport: { kind: "checkpointedPull" }, occurrenceSignal: signal,
+            sourceCustody: PROVIDER_SOURCE_CUSTODY, transport, occurrenceSignal: signal,
             isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
-            readStoredDefinitions: async ({ input, caller }) => await post(
-                AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, { v: 1, input, caller },
+            readStoredDefinitions: async ({ input, caller, webhookInvocationReference }) => await post(
+                AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, {
+                    v: 1, input, caller,
+                    ...(webhookInvocationReference === undefined ? {} : { webhookInvocationReference }),
+                },
             ) as never,
         });
+        const adoptedEvents = createAdoptedEvents({ kind: "checkpointedPull" });
         await requireAdoptedDefinitionSet(adoptedEvents);
+        const adoptedWebhookEvents = createAdoptedEvents({ kind: "durablePush" });
         const executeEvent = event.createAutomationEventActionExecutor({
             ...crypto, credentials, resolveAccountId: async () => ACCOUNT_ID,
             revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
-            resolveAdoptedDefinitionSet: (_caller, _occurrence, transport) => transport.kind === "checkpointedPull" ? adoptedEvents : null,
-            transport: { execute: async (actionId, request) => await post(AutomationEventActionHttpPathsV1[actionId], request) },
+            resolveAdoptedDefinitionSet: (_caller, _occurrence, transport) =>
+                transport.kind === "checkpointedPull" ? adoptedEvents : transport.kind === "durablePush" ? adoptedWebhookEvents : null,
+            transport: { execute: async (actionId, request) => {
+                const path = AutomationEventActionHttpPathsV1[actionId];
+                if (path === AutomationEventActionHttpPathsV1["automation.event.admit"] && admissionFailure && !interruptedAdmission) {
+                    interruptedAdmission = true;
+                    if (admissionFailure === "afterWrite") await post(path, request);
+                    throw new Error("Webhook admission connection interrupted");
+                }
+                return await post(path, request);
+            } },
         });
         const executeConversation = createAutomationConversationActionExecutor({
             ...crypto, credentials, resolveAccountId: async () => ACCOUNT_ID,
@@ -2299,7 +2356,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         const pairing = createConversationPairingManager({ generationId: CHANNELS_GENERATION, now: Date.now, randomBytes, createId: randomUUID });
         const ingestObservation = createConversationProviderObservationIngestHandler(pairing);
         const handlerErrors: unknown[] = [];
-        const settledDelivery = await processClaimedPluginWebhookDeliveryV1({ claim, credentials, transport: {
+        const processWebhook = (currentClaim: typeof claim) => processClaimedPluginWebhookDeliveryV1({ claim: currentClaim, credentials, transport: {
             renew: async ({ deliveryId, target, lease, transition }) => PluginWebhookRenewResultV1Schema.parse(
                 await post(`/v1/daemon/plugins/webhooks/${deliveryId}/renew`, { v: 1, target, lease, transition })),
             complete: async ({ deliveryId, target, lease, result }) => PluginWebhookSettleResultV1Schema.parse(
@@ -2312,10 +2369,19 @@ describe("Channels first-party provider Automation Event composition", () => {
         }, execute: async (_actionId, input, options) => {
             await options?.beforeHandlerInvocation();
             return await receiveTelegramWebhook(input, {
-                plugin: { id: scenario.pluginId, version: VERSION }, surface: "plugin", signal,
+                plugin: { id: scenario.pluginId, version: VERSION }, surface: "plugin", signal: options?.signal ?? signal,
                 caller: { kind: "host", domain: "ingress", originSurface: "webhook",
                     contribution: { id: TELEGRAM_UPDATES_WEBHOOK_ID, qualifiedId: `${scenario.pluginId}/${TELEGRAM_UPDATES_WEBHOOK_ID}` } },
-                services: { actions: { execute: async ({ localId }: { localId: string }, value: unknown) => {
+                services: { actions: { execute: async (action: { localId: string } | string, value: unknown) => {
+                    if (typeof action === "string") {
+                        const result = await executeEvent({
+                            actionId: action, input: value, caller: webhookEventCaller,
+                            ...(options?.signal ? { signal: options.signal } : {}),
+                        });
+                        if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
+                        return result;
+                    }
+                    const { localId } = action;
                     const context = {
                         invokedAtMs: Date.now(), plugin: { id: CHANNELS_PLUGIN_ID, version: VERSION },
                         contribution: { id: localId, qualifiedId: `${CHANNELS_PLUGIN_ID}/actions/${localId}` },
@@ -2332,7 +2398,42 @@ describe("Channels first-party provider Automation Event composition", () => {
                 throw error;
             });
         } });
+        const settledDelivery = await processWebhook(claim);
         if (handlerErrors.length) throw handlerErrors[0];
+        if (watchesWebhook) {
+            const readRuns = async () => {
+                const response = await app.inject({
+                    method: "GET", url: `/v3/automations/${webhookWorkflowId}/runs`, headers: { "x-test-user-id": ACCOUNT_ID },
+                });
+                expect(response.statusCode).toBe(200);
+                return AutomationV3RunListResponseSchema.parse(response.json()).runs;
+            };
+            const matchingRun = expect.objectContaining({ id: expect.any(String), triggerId: TRIGGER_ID, state: "queued" });
+            const firstRuns = await readRuns();
+            expect(firstRuns).toEqual(admissionFailure === "beforeWrite" ? [] : [matchingRun]);
+            expect((await deliverUpdate()).status).toBe(202);
+            expect(await db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.webhookEndpointId } })).toBe(1);
+            if (admissionFailure !== null) {
+                expect(interruptedAdmission).toBe(true);
+                expect(settledDelivery).toEqual({ kind: "settled", state: "queued" });
+                const pending = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } });
+                vi.useFakeTimers({ toFake: ["Date"] });
+                vi.setSystemTime(pending.nextAttemptAt);
+                try {
+                    const retry = await claimWebhook();
+                    expect(retry.attempt).toBe(2);
+                    await expect(processWebhook(retry)).resolves.toEqual({ kind: "settled", state: "succeeded" });
+                } finally {
+                    vi.useRealTimers();
+                }
+            } else {
+                expect(settledDelivery).toEqual({ kind: "settled", state: "succeeded" });
+            }
+            const finalRuns = await readRuns();
+            expect(finalRuns).toEqual([matchingRun]);
+            if (firstRuns.length > 0) expect(finalRuns[0]?.id).toBe(firstRuns[0]?.id);
+            return;
+        }
         const settledRow = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id },
             select: { lastErrorCode: true, terminalDisposition: true },
         });
