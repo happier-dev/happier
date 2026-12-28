@@ -6496,7 +6496,7 @@ export class ApiSessionClient extends EventEmitter {
         this.presenceTimer = null;
         this.unregisterConnectedAccountEncryptionCurrentness?.();
         this.unregisterConnectedAccountEncryptionCurrentness = null;
-        this.heldAccountEncryptionCurrentness?.dispose();
+        const custodyRetired = this.heldAccountEncryptionCurrentness?.dispose();
         this.notificationFactsHold?.release();
         this.notificationFactsHold = null;
         this.projectAccountRowsHold?.release();
@@ -6511,6 +6511,7 @@ export class ApiSessionClient extends EventEmitter {
             await retireLocalSessionRpc?.();
             for (const release of this.servedSecretReleases.splice(0)) release();
             await this.sessionHandlersRegistration.dispose();
+            await custodyRetired;
             const disposeSessionFollowWakeReceiver = this.disposeSessionFollowWakeReceiver;
             this.disposeSessionFollowWakeReceiver = null;
             disposeSessionFollowWakeReceiver?.();

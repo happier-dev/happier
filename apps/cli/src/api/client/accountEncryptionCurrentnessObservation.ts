@@ -131,11 +131,13 @@ type SharedObservation = Omit<Observation, 'readHomeSessionDefaults' | 'captureL
 const observations = new Map<string, SharedObservation>();
 const scopeKey = (scope: Scope) => JSON.stringify([normalizeServerHttpBaseUrl(scope.serverBaseUrl), scope.accountId]);
 
+type ConnectedCurrentnessReader = Pick<CredentialAccountEncryptionCurrentness, 'getDiagnosticState' | 'isCurrent' | 'peek' | 'read' | 'readWitness'>;
+
 type ConnectedCurrentnessHolder = Readonly<{
     accountId: string;
     token: string;
     serverBaseUrl: string;
-    held: CredentialAccountEncryptionCurrentness;
+    held: ConnectedCurrentnessReader;
     canRefresh: boolean;
 }>;
 // Same-process connected Account sockets (such as a live Session host's user
@@ -148,7 +150,7 @@ const connectedCurrentnessKey = (serverBaseUrl: string, token: string) =>
 
 export function registerConnectedAccountEncryptionCurrentness(
     scope: Readonly<{ accountId: string; token: string; serverBaseUrl: string }>,
-    held: CredentialAccountEncryptionCurrentness,
+    held: ConnectedCurrentnessReader,
     options?: Readonly<{ pushOnly?: true }>,
 ): () => void {
     const serverBaseUrl = normalizeServerHttpBaseUrl(scope.serverBaseUrl);
@@ -176,7 +178,7 @@ export function registerConnectedAccountEncryptionCurrentness(
 function admittedConnectedCurrentness(
     scope: Readonly<{ accountId?: string; token: string; serverBaseUrl: string }>,
     options?: Readonly<{ refresh?: true }>,
-): CredentialAccountEncryptionCurrentness | undefined {
+): ConnectedCurrentnessReader | undefined {
     const entries = connectedCurrentnessHolders.get(connectedCurrentnessKey(scope.serverBaseUrl, scope.token));
     if (!entries) return undefined;
     for (const entry of entries) {
@@ -253,19 +255,37 @@ export function createCredentialAccountEncryptionCurrentness(input: Readonly<{
     accountId: string; serverBaseUrl: string; readToken: () => string;
 }>) {
     let accountE2eeCustody: AccountE2eeCustody = 'active';
+    const reads = new Set<Promise<unknown>>();
+    const trackRead = <T>(read: Promise<T>): Promise<T> => {
+        reads.add(read);
+        const settled = () => { reads.delete(read); };
+        void read.then(settled, settled);
+        return read;
+    };
     const readCustody = () => readAccountE2eeCustodyForToken(input.readToken()).then(custody => { accountE2eeCustody = custody; });
-    void readCustody();
-    return createAccountEncryptionCurrentnessObservation({
+    void trackRead(readCustody());
+    const readFresh = async (signal: AbortSignal) => {
+        // The read itself can follow the person's change on this computer, so custody is read after it.
+        const currentness = await fetchAccountEncryptionCurrentnessFromServer({ token: input.readToken(), serverBaseUrl: input.serverBaseUrl, signal });
+        signal.throwIfAborted();
+        await readCustody();
+        return currentness;
+    };
+    const observation = createAccountEncryptionCurrentnessObservation({
         accountId: input.accountId,
         accountE2eeCustody: () => accountE2eeCustody,
-        readFresh: async signal => {
-            // The read itself can follow the person's change on this computer, so custody is read after it.
-            const currentness = await fetchAccountEncryptionCurrentnessFromServer({ token: input.readToken(), serverBaseUrl: input.serverBaseUrl, signal });
-            await readCustody();
-            return currentness;
-        },
+        readFresh: signal => trackRead(readFresh(signal)),
         unavailable: () => new AccountEncryptionCurrentnessUnavailableError(),
     });
+    return {
+        ...observation,
+        async dispose() {
+            observation.dispose();
+            // The portable observer retires its readers immediately. Their local
+            // credential lookups can still have an in-flight Home binding write.
+            await Promise.allSettled(reads);
+        },
+    };
 }
 export type CredentialAccountEncryptionCurrentness = ReturnType<typeof createCredentialAccountEncryptionCurrentness>;
 
@@ -1225,7 +1245,7 @@ function createObservation(scope: Scope): SharedObservation {
         },
         async dispose() {
             disposed = true; activeTransport = undefined; connected = false; retirement.abort(); invalidate();
-            currentness.dispose();
+            const custodyRetired = currentness.dispose();
             publishEnvironmentAccess({ kind: 'retired' });
             publishInventory({ kind: 'disconnected' });
             publishSettings({ kind: 'disconnected' });
@@ -1241,6 +1261,7 @@ function createObservation(scope: Scope): SharedObservation {
             settingsEvent = null;
             await stopConnection();
             await initial;
+            await custodyRetired;
         },
     };
 }
