@@ -112,10 +112,11 @@ export function useLinkedWorkbench(
 ): LinkedWorkbench {
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
-  const { pending, ready, revision } = usePluginHostReadiness(target.kind === 'worktree');
+  const oneTimeTarget = isOneTimeConnectionTarget(target);
+  const machineBound = target.kind === 'worktree' || oneTimeTarget;
+  const { pending, ready, revision } = usePluginHostReadiness(machineBound);
   const { revision: machineReturns } = usePluginHostReadiness();
   const sharedScope = usePluginUiEphemeralSharedScope();
-  const oneTimeTarget = isOneTimeConnectionTarget(target);
   // The target key keeps the same mounted reads when only the relation or host readiness changes.
   const client = React.useMemo(() => createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target, pageDisplay: display }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -133,13 +134,15 @@ export function useLinkedWorkbench(
   const current = settled?.client === client ? settled : undefined;
   const mounted = current?.result.status === 'ready' ? current.result : undefined;
   const reopening = mounted !== undefined && current?.attempt !== attempt;
+  // The form settles and releases the handoff on a refusal. Retain that result until a new attempt.
+  const refusedOneTimeAttempt = oneTimeTarget && current?.attempt === attempt && current.result.status === 'unavailable';
   // A saved connection opens without waiting for the page's Machine, so only one that failed asks again on its return.
   const seenReturns = React.useRef(machineReturns);
   React.useEffect(() => {
     if (seenReturns.current === machineReturns) return;
     seenReturns.current = machineReturns;
-    if (target.kind !== 'worktree' && current?.result.status === 'unavailable') retry();
-  }, [machineReturns, current, retry, target.kind]);
+    if (!machineBound && current?.result.status === 'unavailable') retry();
+  }, [machineReturns, current, retry, machineBound]);
   const connection = React.useRef({ client, ready, pending, revision });
   React.useLayoutEffect(() => {
     const previous = connection.current;
@@ -152,7 +155,7 @@ export function useLinkedWorkbench(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, mounted, refusal, ready, pending, revision]);
   React.useEffect(() => {
-    if (pending || (mounted && !reopening)) return;
+    if (pending || refusedOneTimeAttempt || (mounted && !reopening)) return;
     client.releaseReadDemand?.(target);
     const request = new AbortController();
     const settle = (result: LinkedWorkbenchFailure | LinkedWorkbenchReady) => {
@@ -174,9 +177,10 @@ export function useLinkedWorkbench(
     return () => request.abort();
     // The client is already scoped to this target's canonical key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, attempt, pending, revision, mounted, reopening, oneTimeTarget, sharedScope]);
+  }, [client, attempt, pending, revision, mounted, reopening, refusedOneTimeAttempt, oneTimeTarget, sharedScope]);
   if (current?.result.status === 'ready') return { ...current.result, refusal,
     client, retry, reopening, openedAttempt: current.result.error === undefined ? current.attempt : undefined };
-  if (pending || current?.attempt !== attempt || current.revision !== revision) return { status: 'loading' };
+  if (!current || current.attempt !== attempt
+    || (!refusedOneTimeAttempt && (pending || current.revision !== revision))) return { status: 'loading' };
   return { ...current.result, retry };
 }

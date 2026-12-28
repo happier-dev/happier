@@ -109,11 +109,12 @@ function sharedScope(): PluginEphemeralSharedScope {
 }
 
 it.each([
-  { mode: 'already enabled', container: 'servicesPanel' },
-  { mode: 'enabled from Insights', container: 'rightSidebarTab' },
-  { mode: 'enabled externally', container: 'servicesPanel' },
+  { mode: 'already enabled', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'enabled from Insights', container: 'rightSidebarTab', initialMachine: 'pending' },
+  { mode: 'already enabled', container: 'rightSidebarTab', initialMachine: 'unavailable' },
+  { mode: 'enabled externally', container: 'servicesPanel', initialMachine: 'ready' },
 ] as const)(
-  'keeps Connect once from $container for two Refreshes and a Console SELECT with statistics $mode', async ({ mode, container }) => {
+  'keeps Connect once from $container with Machine initially $initialMachine and statistics $mode', async ({ mode, container, initialMachine }) => {
     const extension = { installed: mode === 'already enabled' };
     const databaseEngines = postgresFixture(extension);
     type Producer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
@@ -182,6 +183,7 @@ it.each([
         },
       },
     });
+    let machineReady = initialMachine === 'ready';
     const mountPage = async (subPath: string, mountNonce: string) => {
       let pending: { producer: Producer; invocation: PluginDynamicResourceInvocationOptionsV1 } | undefined;
       let hostApi: PluginUiHostApi | undefined;
@@ -195,7 +197,9 @@ it.each([
           bytes: new TextEncoder().encode(text) };
       };
       page = await createPluginUiTestkit({
-        identity: { instanceId: 'connected-page', mountNonce }, authorPlugin, subPath, surfaceContext, adapter: adapter(),
+        identity: { instanceId: 'connected-page', mountNonce }, authorPlugin, subPath,
+        surfaceContext: { ...surfaceContext, machineConnectionPending: !machineReady && initialMachine === 'pending',
+          machineExecutionReady: machineReady }, adapter: adapter(),
         surface: context => {
           hostApi ??= { ...context.hostApi, async watchResource(...args: Parameters<typeof context.hostApi.watchResource>) {
             const handle = await context.hostApi.watchResource(...args);
@@ -218,6 +222,10 @@ it.each([
         },
         handlers: {
           async watchResource({ input, signal }) {
+            if (!machineReady) {
+              actionFailure = 'plugin_resource_transport_unavailable';
+              throw new PluginError({ code: actionFailure });
+            }
             const launchInput = DatabaseDescribeInputV1Schema.parse(input);
             const demand = daemon.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
             const invocation = createTestResourceInvocationContext({ ...person, signal, secrets, databaseEngines,
@@ -258,6 +266,19 @@ it.each([
       await form.press(await form.getByRole('button', { name: 'Connect once' }));
       await vi.waitFor(() => expect(route).toBeDefined());
       page = await mountPage(route!, 'initial');
+      const retryButton = { name: 'Try again' };
+      if (initialMachine === 'unavailable') await page.findByRole('button', retryButton);
+      if (!machineReady) {
+        machineReady = true;
+        await page.updateSurface({ ...surfaceContext, machineConnectionPending: false, machineExecutionReady: true });
+      }
+      if (initialMachine === 'unavailable') {
+        expect(await page.queryByRole('button', retryButton), 'Machine readmission keeps the original transport refusal').toBeDefined();
+        const firstRoute = route;
+        await form.press(await form.getByRole('button', { name: 'Connect once' }));
+        await vi.waitFor(() => expect(route).not.toBe(firstRoute));
+        await page.updatePageLocation(route!);
+      }
       await vi.waitFor(async () => expect(await form.queryByRole('button', { name: 'Connect once' }), actionFailure).toBeUndefined());
       await form.dispose();
       await page.updatePageLocation(`${route}/insights`);
@@ -280,7 +301,7 @@ it.each([
         await page.press(await page.findByRole('button', { name: 'Refresh' }));
         await vi.waitFor(() => expect(hasStatistics(), `Refresh ${refresh + 1} reads statistics through the held connection`).toBeGreaterThan(before));
       }
-      if (mode === 'already enabled') {
+      if (mode !== 'enabled externally') {
         const statement = (await page.getAllByRole('button')).find(row => row.name?.includes('SELECT * FROM public.invoices'));
         expect(statement).toBeDefined();
         await page.press(statement!);
