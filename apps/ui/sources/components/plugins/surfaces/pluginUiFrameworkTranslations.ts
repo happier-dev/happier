@@ -1,6 +1,7 @@
 import { HAPPIER_WORK_STATUS_BUCKET_LABEL_KEYS, HAPPIER_WORK_STATUS_BUCKETS } from '@happier-dev/plugin-ui/presentation';
 
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 
 /**
@@ -350,6 +351,7 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.state.stale': t('pluginSurfaces.state.stale.title'),
         'happier.plugin-ui.state.empty': t('ui.pluginUi.empty'),
         'happier.plugin-ui.state.error': t('ui.pluginUi.error'),
+        'happier.plugin-ui.state.dataViewQueryFailed': resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: 'database_engine_error' }).body,
         'happier.plugin-ui.state.details': t('common.details'),
         'happier.plugin-ui.chart.pointName': t('common.name'),
         'happier.plugin-ui.usage.soFar': t('session.transcriptNavigation.soFar'),

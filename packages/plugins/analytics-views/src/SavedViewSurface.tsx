@@ -7,7 +7,7 @@ import {
 import { renderInertDeclarativeView } from '@happier-dev/plugin-ui/declarative';
 import { projectPluginActionRejectionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 
-import { activateAnalyticsViewDetail, analyticsViewContext } from './viewDetail.js';
+import { activateAnalyticsViewDetail, analyticsViewContext, databaseViewQueryFailure } from './viewDetail.js';
 import { useAnalyticsViewDetail } from './viewDetailRead.js';
 import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 
@@ -25,7 +25,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         return launched.success ? launched.data : undefined;
     }, [launchInput, subPath]);
     const { value: result, error, refresh } = useAnalyticsViewDetail(input);
-    const enrichment = useMemo(() => input && result ? analyticsViewContext(input, result.detail) : null,
+    const enrichment = useMemo(() => input && result && !result.queryFailed ? analyticsViewContext(input, result.detail) : null,
         [input, result]);
     usePublishCurrentUiContext(hostApi, enrichment);
     const [opening, setOpening] = useState(false);
@@ -36,13 +36,17 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     if (error?.code === 'analytics_view_source_approval_required') {
         return <EmptyState titleKey="happier.plugin-ui.approvalPending.title" title="Waiting for approval" />;
     }
-    if (!result && error) return <ErrorState title="Couldn’t open this Data View" resourceError={error} onRetry={refresh} />;
+    const queryFailed = result?.queryFailed
+        ?? (error?.code === databaseViewQueryFailure.code || error?.diagnostics?.includes(databaseViewQueryFailure.code));
+    const queryFailure = queryFailed ? <ErrorState titleKey={databaseViewQueryFailure.title.key}
+        title={databaseViewQueryFailure.title.fallback} onRetry={refresh} /> : null;
+    if (!result && error) return queryFailure ?? <ErrorState title="Couldn’t open this Data View" resourceError={error} onRetry={refresh} />;
     if (!result) return <LoadingState title="Opening Data View" />;
     return <Screen><ScrollArea><Stack gap="medium">
-        {error ? <FreshnessLine tone="warning" reasonKey="happier.plugin-ui.state.stale" reason="Plugin content may be out of date"
+        {error && !queryFailed ? <FreshnessLine tone="warning" reasonKey="happier.plugin-ui.state.stale" reason="Plugin content may be out of date"
             action={{ label: t('happier.plugin-ui.state.retry', 'Retry'), onPress: () => { void refresh(); } }} /> : null}
-        {renderInertDeclarativeView(result.root, theme, labels)}
-        {error ? null : <Button title={t('plugins.database.refresh', 'Refresh')} variant="secondary" onPress={refresh} />}
+        {queryFailure ?? renderInertDeclarativeView(result.root, theme, labels)}
+        {error || queryFailed ? null : <Button title={t('plugins.database.refresh', 'Refresh')} variant="secondary" onPress={refresh} />}
         {result.canEditChart && result.detail.sourceKind === 'database-query' && result.detail.chartSelection ? <>
             <Button title={t('plugins.database.savedQuery.editViewChart', 'Edit chart')} variant="secondary"
                 onPress={async () => {
@@ -62,7 +66,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 }} />
             <Action.Failure execution={chartOpenFailure} />
         </> : null}
-        <Button title="Ask agent" variant="secondary" disabled={opening} onPress={async () => {
+        {queryFailed ? null : <Button title="Ask agent" variant="secondary" disabled={opening} onPress={async () => {
             setOpening(true);
             setSideChatFailed(false);
             try {
@@ -72,7 +76,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             } finally {
                 setOpening(false);
             }
-        }} />
-        {sideChatFailed ? <ErrorState layout="line" title="Couldn’t open Side Chat" /> : null}
+        }} />}
+        {!queryFailed && sideChatFailed ? <ErrorState layout="line" title="Couldn’t open Side Chat" /> : null}
     </Stack></ScrollArea></Screen>;
 });

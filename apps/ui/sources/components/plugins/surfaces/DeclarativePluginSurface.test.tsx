@@ -9,6 +9,8 @@ import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-de
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { t } from '@/text';
+import { resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
+import { createWidgetSnapshotCaptureSlot, WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 
@@ -533,23 +535,33 @@ describe('DeclarativePluginSurface document source feedback', () => {
         declarativeInventory: { actions: [], destinations: [], settings: [], uiQueries: [] },
         root: { kind: 'text', path: 'root', order: 0, text: 'Last value 3' },
     });
-    const render = (state: 'loading' | 'refreshing' | 'stale' | 'unavailable' | 'failedRetry', onRetry = vi.fn()) => renderScreen(
-        <DeclarativePluginSurface
-            pluginId="acme.counter"
-            model={textModel}
-            interactionEnabled={true}
-            daemonInteractionEnabled={false}
-            dispatchAction={dispatchAction}
-            actionAvailable={false}
-            openSurface={openSurface}
-            openSurfaceAvailable={false}
-            accountLifetime={createAccountLifetime()}
-            documentSourcePresentation={{
-                presentation: resolvePluginSurfaceStatePresentation({ state, hasRetainedContent: true }),
-                action: { label: 'Retry', onPress: onRetry },
-            }}
-        />,
-    );
+    const render = (
+        state: 'available' | 'loading' | 'refreshing' | 'stale' | 'unavailable' | 'failedRetry',
+        onRetry = vi.fn(),
+        model = textModel,
+        captureSlot = createWidgetSnapshotCaptureSlot(),
+    ) => {
+        const presentation = resolvePluginSurfaceStatePresentation({ state, hasRetainedContent: true });
+        return renderScreen(
+            <WidgetSnapshotCaptureContext.Provider value={captureSlot}>
+                <DeclarativePluginSurface
+                    pluginId="acme.counter"
+                    model={model}
+                    interactionEnabled={true}
+                    daemonInteractionEnabled={false}
+                    dispatchAction={dispatchAction}
+                    actionAvailable={false}
+                    openSurface={openSurface}
+                    openSurfaceAvailable={false}
+                    accountLifetime={createAccountLifetime()}
+                    documentSourcePresentation={{
+                        presentation,
+                        action: resolvePluginSurfaceStateAction({ recoveryAction: presentation.recoveryAction, onRetry }),
+                    }}
+                />
+            </WidgetSnapshotCaptureContext.Provider>,
+        );
+    };
 
     it('keeps the last body and says nothing while a refresh runs, but still reports a stale source', async () => {
         const refreshing = await render('refreshing');
@@ -558,6 +570,24 @@ describe('DeclarativePluginSurface document source feedback', () => {
         const stale = await render('stale');
         expect(stale.getTextContent()).toContain('Last value 3');
         expect(stale.findByTestId('plugin-declarative-document-source-status:stale')).toBeTruthy();
+    });
+
+    it('offers the Resource Retry while keeping the rest of a live error document mounted', async () => {
+        const errorModel = PluginDeclarativeProjectedModelV1Schema.parse({
+            ...textModel,
+            root: { kind: 'stack', path: 'root', order: 0, children: [
+                { kind: 'state', path: 'root.0', order: 1, state: 'error', title: 'Query failed' },
+                { kind: 'text', path: 'root.1', order: 2, text: 'Saved query details' },
+            ] },
+        });
+        const onRetry = vi.fn();
+        const captureSlot = createWidgetSnapshotCaptureSlot();
+        const screen = await render('available', onRetry, errorModel, captureSlot);
+        expect(captureSlot.capture()?.current).toBe(false);
+        expect(screen.getTextContent()).toContain('Query failed');
+        expect(screen.getTextContent()).toContain('Saved query details');
+        await screen.pressByTestIdAsync('plugin-declarative-document-source-retry');
+        expect(onRetry).toHaveBeenCalledOnce();
     });
 
     it('keeps loading and unavailable quiet, with one recovery, and uses an alert for a failed document', async () => {

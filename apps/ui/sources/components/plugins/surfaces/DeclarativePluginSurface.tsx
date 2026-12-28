@@ -772,6 +772,11 @@ export function DeclarativePluginSurface(props: Readonly<{
         expectedPluginId: props.pluginId,
     }), [model, props.pluginId]);
     const root = admittedModel?.root ?? null;
+    const rootChildren = root?.kind === 'stack' && Array.isArray(root.children) ? root.children : undefined;
+    const firstNode = rootChildren ? record(rootChildren[0]) : root;
+    // A live document can carry repair actions even when it could not read its data.
+    const documentError = props.documentSourcePresentation && firstNode?.kind === 'state' && firstNode.state === 'error'
+        ? firstNode : null;
     const occurrenceId = admittedModel?.occurrenceId ?? null;
     const qualifiedId = admittedModel?.qualifiedId ?? props.pluginId;
     const visible = admittedModel !== null;
@@ -783,11 +788,11 @@ export function DeclarativePluginSurface(props: Readonly<{
         readIdentity: props.documentSourceSnapshot?.readIdentity ?? staticReadIdentity,
         readAuthorized: props.accountLifetime?.isCurrent() === true && props.captureIsCurrent?.() !== false
             && (props.documentSourceSnapshot?.readAuthorized ?? true),
-        current: props.interactionEnabled && props.accountLifetime?.isCurrent() === true
+        current: !documentError && props.interactionEnabled && props.accountLifetime?.isCurrent() === true
             && props.captureIsCurrent?.() !== false
             && (props.documentSourceSnapshot?.current ?? true),
         refresh: async () => { await props.documentSourceSnapshot?.refresh(); },
-    }) : null, [root, props.interactionEnabled, props.accountLifetime, props.documentSourceSnapshot, props.captureIsCurrent, staticReadIdentity]);
+    }) : null, [root, documentError, props.interactionEnabled, props.accountLifetime, props.documentSourceSnapshot, props.captureIsCurrent, staticReadIdentity]);
     useDeclarativeWidgetSnapshotCapture(readSnapshot);
     const collectionCommandCatalog: DeclarativeCollectionCommandCatalog = admittedModel
         ? admittedModel
@@ -1616,7 +1621,14 @@ export function DeclarativePluginSurface(props: Readonly<{
                     )}
                 </View>
             ) : null}
-            {renderNode(root)}
+            {documentError && !documentSourceNotice && recovery ? (
+                <>
+                    <SurfaceStateCard kind="error" size="line" accessibilitySemantics="alert"
+                        title={localized(documentError.title)} reason={localized(documentError.description) || undefined}
+                        action={recovery} />
+                    {rootChildren ? renderNode({ ...root, children: rootChildren.slice(1) }) : null}
+                </>
+            ) : renderNode(root)}
         </>
     );
     const renderedSurface = (

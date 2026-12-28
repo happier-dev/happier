@@ -13,7 +13,7 @@ import {
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_OPEN_ACTION_ID } from './actionIds.js';
 import { AnalyticsViewWidgetCaptureInputV1Schema, AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
-import type { AnalyticsViewDetail } from './viewDetail.js';
+import { databaseViewQueryFailure, openAnalyticsViewAction, type AnalyticsViewDetail } from './viewDetail.js';
 import { collectorViewUnavailable, type readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { projectDatabaseViewChart } from './viewChart.js';
 
@@ -118,11 +118,13 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         const input = AnalyticsViewWidgetCaptureInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
         const { pricing, parameters, ...viewBinding } = input;
         const openView: PluginUiDeclarativeNodeV2[] = detailPage ? [] : [{
-            kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID, label: 'Open Data View', variant: 'secondary',
+            kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID, label: openAnalyticsViewAction.title, variant: 'secondary',
             input: { ...viewBinding, ...(parameters === undefined ? {} : { parameters: [...parameters] }) },
         }];
-        function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail, canEditChart = false) {
-            return JSON.stringify(detailPage ? { document, detail, ...(canEditChart ? { canEditChart } : {}) } : document);
+        function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail,
+            canEditChart = false, failureCode?: typeof databaseViewQueryFailure.code) {
+            return JSON.stringify(detailPage ? { document, detail, ...(canEditChart ? { canEditChart } : {}),
+                ...(failureCode === undefined ? {} : { failureCode }) } : document);
         }
         const outcome = await read(readAction, { ...viewBinding, ...(parameters === undefined ? {} : { parameters }),
             ...(pricing === undefined ? {} : { pricing }), includeTrust: true }, { signal });
@@ -185,7 +187,18 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             about.push({ kind: 'status', label: 'Query trust', value: status.charAt(0).toUpperCase() + status.slice(1),
                 ...(status === 'draft' ? { tone: 'warning' as const } : {}) });
         }
+        const mapping = 'chartSeries' in value ? value.chartSeries as AnalyticsViewSeriesMappingV1 : undefined;
+        const canEditChart = 'canEditChart' in value && value.canEditChart === true;
         if (result?.ok === false) {
+            if (mapping && result.code === databaseViewQueryFailure.code) {
+                return resourceContent(definePluginDeclarativeDocumentV1(widgetDocument([
+                    { kind: 'state', state: 'error', title: databaseViewQueryFailure.title },
+                    ...(canEditChart ? openView : []),
+                ])), {
+                    sourceKind: 'database-query', dimensions: [], period: input.range,
+                    ...(canEditChart ? { chartSelection: { style: 'line', measure: mapping.measureColumn } } : {}),
+                }, canEditChart, result.code);
+            }
             if (!('cost' in result)) throw new PluginError({ code: result.code, details: result });
             const { cost: _cost, ...failure } = result;
             throw new PluginError({ code: failure.code, details: failure });
@@ -198,13 +211,11 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             ? value.completeness as NonNullable<typeof result>['completeness'] : undefined);
         if (completeness?.complete === false) about.unshift({ kind: 'text', text: 'Some results are unavailable.' });
         about.push(...openView);
-        const mapping = 'chartSeries' in value ? value.chartSeries as AnalyticsViewSeriesMappingV1 : undefined;
         if (mapping && observedAtMs !== undefined) {
             const projection = 'chart' in value ? { chart: value.chart as AnalyticsViewChart }
                 : 'chartUnavailable' in value ? { chartUnavailable: value.chartUnavailable }
                 : result && projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
             if (projection) {
-                const canEditChart = 'canEditChart' in value && value.canEditChart === true;
                 const document = projection.chart ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period')
                     : definePluginDeclarativeDocumentV1(widgetDocument([
                         title, { kind: 'status', label: 'Unavailable', value: 'Some results are unavailable.', tone: 'warning' },

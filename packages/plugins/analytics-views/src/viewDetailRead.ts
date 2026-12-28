@@ -7,7 +7,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 
 import { ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
-import { AnalyticsViewDetailSchema } from './viewDetail.js';
+import { AnalyticsViewDetailSchema, databaseViewQueryFailure } from './viewDetail.js';
 import type { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 
 const detailResource = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_RESOURCE_ID } as const;
@@ -27,6 +27,7 @@ const detailProjection = {
             root: document.root,
             detail: AnalyticsViewDetailSchema.parse(contentValue.detail),
             canEditChart: 'canEditChart' in contentValue && contentValue.canEditChart === true,
+            queryFailed: 'failureCode' in contentValue && contentValue.failureCode === databaseViewQueryFailure.code,
         };
     },
 };

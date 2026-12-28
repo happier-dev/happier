@@ -349,7 +349,7 @@ async function daemon(
       await kit.invokeAction(action, input as JsonValue, requester),
     ) as JsonValue;
   }
-  return { invoke, invoked, grants, failNextGrant: () => { refuseGrant = true; }, queryRows, readConnection, watchConnection, bindConnectionSubscription };
+  return { path, invoke, invoked, grants, failNextGrant: () => { refuseGrant = true; }, queryRows, readConnection, watchConnection, bindConnectionSubscription };
 }
 
 function connectionDescriptor(): DatabaseDescriptorV1 {
@@ -1243,15 +1243,16 @@ describe('saved queries in the Console', () => {
     const writes: unknown[] = [];
     const reads: ReturnType<typeof kit.invokeAction>[] = [];
     let readResponseGate: Promise<void> | undefined;
+    let access: 'owner' | 'view' = 'owner';
     const readArtifact = () => ArtifactActionOutputSchemasV1['artifact.get'].parse({
       artifact: saved ? {
-        ...saved, artifactId, revision, ownerAccountId: owner, access: 'owner',
+        ...saved, artifactId, revision, ownerAccountId: owner, access,
         publicAudience: 'none', seq: revision.bodyVersion, createdAt: 1, updatedAt: revision.bodyVersion,
       } : null,
     });
-    async function invokeAnalyticsView(localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) {
+    async function invokeAnalyticsView(localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>, resourceId?: string) {
       const execute = async (action: string | { localId: string }, operand: unknown) => {
-        if (typeof action === 'object') return remote.invoke(action.localId, operand);
+        if (typeof action === 'object') return remote.invoke(action.localId, operand, access === 'view' ? { accountId: 'viewer-account', access } : undefined);
         if (action === 'artifact.create') {
           writes.push(operand);
           saved = operand as typeof saved;
@@ -1272,7 +1273,13 @@ describe('saved queries in the Console', () => {
       const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
       const invocation = kit.invokeAction(localId, input ?? null, {
         ...ownerCall,
-        surface: 'ui',
+        ...(access === 'view' ? { requesterAccount: { accountId: 'viewer-account' } } : {}),
+        surface: resourceId ? 'plugin' : 'ui',
+        ...(resourceId ? { caller: {
+          kind: 'plugin', pluginId: ANALYTICS_VIEWS_PLUGIN_ID, occurrenceId: 'test-occurrence',
+          sourceCustody: { kind: 'development', registeredRootId: 'test-registration' },
+          contribution: { id: resourceId, qualifiedId: `${ANALYTICS_VIEWS_PLUGIN_ID}/resources/${resourceId}` },
+        } } : {}),
         services: { actions: {
           execute: execute as ActionsService['execute'], observe: unavailable,
           executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
@@ -1382,11 +1389,11 @@ describe('saved queries in the Console', () => {
 
     const widget = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
     if (!widget) throw new Error('The saved-view document is unavailable');
-    const viewDocument = JSON.parse(String(await widget.read(createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
+    const readBoardDocument = async () => JSON.parse(String(await widget.read(createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
       context: { kind: 'surface', mountInstanceKey: 'board-orders-chart', launchInput: { artifactId } },
-      readAction: async (ref, input) => ({ ok: true, result: await invokeAnalyticsView(ref.localId, input, remote) }),
+      readAction: async (ref, input) => ({ ok: true, result: await invokeAnalyticsView(ref.localId, input, remote, ANALYTICS_VIEW_DOCUMENT_ID) }),
     }))));
-    expect(viewDocument.root.children).toEqual(expect.arrayContaining([
+    expect((await readBoardDocument()).root.children).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'text', text: 'Source: Database query' }),
       expect.objectContaining({ kind: 'chart', label: 'orders', data: { kind: 'value', value: {
         rows: [
@@ -1401,7 +1408,7 @@ describe('saved queries in the Console', () => {
     const readDetail = async (mountInstanceKey: string) => {
       const text = String(await detail.read(createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
         context: { kind: 'surface', mountInstanceKey, launchInput: { artifactId } },
-        readAction: async (ref, input) => ({ ok: true, result: await invokeAnalyticsView(ref.localId, input, remote) }),
+        readAction: async (ref, input) => ({ ok: true, result: await invokeAnalyticsView(ref.localId, input, remote, ANALYTICS_VIEW_DETAIL_RESOURCE_ID) }),
       })));
       return { digest: `sha256:${computeSha256HexDigest(text)}`, contentType: 'application/json', bytes: new TextEncoder().encode(text) };
     };
@@ -1411,7 +1418,7 @@ describe('saved queries in the Console', () => {
       }
       return { ok: true, result: await invokeAnalyticsView(action.localId, input, remote) };
     });
-    const mountSavedView = async (key: string, olderApp = false) => {
+    const mountSavedView = async (key: string, olderApp = false, expectChart = true) => {
       const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(({ presentation }) => {
         // The closed request of an App from before 680e33e85c2 knows only `window`.
         if (olderApp && presentation !== undefined && presentation !== 'window') throw new PluginError({ code: 'invalid_payload' });
@@ -1432,7 +1439,8 @@ describe('saved queries in the Console', () => {
         launchInput: { artifactId },
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
         handlers: {
-          readResource: async () => {
+          readResource: async ({ fresh }) => {
+            if (fresh) pendingContent = undefined;
             readContent = await admitContent();
             return readContent;
           },
@@ -1443,7 +1451,7 @@ describe('saved queries in the Console', () => {
       });
       cleanups.push(() => opened.dispose());
       await vi.waitFor(async () => {
-        expect(await opened.queryByRole('button', { name: 'Ask agent' }), 'The saved View has loaded').toBeDefined();
+        expect(await opened.queryByRole('button', { name: expectChart ? 'Ask agent' : 'Retry' }), 'The saved View has loaded').toBeDefined();
       });
       if (!readContent) throw new Error('The saved View did not acquire its detail Resource');
       return { surface: opened, openSurface, payload: JSON.parse(new TextDecoder().decode(readContent.bytes)) };
@@ -1579,6 +1587,38 @@ describe('saved queries in the Console', () => {
       input: { artifactId },
     })));
     expect(writes).toHaveLength(2);
+    await reopenedEditor.surface.dispose();
+
+    const externalDatabase = openSqliteDatabaseSync(remote.path);
+    try {
+      externalDatabase.exec('ALTER TABLE report_days RENAME COLUMN day TO renamed_day');
+      const broken = await mountSavedView('broken-orders-view', false, false);
+      const reason = 'The database couldn’t run the query. Check the saved query and its columns.';
+      expect(broken.payload.failureCode).toBe('database_engine_error');
+      expect(await broken.surface.queryByText(reason)).toBeDefined();
+      const board = await readBoardDocument();
+      expect(board.root.children).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'state', state: 'error', title: expect.objectContaining({ fallback: reason }) }),
+        expect.objectContaining({ kind: 'action', label: expect.objectContaining({ fallback: 'Open Data View' }), input: { artifactId } }),
+      ]));
+
+      const repair = await openChartEditor(broken, 'repair-orders-chart');
+      await vi.waitFor(() => expect(mountedParameter()?.value).toBe('6'));
+      await repair.surface.dispose();
+
+      access = 'view';
+      const readOnly = await mountSavedView('read-only-broken-orders-view', false, false);
+      expect(await readOnly.surface.queryByText(reason)).toBeDefined();
+      expect(await readOnly.surface.queryByRole('button', { name: 'Edit chart' })).toBeUndefined();
+      expect((await readBoardDocument()).root.children).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'action' }),
+      ]));
+
+      externalDatabase.exec('ALTER TABLE report_days RENAME COLUMN renamed_day TO day');
+      await readOnly.surface.press(await readOnly.surface.getByRole('button', { name: 'Retry' }));
+      await vi.waitFor(async () => expect(await readOnly.surface.queryByRole('button', { name: 'Refresh' })).toBeDefined());
+      expect(await readOnly.surface.queryByText(reason)).toBeUndefined();
+    } finally { externalDatabase.close(); }
   });
 
   it('refreshes a mounted shared PostgreSQL View and retries a refused refresh', async () => {

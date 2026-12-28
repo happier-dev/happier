@@ -27,6 +27,7 @@ import { projectDatabaseViewChart } from './viewChart.js';
 import { createAnalyticsViewAccountActions, runViewStatement } from './viewAccountActions.js';
 import { AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
 import { collectorViewUnavailable, readProductAnalyticsChart } from './viewProductAnalytics.js';
+import { databaseViewQueryFailure } from './viewDetail.js';
 import { observeAnalyticsView } from './viewObservation.js';
 import {
     consentToHostedAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
@@ -120,13 +121,13 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
             const view = preview ? resolveAnalyticsViewDefinitionV1(input.definition) : await readAnalyticsView(context, input.artifactId);
             const parameters = 'parameters' in input ? input.parameters : undefined;
             const pricing = input.pricing;
+            const { caller } = context;
+            const mounted = !preview && caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
+                && (caller.contribution.id === ANALYTICS_VIEW_DOCUMENT_ID
+                    || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
             if (!isDatabaseQueryAnalyticsViewV1(view)) {
                 if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
                 if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
-                const { caller } = context;
-                const mounted = !preview && caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
-                    && (caller.contribution.id === ANALYTICS_VIEW_DOCUMENT_ID
-                        || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
                 return projectReadResult(await readProductAnalyticsChart(view, context, range, mounted));
             }
             const chartRange = range && view.presentation.kind === 'chart';
@@ -140,7 +141,17 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
             if (isPluginActionApprovalRequestCreated(output)) return projectReadResult(output);
             // The registered Workbench Action validates its result before returning it.
             const result = output as DatabaseOperationResultV1;
-            if (!result.ok) return projectFailedViewSourceResult(result, context.caller, operand) as ReadResult;
+            const chartAccess = 'access' in view && canEditAnalyticsViewChartV1(view.access) ? { canEditChart: true } : {};
+            if (!result.ok) {
+                const failure = projectFailedViewSourceResult(result, caller, operand);
+                if (mounted && pricing === undefined && view.presentation.kind === 'chart' && result.code === databaseViewQueryFailure.code) {
+                    return projectReadResult({
+                        title: view.title, source: view.source, observedAtMs: context.invokedAtMs,
+                        chartSeries: view.presentation.series, ...chartAccess, result: failure,
+                    });
+                }
+                return failure as ReadResult;
+            }
             if (result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
             if (pricing?.kind === 'estimate') return { kind: 'source-estimate',
                 ...(result.cost === undefined ? {} : { cost: result.cost }) };
@@ -150,7 +161,6 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
                 ...retainViewSourceBillingOperand(context.caller, result.cost, operand),
                 ...(trustStatus === undefined ? {} : { trustStatus }),
             };
-            const chartAccess = 'access' in view && canEditAnalyticsViewChartV1(view.access) ? { canEditChart: true } : {};
             if (view.presentation.kind === 'chart' && (preview || chartRange)) {
                 const projection = projectDatabaseViewChart({ mapping: view.presentation.series, range, observedAtMs: data.observedAtMs, result });
                 if (preview && projection.chartUnavailable) {
