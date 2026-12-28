@@ -551,6 +551,7 @@ export function createRemoteSshManageHostTaskKind(
               channel: parsed.channel,
               mode: runtimeMode,
               args: ['service', 'list', '--json'],
+              resultContract: 'json',
               ...(ctx.signal ? { signal: ctx.signal } : {}),
             })),
             targetReleaseChannel: runtimeChannel,
@@ -570,6 +571,7 @@ export function createRemoteSshManageHostTaskKind(
                 channel: parsed.channel,
                 mode: runtimeMode,
                 args: ['self', 'release-channel', 'status', '--json'],
+                resultContract: 'json',
                 ...(ctx.signal ? { signal: ctx.signal } : {}),
               }));
               currentDefaultReleaseChannel = normalizePublicReleaseRingLabel(releaseStatus.defaultReleaseChannel) || null;

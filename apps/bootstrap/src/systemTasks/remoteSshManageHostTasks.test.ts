@@ -1,3 +1,4 @@
+import { createRemoteSshManageHostTaskKind } from '@happier-dev/cli-common/systemTasks';
 import { describe, expect, it, vi } from 'vitest';
 
 function decodeBashSingleQuotedArgument(value: unknown): string {
@@ -45,6 +46,95 @@ const runtimeNotInstalled = {
   stdout: JSON.stringify({ ok: true, kind: 'relay_host_status', data: { installed: false, relayUrl: null } }),
   stderr: '',
 };
+
+describe('remote Personal Home creation', () => {
+  it.each([
+    { decision: 'decline services', conflicts: true, refusal: 'service_reconciliation_declined' },
+    { decision: 'decline channel', conflicts: true, refusal: 'release_channel_switch_declined' },
+    { decision: 'accept both', conflicts: true, refusal: null },
+    { decision: 'no conflicts', conflicts: false, refusal: null },
+  ])('handles $decision using the Desktop SSH result parser', async ({ decision, conflicts, refusal }) => {
+    runRemoteTextSyncMock.mockReset();
+    const descriptor = {
+      v: 1,
+      homeServerIdentityId: 'srv_remote_home',
+      canonicalServerUrl: 'http://127.0.0.1:43123',
+      revision: 1,
+      endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }],
+    };
+    const createCommands: string[] = [];
+    runRemoteTextSyncMock.mockImplementation(({ remoteCommand }: { remoteCommand: string }) => {
+      let output: object;
+      if (remoteCommand.includes("'service' 'list' '--json'")) {
+        output = { ok: true, data: { services: conflicts ? [{
+          serviceType: 'daemon', label: 'happier-daemon.stable', ring: 'stable', targetMode: 'pinned', running: true,
+        }] : [] } };
+      } else if (remoteCommand.includes("'self' 'release-channel' 'status' '--json'")) {
+        output = { ok: true, data: { defaultReleaseChannel: conflicts ? 'stable' : 'preview', managedReleaseChannels: [] } };
+      } else if (remoteCommand.includes("'home' 'create'")) {
+        createCommands.push(remoteCommand);
+        output = {
+          v: 1,
+          ok: true,
+          kind: 'personal_home_create',
+          data: {
+            status: 'complete',
+            profileId: 'remote-profile',
+            homeServerIdentityId: descriptor.homeServerIdentityId,
+            canonicalServerUrl: descriptor.canonicalServerUrl,
+            accountCreated: true,
+            channel: 'preview',
+            mode: 'system',
+            descriptor,
+            accountServiceLink: { kind: 'not_requested' },
+          },
+        };
+      } else {
+        throw new Error(`Unexpected SSH command: ${remoteCommand}`);
+      }
+      return { status: 0, stdout: JSON.stringify(output), stderr: '' };
+    });
+
+    const kind = createRemoteSshManageHostTaskKind({
+      resolveHostTrust: async () => ({ status: 'trusted' }),
+      testConnection: async () => {},
+      installRemoteCli: async () => {},
+      runDaemonServiceCommand: async () => {},
+      runRelayRuntimeCommand: async () => {},
+      runPersonalHomeCommand: runRemotePersonalHomeCommandDefault,
+    });
+    const prompts: string[] = [];
+    const result = kind.run({
+      params: {
+        action: 'personalHome.create',
+        channel: 'preview',
+        relayRuntime: { channel: 'preview', mode: 'system' },
+        ssh: { target: 'dev@example.test', auth: 'agent' },
+      },
+      emit: () => undefined,
+      prompt: async ({ kind }) => {
+        prompts.push(kind);
+        return kind === 'daemon.replaceRemoteBackgroundServices'
+          ? { replaceExistingServices: decision !== 'decline services' }
+          : { switchDefaultReleaseChannel: decision !== 'decline channel' };
+      },
+    });
+
+    if (refusal) {
+      await expect(result).rejects.toMatchObject({ code: refusal });
+      expect(createCommands).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({ personalHome: { status: 'complete' } });
+      expect(createCommands).toHaveLength(1);
+      expect(createCommands[0]?.match(/--(?:replace-services|switch-channel)\b/g) ?? [])
+        .toEqual(conflicts ? ['--replace-services', '--switch-channel'] : []);
+    }
+    const expectedPrompts = conflicts
+      ? ['daemon.replaceRemoteBackgroundServices', 'releaseChannel.switchDefaultForSetup']
+      : [];
+    expect(prompts).toEqual(decision === 'decline services' ? expectedPrompts.slice(0, 1) : expectedPrompts);
+  });
+});
 
 describe('runRemoteDaemonServiceCommandDefault', () => {
   it('uses the canonical background-service command surface for remote lifecycle actions', async () => {
@@ -147,6 +237,25 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       args: ['home', 'create', '--json'],
       resultContract: 'create',
     })).resolves.toEqual(envelope);
+  });
+
+  it('rejects ordinary JSON for a remote Home status task', async () => {
+    runRemoteTextSyncMock.mockReset();
+    runRemoteTextSyncMock.mockReturnValue({
+      status: 0,
+      stdout: JSON.stringify({ ok: true, data: { running: false } }),
+      stderr: '',
+    });
+
+    await expect(runRemotePersonalHomeCommandDefault({
+      ssh: { target: 'dev@example.test', auth: 'agent' },
+      auth: { mode: 'agent' },
+      knownHostsMode: 'system',
+      channel: 'stable',
+      mode: 'user',
+      args: ['home', 'status', '--json', '--channel', 'stable', '--mode', 'user'],
+      resultContract: 'task',
+    })).rejects.toMatchObject({ code: 'invalid_cli_response' });
   });
 
   it('rejects a successful remote Home task envelope whose data is not an object', async () => {
