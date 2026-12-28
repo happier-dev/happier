@@ -437,6 +437,7 @@ vi.mock('@/agents/catalog/agentUniverse', async (importOriginal) => ({
   listAgentUniverseIds: () => ['codex'],
 }));
 vi.mock('@/utils/platform/navigateWithBlurOnWeb', () => ({
+  blurActiveElementOnWeb: keyboardDismissSpy,
   navigateWithBlurOnWeb: navigateWithBlurOnWebSpy,
 }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
