@@ -300,6 +300,7 @@ type PiRuntimeTurnOperations = Readonly<{
     delivery?: 'followUp',
     onAccepted?: () => void,
     images?: PiRpcImage[],
+    signal?: AbortSignal,
   ): Promise<void>;
   steerInFlightTurn(request: AgentSessionSendRequest, message: string, images?: PiRpcImage[]): Promise<void>;
   waitForTurnCompletion(opts?: Readonly<Record<string, unknown>>): Promise<void>;
@@ -591,7 +592,7 @@ function createRuntimeOperations(params: Readonly<{
   rpc: PiJsonStreamRpcClient;
   logger: PluginLoggerService;
   initialSessionId: string | null;
-  supportsAgentSettled: boolean;
+  supportsAgentSettled: boolean | Promise<boolean>;
   forkSourceProviderSessionId?: string;
   nativeTurnFork?: Readonly<{
     extensionPath: string;
@@ -616,6 +617,10 @@ function createRuntimeOperations(params: Readonly<{
   const admissionOutput = createAgentSessionPreAdmissionOutput((event, emittedAtMs = Date.now()) => {
     params.publishRuntimeEvent({ ...event, emittedAtMs });
   });
+  let supportsAgentSettled = params.supportsAgentSettled;
+  if (typeof supportsAgentSettled !== 'boolean') {
+    void supportsAgentSettled.then(supported => { supportsAgentSettled = supported; });
+  }
   const mcpServerNames = new Set(params.mcpServerNames);
   const nativeMcpCalls = new Map<string, string>();
   const nativeMcpToolAliases = new Map<string, string>();
@@ -1029,7 +1034,7 @@ function createRuntimeOperations(params: Readonly<{
     }
     const nativeLengthStop = readPiAgentEndStopReason(record) === 'length';
     const agentEndBoundary = classifyPiAgentEndBoundary(record, {
-      supportsAgentSettled: params.supportsAgentSettled,
+      supportsAgentSettled: supportsAgentSettled === true,
       piRetryableProviderFailure: activeTurnProviderFailure?.diagnostic.piRetryable,
     });
     if (agentEndBoundary === 'retrying') {
@@ -1237,7 +1242,11 @@ function createRuntimeOperations(params: Readonly<{
       delivery?: 'followUp',
       onAccepted: () => void = () => undefined,
       images?: PiRpcImage[],
+      signal?: AbortSignal,
     ): Promise<void> {
+      // The version affects settlement as soon as Pi can answer the first prompt.
+      if (typeof supportsAgentSettled !== 'boolean') await supportsAgentSettled;
+      signal?.throwIfAborted();
       if (pendingPromptAdmission) {
         throw new Error('Pi prompt admission is already in progress');
       }
@@ -1252,7 +1261,7 @@ function createRuntimeOperations(params: Readonly<{
             if (kind === 'message_end' && extractAssistantText(record.message) !== null) {
               return { kind: 'transcript-message-committed', turnId };
             }
-            if (classifyPiAgentEndBoundary(record, { supportsAgentSettled: params.supportsAgentSettled }) === 'final') {
+            if (classifyPiAgentEndBoundary(record, { supportsAgentSettled: supportsAgentSettled === true }) === 'final') {
               return { kind: 'turn-complete', turnId };
             }
             return { kind: kind ?? '' };
@@ -1628,6 +1637,7 @@ function createPiConversationRuntime(params: Readonly<{
               accepted = true;
             },
             images,
+            options?.signal,
           );
         }
         return { status: 'admitted' };
@@ -1818,14 +1828,18 @@ async function createPiConversationRuntimeOperations(
     );
   }
   const launchVersionPhase = 'Pi launch version probe';
-  const nativeVersion = requestAuthProducerVersion ?? await readPiVersionOutput(
-    params.services.exec, executable, launchVersionPhase, sessionOpenLifecycle ?? undefined,
-  ).catch(() => {
-    sessionOpenLifecycle?.remainingMs(launchVersionPhase);
-    params.logger.warn('[PiRuntime] Could not read the Pi launch version');
-    return undefined;
-  });
-  const managedVersion = resolutionClass === 'managed' ? nativeVersion : undefined;
+  const nativeVersionProbe = requestAuthProducerVersion !== null ? Promise.resolve(requestAuthProducerVersion)
+    : readPiVersionOutput(params.services.exec, executable, launchVersionPhase, sessionOpenLifecycle ?? undefined)
+      .catch(() => {
+        try { params.logger.warn('[PiRuntime] Could not read the Pi launch version'); }
+        catch { /* A retired logger cannot change the probe result. */ }
+        return undefined;
+      });
+  // Managed launch arguments and an already-running held turn can need the version from the first record.
+  const requiresLaunchVersion = resolutionClass === 'managed' || params.adoptsHeldAgent === true;
+  const launchVersion = requiresLaunchVersion ? await nativeVersionProbe : requestAuthProducerVersion ?? undefined;
+  if (requiresLaunchVersion && launchVersion === undefined) sessionOpenLifecycle?.remainingMs(launchVersionPhase);
+  const managedVersion = resolutionClass === 'managed' ? launchVersion : undefined;
   let happierToolsExtension = params.happierToolsExtension;
   if (!happierToolsExtension) {
     // The bridge observes extension input even when no host tools or MCP servers are configured.
@@ -1868,10 +1882,22 @@ async function createPiConversationRuntimeOperations(
   // The Session opener supplies Pi's admitted launch overlay. The broker
   // substitutes the credential in that same environment slot.
   const environmentVariablePresent = Object.hasOwn(spec.launch.env, PI_PROVIDER_SECRET_ENV_KEY);
+  const processSpawn = params.services.exec.clients.spawn(spec, sessionOpenLifecycle || params.nativeLaunch ? {
+    ...(sessionOpenLifecycle ? { signal: sessionOpenLifecycle.signal } : {}),
+    ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
+  } : undefined);
+  const handle = sessionOpenLifecycle
+    ? await sessionOpenLifecycle.waitFor(
+      processSpawn,
+      'process startup',
+      async (lateHandle) => await lateHandle.dispose(),
+    )
+    : await processSpawn;
   const reportStartupExit = async (error: unknown): Promise<void> => {
     if (!happierSessionId || !(error instanceof PiRpcProcessExitError)) return;
     const stderr = error.readStartupStderr();
     if (!stderr) return;
+    const nativeVersion = await nativeVersionProbe;
     const launchCompatibility = nativeVersion === undefined ? null : resolvePiRequestAuthCompatibility(nativeVersion);
     const observedVersion = launchCompatibility && 'version' in launchCompatibility ? launchCompatibility.version : null;
     const version = requestAuthProducerVersion ?? observedVersion ?? await readPiVersionOutput(
@@ -1898,17 +1924,6 @@ async function createPiConversationRuntimeOperations(
       // A retired diagnostic service cannot replace the startup failure.
     }
   };
-  const processSpawn = params.services.exec.clients.spawn(spec, sessionOpenLifecycle || params.nativeLaunch ? {
-    ...(sessionOpenLifecycle ? { signal: sessionOpenLifecycle.signal } : {}),
-    ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
-  } : undefined);
-  const handle = sessionOpenLifecycle
-    ? await sessionOpenLifecycle.waitFor(
-      processSpawn,
-      'process startup',
-      async (lateHandle) => await lateHandle.dispose(),
-    )
-    : await processSpawn;
   const subscribers = new Set<PiConversationEventHandler>();
   // Eager startup can emit conversation output before the host can attach its watcher.
   // Internal observers still receive events immediately; only the first consumer drains this history.
@@ -2186,7 +2201,9 @@ async function createPiConversationRuntimeOperations(
     rpc,
     logger: params.logger,
     initialSessionId: params.initialSessionId ?? null,
-    supportsAgentSettled: supportsPiAgentSettled(nativeVersion ?? ''),
+    supportsAgentSettled: requiresLaunchVersion || launchVersion !== undefined
+      ? supportsPiAgentSettled(launchVersion ?? '')
+      : nativeVersionProbe.then(version => supportsPiAgentSettled(version ?? '')),
     forkSourceProviderSessionId: params.forkSourceProviderSessionId,
     ...(params.nativeTurnFork ? { nativeTurnFork: {
       extensionPath: happierToolsExtension.extensionPath,

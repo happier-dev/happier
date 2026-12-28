@@ -1,9 +1,68 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describeEngine } from './engineContract';
 import { openSession, startRun } from './host';
 import { withPiEngine } from './pi';
 
 describeEngine('Pi', withPiEngine);
+
+it('keeps the first Pi extension notice and model discovery while the version probe is pending', () => {
+  const version = Promise.withResolvers<void>();
+  let startupOutputEmitted = false;
+  const message = 'Budget almost used during startup';
+  const modelId = 'claude-startup-model';
+  return withPiEngine(async engine => {
+    const exec = engine.services.exec as Pick<PluginServices['exec'], 'clients' | 'run'>;
+    const sessions = engine.runtime.sessions!;
+    let models: AgentSessionModelsSource | undefined;
+    const opening = openSession({
+      ...engine,
+      services: { ...engine.services, exec: {
+        ...exec,
+        async run(...args: Parameters<typeof exec.run>) {
+          if (args[0].args?.includes('--version')) await version.promise;
+          return exec.run(...args);
+        },
+      } },
+      runtime: { ...engine.runtime, sessions: { ...sessions, open(request, context) {
+        const session = context.session;
+        return sessions.open(request, { ...context, session: { ...session, services: {
+          ...session.services,
+          models: { bind(source) {
+            models = source;
+            return session.services.models.bind(source);
+          } },
+        } } });
+      } } },
+    }, 'First message');
+    try {
+      await vi.waitFor(() => expect(startupOutputEmitted).toBe(true));
+      expect(engine.vendor.prompts).toHaveLength(0);
+      version.resolve();
+      const conversation = await opening;
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.say('Local model answered.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => {
+        expect(conversation.shown()).toContain(message);
+        // Discovery is an unverified native observation, before the host's catalog admission.
+        expect(models?.read().models)
+          .toEqual(expect.arrayContaining([expect.objectContaining({ id: `anthropic/${modelId}` })]));
+      });
+    } finally {
+      version.resolve();
+      await (await opening).dispose();
+    }
+  }, false, {
+    records: [
+      { type: 'extension_ui_request', id: 'startup-notice', method: 'notify', message, notifyType: 'warning' },
+      { type: 'happier-pi-model-catalog', models: [{ provider: 'anthropic', id: modelId, name: 'Startup model', reasoning: true }] },
+    ],
+    emitted: () => { startupOutputEmitted = true; },
+  });
+});
 
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('Pi extension UI in a %s', (_surface, start) => {
   // Pi 1.8.0 RPC frames from a local extension, with a loopback scripted model.

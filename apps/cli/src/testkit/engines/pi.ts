@@ -31,7 +31,11 @@ const exited = (observed: { kind: 'exit'; exitCode: number } | { kind: 'signal';
 }) as Parameters<Native['finish']>[0];
 
 /** Pi's RPC mode: one JSON record per line over its own process. */
-export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor }) => Promise<void>, rawStdout = false) => withTempDir('happier-engine-pi-', async cwd => {
+export const withPiEngine = (
+  run: (engine: SimulatedEngine & { vendor: PiVendor }) => Promise<void>,
+  rawStdout = false,
+  startup?: Readonly<{ records: readonly JsonValue[]; emitted(): void }>,
+) => withTempDir('happier-engine-pi-', async cwd => {
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   const queued: string[] = [];
@@ -91,7 +95,9 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     const sessionId = resumed ?? `pi-native-${++conversations}`;
     let model = CATALOG[0]!;
     let effort = 'medium';
-    let catalogSent = !args.some(arg => arg.endsWith('model-discovery.mjs'));
+    let catalogSent = !args.some(arg => arg.endsWith('model-discovery.mjs'))
+      || startup?.records.some(record => typeof record === 'object' && record !== null && 'type' in record
+        && record.type === 'happier-pi-model-catalog');
     const write = async (record: JsonValue) => {
       const command = record as Command;
       const reply = (data: Readonly<Record<string, JsonValue>> = {}) =>
@@ -162,6 +168,13 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     }
     if (refusal !== null) native.finish(exited({ kind: 'exit', exitCode: 1 }, refusal));
     const client = peer?.handle ?? await fixture.spawn(spec);
+    if (startup) {
+      // The next I/O turn may deliver records as soon as the host acquires the handle.
+      setImmediate(async () => {
+        for (const record of startup.records) await native.emit(record);
+        startup.emitted();
+      });
+    }
     running += 1;
     void client.wait().then(() => {
       running -= 1;
