@@ -97,7 +97,9 @@ import { createHealthCheckSourceInstanceIdV1 } from "@happier-dev/protocol/deplo
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentFailedEventV1Schema, DeploymentReceiptEventSourceConfigV1Schema } from "@happier-dev/protocol/deployments/deploymentReceiptEventsV1";
 import type { AutomationSubjectV1, AutomationSubjectContextV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
 
-import { GITHUB_AUTOMATION_EVENT_CATALOG } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
+import { readGithubPullRequestChecks } from "../../../../../packages/plugins/scm-github/src/triage/checks";
+import { githubChecksSourceInstanceId, projectGithubChecksEventObservation, projectGithubChecksSourceEvents } from "../../../../../packages/plugins/scm-github/src/observations/githubChecksSource";
+import { GITHUB_AUTOMATION_EVENT_CATALOG, GITHUB_AUTOMATION_EVENT_LOCAL_IDS, githubAutomationEventRef } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
 import { normalizeGithubWebhookDelivery } from "../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization";
 import { buildTriageEntryRouteSegmentV1, TriageIssueTransitionV1Schema } from "@happier-dev/triage-protocol/v1";
 import { POSTHOG_PLUGIN_ID, POSTHOG_SOURCE_CONTRIBUTION_ID } from "../../../../../packages/plugins/posthog/src/posthogContracts";
@@ -2454,6 +2456,83 @@ describe("Automation Event admission", () => {
             }],
         });
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
+    });
+
+    it("admits different failed GitHub jobs on one PR head and rejoins redelivery", async () => {
+        const repository = { v: 1 as const, repositoryId: "77", owner: "acme", name: "widgets", nameWithOwner: "acme/widgets" };
+        const selection = { headSha: "a".repeat(40), pullRequestNumber: 7, selection: "all" as const };
+        const sourceInstanceId = githubChecksSourceInstanceId(repository.repositoryId, selection);
+        const declaration = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksCompleted);
+        if (!declaration) throw new Error("Missing GitHub checks event");
+        const eventRef = githubAutomationEventRef("checksCompleted");
+        const { payloadSchema } = declaration;
+        await seed({ eventRef, payloadSchema, sourceInstanceId });
+
+        const receivedAt = 1_786_363_201_000;
+        const read = async (id: string, name: string, observedAt = receivedAt) => {
+            const request = async ({ url }: { url: string }) => {
+                expect(url).toBe("https://api.github.com/graphql");
+                const contexts = {
+                    nodes: [{ __typename: "CheckRun", id, name, status: "COMPLETED", conclusion: "FAILURE",
+                        isRequired: true, detailsUrl: null, startedAt: null, completedAt: "2026-08-10T12:00:00Z",
+                        checkSuite: { createdAt: "2026-08-10T12:00:00Z" } }],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                };
+                const pullRequest = { headRefOid: selection.headSha, commits: { nodes: [
+                    { commit: { oid: selection.headSha, statusCheckRollup: { contexts } } },
+                ] } };
+                return { status: 200, headers: {},
+                    body: new TextEncoder().encode(JSON.stringify({ data: { repository: { pullRequest } } })) };
+            };
+            const surface = await readGithubPullRequestChecks({
+                route: repository, headSha: selection.headSha, observation: selection,
+            }, { client: { request, requestWithoutFollowingRedirects: request },
+                now: () => receivedAt, signal: new AbortController().signal });
+            const event = projectGithubChecksSourceEvents({
+                repositoryId: repository.repositoryId, nameWithOwner: repository.nameWithOwner,
+            }, surface).events.find(
+                projected => projected.eventRef.localId === eventRef.localId);
+            if (!event) throw new Error("Expected completed checks from the GitHub response");
+            return projectGithubChecksEventObservation(event, { sourceInstanceId, sourceContractVersion: 1 }, observedAt);
+        };
+
+        const first = await read("check-a", "build");
+        const second = await read("check-b", "lint");
+        const duplicate = await read("check-b", "lint", receivedAt + 1_000);
+        const admit = (reading: typeof first) => admitAutomationEventV1({
+            accountId: ACCOUNT_ID, caller: { ...caller, pluginId: eventRef.pluginId },
+            input: {
+                ...input(), eventRef: reading.eventRef, occurrenceId: reading.occurrenceId, payload: reading.payload,
+                occurredAt: reading.occurredAt, observationReceivedAt: reading.observationReceivedAt,
+            },
+        });
+        const original = (await admit(first)).results[0];
+        if (original?.kind !== "admitted") throw new Error(`Expected to admit the first job, got ${JSON.stringify(original)}`);
+        await db.automationRun.update({
+            where: { id: original.runId },
+            data: { state: "succeeded", finishedAt: new Date() },
+        });
+        const outcome = (await admit(second)).results[0];
+        if (outcome?.kind !== "admitted") throw new Error(`Expected to admit the second job, got ${JSON.stringify(outcome)}`);
+        await expect(admit(duplicate)).resolves.toMatchObject({ results: [{ kind: "rejoined", runId: outcome.runId }] });
+        await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(2);
+
+        async function readAdmittedPayload(runId: string) {
+            const run = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+            if (!run.triggerEvidenceEnvelope) throw new Error("Missing GitHub Event evidence");
+            const envelope = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(run.triggerEvidenceEnvelope));
+            if (envelope.t !== "plain") throw new Error("Expected plain GitHub Event evidence");
+            const evidence = AutomationOccurrenceEvidenceV1Schema.parse(envelope.v);
+            if (evidence.kind !== "pluginEvent") throw new Error("Expected GitHub Event evidence");
+            return evidence.payload;
+        }
+        await expect(readAdmittedPayload(original.runId)).resolves.toMatchObject({
+            checks: { failedChecks: [{ key: "github-check-run:check-a", name: "build" }] },
+        });
+        await expect(readAdmittedPayload(outcome.runId)).resolves.toMatchObject({
+            checks: { failedChecks: [{ key: "github-check-run:check-b", name: "lint" }] },
+        });
+        expect(duplicate.payload).toEqual(second.payload);
     });
 
     it("starts Sentry investigations once for each open transition across a resolved issue", async () => {

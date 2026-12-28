@@ -223,6 +223,10 @@ export const GITHUB_CHECKS_SNAPSHOT_SCHEMA = {
     selection: { type: 'string', enum: ['all', 'required'] },
     state: { type: 'string', enum: ['passed', 'failed', 'pending', 'neutral', 'none', 'unknown', 'superseded'] },
     complete: { type: 'boolean' }, passed: { type: 'boolean' },
+    failedChecks: { type: 'array', items: {
+      type: 'object', additionalProperties: false,
+      properties: { key: { type: 'string', minLength: 1 }, name: { type: 'string' } }, required: ['key', 'name'],
+    } },
     failure: { type: 'object', additionalProperties: false, properties: {
       class: { type: 'string', enum: ['authentication', 'permission', 'rateLimit', 'transient', 'unsupportedContract', 'unknown'] },
       code: { type: 'string', minLength: 1 }, retryNotBeforeMs: { type: 'number' },

@@ -27,6 +27,8 @@ export type GithubChecksConditionSnapshotV1 = Readonly<{
   state: (typeof GITHUB_CHECKS_CONDITION_STATES_V1)[number];
   complete: boolean;
   passed: boolean;
+  /** Only in the published event: which checks failed, by GitHub's own check IDs, so two failed job sets differ. */
+  failedChecks?: readonly Readonly<{ key: string; name: string }>[];
   failure?: GithubResponseFailureV1;
 }>;
 

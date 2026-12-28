@@ -16,7 +16,6 @@ export type GithubChecksEventObservationV1 = Readonly<{
   payload: GithubAutomationEventPayloadV1;
   occurrenceId: string;
   providerOccurredAtMs: number | null;
-  failedCheckNames: readonly string[];
 }>;
 
 /** One checks-event projection for Automation sources, scoped CI triggers and their checkpoint waiter. */
@@ -30,18 +29,19 @@ export function projectGithubChecksSourceEvents(repository: GithubAutomationEven
   const evidenceKey = createHash('sha256').update(JSON.stringify([snapshot, surface.observations])).digest('base64url');
   const occurrenceId = `${githubChecksSourceInstanceId(repository.repositoryId, snapshot)}:${evidenceKey}`;
   const events: GithubChecksEventObservationV1[] = [];
-  const failedCheckNames: string[] = [];
+  const failedChecks: { key: string; name: string }[] = [];
   let providerOccurredAtMs: number | null = null;
   for (const check of surface.observations) {
-    if (readGithubCheckOutcomeV1(check) === 'failed') failedCheckNames.push(check.name);
+    if (readGithubCheckOutcomeV1(check) === 'failed') failedChecks.push({ key: check.key, name: check.name });
     const timestamp = check.completedAtMs ?? check.startedAtMs ?? check.checkSuiteCreatedAtMs;
     if (timestamp !== undefined && timestamp !== null) {
       providerOccurredAtMs = Math.max(providerOccurredAtMs ?? timestamp, timestamp);
     }
   }
+  failedChecks.sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
   for (const kind of ['checksCompleted', 'checksFailed', 'checksPassed'] as const) {
     if (!githubChecksEventMatches(GITHUB_AUTOMATION_EVENT_LOCAL_IDS[kind], snapshot)) continue;
-    events.push({ ...normalizeGithubAutomationEvent({ kind, repository, checks: snapshot }), occurrenceId, providerOccurredAtMs, failedCheckNames });
+    events.push({ ...normalizeGithubAutomationEvent({ kind, repository, checks: { ...snapshot, failedChecks } }), occurrenceId, providerOccurredAtMs });
   }
   return { snapshot, evidenceKey, events };
 }

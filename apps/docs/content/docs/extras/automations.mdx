@@ -1091,6 +1091,11 @@ an issue that carries `agent-ok`, use **Contains** on `/issue/labels`. To react
 specifically to the addition of `agent-ok`, choose **GitHub issue labeled**
 and match `/label` to `agent-ok`.
 
+GitHub pull request checks events in 0.3 development builds include
+`checks.failedChecks`, a list of the failed checks' names and GitHub observation keys
+sorted by key. A rerun with a new GitHub check ID has a new key. Retained
+events from earlier versions may omit the list.
+
 In unreleased 0.3, a pull request Workflow Run waits for an editor to approve
 its exact head commit when the head comes from a fork, or when the event doesn't
 name the head's repository, as with Azure DevOps. A branch of the repository
