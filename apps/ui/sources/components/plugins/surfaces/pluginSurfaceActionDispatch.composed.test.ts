@@ -9325,12 +9325,10 @@ describe('client Action declared SessionTarget admission', () => {
         // A press on the host's own control is the yes; a call from the external plugin's page still asks.
         const expectQuestion = expectConfirmation && !hostControl;
         const { PLUGIN_MANIFEST: AUTHORED_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
-        const { compactPluginJsonSchemaV2 } = await import('@happier-dev/protocol/plugins/actions/compactPluginJsonSchema');
-        // The bundle publishes this Action's schema with its repeated parts shared. As authored it is six times as
-        // large and overflows the validator's stack, which no installed plugin does.
-        const PLUGIN_MANIFEST: typeof AUTHORED_MANIFEST = { ...AUTHORED_MANIFEST, contributes: { ...AUTHORED_MANIFEST.contributes,
-            actions: AUTHORED_MANIFEST.contributes?.actions?.map(action => action.id !== 'sessions/run-configured-v1' || !action.inputSchema ? action
-                : { ...action, inputSchema: compactPluginJsonSchemaV2(action.inputSchema) }) } };
+        const { compactActionSchemas } = await import('../../../../../cli/scripts/build-owned/bundledPlugins/actionSchemas');
+        const normalized = ingestPluginManifestV2(compactActionSchemas(AUTHORED_MANIFEST));
+        if (!normalized.ok) throw new Error(JSON.stringify(normalized.diagnostics));
+        const PLUGIN_MANIFEST = normalized.manifest;
         const { activate: activateTriageAccount } = await import('../../../../../../packages/plugins/triage/src/accountRuntime');
         const { resolveTriageActionInstructionV1 } = await import('../../../../../../packages/plugins/triage/src/sessions/actionResolution');
         const { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
@@ -9345,8 +9343,6 @@ describe('client Action declared SessionTarget admission', () => {
         const { listProjectsForActions } = await import('@/sync/ops/actions/listProjects');
         const declaration = PLUGIN_MANIFEST.contributes?.actions?.find(action => action.id === 'sessions/run-configured-v1');
         if (!declaration || declaration.execution.target !== 'account') throw new Error('Configured handoff must use its single portable Account declaration');
-        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
-        if (!normalized.ok) throw new Error(JSON.stringify(normalized.diagnostics));
         if (compose) {
             const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
             await prepareSessionDraftPersistenceStorage();
