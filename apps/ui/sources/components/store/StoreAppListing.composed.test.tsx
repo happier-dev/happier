@@ -219,9 +219,16 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
       freshness: { state: 'fresh', fetchedAtMs: 1 },
       entries: [], diagnostics: [],
       discovery: {
-        items: [{ id: 'kuma', title: 'Uptime Kuma', description: 'Watch service availability.',
-          reference: { type: 'registryItem', kind: 'app', sourceId, itemId: 'uptime-kuma' } }],
-        categories: [{ id: 'monitoring', title: 'Monitoring', items: ['kuma'] }],
+        items: [
+          { id: 'extension', title: 'Reader',
+            reference: { type: 'registryItem', kind: 'browserExtension', sourceId, itemId: 'uptime-kuma' } },
+          { id: 'kuma', title: 'Uptime Kuma', description: 'Watch service availability.',
+            reference: { type: 'registryItem', kind: 'app', sourceId, itemId: 'uptime-kuma' } },
+        ],
+        categories: [
+          { id: 'reading', title: 'Reading', items: ['extension'] },
+          { id: 'monitoring', title: 'Monitoring', items: ['kuma'] },
+        ],
         jobs: [],
       },
     }) });

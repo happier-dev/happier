@@ -3,10 +3,10 @@ import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark'
 import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { storeEditorialGroupKey } from './storeEditorialIdentity';
 
-type RegistryItemIdentity = Pick<RegistryCatalogItemSummary, 'sourceId' | 'itemId'>;
+type RegistryItemIdentity = Pick<RegistryCatalogItemSummary, 'kind' | 'sourceId' | 'itemId'>;
 
 export function storeRegistryCurationIdentity(item: RegistryItemIdentity): string {
-  return JSON.stringify([item.sourceId, item.itemId]);
+  return JSON.stringify([item.kind, item.sourceId, item.itemId]);
 }
 
 type StoreCuratedCategory = Readonly<{
