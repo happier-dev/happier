@@ -1,4 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { createAccountPqCurrentBindingSigningInput } from '../../crypto/accountPqCurrentBinding.js';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../../crypto/accountPqEnrollment.js';
+import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import type { InternalTaskActionOutput } from '../internalTaskActions.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -513,10 +517,21 @@ describe('for whom a folder press delivers keys', () => {
     const listed = ['ada', 'stranger'];
     const opened = openArtifactSealedHeaderV1({ projectSource: { id: 'project', owner: { kind: 'team', teamId: 'studio' } },
       sealedFor: { artifactId: 'theirs', ownerAccountId: 'manager' } }, 'theirs')!;
+    const recipients = await Promise.all(listed.map(async recipientAccountId => {
+      const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: 'srv_folder-press', accountId: recipientAccountId, recoverySecret: randomBytes(32), randomBytes,
+      });
+      return { recipientAccountId, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
+        signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk,
+        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(proof.binding)),
+        contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+      };
+    }));
     const reached = async (record: object) => {
-      const { admits } = await admitArtifactRecipientsV1({ artifactId: 'theirs', ownerAccountId: 'manager', access: 'admin', encryptionMode: 'e2ee', dataEncryptionKey: 'key',
-        callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG), recipients: listed.map(recipientAccountId => ({ recipientAccountId, encryptedDataKey: null,
-          contentPublicKeyFingerprint: 'print', recipientContentPublicKeyFingerprint: null, contentKey: { status: 'available' } })) } as never, {
+      const { admits } = await admitArtifactRecipientsV1({
+        artifactId: 'theirs', ownerAccountId: 'manager', access: 'admin', encryptionMode: 'e2ee', dataEncryptionKey: 'key',
+        callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG), recipients,
+      }, {
         accountId: 'me', readOpenedItem: async () => ({ ...opened, privateDetails: null }),
         readRecorded: async () => admitFolderPressRecipientsV1({ ...empty, folders: [{ id: 'folder', audience: audience() }], ...record },
           { ...press, input: { ...press.input, principal: account('ada') } }, 'me') });

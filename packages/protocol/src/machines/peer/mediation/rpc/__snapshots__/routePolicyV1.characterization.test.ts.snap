@@ -3991,6 +3991,22 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "actionSpecId": "testInbox.code.read",
+    "method": "daemon.testInbox.code.read.v1",
+    "ownerPacket": "PMS-5",
+    "rationale": "Finite Project execution requires its original admitted Action and exact Machine authority before the incumbent finite operation accepts work.",
+    "requesterExecutionIsolationRequired": true,
+    "routeClass": "server_required",
+    "rpcClassification": "action_spec_bound",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "auth",
+    "sharedMachineAccess": "use",
+  },
+  {
     "actionSpecId": "projects.prepare",
     "method": "daemon.projects.prepare.v1",
     "ownerPacket": "PMS-5",
