@@ -43,7 +43,7 @@ import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
-import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import {
   adoptServerProfileHomeConnectionDescriptor,
@@ -1014,7 +1014,7 @@ export async function runCliAccountServiceSetupEntry(
               });
             }
           } finally {
-            await acquired.close();
+            await closeTerminalAuthEnrollmentRuntime(acquired, 'retrying Home setup');
           }
         };
         const createEnrollmentAdapters = (

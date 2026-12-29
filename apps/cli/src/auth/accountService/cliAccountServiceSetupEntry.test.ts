@@ -103,6 +103,7 @@ vi.mock('./cliAuthEntryClient', () => ({
 vi.mock('@/auth/terminalAuthEnrollmentRuntime', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/auth/terminalAuthEnrollmentRuntime')>();
   return {
+    ...actual,
     acquireTerminalAuthEnrollmentRuntime: (...args: Parameters<typeof actual.acquireTerminalAuthEnrollmentRuntime>) =>
       'descriptor' in args[0] && !args[0].descriptor
         ? actual.acquireTerminalAuthEnrollmentRuntime(...args)
@@ -1637,7 +1638,7 @@ describe('production CLI Account Service approval continuation', () => {
     expect(registerMachineWithAuthenticatedHomeRuntimeMock).not.toHaveBeenCalled();
   });
 
-  it('commits the verified Home bearer before a failed mode read and retries only material readiness', async () => {
+  it('continues once after retrying material readiness even if releasing the Home connection fails', async () => {
     const harness = await configureProductionJourney({ modeStatus: 503 });
     const result = runCliAccountServiceSetupEntry({
       endpoint: accountService.endpoint,
@@ -1667,6 +1668,7 @@ describe('production CLI Account Service approval continuation', () => {
     harness.setModeStatus(200);
     if (failed.kind !== 'failure' || !failed.retry) throw new Error('Expected material retry continuation');
     const acquisitionsBeforeRetry = acquireTerminalAuthEnrollmentRuntimeMock.mock.calls.length;
+    closeHomeTransportMock.mockRejectedValueOnce(new Error('Home connection close failed'));
     const retried = await failed.retry();
     expect(acquireTerminalAuthEnrollmentRuntimeMock).toHaveBeenCalledTimes(acquisitionsBeforeRetry + 1);
     expect(harness.modeRequests).toHaveLength(2);
