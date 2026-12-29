@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { RoleArtifactV1Schema, resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -30,6 +30,10 @@ import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointe
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { CommitOnBlurField } from '@/components/ui/forms/CommitOnBlurField';
+import { useCommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
+import { useCommitOnBlurDrafts } from '@/components/ui/forms/useCommitOnBlurDrafts';
+import { useMemoryOffline } from '@/components/memory/useMemoryOffline';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Switch } from '@/components/ui/forms/Switch';
 import {
   PageHeader,
@@ -73,6 +77,8 @@ import { isRoleRemovable } from './roleRemoval';
 import { t } from '@/text';
 import { collectRoleTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -199,11 +205,11 @@ export const RoleDetailScreen = React.memo(function RoleDetailScreen(
       </ItemList>
     );
   }
-  return <RoleDetail key={entry.roleId} entry={entry} />;
+  return <RoleDetail key={JSON.stringify([scope && serverAccountScopeKeySuffix(scope), entry.roleId])} entry={entry} scope={scope} />;
 });
 
 const RoleDetail = React.memo(function RoleDetail(
-  props: Readonly<{ entry: RoleCatalogEntry }>,
+  props: Readonly<{ entry: RoleCatalogEntry; scope: ServerAccountScope | null }>,
 ) {
   const { entry } = props;
   const { originalRole, role } = entry;
@@ -212,13 +218,6 @@ const RoleDetail = React.memo(function RoleDetail(
   const engine = presentEngine(role.engine);
   const roleMark = useRoleMark();
   const sessionCount = useRoleSessionCount(entry.roleId);
-  // The page title is the name, edited in place: a renamed own role commits when focus leaves it.
-  const [nameDraft, setNameDraft] = React.useState(role.name);
-  const lastNameRef = React.useRef(role.name);
-  if (lastNameRef.current !== role.name) {
-    lastNameRef.current = role.name;
-    setNameDraft(role.name);
-  }
   // Your own roles and roles shared with you to edit save to their Artifact; everything else is an override.
   const ownRole =
     (entry.source === 'user' || entry.source === 'shared') &&
@@ -259,6 +258,21 @@ const RoleDetail = React.memo(function RoleDetail(
     },
     [entry.override, entry.revision, entry.roleId, originalRole, ownRole],
   );
+
+  const { offline, since, notice } = useMemoryOffline(props.scope?.serverId ?? '');
+  const drafts = useCommitOnBlurDrafts(!offline);
+  const title = useCommitOnBlurDraft({
+    value: role.name, offline, registerDraft: ownRole ? drafts.registerDraft : undefined,
+    normalize: text => text.trim() || role.name,
+    onCommit: (name, startedFrom) => startedFrom === role.name ? commit({ name })
+      : reportRoleSaveResult({ ok: false, error: 'version_mismatch', errorCode: 'version_mismatch' }),
+  });
+  const isDirtyRef = React.useRef(false);
+  const prepareGuard = useEventCallback(async () => { isDirtyRef.current = !(await drafts.save(true)); });
+  const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
+    navigation: useNavigation(), isDirty: isDirtyRef.current, isDirtyRef, prepareGuard,
+    readDirtyOnUnload: drafts.readDirty, tag: 'RoleDetail.beforeRemove',
+  });
 
   // A user/shared role's id is its Artifact id; the sheet owns grant permissions. Share is the
   // header's visible action (lab `settings-R`); the rare operations stay in ⋯.
@@ -331,6 +345,7 @@ const RoleDetail = React.memo(function RoleDetail(
                     await roleActions.remove(entry.roleId, entry.revision),
                   )
                 ) {
+                  allowSavedNavigation();
                   leave(router, ROLES_COLLECTION_ROOT, 'RoleDetail.deleted');
                 }
               },
@@ -338,7 +353,7 @@ const RoleDetail = React.memo(function RoleDetail(
           ]
         : []),
     ],
-    [entry, role, router],
+    [allowSavedNavigation, entry, role, router],
   );
 
   const meta: PageHeaderMetaFact[] = [
@@ -358,18 +373,14 @@ const RoleDetail = React.memo(function RoleDetail(
   return (
     <ItemList testID={`settings.roles.detail.${entry.roleId}`}>
       <PageHeader
-        title={roleDisplayName(role)}
-        titleEditor={ownRole ? {
-          value: nameDraft,
+        title={ownRole ? title.draft : roleDisplayName(role)}
+        titleEditor={ownRole && !offline ? {
+          value: title.draft,
           placeholder: t('roles.settings.newRoleName'),
           accessibilityLabel: t('roles.settings.nameTitle'),
           testID: 'settings.roles.detail.title',
-          onChangeText: setNameDraft,
-          onCommit: (value) => {
-            const name = value.trim();
-            if (name && name !== role.name) void commit({ name });
-            else setNameDraft(role.name);
-          },
+          onChangeText: title.onChangeText,
+          onCommit: title.onBlur,
         } : undefined}
         meta={meta}
         leading={<PageHeaderMarkSlot>{roleMark(role, 28, entry.roleId)}</PageHeaderMarkSlot>}
@@ -391,6 +402,8 @@ const RoleDetail = React.memo(function RoleDetail(
         }
         alwaysShowTitle
       />
+      {notice ? <SurfaceFreshnessLine testID="settings.roles.detail.offline" glyph="cloud-slash" asOf={since}
+        reason={t(notice)} /> : null}
       <ItemGroup
         title={t('roles.settings.instructionsTitle')}
         description={
@@ -423,6 +436,8 @@ const RoleDetail = React.memo(function RoleDetail(
       >
         <RoleInstructionsField
           value={instructionsText}
+          offline={offline}
+          registerDraft={drafts.registerDraft}
           onCommit={(text, startedFrom) => {
             if (ownRole && startedFrom !== instructionsText) {
               return reportRoleSaveResult({ ok: false, error: 'version_mismatch', errorCode: 'version_mismatch' });
@@ -614,7 +629,10 @@ function RolePreviewBlock(props: Readonly<{ block: string }>) {
  * pressing them. The stored text is exactly what the field holds; only the reading is structured.
  */
 function RoleInstructionsField(
-  props: Readonly<{ value: string; onCommit: (value: string, startedFrom: string) => Promise<boolean> }>,
+  props: Readonly<{
+    value: string; offline: boolean; registerDraft: RegisterCommitOnBlurDraft;
+    onCommit: (value: string, startedFrom: string) => Promise<boolean>;
+  }>,
 ) {
   const { theme } = useUnistyles();
   const [editing, setEditing] = React.useState(false);
@@ -630,7 +648,10 @@ function RoleInstructionsField(
         // Nothing written yet has no reading to rest as, so it shows as the box to write in.
         presentation={props.value.trim().length === 0 ? 'field' : 'document'}
         minLines={4}
-        autoFocus={editing}
+        autoFocus={editing && !props.offline}
+        editable={!props.offline}
+        offline={props.offline}
+        registerDraft={props.registerDraft}
         accessibilityLabel={t('roles.settings.instructionsTitle')}
         onCommit={props.onCommit}
         onDraftChange={startEditing}
@@ -644,6 +665,7 @@ function RoleInstructionsField(
       accessibilityRole="button"
       accessibilityLabel={t('roles.settings.instructionsTitle')}
       accessibilityHint={t('common.edit')}
+      disabled={props.offline}
       onPress={startEditing}
     >
       <HappierFieldTextBox

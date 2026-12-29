@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { useCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
+import { useCommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
 
 /** A page text field whose draft commits when focus leaves it (`useCommitOnBlurDraft`). */
 export function CommitOnBlurField(
@@ -12,6 +12,8 @@ export function CommitOnBlurField(
     minLines?: number;
     growWithText?: boolean;
     editable?: boolean;
+    offline?: boolean;
+    registerDraft?: RegisterCommitOnBlurDraft;
     placeholder?: string;
     testID?: string;
     onDraftChange?: (value: string) => void;

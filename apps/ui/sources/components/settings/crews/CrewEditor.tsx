@@ -19,6 +19,8 @@ import { CrewIconTiles } from '@/components/sessions/organization/CrewIconTiles'
 import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { useCommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
+import { useCommitOnBlurDrafts } from '@/components/ui/forms/useCommitOnBlurDrafts';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -50,7 +52,6 @@ import { CrewEditField } from './CrewEditField';
 import { CrewFinishSetup } from './CrewFinishSetup';
 import { authorCrewRowRole, copyCrewRowRole } from './crewRoleAuthoring';
 import { CrewRowAutomationSummary } from './CrewRowAutomationSummary';
-import type { CrewInstructionsDraft } from './CrewInstructionsField';
 import { acceptsCrewRole, CrewRosterRow, isCrewRoleUsed, type CrewRowSetupControl } from './CrewRosterRow';
 import { readCrewOwnership } from './crewOwnerGroups';
 import { crewRoleProblem, crewRowTitle } from './crewRowPresentation';
@@ -134,23 +135,7 @@ export function CrewEditor(props: CrewEditorProps) {
     const owner = savedDestination ? savedDestination.owner : selectedOwner;
     const editorId = React.useId();
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
-    const instructionDrafts = React.useRef(new Map<string, CrewInstructionsDraft>());
-    const registerInstructionsDraft = React.useCallback((rowId: string, draft: CrewInstructionsDraft) => {
-        instructionDrafts.current.set(rowId, draft);
-        return () => { instructionDrafts.current.delete(rowId); };
-    }, []);
-    const readInstructionsDirty = React.useCallback(() => {
-        for (const draft of instructionDrafts.current.values()) if (draft.readDirty()) return true;
-        return false;
-    }, []);
-    const saveInstructions = async (waitForSave: boolean) => {
-        const saved = await Promise.all([...instructionDrafts.current.values()].map(draft => draft.save(waitForSave)));
-        return saved.every(Boolean);
-    };
-    React.useEffect(() => {
-        if (!editable) return;
-        for (const draft of instructionDrafts.current.values()) if (draft.readDirty()) void draft.save(false);
-    }, [editable]);
+    const drafts = useCommitOnBlurDrafts(editable);
     // Adding a row chooses who does it, then asks for a name only when the Role does not give one.
     const [choosing, setChoosing] = React.useState<AddRow | null>(null);
     const [adding, setAdding] = React.useState<AddRow | null>(null);
@@ -189,18 +174,18 @@ export function CrewEditor(props: CrewEditorProps) {
     const prepareDeparture = useEventCallback(async () => {
         // The existing question lets the person keep editing or leave after a refused save.
         isDirtyRef.current = creating
-            ? isNewCrewDirty || readInstructionsDirty()
-            : !(await saveInstructions(true));
+            ? isNewCrewDirty || drafts.readDirty()
+            : !(await drafts.save(true));
     });
-    const prepareGuard = expanded.size > 0 || (!creating && isDirtyRef.current) ? prepareDeparture : undefined;
-    const readDirtyOnUnload = useEventCallback(() => isNewCrewDirty || readInstructionsDirty());
+    const prepareGuard = !viewOnly && (!defaultSubagents || expanded.size > 0) ? prepareDeparture : undefined;
+    const readDirtyOnUnload = useEventCallback(() => isNewCrewDirty || drafts.readDirty());
     const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
         navigation: useNavigation(),
         enabled: !defaultSubagents || prepareGuard !== undefined,
         isDirty: isDirtyRef.current,
         isDirtyRef,
         prepareGuard,
-        readDirtyOnUnload: expanded.size > 0 ? readDirtyOnUnload : undefined,
+        readDirtyOnUnload: prepareGuard ? readDirtyOnUnload : undefined,
         tag: 'CrewEditor.beforeRemove',
     });
     allowLeaving.current = allowSavedNavigation;
@@ -266,12 +251,12 @@ export function CrewEditor(props: CrewEditorProps) {
                 open={expanded.has(row.rowId)} focusJob={focusJobRowId === row.rowId} hasChildren={children.length > 0}
                 automations={row.as === 'session' ? <CrewRowAutomationSummary row={row}
                     scope={props.scope ?? null} api={props.api} roles={roles} /> : undefined}
-                registerInstructionsDraft={registerInstructionsDraft}
+                registerDraft={drafts.registerDraft}
                 onOpen={async () => {
                     const closing = expanded.has(row.rowId);
                     if (closing) {
-                        if (await instructionDrafts.current.get(row.rowId)?.save(false) === false) return;
-                    } else if (Platform.OS !== 'web' && expanded.size > 0) await saveInstructions(false);
+                        if (!(await drafts.save(false, row.rowId))) return;
+                    } else if (Platform.OS !== 'web' && expanded.size > 0) await drafts.save(false);
                     setExpanded(previous => {
                         const next = new Set(previous);
                         if (closing) next.delete(row.rowId);
@@ -393,7 +378,7 @@ export function CrewEditor(props: CrewEditorProps) {
 
     const contents = <>
         {defaultSubagents ? null : <CrewEditorHeader model={model} editable={editable} offline={offline}
-            rosterBlocked={parentIssues.length > 0} onIdentityDirtyChange={setIdentityDirty}
+            rosterBlocked={parentIssues.length > 0} registerDraft={drafts.registerDraft} onIdentityDirtyChange={setIdentityDirty}
             meta={[...(saved ? [
                 { key: 'owner', text: ownership?.yours ? t('crews.factYours')
                     : ownership?.teamId ? teamName ? t('crews.fromTeam', { name: teamName }) : t('crews.fromYourTeam') : sharedBy ? t('secrets.catalog.provenance.sharedBy', { owner: sharedBy }) : t('crews.factShared') },
@@ -456,8 +441,6 @@ export function CrewEditor(props: CrewEditorProps) {
     return defaultSubagents ? contents : <ItemList testID="crew.editor">{contents}</ItemList>;
 }
 
-type HeaderDraft = Readonly<{ text: string; from: string }>;
-
 /**
  * The page header with the name and description being typed. Their drafts live here, so a keystroke redraws the
  * header and the draft row in the rail, never the roster under it.
@@ -480,42 +463,43 @@ function CrewEditorHeader(props: Readonly<{
     const { model, editable } = props;
     const { crew, saved } = model.current;
     const creating = saved === null;
-    // `from` is what the Crew said when typing began: a name saved elsewhere meanwhile is never overwritten unasked.
-    const [nameDraft, setNameDraft] = React.useState<HeaderDraft>();
-    const [descriptionDraft, setDescriptionDraft] = React.useState<HeaderDraft>();
-    const name = nameDraft?.text ?? crew.name;
-    const description = descriptionDraft?.text ?? crew.description ?? '';
+    const { offline, registerDraft, onIdentityDirtyChange } = props;
+    const nameField = useCommitOnBlurDraft({
+        value: crew.name, offline, registerDraft,
+        normalize: text => text.trim() || crew.name,
+        onCommit: async (name, startedFrom) => await model.commit('identity',
+            current => current.name === name ? current : { ...current, name },
+            current => current.name === startedFrom) === null,
+    });
+    const descriptionField = useCommitOnBlurDraft({
+        value: crew.description ?? '', offline, registerDraft,
+        onCommit: async (text, startedFrom) => {
+            const description = text || undefined;
+            return await model.commit('identity',
+                current => current.description === description ? current : { ...current, description },
+                current => (current.description ?? '') === startedFrom) === null;
+        },
+    });
+    const { draft: name, readDirty: readNameDirty, reset: resetName } = nameField;
+    const { draft: description, readDirty: readDescriptionDirty, reset: resetDescription } = descriptionField;
+    React.useLayoutEffect(() => {
+        if (creating) onIdentityDirtyChange(readNameDirty() || readDescriptionDirty());
+    }, [creating, crew.description, crew.name, description, name, onIdentityDirtyChange, readDescriptionDirty, readNameDirty]);
 
     // The rail's draft row shows the name as it is typed.
     const { publish: publishDraftTitle } = useCollectionDraftTitle();
     React.useEffect(() => { if (creating) publishDraftTitle(name); }, [creating, name, publishDraftTitle]);
     React.useEffect(() => () => publishDraftTitle(''), [publishDraftTitle]);
-    React.useEffect(() => { setNameDraft(draft => draft?.text.trim() === crew.name ? undefined : draft); }, [crew.name]);
-    React.useEffect(() => { setDescriptionDraft(draft => draft?.text === (crew.description ?? '') ? undefined : draft); }, [crew.description]);
     React.useEffect(() => {
         if (model.reloaded?.location === 'identity') {
-            setNameDraft(undefined);
-            setDescriptionDraft(undefined);
+            resetName();
+            resetDescription();
         }
-    }, [model.reloaded]);
+    }, [model.reloaded, resetName, resetDescription]);
 
-    const { onIdentityDirtyChange } = props;
-    const identityDirty = creating && (Boolean(nameDraft?.text.trim()) || Boolean(descriptionDraft?.text.trim()));
-    React.useLayoutEffect(() => onIdentityDirtyChange(identityDirty), [identityDirty, onIdentityDirtyChange]);
-
-    const commitName = (text: string) => {
-        const value = text.trim();
-        if (value && value !== crew.name) void model.commit('identity', current => current.name === value ? current : { ...current, name: value },
-            current => current.name === (nameDraft?.from ?? crew.name));
-    };
-    const commitDescription = (text: string) => {
-        const value = text || undefined;
-        if (value !== crew.description) void model.commit('identity', current => current.description === value ? current : { ...current, description: value },
-            current => (current.description ?? '') === (descriptionDraft?.from ?? crew.description ?? ''));
-    };
     const create = () => {
-        commitName(name);
-        commitDescription(description);
+        void nameField.onBlur();
+        void descriptionField.onBlur();
         void model.create(props.owner);
     };
     const primaryAction = creating
@@ -525,11 +509,11 @@ function CrewEditorHeader(props: Readonly<{
     return <PageHeader title={name || t('crews.newCrew')} alwaysShowTitle markSpan="title" actionsPlacement="page"
         meta={props.meta} leading={props.leading}
         titleEditor={editable ? { testID: 'crew.name', accessibilityLabel: t('crews.name'), placeholder: creating ? t('crews.namePlaceholder') : t('crews.name'),
-            autoFocus: creating && !crew.name, value: name, onChangeText: text => setNameDraft(draft => ({ text, from: draft?.from ?? crew.name })), onCommit: commitName } : undefined}
-        description={editable ? undefined : crew.description}
+            autoFocus: creating && !crew.name, value: name, onChangeText: nameField.onChangeText, onCommit: nameField.onBlur } : undefined}
+        description={editable ? undefined : description}
         descriptionEditor={editable ? { testID: 'crew.description', accessibilityLabel: t('crews.description'),
-            placeholder: t('crews.description'), value: description, onChangeText: text => setDescriptionDraft(draft => ({ text, from: draft?.from ?? crew.description ?? '' })),
-            onCommit: commitDescription } : undefined}
+            placeholder: t('crews.description'), value: description, onChangeText: descriptionField.onChangeText,
+            onCommit: descriptionField.onBlur } : undefined}
         actions={props.actions} primaryAction={primaryAction} menu={props.menu}
         cancelAction={creating ? { testID: 'crew.cancel', title: t('common.cancel'), onPress: props.onClose } : undefined}
         status={model.pending === 'identity' ? <ActivitySpinner /> : undefined} />;

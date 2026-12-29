@@ -480,11 +480,15 @@ describe('Profile editor acknowledged save', () => {
         expect(name()?.props.value).toBe(profile.name);
         expect(name()?.props.editable).not.toBe(false);
 
-        act(() => { screen.changeTextByTestId('profile-slim-name', 'Unsaved release setup'); });
+        act(() => {
+            screen.changeTextByTestId('profile-slim-name', 'Unsaved release setup');
+            screen.changeTextByTestId('profile-slim-description', 'Unsaved release description');
+        });
         changeConnectivity('offline');
         expect(screen.findHostByTestId('settings.profiles.detail.save')).toBeNull();
         changeConnectivity('online');
         expect(name()?.props.value).toBe('Unsaved release setup');
+        expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('Unsaved release description');
         expect(save.writtenId()).toBeNull();
     });
 

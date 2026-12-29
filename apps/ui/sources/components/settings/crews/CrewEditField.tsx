@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { CommitOnBlurField } from '@/components/ui/forms/CommitOnBlurField';
+import type { RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
 import { Text } from '@/components/ui/text/Text';
 
 export type CrewEditFieldProps = Readonly<{
@@ -10,12 +11,14 @@ export type CrewEditFieldProps = Readonly<{
     label: string;
     value: string;
     /** The page's fields save when focus leaves them; a dialog reads each keystroke instead. */
-    onCommit?: (value: string, startedFrom: string) => void;
+    onCommit?: (value: string, startedFrom: string) => void | Promise<boolean>;
     onDraftChange?: (value: string) => void;
     placeholder?: string;
     multiline?: boolean;
     monospace?: boolean;
     editable?: boolean;
+    offline?: boolean;
+    registerDraft?: RegisterCommitOnBlurDraft;
     autoFocus?: boolean;
 }>;
 
@@ -31,7 +34,7 @@ export function CrewEditField(props: CrewEditFieldProps) {
     </View> : null;
     return <View style={styles.field}>
         <Text variant="label">{label}</Text>
-        <CommitOnBlurField {...field} onCommit={onCommit} accessibilityLabel={label} presentation="field" growWithText={props.multiline} />
+        <CommitOnBlurField {...field} editable={!props.offline} onCommit={onCommit} accessibilityLabel={label} presentation="field" growWithText={props.multiline} />
     </View>;
 }
 

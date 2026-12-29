@@ -19,7 +19,7 @@ import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
-import { useCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
+import { useCommitOnBlurDraft, type CommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
 import { Typography } from '@/constants/Typography';
 import { crewRoleProblemText, crewRowOwnSetupLabel, crewRowSetupLabel, crewRowTitle } from './crewRowPresentation';
 import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
@@ -34,7 +34,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { CrewEditField } from './CrewEditField';
-import { CrewInstructionsField, CrewRoleInstructions, type CrewInstructionsDraft } from './CrewInstructionsField';
+import { CrewInstructionsField, CrewRoleInstructions } from './CrewInstructionsField';
 import { CrewSaveNotice } from './CrewSaveNotice';
 import { projectCrewRowRoleModel } from './crewRoleAuthoring';
 import { acceptsCrewChildren, projectCrewRows, updateCrewRow } from './crewRows';
@@ -107,7 +107,7 @@ export function CrewRosterRow(props: Readonly<{
     treeHasChildren: boolean;
     hasChildren: boolean;
     onOpen: () => void;
-    registerInstructionsDraft: (rowId: string, draft: CrewInstructionsDraft) => () => void;
+    registerDraft: (draft: CommitOnBlurDraft, rowId: string) => () => void;
     onOpenRole?: () => void;
     onAddUnder: (as: 'session' | 'subagent') => void;
     onDelete: () => void;
@@ -150,17 +150,17 @@ export function CrewRosterRow(props: Readonly<{
     // The fields stand under the row's title, at any depth; a phone keeps their width instead.
     const titleStart = HAPPIER_PAGE_METRICS.cardPaddingPx + (phone ? 0 : (props.treeGuide ? props.treeGuide.continues.length + 2 : 1) * ROW_LEADING_PX);
     // An open row's title is its name's own field, so another control closes it; focus goes with that change.
-    const editsTitle = open && editable;
+    const showsTitleField = open && !props.viewOnly;
     const rowRef = React.useRef<React.ComponentRef<typeof View>>(null);
     const closeRef = React.useRef<Readonly<{ focus: () => void }> | null>(null);
     const toggled = React.useRef(false);
-    const registerInstructionsDraft = useEventCallback((draft: CrewInstructionsDraft) => props.registerInstructionsDraft(row.rowId, draft));
+    const registerDraft = useEventCallback((draft: CommitOnBlurDraft) => props.registerDraft(draft, row.rowId));
     const toggleRow = () => { toggled.current = true; props.onOpen(); };
     React.useEffect(() => {
         if (!toggled.current) return;
         toggled.current = false;
-        if (Platform.OS === 'web') (editsTitle ? closeRef : rowRef).current?.focus();
-    }, [editsTitle, open]);
+        if (Platform.OS === 'web') (showsTitleField ? closeRef : rowRef).current?.focus();
+    }, [showsTitleField, open]);
     const change = <K extends 'label' | 'job' | 'instructions' | 'setup'>(key: K, value: CrewRowV1[K], startedFrom?: string) => {
         return model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => latest[key] === value ? latest : { ...latest, [key]: value }),
             startedFrom === undefined ? undefined : crew => (projectCrewRows(crew).byId.get(row.rowId)?.row[key] ?? '') === startedFrom);
@@ -226,15 +226,20 @@ export function CrewRosterRow(props: Readonly<{
     const facts = joinHappierFacts(props.engineLabel,
         row.setup && !(row.setup.kind === 'custom' && props.engineLabel) ? setup : null) || undefined;
 
+    const closeRow = showsTitleField ? <IconButton testID={`${id}.close`} controlRef={control => { closeRef.current = control; }}
+        accessibilityLabel={t('common.collapse')} expanded iconName="caret-up" variant="plain" onPress={toggleRow} /> : null;
+
     return <View style={open ? styles.openCard : undefined}>
         <View ref={drag.setHostRef} onLayout={drag.onLayout} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
         <Item testID={id} subtitle={open ? undefined : row.job || undefined}
             // On a phone the name being edited keeps the line; the Agent reads under it.
-            {...(editsTitle ? { ...(phone ? { subtitle: facts } : { detail: facts }), title: <CrewRowTitleField testID={`${id}.label`} value={row.label ?? ''} qualifier={qualifier}
+            {...(showsTitleField ? { ...(phone ? { subtitle: facts } : { detail: facts }), title: <CrewRowTitleField testID={`${id}.label`} value={row.label ?? ''} qualifier={qualifier}
                 placeholder={props.roleProblem === 'gone' ? t('crews.rowName') : role ? roleDisplayName(role.role) : title}
-                onCommit={(value, startedFrom) => {
-                    if (value.trim()) setRoleNeedsLabel(false);
-                    if (value.trim() || row.roleId) change('label', value.trim() || undefined, startedFrom);
+                offline={props.offline} registerDraft={registerDraft}
+                normalize={text => text.trim() || (row.roleId ? '' : row.label ?? '')}
+                onCommit={async (value, startedFrom) => {
+                    if (value) setRoleNeedsLabel(false);
+                    return await change('label', value || undefined, startedFrom) === null;
                 }} /> } : { title, titleQualifier: qualifier || undefined, titleQualifierWhole: qualifier === t('crews.lead'), titleMeta: facts,
                 onPress: toggleRow, pressableRef: rowRef, accessibilityState: { expanded: open } })}
             treeGuide={props.treeGuide} treeHasChildren={props.treeHasChildren && !open}
@@ -278,9 +283,8 @@ export function CrewRosterRow(props: Readonly<{
                 }} trigger={({ toggle }) => <IconButton
                     accessibilityLabel={t('crews.rowActions')} testID={`${id}.menu`}
                     iconName="dots-three" variant="plain" onPress={toggle} />} />
-                {open ? <IconButton testID={`${id}.close`} controlRef={control => { closeRef.current = control; }} accessibilityLabel={t('common.collapse')} expanded
-                    iconName="caret-up" variant="plain" onPress={toggleRow} /> : null}
-            </RowActionRevealSlot> : undefined}
+                {closeRow}
+            </RowActionRevealSlot> : closeRow}
         />
         {place ? <View pointerEvents="none" style={[styles.dropPreview, styles[place]]} /> : null}
         </View>
@@ -289,12 +293,14 @@ export function CrewRosterRow(props: Readonly<{
             {customAgent ? <>{roleField}{setupField}</> : <HappierFieldRow testID={`${id}.roleSetup`} stack="narrow">{roleField}{setupField}</HappierFieldRow>}
             {roleNeedsLabel ? <Text variant="meta" accessibilityLiveRegion="polite">{t('crews.labelRepeatedRole')}</Text> : null}
             <CrewEditField testID={`${id}.job`} label={row.as === 'subagent' ? t('crews.useFor') : t('crews.job')}
-                value={row.job} editable={editable} autoFocus={props.focusJob} placeholder={t('crews.jobPlaceholder')} onCommit={(value, startedFrom) => { void change('job', value, startedFrom); }} />
+                value={row.job} editable={!props.viewOnly} offline={props.offline} registerDraft={registerDraft}
+                autoFocus={editable && props.focusJob} placeholder={t('crews.jobPlaceholder')}
+                onCommit={async (value, startedFrom) => await change('job', value, startedFrom) === null} />
             {role ? <CrewRoleInstructions testID={`${id}.roleInstructions`} roleName={roleDisplayName(role.role)}
                 instructions={readRoleInlineInstructionsV1(role.role.instructions)} onOpenRole={props.onOpenRole} /> : null}
             <CrewInstructionsField testID={`${id}.instructions`}
                 label={role ? `${t(props.defaultSubagents ? 'crews.alsoForSubagent' : 'crews.alsoForCrew')} · ${t('crews.optional')}` : t('roles.settings.instructionsTitle')} value={row.instructions ?? ''}
-                adds={role !== undefined} editable={!props.viewOnly} offline={props.offline} registerDraft={registerInstructionsDraft}
+                adds={role !== undefined} editable={!props.viewOnly} offline={props.offline} registerDraft={registerDraft}
                 onCommit={async (value, startedFrom) => await change('instructions', value || undefined, startedFrom) === null} />
             {props.automations}
             {editable && canNest ? <DropdownMenu testID={`${id}.addUnder`} open={addUnder} onOpenChange={setAddUnder} matchTriggerWidth={false}
@@ -307,16 +313,16 @@ export function CrewRosterRow(props: Readonly<{
 
 /** An open row's name, edited where it stands. Without one of its own it reads as its Role's. */
 function CrewRowTitleField(props: Readonly<{
-    testID: string; value: string; placeholder: string; qualifier: string; onCommit: (value: string, startedFrom: string) => void;
+    testID: string; value: string; placeholder: string; qualifier: string;
+    offline: boolean; registerDraft: RegisterCommitOnBlurDraft;
+    normalize: (text: string) => string; onCommit: (value: string, startedFrom: string) => Promise<boolean>;
 }>) {
     const { theme } = useUnistyles();
     const { draft, onChangeText, onBlur } = useCommitOnBlurDraft(props);
-    // Closing the row with the caret still in its name saves it too.
-    React.useEffect(() => () => { void onBlur(); }, [onBlur]);
     return <View style={styles.title}>
         <InlineTextField placeholderTone="ink" restingLines={1}
             style={{ ...Typography.default('medium'), ...happierPageTextMetrics('rowTitle'), color: theme.colors.text.primary }}
-            editor={{ testID: props.testID, value: draft, placeholder: props.placeholder, accessibilityLabel: t('crews.rowName'), onChangeText, onCommit: onBlur }} />
+            editor={{ testID: props.testID, value: draft, editable: !props.offline, placeholder: props.placeholder, accessibilityLabel: t('crews.rowName'), onChangeText, onCommit: onBlur }} />
         {props.qualifier ? <ItemTitleQualifier whole>{props.qualifier}</ItemTitleQualifier> : null}
     </View>;
 }

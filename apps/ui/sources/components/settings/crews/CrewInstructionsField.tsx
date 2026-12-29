@@ -5,7 +5,7 @@ import { createHappierMarkdownEditorModeControl, HAPPIER_FIELD_BOX_METRICS } fro
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
-import { useCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
+import { useCommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { MarkdownEditModeToggle } from '@/components/ui/markdown/editorChrome/MarkdownEditModeToggle';
 import { Text } from '@/components/ui/text/Text';
@@ -32,11 +32,6 @@ export function CrewRoleInstructions({ testID, roleName, instructions, onOpenRol
     </View>;
 }
 
-export type CrewInstructionsDraft = Readonly<{
-    save: (waitForSave: boolean) => Promise<boolean>;
-    readDirty: () => boolean;
-}>;
-
 /** A row's own instructions in the app's one Markdown editor. Typing stays here; focus leaving it is the save. */
 export function CrewInstructionsField(props: Readonly<{
     testID: string;
@@ -47,7 +42,7 @@ export function CrewInstructionsField(props: Readonly<{
     /** Beside a Role this only adds to what the Role says, so it opens as a few lines without a toolbar. */
     adds: boolean;
     onCommit: (value: string, startedFrom: string) => Promise<boolean>;
-    registerDraft: (draft: CrewInstructionsDraft) => () => void;
+    registerDraft: RegisterCommitOnBlurDraft;
 }>) {
     if (!props.editable) return props.value ? <View testID={props.testID} style={styles.field}>
         <Text variant="label">{props.label}</Text>
@@ -57,8 +52,12 @@ export function CrewInstructionsField(props: Readonly<{
 }
 
 function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructionsField>) {
-    const { draft, onChangeText, onBlur, readDirty } = useCommitOnBlurDraft(props);
     const editorRef = React.useRef<TextEditorHandle | null>(null);
+    const { draft, onChangeText, onBlur } = useCommitOnBlurDraft({
+        ...props,
+        readPendingText: () => editorRef.current?.getValue(),
+        flushPendingText: () => editorRef.current?.flushPendingChange(),
+    });
     // The editor holds its own text; one it did not write (saved elsewhere, theirs kept) starts it anew.
     const seed = React.useRef({ text: draft, generation: 0 });
     if (seed.current.text !== draft) seed.current = { text: draft, generation: seed.current.generation + 1 };
@@ -66,23 +65,12 @@ function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructi
         seed.current = { ...seed.current, text: next };
         onChangeText(next);
     });
-    const readPendingInstructions = useEventCallback(() =>
-        readDirty() || readDirty(editorRef.current?.getValue()));
-    const leave = useEventCallback(async (waitForSave = false) => {
-        // An initializing or retired surface can only hand over its last published draft.
-        await editorRef.current?.flushPendingChange().catch(() => undefined);
-        if (props.offline) return !readPendingInstructions();
-        const accepted = onBlur();
-        return waitForSave ? accepted : true;
-    });
     const [modeControl] = React.useState(createHappierMarkdownEditorModeControl);
-    const { registerDraft } = props;
-    React.useLayoutEffect(() => registerDraft({ save: leave, readDirty: readPendingInstructions }), [registerDraft, leave, readPendingInstructions]);
     React.useEffect(() => {
         // A phone's editor reports no blur: its keyboard going away is the end of typing.
-        const hidden = Platform.OS === 'web' ? null : Keyboard.addListener('keyboardDidHide', () => { void leave(); });
+        const hidden = Platform.OS === 'web' ? null : Keyboard.addListener('keyboardDidHide', () => { void onBlur(); });
         return () => { hidden?.remove(); };
-    }, [leave]);
+    }, [onBlur]);
     return <View style={styles.field}>
         <View style={styles.head}>
             <Text variant="label">{props.label}</Text>
@@ -90,7 +78,7 @@ function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructi
         </View>
         <View style={props.adds ? styles.few : styles.whole} {...(Platform.OS === 'web' ? { onBlur: (event: FocusLeave) => {
             // From the text to its own toolbar is not leaving.
-            if (!event.currentTarget?.contains?.(event.relatedTarget ?? event.nativeEvent?.relatedTarget ?? null)) void leave();
+            if (!event.currentTarget?.contains?.(event.relatedTarget ?? event.nativeEvent?.relatedTarget ?? null)) void onBlur();
         } } as object : {})}>
             <MarkdownCodeEditorField testID={props.testID} editorRef={editorRef} resetKey={`${props.testID}:${seed.current.generation}`}
                 value={draft} onChange={change} changeDebounceMs={0} language="markdown" accessibilityLabel={props.label}

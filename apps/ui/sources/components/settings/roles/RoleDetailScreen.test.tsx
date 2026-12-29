@@ -636,6 +636,48 @@ describe('Settings › Roles detail', () => {
                 .toBe(ownRole.secondOpinion);
         }
     });
+    it.each(['title', 'instructions'] as const)('protects typed Role %s and saves on reconnect', async field => {
+        const setConnectivity = (status: 'online' | 'offline') => act(async () => {
+            storage.getState().setEndpointConnectivity({
+                status, reason: null, attempt: 0, nextRetryAt: null, lastConnectedAt: null,
+                lastDisconnectedAt: null, lastErrorMessage: null,
+            });
+        });
+        await setConnectivity('online');
+        const browser = new EventTarget();
+        vi.stubGlobal('window', browser);
+        const warned = () => {
+            const event = new Event('beforeunload', { cancelable: true });
+            Object.defineProperty(event, 'returnValue', { writable: true });
+            return !browser.dispatchEvent(event);
+        };
+        const before = home.artifacts.read(roleId)!.bodyVersion!;
+        const screen = await renderRole();
+        const testID = `settings.roles.detail.${field}`;
+        if (field === 'instructions') await screen.pressByTestIdAsync(`${testID}.read`);
+        const text = 'Remember the next rollout.';
+        expect(warned()).toBe(false);
+        await act(async () => {
+            screen.findByTestId(testID)!.props.onChangeText(text);
+            expect.soft(warned()).toBe(true);
+        });
+
+        await setConnectivity('offline');
+        const input = screen.findByTestId(testID);
+        expect.soft(input?.props.value === text || screen.getTextContent().includes(text)).toBe(true);
+        expect.soft(input == null || input.props.editable === false).toBe(true);
+        expect.soft(home.artifacts.read(roleId)?.bodyVersion).toBe(before);
+        expect.soft(warned()).toBe(true);
+
+        await setConnectivity('online');
+        await vi.waitFor(() => expect(home.artifacts.read(roleId)?.bodyVersion).toBe(before + 1));
+        await vi.waitFor(() => expect(warned()).toBe(false));
+        await screen.unmount();
+        const reopened = await renderRole();
+        expect(reopened.findByTestId(testID)?.props.value ?? reopened.getTextContent()).toContain(text);
+        expect(home.artifacts.read(roleId)?.bodyVersion).toBe(before + 1);
+    });
+
     it('keeps a shared instructions draft when newer instructions arrive before blur', async () => {
         const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
         const id = await sharedRole('edit');
