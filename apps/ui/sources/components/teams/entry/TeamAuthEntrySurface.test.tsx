@@ -1453,6 +1453,68 @@ describe('TeamAuthEntrySurface', () => {
         expect(onInvitationSettled).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        { authority: 'token', decision: 'joined' },
+        { authority: 'token', decision: 'approve' },
+        { authority: 'continuation', decision: 'decline' },
+    ] as const)('recovers a lost Join answer and follows the admission outcome ($authority, $decision)', async ({ authority, decision }) => {
+        entryScope = 'invitation';
+        entryInvitationPreview = activePreview();
+        authorityFetch.mockImplementation(async () => readyResponse('invitation', 'verification_required'));
+        const joined = {
+            v: 1, state: 'already_member', scope: { kind: 'invitation' }, autoRedirect: null,
+            home: { serverId: homeId, displayName: 'Acme Home', storageMode: 'plain' },
+            account: { firstName: 'Ada', lastName: null, username: null, avatarUrl: null },
+            team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+            actions: [{ kind: 'continue' }],
+        };
+        acceptHttpResponse.mockImplementationOnce(() => {
+            authorityFetch.mockImplementation(async () => Response.json(decision === 'joined' ? joined : {
+                v: 1, state: 'unavailable', scope: { kind: 'invitation' }, reason: 'seat_pending', autoRedirect: null,
+            }));
+            return { dispatchThenFail: true };
+        }).mockReturnValue({ body: TeamInvitationAcceptResultV1Schema.parse({ outcome: 'used' }) });
+        const admission = authority === 'continuation'
+            ? { continuation: { v: 1, kind: 'post_auth_invitation', reference: 'oauth_pending_exact_1', teamId: 'team-1' } as const }
+            : { token: 'B'.repeat(43) };
+        const onAdmissionComplete = vi.fn();
+        const onInvitationSettled = vi.fn();
+        const screen = await renderScreen(<TeamAuthEntrySurface
+            invitation={{ ...admission, accountScope: { serverId: homeId, accountId: 'account-1' } }}
+            target={target}
+            onSelectAction={() => {}}
+            onAdmissionComplete={onAdmissionComplete}
+            onInvitationSettled={onInvitationSettled}
+        />);
+        await waitForTestId(screen, 'team-auth-entry-ready');
+        await screen.pressByTestIdAsync('team-auth-entry-join');
+        const failure = 'team-auth-entry-admission-failure-outcome_unknown';
+        await waitForTestId(screen, failure);
+        await screen.pressByTestIdAsync(`${failure}-action`);
+        if (decision !== 'joined') {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.billing.requestedTitle')));
+            expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
+            expect(onInvitationSettled).not.toHaveBeenCalled();
+            authorityFetch.mockImplementation(async () => Response.json(decision === 'approve' ? joined : {
+                v: 1, state: 'unavailable', scope: { kind: 'invitation' }, reason: 'seat_declined', autoRedirect: null,
+            }));
+            await act(async () => {
+                publishHomeAccountChangeWake(homeId, {
+                    t: 'account-change', changeKinds: ['account'], entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+                }, 'socket');
+            });
+        }
+        if (decision !== 'decline') {
+            await waitForTestId(screen, 'team-auth-entry-continue');
+            await screen.pressByTestIdAsync('team-auth-entry-continue');
+            expect(onAdmissionComplete).toHaveBeenCalledWith({ outcome: 'already_member', teamId: 'team-1' });
+        } else {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.billing.declinedTitle')));
+        }
+        expect(onInvitationSettled).toHaveBeenCalledOnce();
+        expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
+    });
+
     it('reopens the Team after a waiting seat is confirmed on its Home', async () => {
         authorityFetch.mockImplementation(async () => Response.json({
             v: 1, state: 'unavailable', scope: { kind: 'team' }, reason: 'seat_pending', autoRedirect: null,
@@ -1642,6 +1704,11 @@ describe('TeamAuthEntrySurface', () => {
         expect(failure.props.accessibilityLiveRegion).toBe('polite');
         expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
         await screen.pressByTestIdAsync(`${failureId}-action`);
+        if (expectedFailure === 'unknown' || expectedFailure === 'outcome_unknown') {
+            await waitForTestId(screen, 'team-auth-entry-join');
+            expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
+            await screen.pressByTestIdAsync('team-auth-entry-join');
+        }
 
         await waitForTestId(screen, 'team-auth-entry-admission-complete');
         expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(2);

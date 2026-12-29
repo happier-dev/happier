@@ -1113,7 +1113,13 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 reason={admissionState.failure.kind === 'unreachable'
                     ? t('teams.join.offlineBody')
                     : undefined}
-                action={{ label: t('teams.join.retry'), onPress: retryAdmission }}
+                action={{
+                    label: t('teams.join.retry'),
+                    // The Home may have consumed this invitation before its answer was lost.
+                    onPress: admissionState.failure.kind === 'outcome_unknown' || admissionState.failure.kind === 'unknown'
+                        ? retry
+                        : retryAdmission,
+                }}
                 accessibilitySemantics="status"
             />
         ) : admissionState.kind === 'approval_refused' ? (

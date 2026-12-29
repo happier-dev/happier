@@ -219,6 +219,8 @@ describe('TeamAuthEntrySurface admission confirmation', () => {
 
         harness.answer(serverId, ACCEPT_PATH, { body: { outcome: 'joined', teamId: 'team-1' } });
         await screen.pressByTestIdAsync('team-auth-entry-admission-failure-unknown-action');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-join')).not.toBeNull());
+        await screen.pressByTestIdAsync('team-auth-entry-join');
         await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-admission-complete')).not.toBeNull());
     });
 
