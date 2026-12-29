@@ -168,10 +168,12 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
     });
 
     it('stages the chosen pending line after Select lines switches from the combined diff', async () => {
-        fixture.storage.getState().applySettingsLocal({
+        const settings = fixture.storage.getState();
+        settings.applySettingsForScope(settings.settingsScope, {
+            ...settings.settings,
             scmCommitStrategy: 'git_staging',
             scmDefaultDiffModeByBackend: { git: 'both' },
-        });
+        }, 2);
         workspaceSnapshot = {
             ...workspaceSnapshot,
             entries: workspaceSnapshot.entries.map(entry => ({
@@ -448,7 +450,8 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
 
 
         stageFails = true;
-        fixture.storage.getState().applySettingsLocal({ scmCommitStrategy: 'git_staging' });
+        const settings = fixture.storage.getState();
+        settings.applySettingsForScope(settings.settingsScope, { ...settings.settings, scmCommitStrategy: 'git_staging' }, 2);
         workspaceCommitSelectionPatches = [{
             path: 'src/a.txt',
             patch: [
