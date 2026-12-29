@@ -2865,7 +2865,11 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     const cancelRequests: string[] = [];
     const unavailable = createUnavailablePluginServices();
     // HTTPS/SSE is the vendor boundary. Activation, the native bridge and Abort RPC stay real.
-    const services = { ...unavailable, http: {
+    const services = { ...unavailable, connectedAccounts: {
+      ...unavailable.connectedAccounts,
+      getBinding: async () => null,
+      materialize: async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer fixture' } }),
+    }, http: {
       ...unavailable.http,
       async request(request: Parameters<typeof unavailable.http.request>[0]) {
         const path = new URL(request.url).pathname;
