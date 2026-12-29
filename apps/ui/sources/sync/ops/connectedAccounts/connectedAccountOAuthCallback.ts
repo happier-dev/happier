@@ -1,3 +1,4 @@
+import { readBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { parseOauthAuthorizationResponse, type OauthAuthorizationDenial } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 import { ConnectedAccountAttemptResponseSchema, ConnectedAccountOAuthDenialDiagnosticSchema,
     type ConnectedAccountAttemptResponse } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
@@ -79,6 +80,56 @@ function openSettlementChannel(address: string): BroadcastChannel | undefined {
     if (typeof window === 'undefined' || typeof BroadcastChannel !== 'function') return;
     try { return new BroadcastChannel(address); } catch { return; }
     return undefined;
+}
+
+/** Project a Broker return onto the starter's existing completion command. */
+export function readConnectedAccountBrokerReturn(url: string, callbackUrl: string, entryDigest: string) {
+    const returned = readBrokerOAuthAppReturnV1(url.trim(), callbackUrl);
+    return returned?.entryDigest === entryDigest ? { callbackUrl, state: entryDigest, code: returned.returnValue } : null;
+}
+
+const brokerReturnListeners = new Map<string, Set<(url: string) => void>>();
+
+function brokerReturnAddress(entryDigest: string): string {
+    return JSON.stringify(['happier.connected-account.broker-return', entryDigest]);
+}
+
+/** Deliver the fragment only to a mounted starter for its own signed entry. */
+export function subscribeToConnectedAccountBrokerReturn(
+    callbackUrl: string, entryDigest: string, listener: (url: string) => void,
+): () => void {
+    const deliver = (url: unknown) => {
+        if (typeof url === 'string' && readConnectedAccountBrokerReturn(url, callbackUrl, entryDigest)) listener(url);
+    };
+    const address = brokerReturnAddress(entryDigest);
+    const listeners = brokerReturnListeners.get(address) ?? new Set();
+    listeners.add(deliver);
+    brokerReturnListeners.set(address, listeners);
+    const channel = openSettlementChannel(address);
+    if (channel) channel.onmessage = event => deliver(event.data);
+    return () => {
+        channel?.close();
+        listeners.delete(deliver);
+        if (!listeners.size) brokerReturnListeners.delete(address);
+    };
+}
+
+function relayBrokerReturn(entryDigest: string, url: string): ConnectedAccountOAuthCallbackOutcome {
+    const address = brokerReturnAddress(entryDigest);
+    const listeners = brokerReturnListeners.get(address);
+    if (listeners?.size) {
+        for (const listener of listeners) listener(url);
+        return { kind: 'opener' };
+    }
+    const channel = openSettlementChannel(address);
+    try {
+        channel?.postMessage(url);
+    } catch {
+        // The existing paste view remains usable if another tab cannot receive it.
+    } finally {
+        channel?.close();
+    }
+    return { kind: 'paste', answer: url };
 }
 
 /** Observe the settled result for the exact state minted for this mounted sheet. */
@@ -175,6 +226,8 @@ export function createConnectedAccountOAuthCallbackController(
         };
     }
     input.browser?.replaceUrl(new URL(protocol.callbackUrl).pathname);
+    const brokerReturn = readBrokerOAuthAppReturnV1(input.callbackUrl, protocol.callbackUrl);
+    if (brokerReturn) return { async complete() { return relayBrokerReturn(brokerReturn.entryDigest, input.callbackUrl); } };
     const response = parseOauthAuthorizationResponse({ input: input.callbackUrl, redirectUri: protocol.callbackUrl });
     return {
         complete: (account?: ConnectedAccountOAuthCallbackInput['account']) => completeCapturedCallback(input, protocol, response, account),

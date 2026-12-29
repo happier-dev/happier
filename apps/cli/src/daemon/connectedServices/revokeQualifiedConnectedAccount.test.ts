@@ -78,6 +78,7 @@ async function createHarness(retireOnRelease = false, afterRelease?: () => void)
     },
   };
   const readConfiguration = vi.fn(async () => null);
+  const brokerMetadata: { secretLocation?: 'broker' } = {};
   const readCredential = vi.fn(async () => ({
     ref: account,
     authenticationModeId: 'api-key',
@@ -88,7 +89,7 @@ async function createHarness(retireOnRelease = false, afterRelease?: () => void)
       kind: 'credential', accountMode: 'plain', payload: { v: 1, values: { token: 'sk-current' } },
       randomBytes: length => new Uint8Array(length),
     }),
-    metadata: { scopes: [] },
+    metadata: { scopes: [], ...brokerMetadata },
   }));
   const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
     reloadController: {
@@ -405,6 +406,19 @@ describe('revokeQualifiedConnectedAccount', () => {
       token: harness.credentials.token,
       deletion: { ref: account, expectedCredentialRevision: credentialRevision, cleanupGroupReferences: false, emergencyRevoke: true },
     });
+  });
+  it('requires a Broker withdrawal before emergency deletion of its Home credential', async () => {
+    const harness = await createHarness();
+    const current = await harness.readCredential();
+    harness.readCredential.mockResolvedValueOnce({ ...current,
+      metadata: { ...current.metadata, secretLocation: 'broker' } });
+
+    await expect(revokeQualifiedConnectedAccount({
+      account, cleanupGroupReferences: false, token: harness.credentials.token,
+      resolveV4Support: () => 'advertised', resolveRemovalReviewSupport: () => 'advertised',
+      emergencyRevoke: true, establishedRuntimeOwner: harness.owner, deleteCredential: harness.deleteCredential,
+    })).rejects.toMatchObject({ code: 'connected_account_credential_secret_unavailable' });
+    expect(harness.deleteCredential).not.toHaveBeenCalled();
   });
   it('retains newly reported native custody when exact credential CAS follows asynchronous preparation', async () => {
     const harness = await createHarness();

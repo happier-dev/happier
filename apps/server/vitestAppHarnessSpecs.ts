@@ -1,5 +1,6 @@
 // These composed specs use the App harness for native and Expo boundaries.
 export const appHarnessSpecs = [
+    'sources/app/deployments/privateBroker/privateBrokerSocialAccount.sqlite.composed.integration.spec.ts',
     'sources/app/session/access/embedVisitorFailureProjection.frame.composed.integration.spec.ts',
     'sources/app/api/routes/share/publicShareGuestReactions.sqlite.composed.integration.spec.ts',
     'sources/app/reviews/comments/scopeAttribution.sqlite.composed.integration.spec.ts',

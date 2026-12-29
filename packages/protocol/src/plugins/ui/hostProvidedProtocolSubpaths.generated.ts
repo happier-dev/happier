@@ -978,6 +978,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/bots/templates/templateUpdateActionsV1',
     '@happier-dev/protocol/bots/templates/templateUpdateOperations',
     '@happier-dev/protocol/bots/templates/templateVersionV1',
+    '@happier-dev/protocol/broker/brokerJobV1',
+    '@happier-dev/protocol/broker/brokerOAuthV1',
     '@happier-dev/protocol/browser/adapters/index',
     '@happier-dev/protocol/browser/adapters/kinds',
     '@happier-dev/protocol/browser/adapters/v1',

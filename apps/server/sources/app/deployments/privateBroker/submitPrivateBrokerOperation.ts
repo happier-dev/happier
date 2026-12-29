@@ -1,4 +1,5 @@
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1,
     type SignedPrivateBrokerOperationV1Schema,
@@ -55,6 +56,7 @@ export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
     return submitPrivateBrokerRequest(path, signed, resultSchema, signal);
 }
 
+
 type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 | typeof DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1
     | typeof PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 | typeof PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1
     | typeof PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1
@@ -64,35 +66,67 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1
     | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1
     | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
-    | typeof PRIVATE_BROKER_GSC_RUN_PATH | typeof PRIVATE_BROKER_GSC_EFFECT_PATH;
+    | typeof PRIVATE_BROKER_GSC_RUN_PATH | typeof PRIVATE_BROKER_GSC_EFFECT_PATH
+    | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1;
 
 /** Fixed private broker routes share origin pinning and typed transport outcomes. */
 export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(
     path: PrivateBrokerPath, input: unknown, resultSchema: T, signal: AbortSignal,
-    env: NodeJS.ProcessEnv = process.env, query?: URLSearchParams,
+    env: NodeJS.ProcessEnv = process.env,
+    query?: URLSearchParams,
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
+    const response = await submitPrivateBrokerRequestWithStatus(path, input, resultSchema, signal, env, query);
+    return response.body;
+}
+
+/** A public relay keeps the status attached to the Broker's typed answer. */
+export async function submitPrivateBrokerRequestWithStatus<T extends z.ZodMiniType>(
+    path: PrivateBrokerPath, input: unknown, resultSchema: T, signal: AbortSignal,
+    env: NodeJS.ProcessEnv = process.env,
+    query?: URLSearchParams,
+): Promise<{ status: number; body: z.output<T> | z.output<typeof ActionExecuteFailureSchema> }> {
+    const submitted = await openPinnedBrokerResponse(path, input, signal, env, query);
+    return decodePrivateBrokerResponse(submitted, resultSchema);
+}
+
+async function decodePrivateBrokerResponse<T extends z.ZodMiniType>(
+    submitted: Awaited<ReturnType<typeof openPinnedBrokerResponse>>, resultSchema: T,
+): Promise<{ status: number; body: z.output<T> | z.output<typeof ActionExecuteFailureSchema> }> {
+    if (!submitted.ok) return { status: submitted.status, body: submitted.body };
+    const { response } = submitted;
+    try {
+        const body: unknown = await response.json();
+        const parsed = resultSchema.safeParse(body);
+        if (parsed.success) return { status: response.status, body: parsed.data as z.output<T> };
+        const failure = ActionExecuteFailureSchema.safeParse(body);
+        if (failure.success) return { status: response.status, body: failure.data };
+    } catch {
+        return { status: 409, body: uncertain };
+    }
+    return { status: 409, body: uncertain };
+}
+
+async function openPinnedBrokerResponse(
+    path: PrivateBrokerPath, input: unknown, signal: AbortSignal,
+    env: NodeJS.ProcessEnv, query?: URLSearchParams,
+): Promise<{ ok: true; response: Response } | { ok: false; status: number; body: typeof unavailable | typeof uncertain }> {
     const origin = readPrivateDeploymentBrokerOrigin(env);
     const token = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN?.trim();
-    if (!origin || !token || signal.aborted) return unavailable;
+    if (!origin || !token || signal.aborted) return { ok: false, status: 503, body: unavailable };
     let url: URL;
     try {
         url = new URL(origin);
-        if (url.protocol !== 'https:' || url.username || url.password || url.origin !== origin) return unavailable;
+        if (url.protocol !== 'https:' || url.username || url.password || url.origin !== origin) return { ok: false, status: 503, body: unavailable };
         url.pathname = path;
         if (query) url.search = query.toString();
     } catch {
-        return unavailable;
+        return { ok: false, status: 503, body: unavailable };
     }
-    let body: unknown;
     try {
         const response = await fetch(url, { method: 'POST', redirect: 'error', signal,
             headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(input) });
-        body = await response.json();
+        return { ok: true, response };
     } catch {
-        return uncertain;
+        return { ok: false, status: 409, body: uncertain };
     }
-    const parsed = resultSchema.safeParse(body);
-    if (parsed.success) return parsed.data as z.output<T>;
-    const failure = ActionExecuteFailureSchema.safeParse(body);
-    return failure.success ? failure.data : uncertain;
 }

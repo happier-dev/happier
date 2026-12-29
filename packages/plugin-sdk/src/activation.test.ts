@@ -193,6 +193,7 @@ describe('plugin activation contract', () => {
             | 'materializeListedAccount'
             | 'requestSelection'
             | 'resolveSelection'
+            | 'runBrokerOperation'
             | 'watch'
         >();
         expectTypeOf<ConnectedAccountsService>().not.toHaveProperty('list');

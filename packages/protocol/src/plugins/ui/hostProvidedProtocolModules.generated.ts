@@ -980,6 +980,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/bots/templates/templateUpdateActionsV1': () => import('../../bots/templates/templateUpdateActionsV1.js'),
     '@happier-dev/protocol/bots/templates/templateUpdateOperations': () => import('../../bots/templates/templateUpdateOperations.js'),
     '@happier-dev/protocol/bots/templates/templateVersionV1': () => import('../../bots/templates/templateVersionV1.js'),
+    '@happier-dev/protocol/broker/brokerJobV1': () => import('../../broker/brokerJobV1.js'),
+    '@happier-dev/protocol/broker/brokerOAuthV1': () => import('../../broker/brokerOAuthV1.js'),
     '@happier-dev/protocol/browser/adapters/index': () => import('../../browser/adapters/index.js'),
     '@happier-dev/protocol/browser/adapters/kinds': () => import('../../browser/adapters/kinds.js'),
     '@happier-dev/protocol/browser/adapters/v1': () => import('../../browser/adapters/v1.js'),

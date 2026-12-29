@@ -991,6 +991,55 @@ describe('connected-service configuration Action owner', () => {
         expect(result).toEqual({ status: 'revoked', account, remoteStatus: 'remoteNotAttempted', metadataCleanup: { status: 'complete' } });
         expect(effects).toEqual(['prepared', 'deleted', 'cleaned']);
     });
+    it('reviews a Broker credential, then waits for signed withdrawal before deleting the Home record', async () => {
+        const account = { service, accountId: 'broker-account' };
+        const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
+        const incumbent = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+            ref: account, revisionSemantics: 'revisioned', credentialRevision, authenticationModeId: 'oauth',
+            configurationRevision: null, content: { t: 'encrypted', c: 'opaque' },
+            metadata: { kind: 'oauth', secretLocation: 'broker' },
+        });
+        const effects: string[] = [];
+        let credentialReadUnavailable = true;
+        let withdrawalRefused = true;
+        const host = {
+            assertCurrent() {}, async mutatePurposeBindings() {}, async resolveAgent() { return null; },
+            async resetQuota() { throw new Error('unexpected_reset'); },
+            async readAccountCredential() {
+                if (credentialReadUnavailable) throw Object.assign(new Error('connected_account_control_unavailable'), { code: 'connected_account_control_unavailable' });
+                return incumbent;
+            },
+            async controlCommand() { throw new Error('Machine must not revoke a Broker credential'); },
+            async withdrawBrokerAccountCredential(row: typeof incumbent) {
+                expect(row).toEqual(incumbent);
+                effects.push('withdrawal');
+                if (withdrawalRefused) throw Object.assign(new Error('broker_operation_unavailable'), { code: 'broker_operation_unavailable' });
+            },
+            async request({ method, path, expectedEffect }: Parameters<ConnectedServiceConfigurationActionHostV1['request']>[0]) {
+                expect(method).toBe('DELETE');
+                const url = new URL(path, 'https://home.test');
+                expect(url.searchParams.get('expectedCredentialRevision')).toBe(credentialRevision);
+                if (url.searchParams.get('reviewOnly') === 'true') {
+                    expect(expectedEffect).toBeUndefined();
+                    effects.push('review');
+                    return { status: 'ready' };
+                }
+                effects.push('delete');
+                return { success: true };
+            },
+        };
+        const revoke = () => executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.revoke', {
+            account, machineId: 'selected-machine', cleanupGroupReferences: false, expectedCredentialRevision: credentialRevision,
+        });
+        await expect(revoke()).rejects.toMatchObject({ code: 'connected_account_control_unavailable' });
+        expect(effects).toEqual([]);
+        credentialReadUnavailable = false;
+        await expect(revoke()).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+        expect(effects).toEqual(['review', 'withdrawal']);
+        withdrawalRefused = false;
+        await expect(revoke()).resolves.toMatchObject({ status: 'revoked', account, remoteStatus: 'remoteNotAttempted' });
+        expect(effects).toEqual(['review', 'withdrawal', 'review', 'withdrawal', 'delete']);
+    });
     it.each(['Home', 'Machine'] as const)('deletes only connection-created secrets after %s revocation and keeps a reused one', async placement => {
         const account = { service, accountId: 'default' };
         const credentialRevision = 'csr_abcdefghijklmnopqrstuv';

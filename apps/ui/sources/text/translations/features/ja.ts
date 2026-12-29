@@ -6364,6 +6364,7 @@ const ja: ConnectedServicesSettingsCopy = {
     detailRemoveSavedSecretCleanupUnreadablePresets: "アカウントを削除しました。一部のシークレットは、マシンプリセットで使われているか確認できなかったため保持しました。保存済みシークレットで確認できます。",
     detailRemoveProviderSignOut: ({ provider }) => `Happierから削除します。アクセスを完全に取り消すには、${provider}でもサインアウトしてください。`,
     detailRemoveProviderKeyRevocation: ({ provider }) => `このキーは、${provider} で失効させるまで有効です。`,
+    detailRemoveBrokerProviderAccess: ({ provider }) => `Happierからアカウントを削除します。アクセスを終了するには、${provider}でキーまたはサインインの許可を取り消してください。Happierでこの操作を代行することはできません。`,
     detailUsageSignedOut: '最終取得値 · サインアウト中は更新できません',
     detailUsageSignedOutAt: ({ time }: { time: string }) => `${time}の最終取得値 · サインアウト中は更新できません`,
     detailUsageCreditsOnly: '含まれる上限を使い切りました · クレジット利用可能',

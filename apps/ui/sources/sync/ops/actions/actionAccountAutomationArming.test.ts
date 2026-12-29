@@ -18,10 +18,12 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from '../../../../../../packages/plugins/social/src/actionIds';
 import { signScopedAutomationArmingDelegation } from './actionAccountAutomationArming';
 
 const entropy = vi.hoisted(() => vi.fn((length: number) => new Uint8Array(length).fill(91)));
@@ -342,5 +344,144 @@ describe('installed Data View cancellation signer', () => {
         });
         await expect(verifyAccountMlDsa65(substituted, signature, pinnedKey)).resolves.toBe(false);
         await expect(signInstalledPrivateBrokerProof({ ...authority, isCurrent: () => false }, null, message)).resolves.toBeNull();
+    });
+});
+
+describe('installed plaintext Broker device custody', () => {
+    it('can sign from the enrolled device after the same Account is refused on another device', async () => {
+        const { Platform } = await import('react-native');
+        const { prepareInstalledBrokerEntry, prepareInstalledBrokerPress } = await import('./actionAccountAutomationArming');
+        const { createBrokerPressSigningInputV1, verifyBrokerOwnerSignatureV1 }
+            = await import('@happier-dev/protocol/broker/brokerJobV1');
+        const realRandom = await vi.importActual<typeof import('@/platform/cryptoRandom')>('@/platform/cryptoRandom');
+
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { value: 'web' });
+        const firstDevice = installLocalStorageMock();
+        try {
+            await entropy.withImplementation(realRandom.getRandomBytes, async () => {
+                const authority = {
+                    homeId, accountId, encryptionMode: 'plain' as const, isCurrent: () => true,
+                    credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+                };
+                const brokerId = 'private-broker';
+                const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(42));
+                const entry = await prepareInstalledBrokerEntry(authority, {
+                    brokerId, wrappingKey: { keyId: 'installed-broker-key', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+                    entry: { entryId: 'a57eb631-7faa-40ec-92ba-75937e0dcaef', entryVersion: 1,
+                        ref: { service: { pluginId: SOCIAL_PLUGIN_ID, localId: 'x' }, accountId: 'posting-account' },
+                        authenticationModeId: 'oauth', destination: null, settings: {} },
+                    secret: { credentialValues: { token: 'provider-token' }, configurationValues: {} },
+                });
+                if (!entry) throw new Error('Expected the first device to enroll the credential');
+                const pressInput = {
+                    brokerId, proofLifetimeMs: 55_000, entries: [entry], actionId: socialActionId(SOCIAL_ACTIONS.publish),
+                    input: { parts: [{ text: 'Post from this device' }] },
+                };
+                const firstPress = await prepareInstalledBrokerPress(authority, pressInput);
+                expect(firstPress?.press.request.entries).toEqual([{ entryDigest: entry.entryDigest }]);
+
+                const secondDevice = installLocalStorageMock();
+                try {
+                    await expect(prepareInstalledBrokerPress(authority, pressInput)).resolves.toBeNull();
+                    expect(secondDevice.store.size).toBe(0);
+                } finally {
+                    secondDevice.restore();
+                }
+
+                const resumed = await prepareInstalledBrokerPress(authority, pressInput);
+                if (!resumed) throw new Error('Expected the enrolled device to sign again');
+                const { request, signature } = resumed.press;
+                await expect(verifyBrokerOwnerSignatureV1(entry.signedEntry.entry.ownerSigningPublicKey, signature,
+                    createBrokerPressSigningInputV1(request))).resolves.toBe(true);
+            });
+        } finally {
+            firstDevice.restore();
+            Object.defineProperty(Platform, 'OS', { value: originalPlatform });
+        }
+    });
+});
+
+describe('installed Broker provider sign-in', () => {
+    it('authenticates the exact provider link and connected identity before returning either', async () => {
+        const { prepareInstalledBrokerOAuthEntry } = await import('./actionAccountAutomationArming');
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(42));
+        const callbackUrl = 'https://broker.example.test/v1/broker/oauth/callback';
+        const authorizeOrigin = 'https://provider.example.test';
+        const appCallbackUrl = 'https://app.example.test/oauth/connected-account/callback';
+        const keyId = 'installed-broker-key';
+        const attempt = await prepareInstalledBrokerOAuthEntry({
+            homeId, accountId, isCurrent: () => true,
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: encodeBase64(recoverySecret, 'base64url') },
+        }, {
+            brokerId: 'private-broker', wrappingKey: { keyId, publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+            callbackUrl, authorizeOrigin, appCallbackUrl,
+            entry: { entryId: 'd2a3d8e1-f208-4c7a-b32b-d924d08f8e9a', entryVersion: 1,
+                ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'posting-account' },
+                authenticationModeId: 'oauth', destination: null, settings: { clientId: 'reviewed-client' } },
+            configurationValues: { clientSecret: 'provider-client-secret' },
+        });
+        expect(attempt).not.toBeNull();
+        if (!attempt) throw new Error('Expected App to prepare the installed Broker sign-in');
+        try {
+            const { readBrokerEntryHeaderV1, createBrokerEntrySealContextV1 }
+                = await import('@happier-dev/protocol/broker/brokerJobV1');
+            const { BROKER_OAUTH_STATE_PLACEHOLDER_V1, sealBrokerOAuthAnswerV1, computeBrokerOAuthStateDigestV1, formatBrokerOAuthAppReturnV1 }
+                = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+            const { openXWingBoxV1WithPortableKem } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+            const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+            const { entry } = attempt.signedEntry;
+            expect.soft(entry).not.toHaveProperty('sealedSecret');
+            expect.soft(entry).toHaveProperty('sealedSecretDigest');
+            const sealed = await openXWingBoxV1WithPortableKem({
+                envelope: decodeBase64(attempt.enrollment.sealedSecret.ciphertext, 'base64url'),
+                recipient, purpose: 'private-deployment-broker', context: createBrokerEntrySealContextV1(readBrokerEntryHeaderV1(entry), keyId),
+            });
+            if (!sealed) throw new Error('Expected Broker to open the pending sealed input');
+            const { answerKey, configurationValues } = JSON.parse(new TextDecoder().decode(sealed));
+            sealed.fill(0);
+            expect(configurationValues).toEqual({ clientSecret: 'provider-client-secret' });
+            expect(JSON.stringify(entry)).not.toContain('provider-client-secret');
+            const key = decodeBase64(answerKey, 'base64url');
+            try {
+                const authorizationUrl = new URL('/authorize', authorizeOrigin);
+                authorizationUrl.search = new URLSearchParams({
+                    client_id: 'reviewed-client', redirect_uri: callbackUrl, state: BROKER_OAUTH_STATE_PLACEHOLDER_V1,
+                }).toString();
+                const sealStart = (url: URL) => sealBrokerOAuthAnswerV1(key, attempt.entryDigest,
+                    { status: 'awaitingOAuth', authorizationUrl: url.href }, (size) => new Uint8Array(size).fill(11));
+                const start = sealStart(authorizationUrl);
+                const tampered = new URL(authorizationUrl);
+                tampered.searchParams.append('redirect_uri', 'https://home.example.test/intercept');
+                expect(await attempt.openUrl({ ...start, sealedAnswer: 'invalid' })).toBeNull();
+                expect(await attempt.openUrl(sealStart(tampered))).toBeNull();
+                const badOrigin = new URL(authorizationUrl.pathname + authorizationUrl.search, 'https://different-provider.example.test');
+                expect(await attempt.openUrl(sealStart(badOrigin))).toBeNull();
+                const openUrl = await attempt.openUrl(start);
+                if (!openUrl) throw new Error('Expected App to accept the authentic provider link');
+                const state = new URL(openUrl).searchParams.get('state');
+                if (!state) throw new Error('Expected App to supply its provider state');
+                expect(state).not.toBe(BROKER_OAUTH_STATE_PLACEHOLDER_V1);
+                expect(entry.completion).toEqual({ callbackUrl, stateDigest: computeBrokerOAuthStateDigestV1(state) });
+                expect(JSON.stringify(entry)).not.toContain(state);
+                const returnValue = encodeBase64(new Uint8Array(32).fill(91), 'base64url');
+                const returnUrl = formatBrokerOAuthAppReturnV1(appCallbackUrl, attempt.entryDigest, returnValue);
+                expect(attempt.prepareActivation(returnUrl.replace('app.example.test', 'wrong.example.test'))).toBeNull();
+                expect(attempt.prepareActivation(returnUrl)).toEqual({ ...attempt.signedEntry, returnValue });
+                const completion = sealBrokerOAuthAnswerV1(key, attempt.entryDigest, {
+                    status: 'connected', providerAccountId: 'provider-account-id', displayName: 'Connected Account',
+                }, (size) => new Uint8Array(size).fill(12));
+                expect(await attempt.readCompletion({ ...completion, sealedAnswer: 'invalid' })).toBeNull();
+                expect(await attempt.readCompletion(completion))
+                    .toEqual({ accountId: 'provider-account-id', displayName: 'Connected Account' });
+                expect(await attempt.readCompletion(completion)).toBeNull();
+            } finally {
+                key.fill(0);
+            }
+        } finally {
+            attempt.close();
+            recipient.secretKey.fill(0);
+        }
     });
 });

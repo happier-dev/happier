@@ -5,7 +5,7 @@ import { warn } from '@/utils/logging/log';
 import { readQualifiedConnectedAccountConfiguration, readQualifiedConnectedServiceCredential,
     acquireQualifiedConnectedServiceRefreshLease, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
-import { prepareQualifiedConnectedAccountCredentialPayload, refreshQualifiedConnectedAccountAtOwner,
+import { HOSTED_QUALIFIED_CREDENTIAL_REFRESH_LEASE_MS, prepareQualifiedConnectedAccountCredentialPayload, refreshQualifiedConnectedAccountAtOwner,
     parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
 import type { ConnectedAccountCredentialStore } from '@happier-dev/cli-common/connectedAccounts/authenticationTypes';
 import { createFetchPluginHttpRuntime, createPluginHttpService } from '@happier-dev/cli-common/plugins/http';
@@ -65,6 +65,7 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
         return { ok: false, error: 'reauth_required' };
     }
     const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref, ...account.credential });
+    if (snapshot.metadata.secretLocation === 'broker') return { ok: false, error: 'secret_requires_home_managed_storage' };
     if (snapshot.revisionSemantics !== 'revisioned' || snapshot.authenticationModeId === null) {
         return { ok: false, error: 'reauth_required' };
     }
@@ -148,7 +149,7 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
     }
     try {
         const settlement = await refreshQualifiedConnectedAccountAtOwner({
-            account: ref, ownerId: input.refreshOwnerId, leaseMs: 2 * 60_000,
+            account: ref, ownerId: input.refreshOwnerId, leaseMs: HOSTED_QUALIFIED_CREDENTIAL_REFRESH_LEASE_MS,
             operationId: input.jobId, expectedCredential: snapshot, signal,
             acquireRefreshLease: async ({ lease }) => {
                 const result = await acquireQualifiedConnectedServiceRefreshLease({

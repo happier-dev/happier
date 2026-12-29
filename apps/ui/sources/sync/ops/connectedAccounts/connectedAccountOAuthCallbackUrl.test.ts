@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1, resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
+import { formatBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { MCP_OAUTH_CALLBACK_URL_V1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 import {
   captureConnectedAccountOAuthCallbackUrl,
@@ -61,6 +62,17 @@ it.each(['', '/clients/ui'])('recognizes the callback under the web app base %s 
   expect(readCapturedConnectedAccountOAuthCallbackUrl(CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1)).toBeUndefined();
   expect(readCapturedConnectedAccountOAuthCallbackUrl(qaCallback)).toBe(`${qaCallback}?code=x&state=attempt.nonce`);
   releaseCapturedConnectedAccountOAuthCallbackUrl(qaCallback);
+});
+
+it('captures the Broker return fragment before the web router starts', () => {
+  const callback = CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1;
+  const entry = 'A'.repeat(43);
+  const value = 'B'.repeat(42) + 'A';
+  const returned = formatBrokerOAuthAppReturnV1(callback, entry, value);
+  const browser = browserAt(returned);
+  captureConnectedAccountOAuthCallbackUrl(browser);
+  expect(browser.location.href).toBe(callback);
+  expect(readCapturedConnectedAccountOAuthCallbackUrl(callback)).toBe(returned);
 });
 
 it('answers for the hosted web app where there is no browser origin (native universal link)', () => {

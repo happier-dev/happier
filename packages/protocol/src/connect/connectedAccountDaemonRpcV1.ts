@@ -345,6 +345,7 @@ export const ConnectedAccountAttemptResponseSchema =
       status: z.literal('awaitingOAuth'),
       attemptId: BoundedIdentitySchema,
       authorizationUrl: z.optional(z.url().check(z.maxLength(8_192))),
+      brokerEntryDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
       callbackUrl: z.url().check(z.maxLength(2_048)),
       expiresAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
     }),

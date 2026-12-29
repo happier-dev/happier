@@ -31,6 +31,7 @@ import {
 } from './generatedBuiltInLegacyConnectedAccountCompatibility.js';
 import {
     QualifiedConnectedAccountCredentialPayloadV1Schema,
+    QualifiedConnectedAccountCredentialSecretUnavailableError,
     type QualifiedConnectedAccountCredentialPayloadV1,
 } from './qualifiedConnectedAccountContentEnvelope.js';
 import type { QualifiedConnectedAccountRef } from './qualifiedConnectedAccountPersistence.js';
@@ -297,6 +298,7 @@ const QualifiedCredentialPayloadInLegacyRecordV1Schema = z.object({
 });
 
 type QualifiedCredentialMetadata = Readonly<{
+    secretLocation?: 'broker';
     providerIdentity?: Readonly<{
         accountId?: string | null;
         email?: string | null;
@@ -654,6 +656,7 @@ export function parseQualifiedConnectedAccountCredentialPlaintextV1(params: Read
     plaintext: unknown;
     metadata?: QualifiedCredentialMetadata;
 }>): QualifiedConnectedAccountCredentialPayloadV1 {
+    if (params.metadata?.secretLocation === 'broker') throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
     const qualified =
         createStoredReadSchema(QualifiedConnectedAccountCredentialPayloadV1Schema).safeParse(
             params.plaintext,

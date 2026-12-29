@@ -68,6 +68,17 @@ describe('Cloud Broker pin from the installed app', () => {
         expect(loadAppConfig()).toHaveProperty('happierCloudBrokerPin', installedPin);
     });
 
+    it('accepts all installed OAuth facts as one pin and refuses a partial pin', () => {
+        const callbackUrl = 'https://broker.example.test/v1/broker/oauth/callback';
+        const appCallbackUrl = 'https://app.example.test/oauth/connected-account/callback';
+        const full = { ...installedPin, callbackUrl, appCallbackUrl, proofLifetimeMs: 10000 };
+        platform.embeddedManifest = appConfigWithPin(full);
+        expect(loadAppConfig()).toHaveProperty('happierCloudBrokerPin', full);
+
+        platform.embeddedManifest = appConfigWithPin({ ...installedPin, callbackUrl });
+        expect(loadAppConfig()).not.toHaveProperty('happierCloudBrokerPin');
+    });
+
     it('does not trust an update when the installed app has no Cloud Broker pin', () => {
         expect(loadAppConfig()).not.toHaveProperty('happierCloudBrokerPin');
     });

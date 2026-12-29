@@ -141,3 +141,146 @@ it.each([
             : { ok: false, code: 'secret_requires_home_managed_storage' });
     } finally { account.dispose(); }
 });
+
+
+it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer to save a connected Account (%s)', async mode => {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createUiConnectedAccountBroker } = await import('./connectedAccountBroker');
+    const { BrokerEntrySubmissionV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySealContextV1,
+        HOME_BROKER_ENTRIES_PATH_V1, readBrokerEntryHeaderV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { BROKER_OAUTH_STATE_PLACEHOLDER_V1, formatBrokerOAuthAppReturnV1, sealBrokerOAuthAnswerV1 }
+        = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { openXWingBoxV1WithPortableKem } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+    const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const accountId = 'broker-sign-in';
+    const credentials = { token: createAccountTokenForTests(accountId),
+        ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(27), 'base64url') } : {}) };
+    const serverUrl = 'https://broker-home.test';
+    const homeId = 'srv_installed-home';
+    const serverId = await homes.addHome({ name: 'Broker', serverUrl, accountId, credentials, accountEncryptionMode: mode, serverIdentityId: homeId });
+    if (mode === 'e2ee') {
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    }
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(46));
+    const keyId = 'fixture-key';
+    const callbackUrl = 'https://broker.test/v1/broker/oauth/callback';
+    const appCallbackUrl = 'https://app.test/oauth/connected-account/callback';
+    const returnValue = encodeBase64(new Uint8Array(32).fill(73), 'base64url');
+    const pin = { v: 1 as const, homeOrigin: serverUrl, homeId, brokerId: 'installed-broker', callbackUrl, appCallbackUrl,
+        proofLifetimeMs: 55_000, wrappingKey: { keyId, publicKey: encodeBase64(recipient.publicKey, 'base64url') } };
+    let answerKey: Uint8Array | undefined;
+    let activationCount = 0;
+    let saved: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse> | undefined;
+    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials, configureSocket: configureConnectedServerSocketBoundary,
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === HOME_BROKER_ENTRIES_PATH_V1) {
+                const submission = BrokerEntrySubmissionV1Schema.parse(await new Response(init?.body).json());
+                const digest = computeBrokerEntryDigestV1(submission.entry);
+                if (submission.sealedSecret) {
+                    const secret = await openXWingBoxV1WithPortableKem({ recipient, purpose: 'private-deployment-broker',
+                        context: createBrokerEntrySealContextV1(readBrokerEntryHeaderV1(submission.entry), keyId),
+                        envelope: decodeBase64(submission.sealedSecret.ciphertext, 'base64url') });
+                    if (!secret) throw new Error('Unopenable test enrollment');
+                    const material = JSON.parse(new TextDecoder().decode(secret));
+                    secret.fill(0);
+                    answerKey = decodeBase64(material.answerKey, 'base64url');
+                    expect(material.configurationValues).toEqual({ clientSecret: 'test-secret' });
+                    expect(submission.entry.settings).toEqual({ clientId: 'test-client' });
+                    const authorize = new URL('https://x.com/authorize');
+                    authorize.search = new URLSearchParams({ redirect_uri: callbackUrl,
+                        state: BROKER_OAUTH_STATE_PLACEHOLDER_V1 }).toString();
+                    return Response.json(sealBrokerOAuthAnswerV1(answerKey, digest, {
+                        status: 'awaitingOAuth', authorizationUrl: authorize.href,
+                    }, size => new Uint8Array(size).fill(1)));
+                }
+                activationCount++;
+                expect(submission.returnValue).toBe(returnValue);
+                if (!answerKey) throw new Error('Activation preceded enrollment');
+                return Response.json(sealBrokerOAuthAnswerV1(answerKey, digest, {
+                    status: 'connected', providerAccountId: 'x-provider', displayName: 'Private provider identity',
+                }, size => new Uint8Array(size).fill(2)));
+            }
+            if (path === '/v4/connect/qualified/credential' && init?.method === 'POST') {
+                saved = QualifiedConnectedAccountCredentialMutationV4Schema.parse(await new Response(init.body).json());
+                return Response.json({ success: true, credentialRevision: 'csr_123456789ABCDEFGHJKMNPQRST', configurationRevision: null });
+            }
+            return homes.request(input, init);
+        } });
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+        expect(createUiConnectedAccountBroker(account, undefined, { ...pin, homeId: 'another-home' })).toBeNull();
+        const broker = createUiConnectedAccountBroker(account, undefined, pin);
+        if (!broker) throw new Error('Installed Broker unavailable');
+        const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'selected-broker-connection' };
+        const attempt = await broker.begin({ ref, modeId: 'oauth', authorizeOrigin: 'https://x.com',
+            settings: { clientId: 'test-client' }, secrets: { clientSecret: 'test-secret' },
+            expectedCredentialRevision: null, expectedConfigurationRevision: null });
+        try {
+            expect(saved).toBeUndefined();
+            await expect(attempt.complete(formatBrokerOAuthAppReturnV1(appCallbackUrl,
+                encodeBase64(new Uint8Array(32).fill(14), 'base64url'), returnValue))).rejects.toMatchObject({
+                code: 'connected_account_oauth_completion_invalid',
+            });
+            expect(activationCount).toBe(0);
+            await expect(attempt.complete(formatBrokerOAuthAppReturnV1(appCallbackUrl, attempt.entryDigest, returnValue))).resolves.toEqual(ref);
+            expect(activationCount).toBe(1);
+            expect(saved?.ref).toEqual(ref);
+            expect(saved?.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
+            expect(saved?.metadata.secretLocation).toBe('broker');
+            if (mode === 'e2ee') expect(JSON.stringify(saved)).not.toContain('Private provider identity');
+        } finally { attempt.close(); }
+    } finally { account.dispose(); answerKey?.fill(0); recipient.secretKey.fill(0); }
+});
+
+it.each(['plain', 'e2ee'] as const)('keeps the Broker entry in the existing protected credential record (%s)', async mode => {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
+    const { computeBrokerEntryDigestV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { parseQualifiedConnectedAccountCredentialPlaintextV1 }
+        = await import('@happier-dev/protocol/connect/legacyConnectedServiceCompatibility');
+    const accountId = `broker-${mode}`;
+    const credentials = { token: createAccountTokenForTests(accountId),
+        ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(27), 'base64url') } : {}) };
+    const serverUrl = `https://broker-${mode}.test`;
+    const serverId = await homes.addHome({ name: 'Broker', serverUrl, accountId, credentials, accountEncryptionMode: mode });
+    if (mode === 'e2ee') {
+        const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    }
+    const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'selected' };
+    const digest = encodeBase64(new Uint8Array(32).fill(3), 'base64url');
+    const entry = { v: 1 as const, homeId: 'home', brokerId: 'broker', accountId,
+        entryId: '6a258628-a381-4d55-ab11-c52aa74c2177', entryVersion: 1, ref, authenticationModeId: 'oauth',
+        destination: null, settings: {}, ownerSigningPublicKey: 'key', sealedSecretDigest: digest,
+        completion: { stateDigest: digest, callbackUrl: 'https://broker.test/callback' } };
+    const kept = { v: 1 as const, signedEntry: { entry, signature: 'signature' },
+        entryDigest: computeBrokerEntryDigestV1(entry), completion: { accountId: 'provider-account', displayName: 'Provider name' } };
+    let saved: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | undefined;
+    connection = await restoreServerAccountForTest({ serverUrl, accountId, credentials, configureSocket: configureConnectedServerSocketBoundary,
+        request: async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v4/connect/qualified/credential') return homes.request(input, init);
+            if (init?.method !== 'POST') return Response.json(saved);
+            const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(await new Response(init.body).json());
+            expect(mutation.expectedCredentialRevision).toBeNull();
+            expect(mutation.metadata).toEqual({ kind: 'oauth', scopes: [], secretLocation: 'broker' });
+            saved = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: mutation.ref,
+                authenticationModeId: mutation.authenticationModeId, revisionSemantics: 'revisioned',
+                credentialRevision: 'csr_123456789ABCDEFGHJKMNPQRST', configurationRevision: null,
+                content: mutation.content, metadata: mutation.metadata });
+            return Response.json({ success: true, credentialRevision: saved.credentialRevision, configurationRevision: null });
+        } });
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+        const persistence = createUiConnectedAccountCredentialPersistence(account);
+        await persistence.writeBrokerCredential({ ref, expectedCredentialRevision: null, expectedConfigurationRevision: null, kept });
+        expect(saved?.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
+        if (mode === 'e2ee') expect(JSON.stringify(saved)).not.toContain('Provider name');
+        expect(await persistence.readBrokerCredential(ref)).toEqual(kept);
+        expect(() => parseQualifiedConnectedAccountCredentialPlaintextV1({
+            ref, authenticationModeId: 'oauth', plaintext: kept, metadata: saved?.metadata,
+        })).toThrow(expect.objectContaining({ code: 'connected_account_credential_secret_unavailable' }));
+    } finally { account.dispose(); }
+});

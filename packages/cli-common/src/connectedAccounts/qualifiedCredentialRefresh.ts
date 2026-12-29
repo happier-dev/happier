@@ -109,13 +109,24 @@ const QUALIFIED_CREDENTIAL_SNAPSHOT_STORED_READ_SCHEMA = createStoredReadSchema(
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
 );
 
-export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
+export const HOSTED_QUALIFIED_CREDENTIAL_REFRESH_LEASE_MS = 2 * 60_000;
+
+type ExpectedRefreshCredential = Readonly<{
+  expectedCredential: QualifiedConnectedAccountCredentialSnapshotV4;
+  singleProcessCredential?: never;
+}> | Readonly<{
+  expectedCredential?: never;
+  /** A host-owned, single-process credential keeps its lease for restart recovery. */
+  singleProcessCredential: Pick<Extract<QualifiedConnectedAccountCredentialSnapshotV4, { revisionSemantics: 'revisioned' }>,
+    'ref' | 'credentialRevision' | 'configurationRevision' | 'revisionSemantics'>;
+}>;
+
+export async function refreshQualifiedConnectedAccountAtOwner(input: ExpectedRefreshCredential & Readonly<{
   account: QualifiedConnectedAccountRef;
   ownerId: string;
   leaseMs: number;
   operationId: string;
   reason?: 'provider_context';
-  expectedCredential: QualifiedConnectedAccountCredentialSnapshotV4;
   signal?: AbortSignal;
   invokeRefreshWithReceipt(input: Readonly<{ account: QualifiedConnectedAccountRef; expectedCredentialRevision: string;
     operation: Readonly<{ kind: 'refresh' | 'enrichCredentialContext'; operationId: string; stagedCredentials: PluginConnectedAccountCredentialStore }>;
@@ -131,9 +142,8 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
     refreshLeaseOwnerId: string;
   }>; signal?: AbortSignal }>): Promise<Readonly<{ credentialRevision: string; configurationRevision: string | null }>>;
 }>): Promise<QualifiedConnectedAccountRefreshSettlement> {
-  const expectedCredential = QUALIFIED_CREDENTIAL_SNAPSHOT_STORED_READ_SCHEMA.parse(
-    input.expectedCredential,
-  );
+  const expectedCredential = input.singleProcessCredential
+    ?? QUALIFIED_CREDENTIAL_SNAPSHOT_STORED_READ_SCHEMA.parse(input.expectedCredential);
   if (!sameQualifiedConnectedAccountRef(input.account, expectedCredential.ref)) {
     throw new Error(
       'Qualified Connected Account refresh snapshot does not match the exact account',
@@ -192,7 +202,7 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
     1_000,
     Math.trunc(input.leaseMs / 2),
   );
-  const renewalTimer = setInterval(() => {
+  const renewalTimer = input.singleProcessCredential ? undefined : setInterval(() => {
     renewalInFlight = renewalInFlight.then(async () => {
       exchangeSignal?.throwIfAborted();
       const renewed = await acquireRefreshLease({
@@ -217,7 +227,7 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
       leaseCurrent = false;
     });
   }, renewalEveryMs);
-  (renewalTimer as unknown as { unref?: () => void }).unref?.();
+  (renewalTimer as unknown as { unref?: () => void } | undefined)?.unref?.();
 
   const staged = createStagedCredentialStore();
   let invocation: Readonly<{

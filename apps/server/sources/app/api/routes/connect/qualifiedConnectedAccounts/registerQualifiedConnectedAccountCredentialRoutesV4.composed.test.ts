@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import type { Fastify as HappierFastify } from "../../../types";
 import { resolveConnectedServicesFeature } from "@/app/features/connectedServicesFeature";
+import { acquireHostedQualifiedCredential } from '@/app/account/connectedAccounts/hostedQualifiedConnectedAccount';
 import {
     registerQualifiedConnectedAccountCredentialRoutesV4,
 } from "./registerQualifiedConnectedAccountCredentialRoutesV4";
@@ -340,6 +341,25 @@ describe("qualified Connected Account V4 credential routes", () => {
             expect(await readResources(app)).toMatchObject([{ resourceId, storedContent: secret('original-key'), entry: { revision: 1 } }]);
             expect(await read(ref)).toEqual(viewed);
         });
+    });
+
+    it('keeps Broker-held material out of hosted credential readers without asking for reauthentication', async () => {
+        const app = createAuthenticatedTestApp();
+        apps.push(app);
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'hosted-broker-x' };
+        const saved = await app.inject({
+            method: 'POST', url: '/v4/connect/qualified/credential', headers: { 'x-test-user-id': accountId },
+            payload: { ref, authenticationModeId: 'oauth', expectedCredentialRevision: null,
+                content: { t: 'plain', v: { entryDigest: 'only-a-broker-reference' } },
+                metadata: { kind: 'oauth', scopes: [], secretLocation: 'broker' } },
+        });
+        expect(saved.statusCode, saved.body).toBe(200);
+        await expect(acquireHostedQualifiedCredential({ ownerAccountId: accountId, ref,
+            jobId: 'broker-reader', refreshOwnerId: 'hosted-broker-reader',
+            async materialize() { throw new Error('Broker credential reached hosted materialization'); },
+            async refresh() { throw new Error('Broker credential reached hosted renewal'); },
+        })).resolves.toEqual({ ok: false, error: 'secret_requires_home_managed_storage' });
     });
 
     it('replaces stored device material including refresh token and sign-in provenance on reconnect', async () => {

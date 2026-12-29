@@ -21,7 +21,9 @@ import { createUiConnectedServiceConfigurationCatalogHost } from '@/sync/api/acc
 import { captureSavedSecretReferenceRevisionsInContext, readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { randomUUID } from '@/platform/randomUUID';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { readHostedSocialOAuthAuthorizationOrigin, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/happier-plugin-ui/connected-account-authentication';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { createUiConnectedAccountBroker } from './connectedAccountBroker';
 import { createUiConnectedAccountAttemptTransactions } from './connectedAccountAttemptTransactions';
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
 import { createUiConnectedAccountEstablishedMaterializer } from './connectedAccountEstablishedRuntime';
@@ -60,6 +62,7 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
     const account = await captureLazyActionAccountContext(lifetime.scope.serverId, registration.lifecycle.signal);
     if (account.accountId !== lifetime.scope.accountId) { account.dispose(); throw new Error('action_account_scope_changed'); }
     const persistence = createUiConnectedAccountCredentialPersistence(account, registration.lifecycle.signal);
+    const broker = createUiConnectedAccountBroker(account, registration.lifecycle.signal);
     const { transactions } = createUiConnectedAccountAttemptTransactions(account, registration.lifecycle.signal);
     const attemptConfigurations = createConnectedAccountAttemptConfigurationStore({
         createRevision: randomUUID, transactions,
@@ -189,6 +192,20 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
             },
             isCurrent: () => registration.lifecycle.isCurrent(), invoke,
         },
+        ...(broker && input.declaration.service.pluginId === SOCIAL_PLUGIN_ID ? {
+            async beginInstalledOAuth({ admission, ref, configuration: admitted, expectedCredentialRevision, expectedConfigurationRevision }) {
+                const authorizeOrigin = readHostedSocialOAuthAuthorizationOrigin(ref.service.localId, admission.modeId);
+                if (!authorizeOrigin) return null;
+                const fields = admission.descriptor.configuration?.fields ?? [];
+                const entries = await Promise.all(fields.filter(field => field.secret).map(async field =>
+                    [field.id, await admitted.snapshot.getSecret(field.id, { signal: registration.lifecycle.signal })] as const));
+                return broker.begin({
+                    ref, modeId: admission.modeId, authorizeOrigin, settings: { ...admitted.snapshot.values },
+                    secrets: Object.fromEntries(entries), expectedCredentialRevision, expectedConfigurationRevision,
+                    stagedAccountConfigurationContent: admitted.stagedAccountConfigurationContent,
+                });
+            },
+        } : {}),
         oauth: transactions.oauth, deviceTransactions: transactions.device,
         attemptAddresses: transactions.address, settlement: persistence.settlement,
     });

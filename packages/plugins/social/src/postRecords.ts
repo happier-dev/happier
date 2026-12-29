@@ -59,6 +59,13 @@ export const selection = ConnectedAccountActionFormSelectionV1Schema;
 export type StoredPart = ReturnType<typeof part.parse>;
 export type StoredAttachment = NonNullable<StoredPart['media']>[number];
 export const postRefs = defineProtocolArray(defineProtocolObject({ id: text, url: text, cid: text.optional() }, closed));
+export const brokerTextPublicationOutcome = defineProtocolUnion([
+    defineProtocolObject({ status: defineProtocolLiteral('published'), posts: postRefs }, closed),
+    defineProtocolObject({
+        status: defineProtocolLiteral('partial'), posts: postRefs, failedIndex: timestamp,
+        cause: defineProtocolObject({ code: text, details: jsonValue.optional() }, closed),
+    }, closed),
+]);
 export const scheduledPublicationClaim = { status: 'outcome_unknown', code: 'publish_in_progress' } as const;
 const approvedScheduledDraft = defineProtocolObject({
     triggerRevision: timestamp, parts, scheduledAt: timestamp, contentHash: sha256.optional(),

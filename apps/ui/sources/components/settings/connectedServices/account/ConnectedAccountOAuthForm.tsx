@@ -17,6 +17,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { readConnectedAccountBrokerReturn } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallback';
 import { parseOauthCallbackUrl } from '@/utils/auth/oauthCore';
 import { getClipboardStringTrimmedSafe } from '@/utils/ui/clipboard';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -83,6 +84,7 @@ type ConnectedAccountOAuthFormProps = Readonly<{
     embedded?: boolean;
     authorizationUrl: string;
     callbackUrl: string;
+    brokerEntryDigest?: string;
     allowRawAuthorizationCode?: boolean;
     submitting: boolean;
     navigation?: unknown;
@@ -122,7 +124,10 @@ function ConnectedAccountOAuthFormBody(props: ConnectedAccountOAuthFormProps) {
     const returnedState = parsed.rawAuthorizationCode ? authorizationState : parsed.state;
     const stateMismatch = Boolean(parsed.code && returnedState && authorizationState
         && returnedState !== authorizationState && !parsed.error);
-    const shapeOk = Boolean(parsed.code && returnedState && !parsed.error && !stateMismatch);
+    const brokerReturn = props.brokerEntryDigest ? readConnectedAccountBrokerReturn(
+        callbackInput, props.callbackUrl, props.brokerEntryDigest) : null;
+    const shapeOk = props.brokerEntryDigest ? brokerReturn !== null
+        : Boolean(parsed.code && returnedState && !parsed.error && !stateMismatch);
     const validationMessage = stateMismatch
         ? resolveConnectedServiceSettingsErrorMessage({ code: 'connect_oauth_state_mismatch' })
         : t('connectedServices.oauthPaste.invalidConfig');
@@ -132,6 +137,7 @@ function ConnectedAccountOAuthFormBody(props: ConnectedAccountOAuthFormProps) {
     });
 
     const submit = React.useCallback(async () => {
+        if (brokerReturn) return (await props.onSubmit(brokerReturn)) !== false;
         if (!shapeOk || !parsed.code || !returnedState) {
             setValidationFailed(true);
             return false;
@@ -143,7 +149,7 @@ function ConnectedAccountOAuthFormBody(props: ConnectedAccountOAuthFormProps) {
             ...(parsed.iss === undefined ? {} : { iss: parsed.iss }),
         });
         return accepted !== false;
-    }, [parsed.code, parsed.iss, returnedState, props, shapeOk]);
+    }, [brokerReturn, parsed.code, parsed.iss, returnedState, props, shapeOk]);
     const discardDraft = React.useCallback(() => {
         setCallbackInput('');
         setValidationFailed(false);
@@ -174,7 +180,7 @@ function ConnectedAccountOAuthFormBody(props: ConnectedAccountOAuthFormProps) {
         setValidationFailed(false);
     }, []);
 
-    const callbackLabel = t(props.allowRawAuthorizationCode === true
+    const callbackLabel = t(!props.brokerEntryDigest && props.allowRawAuthorizationCode === true
         ? 'connectedServicesSettings.oauthPastePlaceholder'
         : 'connectedServices.oauthPaste.pasteRedirectUrl');
     const field = (

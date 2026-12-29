@@ -137,6 +137,7 @@ export type QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota extends Conn
    */
   readCredentialRevision(input: Readonly<{
     account: QualifiedConnectedAccountRef;
+    requireLocalCredential?: true;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceCredentialRevisionV1>;
   /**
@@ -574,6 +575,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
 
   async function readCredentialRevision(input: Readonly<{
     account: QualifiedConnectedAccountRef;
+    requireLocalCredential?: true;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceCredentialRevisionV1> {
     assertNotAborted(input.signal);
@@ -588,6 +590,9 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     }
     assertCredentialSnapshotIdentity(credential, input.account);
     requireRevisionedCredentialSnapshot(credential);
+    if (input.requireLocalCredential && credential.metadata.secretLocation === 'broker') {
+      throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+    }
     return credential.credentialRevision;
   }
 

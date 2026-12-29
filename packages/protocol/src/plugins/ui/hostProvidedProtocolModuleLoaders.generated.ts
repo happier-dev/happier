@@ -979,6 +979,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/bots/templates/templateUpdateActionsV1': () => require('@happier-dev/protocol/bots/templates/templateUpdateActionsV1'),
     '@happier-dev/protocol/bots/templates/templateUpdateOperations': () => require('@happier-dev/protocol/bots/templates/templateUpdateOperations'),
     '@happier-dev/protocol/bots/templates/templateVersionV1': () => require('@happier-dev/protocol/bots/templates/templateVersionV1'),
+    '@happier-dev/protocol/broker/brokerJobV1': () => require('@happier-dev/protocol/broker/brokerJobV1'),
+    '@happier-dev/protocol/broker/brokerOAuthV1': () => require('@happier-dev/protocol/broker/brokerOAuthV1'),
     '@happier-dev/protocol/browser/adapters/index': () => require('@happier-dev/protocol/browser/adapters/index'),
     '@happier-dev/protocol/browser/adapters/kinds': () => require('@happier-dev/protocol/browser/adapters/kinds'),
     '@happier-dev/protocol/browser/adapters/v1': () => require('@happier-dev/protocol/browser/adapters/v1'),

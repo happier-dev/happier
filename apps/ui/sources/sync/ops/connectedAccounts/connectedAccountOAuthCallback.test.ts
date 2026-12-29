@@ -1,11 +1,31 @@
 import { describe, expect, it, vi } from 'vitest';
+import { formatBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 import { parseOauthCallbackUrl } from '@/utils/auth/oauthCore';
-import { completeConnectedAccountOAuthCallback, createConnectedAccountOAuthCallbackController } from './connectedAccountOAuthCallback';
+import { completeConnectedAccountOAuthCallback, createConnectedAccountOAuthCallbackController, subscribeToConnectedAccountBrokerReturn } from './connectedAccountOAuthCallback';
 
 const callbackUrl = `${CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1}?code=code&state=attempt.with.dots.nonce&iss=`;
 
 describe('Connected Account callback controller', () => {
+    it('delivers the exact Broker return only to the mounted starter for that entry', async () => {
+        const callback = CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1;
+        const entry = 'A'.repeat(43);
+        const returned = formatBrokerOAuthAppReturnV1(callback, entry, 'B'.repeat(42) + 'A');
+        const starter = vi.fn();
+        const other = vi.fn();
+        const dispose = subscribeToConnectedAccountBrokerReturn(callback, entry, starter);
+        const disposeOther = subscribeToConnectedAccountBrokerReturn(callback, 'B'.repeat(42) + 'A', other);
+        try {
+            expect(await completeConnectedAccountOAuthCallback({ callbackUrl: returned })).toEqual({ kind: 'opener' });
+            expect(starter).toHaveBeenCalledExactlyOnceWith(returned);
+            expect(other).not.toHaveBeenCalled();
+        } finally {
+            dispose();
+            disposeOther();
+        }
+        expect(await completeConnectedAccountOAuthCallback({ callbackUrl: returned })).toEqual({ kind: 'paste', answer: returned });
+    });
+
     it('retains only the error code for an unauthenticated denial', async () => {
         const callbackUrl = `${CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1}?${new URLSearchParams({
             error: 'invalid_scope',

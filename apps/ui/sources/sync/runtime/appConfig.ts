@@ -3,6 +3,7 @@ import { requireOptionalNativeModule } from 'expo-modules-core';
 import { Platform } from 'react-native';
 import { z } from 'zod/mini';
 
+import { readBrokerOAuthAppCallbackV1, readBrokerOAuthCallbackV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -10,7 +11,7 @@ import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanE
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
 import { readWebRuntimeConfigString } from '@/sync/runtime/webRuntimeConfig';
 
-const cloudBrokerPin = z.strictObject({
+const cloudBrokerWrappingPin = z.strictObject({
     v: z.literal(1),
     homeOrigin: z.url({ protocol: /^https$/u }),
     homeId: DeploymentIdentifierV1Schema,
@@ -21,6 +22,13 @@ const cloudBrokerPin = z.strictObject({
             decodeCanonicalBase64UrlFixedLength(value, XWING_DRAFT11_PUBLIC_KEY_BYTES) !== null)),
     }),
 });
+
+const installedBrokerOAuthPin = z.extend(cloudBrokerWrappingPin, {
+    callbackUrl: z.string().check(z.refine(value => readBrokerOAuthCallbackV1(value) !== null)),
+    appCallbackUrl: z.string().check(z.refine(value => readBrokerOAuthAppCallbackV1(value) !== null)),
+    proofLifetimeMs: z.int().check(z.positive()),
+});
+const cloudBrokerPin = z.union([cloudBrokerWrappingPin, installedBrokerOAuthPin]);
 
 export interface AppConfig {
     happierCloudBrokerPin?: z.output<typeof cloudBrokerPin>;

@@ -4,6 +4,8 @@ import { createConnectedAccountPurposePort, projectConnectedAccountHostAccessSco
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedAccountsService, ConnectedAccountBindingSummary, ConnectedAccountRef,
     ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
@@ -13,6 +15,8 @@ import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/acco
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { resolveUiConnectedAccountAppRuntime } from './connectedAccountAppRuntime';
+import { createUiConnectedAccountBroker } from './connectedAccountBroker';
+import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
 import { createUiConnectedAccountMetadataSource } from './connectedAccountFormOptions';
 import type { UiConnectedAccountActionServicesInput } from './connectedAccountActionServices';
 
@@ -21,10 +25,14 @@ type PurposePort = ReturnType<typeof createConnectedAccountPurposePort<Connected
 export function createUiConnectedAccountActionServicesImpl(
     input: UiConnectedAccountActionServicesInput,
     captured: ConnectedAccountInvocationPurposeBinding | undefined,
-): Required<Pick<ConnectedAccountsService, 'resolveSelection'>> & Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount'> {
+): Required<Pick<ConnectedAccountsService, 'resolveSelection' | 'runBrokerOperation'>> & Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount'> {
     const unavailable = (): never => { throw new PluginError({ code: 'plugin_connected_account_binding_unavailable' }); };
     const read = async <T>(purpose: string, options: Readonly<{ signal?: AbortSignal; expectedAccount?: ConnectedAccountRef }>,
-        invoke: (binding: Awaited<ReturnType<PurposePort['bind']>>) => Promise<T>) => {
+        invoke: (binding: Awaited<ReturnType<PurposePort['bind']>>, context: Readonly<{
+            account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
+            actionId: string;
+            signal: AbortSignal;
+        }>) => Promise<T>) => {
         const cancellation = mergeAbortSignals([input.signal, options.signal]);
         let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
         try {
@@ -44,7 +52,7 @@ export function createUiConnectedAccountActionServicesImpl(
             if (!captured) {
                 const mapping = action.connectedAccountPurposeBindings?.find(mapping => mapping.purpose === purpose);
                 const selection = mapping
-                    ? readDeclaredConnectedAccountActionSelection(input.actionInput, mapping, scope.serviceRefs)
+                    ? readDeclaredConnectedAccountActionSelection(input.actionInput, mapping, scope.serviceRefs, options.expectedAccount)
                     : { kind: 'inherit' as const };
                 if (selection.kind === 'invalid') throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope' });
                 if (selection.kind === 'inherit') {
@@ -80,7 +88,7 @@ export function createUiConnectedAccountActionServicesImpl(
             const binding = await port.bind({ purpose: { consumer: { pluginId: input.pluginId, localId: action.id }, purpose },
                 serviceRefs: scope.serviceRefs, purposeBindings, signal: cancellation.signal,
                 ...(options.expectedAccount ? { expectedAccount: options.expectedAccount } : {}) });
-            return await invoke(binding);
+            return await invoke(binding, { account, actionId: action.id, signal: cancellation.signal });
         } finally { account?.dispose(); cancellation.dispose(); }
     };
     const readBinding = (purpose: string, options: Readonly<{ signal?: AbortSignal; observation?: true }>) =>
@@ -117,6 +125,30 @@ export function createUiConnectedAccountActionServicesImpl(
                 if (error instanceof PluginError && error.code === 'plugin_connected_account_binding_unavailable') return null;
                 throw error;
             }
+        },
+        async runBrokerOperation(request, options = {}) {
+            const expectedAccount = QualifiedConnectedAccountRefSchema.parse(request.account);
+            return read(request.purpose, { ...options, expectedAccount }, async ({ binding }, context) => {
+                const { account, actionId, signal } = context;
+                const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
+                const kept = await persistence.readBrokerCredential(binding.account);
+                if (!kept) return { kind: 'local' };
+                const broker = createUiConnectedAccountBroker(account, signal);
+                if (!broker) throw new PluginError({ code: 'broker_signer_unavailable' });
+                if (request.input === undefined) throw new PluginError({ code: 'unsupported_by_provider' });
+                try {
+                    const result = await broker.press(kept, {
+                        actionId: formatQualifiedPluginActionId({ pluginId: input.pluginId, localId: actionId }),
+                        operationId: request.operationId, input: request.input,
+                    });
+                    return { kind: 'broker', result };
+                } catch (error) {
+                    const failure = parseActionExecuteFailure(error);
+                    if (!failure) throw error;
+                    throw new PluginError({ code: failure.errorCode, message: failure.error, details: failure.details,
+                        failureCause: failure.failureCause }, { cause: error });
+                }
+            });
         },
         async materialize(purpose, request, options = {}) {
             if (options.nativeService) throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope' });

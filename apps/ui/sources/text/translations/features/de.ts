@@ -6417,6 +6417,7 @@ const de: ConnectedServicesSettingsCopy = {
     detailRemoveSavedSecretCleanupUnreadablePresets: "Das Konto wurde entfernt. Einige Secrets blieben erhalten, weil Happier nicht prüfen konnte, ob Rechnervorlagen sie verwenden. Du kannst sie unter Gespeicherte Secrets überprüfen.",
     detailRemoveProviderSignOut: ({ provider }) => `Dadurch wird es aus Happier entfernt. Um den Zugriff vollständig zu widerrufen, melde dich auch bei ${provider} ab.`,
     detailRemoveProviderKeyRevocation: ({ provider }) => `Dieser Schlüssel bleibt bei ${provider} gültig, bis du ihn dort widerrufst.`,
+    detailRemoveBrokerProviderAccess: ({ provider }) => `Dadurch wird das Konto aus Happier entfernt. Widerrufe den Schlüssel oder die Anmeldung bei ${provider}, um den Zugriff zu beenden. Happier kann das nicht für dich tun.`,
     detailUsageSignedOut: 'Zuletzt bekannt · ohne Anmeldung keine Aktualisierung',
     detailUsageSignedOutAt: ({ time }: { time: string }) => `Zuletzt bekannt um ${time} · ohne Anmeldung keine Aktualisierung`,
     detailUsageCreditsOnly: 'Inklusivlimits aufgebraucht · Guthaben verfügbar',

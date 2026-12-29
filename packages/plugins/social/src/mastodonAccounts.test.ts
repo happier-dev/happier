@@ -238,6 +238,32 @@ async function fixture() {
         close: async () => { await owner.dispose(); await new Promise<void>(resolve => server.close(() => resolve())); } };
 }
 
+it('records the Broker’s confirmed publication through the existing compose history owner', async () => {
+    const account = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'broker-x' };
+    const published = { status: 'published', posts: [{ id: 'one', url: 'https://x.com/fixture/status/one' }] };
+    const receipts: unknown[] = [];
+    const operationIds: string[] = [];
+    const context = {
+        invocationId: 'same-approved-publication', invokedAtMs: 1000, signal: new AbortController().signal,
+        services: {
+            connectedAccounts: {
+                async runBrokerOperation(request: { purpose: string; account: unknown; operationId: string; input: unknown }) {
+                    expect(request).toMatchObject({ purpose: 'social', account, input: { parts: [{ text: 'Broker text' }] } });
+                    operationIds.push(request.operationId);
+                    return { kind: 'broker', result: published };
+                },
+                async materialize() { throw new Error('Broker credential reached the local provider'); },
+            },
+            storage: { account: { collection: () => ({ put: async (value: unknown) => { receipts.push(value); } }) } },
+        },
+    } as unknown as Parameters<typeof publishCompose>[1];
+    const request = { targets: [{ account, parts: [{ text: 'Broker text' }] }] };
+    expect(await publishCompose(request, context)).toMatchObject({ targets: [{ account, outcome: published }] });
+    expect(await publishCompose(request, context)).toMatchObject({ targets: [{ account, outcome: published }] });
+    expect(operationIds).toEqual([expect.any(String), operationIds[0]]);
+    expect(receipts).toMatchObject([{ account, outcome: published }, { account, outcome: published }]);
+});
+
 it('registers on the typed Mastodon instance, settles browser authorization and publishes once', async () => {
     const f = await fixture();
     try {

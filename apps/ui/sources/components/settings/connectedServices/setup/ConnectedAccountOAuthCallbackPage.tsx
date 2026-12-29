@@ -1,10 +1,11 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Linking, Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import type { NavigationProp } from 'expo-router/build/react-navigation/native/index';
 
 import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol';
+import { readBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useAuth } from '@/auth/context/AuthContext';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -53,6 +54,8 @@ function readCallbackUrl(
   if (Platform.OS === 'web') {
     const captured = readCapturedConnectedAccountOAuthCallbackUrl(canonicalCallbackUrl);
     if (captured) return captured;
+    const visible = globalThis.location?.href;
+    if (visible && readBrokerOAuthAppReturnV1(visible, canonicalCallbackUrl)) return visible;
   }
   // A warm route commits before Expo mirrors it into browser history. Its params
   // already belong to this callback; location.search may still belong to the previous page.
@@ -183,14 +186,34 @@ export function ConnectedAccountOAuthCallbackPage({
   // Keep the address of this mounted relay even if navigation changes the browser URL.
   const protocol = React.useMemo(() => ({ ...callbackProtocol }), [callbackProtocol]);
   // Read once, before the controller strips the address.
-  const callbackUrl = React.useMemo(
+  const routeCallbackUrl = React.useMemo(
     () =>
       readCallbackUrl(params as Record<string, string | string[] | undefined>, protocol.callbackUrl),
     [],
   ); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const [nativeCallbackUrl, setNativeCallbackUrl] = React.useState<string | null>(null);
+  const [nativeReady, setNativeReady] = React.useState(Platform.OS === 'web' || routeCallbackUrl !== protocol.callbackUrl);
+  React.useEffect(() => {
+    if (Platform.OS === 'web' || routeCallbackUrl !== protocol.callbackUrl || !Linking?.getInitialURL) {
+      setNativeReady(true);
+      return;
+    }
+    let disposed = false;
+    const capture = (url: string | null) => {
+      if (!disposed && url && readBrokerOAuthAppReturnV1(url, protocol.callbackUrl)) setNativeCallbackUrl(url);
+    };
+    const subscription = Linking.addEventListener('url', ({ url }) => capture(url));
+    void Linking.getInitialURL().then(capture).catch(() => {}).finally(() => {
+      if (!disposed) setNativeReady(true);
+    });
+    return () => { disposed = true; subscription.remove(); };
+  }, [protocol.callbackUrl, routeCallbackUrl]);
+  const callbackUrl = nativeCallbackUrl ?? routeCallbackUrl;
+
   // Strip before passive credential-binding effects can start asynchronous work.
   React.useLayoutEffect(() => {
+    if (!nativeReady) return;
     controller.current ??= createConnectedAccountOAuthCallbackController({ callbackUrl,
       browser: readBrowser(),
     }, protocol);
@@ -200,14 +223,15 @@ export function ConnectedAccountOAuthCallbackPage({
     if (RESPONSE_PARAMS.some(key => params[key] !== undefined)) {
       navigation.setParams({ ...Object.fromEntries(RESPONSE_PARAMS.map(key => [key, undefined])), attemptId: undefined });
     }
-  }, [callbackUrl, navigation, params, protocol]);
+  }, [callbackUrl, nativeReady, navigation, params, protocol]);
 
   React.useEffect(() => {
     const captured = controller.current;
     if (started.current || !captured) return;
     // Signed in: wait for the Account and its binding, so the completion runs under its custody.
     // A Home that doesn't answer brings neither, so the person gets the answer to paste.
-    if (auth.isAuthenticated && !execution.ready && !homeUnavailable) return;
+    if (auth.isAuthenticated && !execution.ready && !homeUnavailable
+      && !readBrokerOAuthAppReturnV1(callbackUrl, protocol.callbackUrl)) return;
     started.current = true;
     const account: ConnectedAccountOAuthCallbackInput['account'] = scope
       ? {
@@ -236,7 +260,7 @@ export function ConnectedAccountOAuthCallbackPage({
         // The settled view still works when the router cannot update.
       }
     }, () => setView({ kind: 'invalid' }));
-  }, [auth.isAuthenticated, homeUnavailable, callbackUrl, execution, navigation, protocol.callbackUrl, router, scope]);
+  }, [auth.isAuthenticated, homeUnavailable, callbackUrl, execution, nativeReady, navigation, protocol.callbackUrl, router, scope]);
 
   const openConnections = React.useCallback(
     () => {

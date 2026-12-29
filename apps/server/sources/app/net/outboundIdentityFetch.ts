@@ -56,6 +56,10 @@ export type CreateOutboundFetchInput = Omit<CreateOutboundIdentityFetchInput, "p
     policy: OutboundNetworkPolicy;
     /** Return the original response's status without its headers, body or redirects. */
     statusOnly?: true;
+    /** Let the caller's HTTP adapter own streaming and response-body limits. */
+    streamBody?: true;
+    /** Network fixture used after the real URL and resolved-address checks. */
+    fetchAtBoundary?: typeof globalThis.fetch;
 }>;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
@@ -140,12 +144,10 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
             });
             pinnedAddresses.set(urlDecision.hostname, { addresses, signal });
 
-            const response = await undiciFetch(url, {
-                ...(init as Record<string, unknown> | undefined),
-                signal,
-                redirect: "manual",
-                dispatcher,
-            } as Parameters<typeof undiciFetch>[1]);
+            const options = { ...init, signal, redirect: "manual" as const };
+            const response = input.fetchAtBoundary
+                ? await input.fetchAtBoundary(url, options)
+                : await undiciFetch(url, { ...options, dispatcher } as Parameters<typeof undiciFetch>[1]);
 
             if (input.statusOnly) {
                 await response.body?.cancel();
@@ -157,7 +159,10 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
                 throw new OutboundIdentityEndpointError("outbound_unexpected_redirect", endpoint, "redirects are not followed for identity endpoints");
             }
 
-            const body = await readBoundedBody(response, policy.maxResponseBytes, endpoint);
+            const body = input.streamBody
+                // Undici supplies the same web stream at runtime via the Node type declaration.
+                ? response.body as ReadableStream<Uint8Array> | null
+                : await readBoundedBody(response, policy.maxResponseBytes, endpoint);
             // The dispatcher's `undici` instance is not the one backing the global
             // `Response`, so headers are copied as entries rather than handed over.
             return new Response(NULL_BODY_STATUSES.has(response.status) ? null : body, {
@@ -360,7 +365,7 @@ function safeParseUrl(raw: string): URL {
 }
 
 async function readBoundedBody(
-    response: Awaited<ReturnType<typeof undiciFetch>>,
+    response: Awaited<ReturnType<typeof undiciFetch>> | Response,
     maxBytes: number | undefined,
     endpoint: string,
 ): Promise<Buffer<ArrayBuffer> | null> {

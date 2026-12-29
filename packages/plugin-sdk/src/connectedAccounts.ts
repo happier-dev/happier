@@ -544,6 +544,11 @@ export interface ConnectedAccountRuntime {
 
 /** The host-owned selection and materialization service exposed to a plugin. */
 export interface ConnectedAccountsService {
+    /** Executes the current Action with a Broker-held credential for its admitted account. */
+    runBrokerOperation?(
+        request: Readonly<{ purpose: string; account: ConnectedAccountRef; operationId: string; input?: JsonValue }>,
+        options?: Readonly<{ signal?: AbortSignal }>,
+    ): Promise<Readonly<{ kind: 'local' } | { kind: 'broker'; result: JsonValue }>>;
     /**
      * Resolves the host's credential source for this purpose. Only an
      * intentionally unselected purpose permits Machine login; unavailable or

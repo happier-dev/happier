@@ -113,7 +113,7 @@ export async function revokeQualifiedConnectedAccount(input: Readonly<{
     return true;
   };
   const currentRevision = removalSupport === 'advertised' || input.emergencyRevoke || input.expectedCredentialRevision !== undefined
-    ? await input.establishedRuntimeOwner.readCredentialRevision({ account: input.account,
+    ? await input.establishedRuntimeOwner.readCredentialRevision({ account: input.account, requireLocalCredential: true,
       ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
   if (!input.emergencyRevoke && input.expectedCredentialRevision !== undefined
     && input.expectedCredentialRevision !== currentRevision) {

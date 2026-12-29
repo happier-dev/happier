@@ -51,6 +51,7 @@ import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudSchedu
 import { startHostedGrowthMediaDelivery } from "@/app/growth/hostedGrowthMediaDelivery";
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
 import { registerDeploymentRoutes } from "./routes/deployments/deploymentRoutes";
+import { registerHomeBrokerRoutes } from "./routes/deployments/registerHomeBrokerRoutes";
 import { registerBackupVaultRoutes } from "@/app/backupVault/routes";
 import { registerHomeEconomicsRoutes } from '@/app/economics/homeEconomicsRoutes';
 import { registerProviderOfferRoutes } from '@/app/providerOffers/providerOfferRoutes';
@@ -312,6 +313,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerGrowthMediaDeliveryRoute(typed, mediaDelivery.delivery);
     projectSourceRoutes(typed, { resolveSetupLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget() });
     registerDeploymentRoutes(typed, registerHostedAnalyticsRoutes(typed));
+    registerHomeBrokerRoutes(typed);
     registerBackupVaultRoutes(typed, { env: process.env });
     accessKeysRoutes(typed);
     devRoutes(typed);

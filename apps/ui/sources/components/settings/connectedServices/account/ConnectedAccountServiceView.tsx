@@ -101,7 +101,7 @@ import {
     captureActiveServerAccountScopeCurrentness,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { subscribeToConnectedAccountOAuthSettlement } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallback';
+import { readConnectedAccountBrokerReturn, subscribeToConnectedAccountBrokerReturn, subscribeToConnectedAccountOAuthSettlement } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallback';
 
 import {
     readConnectedServiceSettingsErrorCode,
@@ -1083,7 +1083,8 @@ const ConnectedAccountServiceController = React.memo(
         }
         if (response.status === 'awaitingDeviceAuthorization') deviceCodeRef.current = response;
         else if (response.status !== 'pending' || deviceCodeRef.current?.attemptId !== response.attemptId) deviceCodeRef.current = null;
-        setAttempt(response);
+        setAttempt(current => current?.status === 'awaitingOAuth' && current.brokerEntryDigest
+            && response.status === 'unavailable' && response.attemptId === current.attemptId ? current : response);
         if (isTerminalAttempt(response)) {
             if (response.status === 'connected' || response.status === 'cancelled') {
                 setPendingIntent(null);
@@ -1131,7 +1132,7 @@ const ConnectedAccountServiceController = React.memo(
     }, [cancelDiscardedAttempt, completeSetup, getLifecycleSignal, isControllerCurrent, onDescriptionError, readConfiguration, refreshDescription, renameAccount, setSubmittedManualDraft]);
 
     React.useEffect(() => {
-        if (attempt?.status !== 'awaitingOAuth' || !attempt.authorizationUrl || !('scope' in accountLifetime)) return;
+        if (attempt?.status !== 'awaitingOAuth' || attempt.brokerEntryDigest || !attempt.authorizationUrl || !('scope' in accountLifetime)) return;
         const requestEpoch = setupAttemptEpochRef.current;
         return subscribeToConnectedAccountOAuthSettlement({ serverId: accountLifetime.scope.serverId,
             expectedAccountId: accountLifetime.scope.accountId }, attempt.authorizationUrl, response => {
@@ -1284,6 +1285,15 @@ const ConnectedAccountServiceController = React.memo(
         visibleAccounts,
         serverId,
     ]);
+
+    React.useEffect(() => {
+        if (attempt?.status !== 'awaitingOAuth' || !attempt.brokerEntryDigest) return;
+        const { brokerEntryDigest, callbackUrl, attemptId } = attempt;
+        return subscribeToConnectedAccountBrokerReturn(callbackUrl, brokerEntryDigest, url => {
+            const completion = readConnectedAccountBrokerReturn(url, callbackUrl, brokerEntryDigest);
+            if (completion) void runAuthentication({ operation: 'completeOAuth', attemptId, completion });
+        });
+    }, [attempt, runAuthentication]);
 
     const beginIntent = React.useCallback(async (
         intent: PendingIntent,
@@ -1618,9 +1628,11 @@ const ConnectedAccountServiceController = React.memo(
             return reply.success ? reply.data : null;
         };
 
-        const providerRemovalNotice = resolveConnectedAccountAccessMode(profile)?.kind === 'apiKey'
-            ? t('connectedServicesSettings.detailRemoveProviderKeyRevocation', { provider: brand })
-            : t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: brand });
+        const providerRemovalNotice = profile.secretLocation === 'broker'
+            ? t('connectedServicesSettings.detailRemoveBrokerProviderAccess', { provider: brand })
+            : resolveConnectedAccountAccessMode(profile)?.kind === 'apiKey'
+                ? t('connectedServicesSettings.detailRemoveProviderKeyRevocation', { provider: brand })
+                : t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: brand });
         setBusy(true);
         try {
             const confirmed = await Modal.confirm(t('connectedServicesSettings.detailRemoveAccount'),
@@ -2134,6 +2146,7 @@ const ConnectedAccountServiceController = React.memo(
                     key={attempt.attemptId}
                     authorizationUrl={attempt.authorizationUrl ?? ''}
                     callbackUrl={attempt.callbackUrl}
+                    brokerEntryDigest={attempt.brokerEntryDigest}
                     allowRawAuthorizationCode={activeMode?.kind === 'oauthAuthorizationCode' && activeMode.allowRawAuthorizationCode === true}
                     submitting={busy}
                     navigation={navigation}

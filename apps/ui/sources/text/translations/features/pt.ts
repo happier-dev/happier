@@ -6399,6 +6399,7 @@ const pt: ConnectedServicesSettingsCopy = {
     detailRemoveSavedSecretCleanupUnreadablePresets: "A conta foi removida. Alguns segredos foram mantidos porque o Happier não conseguiu verificar se são usados por predefinições de máquinas. Você pode revisá-los em Segredos salvos.",
     detailRemoveProviderSignOut: ({ provider }) => `Isto a remove do Happier. Para revogar totalmente o acesso, saia também de ${provider}.`,
     detailRemoveProviderKeyRevocation: ({ provider }) => `Esta chave continuará válida na ${provider} até que você a revogue lá.`,
+    detailRemoveBrokerProviderAccess: ({ provider }) => `Isto remove a conta do Happier. Para terminar o acesso, revogue a chave ou o início de sessão em ${provider}. O Happier não pode fazê-lo por si.`,
     detailUsageSignedOut: 'Último valor conhecido · não atualiza sem login',
     detailUsageSignedOutAt: ({ time }: { time: string }) => `Último valor conhecido às ${time} · não atualiza sem login`,
     detailUsageCreditsOnly: 'Limites incluídos esgotados · créditos disponíveis',

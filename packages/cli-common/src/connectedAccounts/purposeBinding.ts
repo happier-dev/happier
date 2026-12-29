@@ -127,6 +127,7 @@ export function readDeclaredConnectedAccountActionSelection(
   value: unknown,
   mapping: PluginActionConnectedAccountPurposeBindingV2,
   serviceRefs: readonly QualifiedConnectedAccountRef['service'][],
+  expectedAccount?: QualifiedConnectedAccountRef,
 ): Readonly<{ kind: 'invalid' }> | Readonly<{ kind: 'inherit' }> | Readonly<{ kind: 'native' }>
   | Readonly<{ kind: 'account'; account: QualifiedConnectedAccountRef }>
   | Readonly<{ kind: 'team_resource'; teamId: string; selection: Extract<ConnectedAccountActionFormSelectionV1, { teamId: string }>['selection'] }> {
@@ -141,6 +142,16 @@ export function readDeclaredConnectedAccountActionSelection(
     if (hasNative) {
       const native = PluginContributionIdentityV1Schema.safeParse(readInputOptionValue(rawNative));
       return native.success && serviceRefs.some(ref => sameService(ref, native.data)) ? { kind: 'native' } : { kind: 'invalid' };
+    }
+  }
+  if (!hasAccount && mapping.manyPath && expectedAccount) {
+    const [listPath, itemPath] = mapping.manyPath.split('.[].');
+    const items = listPath && itemPath ? readInputPath(value, listPath) : undefined;
+    if (Array.isArray(items)) {
+      return items.some(item => {
+        const account = QualifiedConnectedAccountRefSchema.safeParse(readInputOptionValue(readInputPath(item, itemPath!)));
+        return account.success && sameQualifiedConnectedAccountRef(account.data, expectedAccount);
+      }) ? { kind: 'account', account: expectedAccount } : { kind: 'invalid' };
     }
   }
   if (!hasAccount) return { kind: mapping.alternativePaths?.length ? 'invalid' : 'inherit' };
