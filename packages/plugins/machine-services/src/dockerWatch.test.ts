@@ -85,8 +85,10 @@ it.each(['docker-container', 'compose'])('returns the newest bounded Docker hist
     const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
     const twoMembers = id === 'compose';
     const maxBytes = 8192;
-    const stdout = new TextEncoder().encode('old history\n' + '🌍'.repeat(maxBytes) + '\nlatest stdout\n');
-    const stderr = new TextEncoder().encode('latest failure from stderr\n');
+    const stdout = new TextEncoder().encode('🌍 latest stdout\n');
+    const earlierStderr = new TextEncoder().encode('old history\n' + '🌍'.repeat(maxBytes) + '\n');
+    const latestStderr = new TextEncoder().encode('latest failure from stderr\n');
+    const stderr = Buffer.concat([earlierStderr, latestStderr]);
     const context = { services: { exec: {
         async run({ args, maxStdoutBytes }: { args: readonly string[]; maxStdoutBytes?: number }) {
             switch (args[0]) {
@@ -108,9 +110,10 @@ it.each(['docker-container', 'compose'])('returns the newest bounded Docker hist
             return {
                 onOutput(emit: (chunk: { stream: 'stdout' | 'stderr'; data: Uint8Array }) => void) {
                     if (args.at(-1) === standalone) {
-                        emit({ stream: 'stdout', data: stdout.subarray(0, stdout.length - 13) });
-                        emit({ stream: 'stdout', data: stdout.subarray(stdout.length - 13) });
-                        emit({ stream: 'stderr', data: stderr });
+                        emit({ stream: 'stderr', data: earlierStderr });
+                        emit({ stream: 'stdout', data: stdout.subarray(0, 2) });
+                        emit({ stream: 'stderr', data: latestStderr });
+                        emit({ stream: 'stdout', data: stdout.subarray(2) });
                     } else emit({ stream: 'stdout', data: output('sidecar ready\n').stdout });
                     return { dispose() {} };
                 },
@@ -126,8 +129,7 @@ it.each(['docker-container', 'compose'])('returns the newest bounded Docker hist
         const result = await logs?.(instance, { kind: 'read', maxBytes }, context);
         expect(result).toMatchObject({ kind: 'page', page: { truncated: true, nextCursor: null } });
         if (result?.kind !== 'page') throw new Error('Expected native history');
-        expect(result.page.text).toContain('latest stdout');
-        expect(result.page.text).toContain('latest failure from stderr');
+        expect(result.page.text).toContain('latest failure from stderr\n🌍 latest stdout\n');
         if (twoMembers) expect(result.page.text).toContain('sidecar ready');
         expect(result.page.text).not.toMatch(/old history|�/u);
         expect(Buffer.byteLength(result.page.text)).toBeLessThanOrEqual(maxBytes);

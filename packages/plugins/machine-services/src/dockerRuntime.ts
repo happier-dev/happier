@@ -130,24 +130,25 @@ function logSuffix(bytes: Buffer, maxBytes: number): Buffer {
 async function readDockerLogTail(id: string, request: ManagedServiceNativeLogReadV1, context: PluginInvocationContext) {
     const child = await context.services.exec.spawn({ executable: docker,
         args: ['logs', '--tail', String(request.maxBytes), id], maxStdoutBytes: 0, maxStderrBytes: 0 }, { signal: request.signal });
-    const streams = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    const decoders = { stdout: new TextDecoder('utf-8', { ignoreBOM: true }), stderr: new TextDecoder('utf-8', { ignoreBOM: true }) };
+    let tail = Buffer.alloc(0);
     let truncated = false;
-    const output = child.onOutput(({ stream, data }) => {
-        const previous = streams[stream];
-        const overflow = previous.length + data.length - request.maxBytes;
-        truncated ||= overflow > 0;
-        streams[stream] = Buffer.concat([previous.subarray(Math.max(0, overflow)), data.subarray(Math.max(0, overflow - previous.length))]);
-    });
+    const append = (text: string) => {
+        if (!text) return;
+        const data = Buffer.from(text);
+        truncated ||= tail.length + data.length > request.maxBytes;
+        tail = Buffer.concat([logSuffix(tail, Math.max(0, request.maxBytes - data.length)), logSuffix(data, request.maxBytes)]);
+    };
+    // A code point can span output events on one pipe while the other pipe emits.
+    const output = child.onOutput(({ stream, data }) => append(decoders[stream].decode(data, { stream: true })));
     try {
         const result = await child.wait();
         request.signal?.throwIfAborted();
         const successful = result.termination.requestedBy.kind === 'none'
             && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0;
-        const text = Object.values(streams).map(bytes => {
-            const start = bytes.findIndex(byte => (byte & 0xc0) !== 0x80);
-            return start < 0 ? '' : bytes.toString('utf8', start);
-        }).join('');
-        return { successful, text, truncated };
+        append(decoders.stdout.decode());
+        append(decoders.stderr.decode());
+        return { successful, text: tail.toString('utf8'), truncated };
     } finally { await output.dispose(); await child.dispose(); }
 }
 
