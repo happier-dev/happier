@@ -80,6 +80,7 @@ export function useMcpServerDetail(
   agentIds: readonly string[];
   agentTakes: ReturnType<typeof useMcpAgentTakes>;
   names: ReturnType<typeof useWhereItsOnNames>['names'];
+  agentCatalogScope: NonNullable<React.ComponentProps<typeof WhereItsOnControl>['agentCatalogScope']>;
   onMachines: readonly (McpServerMachineFact & Readonly<{ lastSeenAt: number | null }>)[];
   tests: ReturnType<typeof useMcpServerMachineTests>;
   tools: ReturnType<typeof useMcpServerTools>;
@@ -119,12 +120,10 @@ export function useMcpServerDetail(
   const lastSuccessfulTools = server.transport !== 'stdio' && snapshot && latestSnapshotMachineTest?.ok === false
     ? formatLastSuccessfulTools(snapshot.tools.length)
     : undefined;
-  const { names, projects } = useWhereItsOnNames({
-    agentIds,
-    machines: machineNames,
-    machineId: tools.list?.perAgent.machineId ?? null,
-    serverId: scope?.serverId ?? null,
-  });
+  const toolMachineId = tools.list?.perAgent.machineId ?? null;
+  const catalogServerId = scope?.serverId ?? null;
+  const agentCatalogScope = React.useMemo(() => ({ machineId: toolMachineId, serverId: catalogServerId }), [toolMachineId, catalogServerId]);
+  const { names, projects } = useWhereItsOnNames({ agentIds, machines: machineNames, ...agentCatalogScope });
 
   // The machines where it is on (any Agent there takes it), with presence and last-seen.
   const onMachines = React.useMemo((): readonly (McpServerMachineFact &
@@ -223,6 +222,7 @@ export function useMcpServerDetail(
     agentIds,
     agentTakes,
     names,
+    agentCatalogScope,
     onMachines,
     tests,
     tools,
@@ -350,6 +350,7 @@ export function McpServerWhereAndTools(
         valueAvailable={detail.reach.valueAvailable}
         projection={detail.folderScopeLabel ? undefined : detail.reach.status === 'ready' ? detail.projection : null}
         places={places}
+        agentCatalogScope={detail.agentCatalogScope}
         agentTakes={detail.agentTakes}
         onChange={detail.reach.change}
         onUndo={onUndo}
