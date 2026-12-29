@@ -6681,7 +6681,7 @@ describe('Account Action placement through the executable dispatcher', () => {
             : error instanceof Error ? error.name : typeof error;
         const pushErrors: unknown[] = [];
         const publishSnapshot = createActionOperationSnapshotPublisher({
-            resolveAccountId: async () => lifetime.scope.accountId, serverBaseUrl: home.serverUrl,
+            readAccountId: () => lifetime.scope.accountId, serverBaseUrl: home.serverUrl,
             readCredentials: async () => artifacts.credentials,
             publishContent: content => emitActionOperationSnapshotV1({ machineId: selectedMachineId, content,
                 // The socket/network boundary transports the producer's actual
