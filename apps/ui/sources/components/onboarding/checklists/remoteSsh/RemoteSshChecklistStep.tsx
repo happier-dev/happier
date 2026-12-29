@@ -234,7 +234,8 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         remoteHosts: usableRemoteHosts,
     }), [configuredHostSuggestions.suggestions, usableRemoteHosts]);
     const hasConfiguredHosts = filteredConfiguredHostSuggestions.length > 0;
-    const choosingHost = !credentialEntryChosen && (hasConfiguredHosts || configuredHostSuggestions.loading);
+    const choosingHost = !credentialEntryChosen && (hasConfiguredHosts || configuredHostSuggestions.loading
+        || configuredHostSuggestions.refreshing || configuredHostSuggestions.error !== null);
 
     const [saveHost, setSaveHost] = React.useState(false);
     const saveHostInitializedRef = React.useRef(false);

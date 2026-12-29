@@ -543,6 +543,41 @@ describe('RemoteSshChecklistStep', () => {
         expect(screen.findAllByTestId('remote-ssh-step-remote-host-picker')).toHaveLength(0);
     });
 
+    it('keeps the first SSH discovery error and retry visible until a successful empty result opens the manual form', async () => {
+        tauriState.isDesktop = true;
+        let discoveries = 0;
+        const runnerHarness = createRunner({
+            startBehavior: (spec, taskId) => {
+                if (spec.kind !== 'local.ssh.discoverConfiguredHosts.v1') return undefined;
+                const first = discoveries++ === 0;
+                return {
+                    taskId,
+                    snapshot: {
+                        taskId, status: first ? 'failed' : 'succeeded', currentStepId: null, latestMessage: null,
+                        awaitingInput: false, cancelRequested: false, events: [],
+                        result: first
+                            ? { protocolVersion: 1, taskId, ok: false, error: { code: 'read_failed', message: 'SSH configuration could not be read' } }
+                            : { protocolVersion: 1, taskId, ok: true, data: [] },
+                    },
+                };
+            },
+        });
+        const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
+            testID: 'remote-ssh-step', mode: 'remoteRelayHost', relayUrl: 'https://relay.example.test',
+            runner: { ...runnerHarness.runner, mode: 'tauri' },
+        }));
+        await flushHookEffects({ cycles: 3, turns: 3 });
+
+        expect(screen.findByTestId('remote-ssh-step-configured-host-picker-error')).toBeTruthy();
+        expect(screen.findByTestId('remote-ssh-step-new-host')).toBeTruthy();
+        expect(screen.findByTestId('remote-ssh-step-ssh-sshHostInput')).toBeNull();
+        await screen.pressByTestIdAsync('remote-ssh-step-configured-host-picker-refresh');
+        await flushHookEffects({ cycles: 3, turns: 3 });
+
+        expect(screen.findByTestId('remote-ssh-step-ssh-sshHostInput')).toBeTruthy();
+        expect(screen.findByTestId('remote-ssh-step-configured-host-picker')).toBeNull();
+    });
+
     it('opens the credentials form directly after SSH discovery finds no hosts', async () => {
         tauriState.isDesktop = true;
         const runnerHarness = createRunner({

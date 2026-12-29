@@ -8,7 +8,7 @@ export const createdSshHomeDescriptor = {
 } as const;
 
 const resultData: Readonly<Record<string, unknown>> = {
-    'local.ssh.discoverConfiguredHosts.v1': { hosts: [] },
+    'local.ssh.discoverConfiguredHosts.v1': [],
     'remote.ssh.manageHost.v1': {
         action: 'personalHome.create',
         personalHome: {

@@ -209,7 +209,7 @@ describe('Add a Home as a flow sheet', () => {
   });
 
   it('keeps the SSH form while it steps on to the plan and back, in the desktop app', async () => {
-    // The desktop shell is the system boundary; no SSH config and no saved host answer from it.
+    // The desktop shell is the system boundary; neither the SSH config nor a saved host can be read from it.
     vi.stubGlobal('isTauri', true);
     vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string) => {
       if (command.endsWith('_read')) return null;
@@ -228,6 +228,9 @@ describe('Add a Home as a flow sheet', () => {
     const field = (name: string) => screen.findAllByTestId(`${ssh}-ssh-${name}`).find((node) => typeof node.props.onChangeText === 'function');
     const continueOn = () => screen.pressByTestIdAsync('add-home-sheet.primary');
     await screen.pressByTestIdAsync('add-home-sheet.choice:server_home.ssh');
+    // The host lookup fails here, so the form opens through New host.
+    await vi.waitFor(() => expect(screen.findByTestId(`${ssh}-new-host`)).toBeTruthy());
+    await screen.pressByTestIdAsync(`${ssh}-new-host`);
     await vi.waitFor(() => expect(field('sshHostInput')).toBeTruthy());
     await act(async () => { field('sshUsernameInput')!.props.onChangeText('dev'); });
     await act(async () => { field('sshHostInput')!.props.onChangeText('example.test'); });
