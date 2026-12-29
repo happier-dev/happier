@@ -31,6 +31,7 @@ import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
+import { useModalContentViewport } from '../../context/ModalBoundaryContext';
 
 const MENU_FOOTER_EDGE = Object.freeze({ paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx });
 
@@ -324,6 +325,15 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     });
     const dimensions = aside === null ? cardDimensions
         : { ...cardDimensions, width: cardDimensions.width + MODAL_CARD_ASIDE_WIDTH_PX };
+    const modalViewport = useModalContentViewport();
+    const nativeSheetViewportHeight = Platform.OS !== 'web' && bounded && sheet ? modalViewport?.height : undefined;
+    const preferredSheetMaxHeight = nativeSheetViewportHeight === undefined
+        ? undefined
+        : NativeStyleSheet.flatten(props.style)?.maxHeight;
+    // The host's measured viewport includes the space taken by the keyboard. A window-based cap can only reduce it.
+    const nativeSheetMaxHeight = typeof preferredSheetMaxHeight === 'number' && nativeSheetViewportHeight !== undefined
+        ? Math.min(preferredSheetMaxHeight, nativeSheetViewportHeight)
+        : undefined;
     // A fullscreen page's width changes only with the window, so it follows the window at once both ways, into the
     // phone page and back out to the centred card: a frame drawn mid-travel overflowed a phone (Artifact History at 390).
     const committedFullscreen = React.useRef(fullscreen);
@@ -560,6 +570,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     }
                     : bounded ? { maxHeight: dimensions.maxHeight, ...(shownHeight > 0 ? { minHeight: Math.min(shownHeight, dimensions.maxHeight) } : null) } : null,
                 props.style,
+                nativeSheetMaxHeight === undefined ? null : { maxHeight: nativeSheetMaxHeight },
                 props.contentReady === false ? { opacity: 0 } : null,
             ]}
         >

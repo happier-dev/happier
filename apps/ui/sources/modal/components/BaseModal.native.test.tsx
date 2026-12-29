@@ -297,6 +297,45 @@ describe('BaseModal (native)', () => {
         expect(flattenStyleProp(scroll.props.contentContainerStyle).justifyContent).toBe('center');
     });
 
+    it('keeps the sheet header above the keyboard when its window-based cap exceeds the rotated viewport', async () => {
+        nativePlatform.os = 'android';
+        const { ModalCardFrame } = await import('./card/ModalCardFrame');
+        const portrait = { width: 1080, height: 1381, cap: 2264 };
+        const withKeyboard = { width: 2400, height: 258, cap: 938 };
+        const withoutKeyboard = { width: 2128, height: 1006, cap: 938 };
+        const pxPerDp = 2.625;
+        const modal = (cap: number) => (
+            <BaseModal visible placement="bottom" scrollHost="body">
+                <ModalCardFrame
+                    testID="profile-sheet"
+                    presentation="sheet"
+                    scrollHost="bounded"
+                    bodyScroll="auto"
+                    title="Details"
+                    onClose={() => {}}
+                    style={{ maxHeight: cap / pxPerDp }}
+                >
+                    <View />
+                </ModalCardFrame>
+            </BaseModal>
+        );
+        const screen = await renderScreen(modal(portrait.cap));
+        try {
+            for (const { width, height, cap } of [portrait, withKeyboard, withoutKeyboard]) {
+                await screen.update(modal(cap));
+                const viewport = screen.findAllByType(ScrollView).find(scroll => scroll.props.scrollEnabled === false)!;
+                act(() => viewport.props.onLayout({ nativeEvent: {
+                    layout: { x: 0, y: 0, width: width / pxPerDp, height: height / pxPerDp },
+                } }));
+                const sheet = screen.findByTestId('profile-sheet')!;
+                expect.soft(flattenStyleProp(sheet.props.style).maxHeight).toBeCloseTo(Math.min(cap, height) / pxPerDp);
+            }
+            expect(screen.findHostByTestId('modal-card-body-scroll')!.props.scrollEnabled).toBe(true);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('bottom-aligns a bounded sheet while leaving its body as the sole scroll owner', async () => {
         const screen = await renderScreen(<BaseModal visible placement="bottom" scrollHost="body"><View /></BaseModal>);
         expect(screen.findAll((node) => node.props.keyboardShouldPersistTaps === 'handled')
