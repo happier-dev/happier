@@ -186,6 +186,12 @@ describe('R11 navigation', () => {
       expect(container.querySelector('#wl-title')?.textContent).toBe('Email confirmed.');
       expect(modal.querySelector('.wl-primary')).toBeNull();
     });
+    const close = modal.querySelector('[aria-label="Close"]');
+    expect(close).toBeInstanceOf(HTMLButtonElement);
+    const forwardTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.activeElement?.dispatchEvent(forwardTab);
+    expect.soft(forwardTab.defaultPrevented).toBe(true);
+    expect.soft(document.activeElement === close).toBe(true);
     await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
     expect(container.querySelector('[aria-modal="true"]')).toBeNull();
     await act(async () => container.querySelector<HTMLAnchorElement>('.nav__cta')!.click());
