@@ -181,15 +181,19 @@ export async function openDatabaseConnection(input: Readonly<{
     } catch (error) {
         if (isPluginError(error)) throw error;
         input.signal?.throwIfAborted();
-        if (typeof error === 'object' && error !== null && 'code' in error
-            && typeof error.code === 'string' && databaseUnreachableCodes.has(error.code)) {
+        const nativeErrorCode = typeof error === 'object' && error !== null && 'code' in error
+            && typeof error.code === 'string' ? error.code : undefined;
+        // pg reports an EOF during startup without a native error code.
+        const postgresqlStartupClosed = engine === 'postgresql' && nativeErrorCode === undefined
+            && error instanceof Error && error.message === 'Connection terminated unexpectedly';
+        if (postgresqlStartupClosed || (nativeErrorCode && databaseUnreachableCodes.has(nativeErrorCode))) {
             const code = 'database_target_unavailable';
             throw new PluginError({
                 code,
                 message: 'Happier couldn’t reach the database from this Machine. Check that the database is running and reachable, then try again.',
                 failureCause: {
                     phase: 'database.connection.open', errorClass: 'Error', errorCode: code,
-                    httpStatus: null, nativeErrorCode: error.code,
+                    httpStatus: null, ...(nativeErrorCode === undefined ? {} : { nativeErrorCode }),
                 },
             });
         }

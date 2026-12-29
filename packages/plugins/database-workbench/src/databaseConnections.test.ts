@@ -14,12 +14,12 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID
 import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import {
     DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
     DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
 } from './actionIdsDatabaseConnections.js';
-import { openDatabaseConnection } from './connection.js';
 import { databaseConnections, listDatabaseConnectionDescriptors, listDatabaseConnectionPage, resolveConnection } from './databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { plugin } from './manifest.js';
@@ -84,22 +84,45 @@ it('projects the connection engine with its existing value-free login reference'
     }
 });
 
-it('says that the database refused the connection when the saved login no longer works', async () => {
+it.each([
+    { name: 'refuses the saved login', reply: true, code: 'database_connection_refused', nativeErrorCode: '28P01', guidance: 'check the connection’s login' },
+    { name: 'cuts the connection during login', reply: false, code: 'database_target_unavailable', nativeErrorCode: undefined, guidance: 'Check that the database is running and reachable' },
+])('explains what to check when PostgreSQL $name', async ({ reply, code, nativeErrorCode, guidance }) => {
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    const target = { kind: 'connection', ownerAccountId: 'alice', connectionId: 'shop' } as const;
+    const chosenMachine = { machineId: 'laptop', installationId: 'installation' };
+    await collection.put({ connectionId: target.connectionId, ownerAccountId: target.ownerAccountId,
+        savedSecretRef: 'shop-login', agentAccess: 'none', label: 'Shop', engine: 'postgresql', placement: 'machine',
+        originMachine: chosenMachine, originScope: { kind: 'machine', serverId: 'home', accountId: target.ownerAccountId } },
+    { expectedRevision: 'absent' });
+    const accountStorage: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Connections are stored in their Collection'); },
+        collection: (declared) => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection),
+    };
     const refusal = Buffer.from('SFATAL\0VFATAL\0C28P01\0Mlogin refused\0\0');
     const header = Buffer.alloc(5);
     header.write('E');
     header.writeUInt32BE(refusal.length + 4, 1);
     const server = createServer(socket => {
         socket.on('error', () => {});
-        socket.once('data', () => socket.end(Buffer.concat([header, refusal])));
+        socket.once('data', () => {
+            if (reply) socket.end(Buffer.concat([header, refusal]));
+            else socket.end();
+        });
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
-        await expect(openDatabaseConnection({ databaseEngines: computerOwnerEngines, access: 'read',
-            connectionString: `postgresql://writer:old@127.0.0.1:${(server.address() as AddressInfo).port}/shop?sslmode=disable` }))
-            .rejects.toMatchObject({ code: 'database_connection_refused',
-                data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: '28P01' } } });
+        await expect(resolveConnection(target, 'read', {
+            requesterAccount: { accountId: target.ownerAccountId }, chosenMachine, agentCaller: false, authority: 'present_user',
+            signal: new AbortController().signal, databaseEngines: computerOwnerEngines, accountStorage,
+            secrets: { async readSavedSecret(ref) {
+                if (ref !== 'shop-login') throw new Error('Unknown Saved Secret');
+                return `postgresql://writer:old@127.0.0.1:${(server.address() as AddressInfo).port}/shop?sslmode=disable`;
+            } },
+        }))
+            .rejects.toMatchObject({ code, message: expect.stringContaining(guidance),
+                data: { failureCause: { phase: 'database.connection.open', ...(nativeErrorCode === undefined ? {} : { nativeErrorCode }) } } });
     } finally {
         await new Promise<void>(resolve => server.close(() => resolve()));
     }
