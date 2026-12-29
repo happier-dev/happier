@@ -817,6 +817,8 @@ export const fr = {
     workflow_run_pause: "Suspendre une exécution du workflow",
     workflow_run_resume: "Reprendre une exécution du workflow",
     workflow_run_cancel: "Annuler une exécution du workflow",
+    workflow_run_locator_repair_search: "Chercher une réparation pour un test",
+    workflow_run_locator_repair_accept: "Accepter une réparation pour un test",
     workflow_run_invocations_list: "Lister les appels du workflow",
     workflow_run_invocations_get: "Consulter un appel du workflow",
     workflow_run_invocations_retry: "Réessayer un appel du workflow",

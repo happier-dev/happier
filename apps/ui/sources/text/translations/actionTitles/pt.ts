@@ -817,6 +817,8 @@ export const pt = {
     workflow_run_pause: "Pausar execução do fluxo de trabalho",
     workflow_run_resume: "Retomar execução do fluxo de trabalho",
     workflow_run_cancel: "Cancelar execução do fluxo de trabalho",
+    workflow_run_locator_repair_search: "Procurar um reparo para um teste",
+    workflow_run_locator_repair_accept: "Aceitar um reparo para um teste",
     workflow_run_invocations_list: "Listar invocações do fluxo de trabalho",
     workflow_run_invocations_get: "Obter invocação do fluxo de trabalho",
     workflow_run_invocations_retry: "Tentar invocação do fluxo de trabalho novamente",

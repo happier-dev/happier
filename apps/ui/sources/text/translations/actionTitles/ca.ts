@@ -817,6 +817,8 @@ export const ca = {
     workflow_run_pause: "Posa en pausa una execució del flux de treball",
     workflow_run_resume: "Reprèn una execució del flux de treball",
     workflow_run_cancel: "Cancel·la una execució del flux de treball",
+    workflow_run_locator_repair_search: "Busca una reparació per a una prova",
+    workflow_run_locator_repair_accept: "Accepta una reparació per a una prova",
     workflow_run_invocations_list: "Llista les invocacions del flux de treball",
     workflow_run_invocations_get: "Consulta una invocació del flux de treball",
     workflow_run_invocations_retry: "Torna a provar una invocació del flux de treball",

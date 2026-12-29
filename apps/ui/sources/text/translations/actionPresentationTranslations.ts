@@ -830,6 +830,8 @@ const en = {
         workflow_run_pause: "Pause workflow Run",
         workflow_run_resume: "Resume workflow Run",
         workflow_run_cancel: "Cancel workflow Run",
+        workflow_run_locator_repair_search: "Find a repair for a test",
+        workflow_run_locator_repair_accept: "Accept a repair for a test",
         workflow_run_invocations_list: "List workflow invocations",
         workflow_run_invocations_get: "Get workflow invocation",
         workflow_run_invocations_retry: "Retry workflow invocation",

@@ -817,6 +817,8 @@ export const ru = {
     workflow_run_pause: "Приостановить запуск рабочего процесса",
     workflow_run_resume: "Возобновить запуск рабочего процесса",
     workflow_run_cancel: "Отменить запуск рабочего процесса",
+    workflow_run_locator_repair_search: "Найти исправление для теста",
+    workflow_run_locator_repair_accept: "Принять исправление для теста",
     workflow_run_invocations_list: "Показать вызовы рабочего процесса",
     workflow_run_invocations_get: "Получить вызов рабочего процесса",
     workflow_run_invocations_retry: "Повторить вызов рабочего процесса",
