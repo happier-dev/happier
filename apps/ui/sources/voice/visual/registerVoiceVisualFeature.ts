@@ -888,8 +888,9 @@ export async function registerVoiceVisualFeature(
             if (watchedRun && runWatchState?.status === 'watching') {
                 const about = watchedSession;
                 const session = about !== null && about.runId === undefined;
-                const label = session ? voiceHooks.readSessionName(about.address) : about?.runId;
-                watches.push({ id: watchedRun, kind: session ? 'session' : 'run', ...(label ? { label } : {}) });
+                // A Run is known by the Session it belongs to; its ID is never read aloud.
+                watches.push({ id: watchedRun, kind: session ? 'session' : 'run',
+                    ...(about ? { label: voiceHooks.readSessionName(about.address) } : {}) });
             }
             if (watchedBrowser && !watchedBrowser.signal.aborted && browserWatchState?.status === 'watching') {
                 watches.push({ id: 'browser', kind: 'browser' });

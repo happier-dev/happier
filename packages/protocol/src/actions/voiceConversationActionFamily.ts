@@ -362,7 +362,7 @@ function createVoiceConversationActionSpecs() {
     prompting: { voiceToolSchema: 'inline' },
     surfaceBindings: { voice: {
       inputSchema: z.strictObject({}),
-      toolDescription: 'List active watches when asked or before stopping one. Say what is watched using labels or kinds, without reading IDs aloud.',
+      toolDescription: 'List active watches when asked or before stopping one. Name every entry in watches; a run’s label is the Session it belongs to. Never read IDs aloud.',
     } },
   } : {}),
   ...(id === VOICE_WATCH_STOP_ACTION_ID_V1 ? {

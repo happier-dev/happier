@@ -1308,10 +1308,14 @@ describe('a Session watched by speaking', () => {
                 })).toMatchObject({ ok: true });
                 call.beginReply('display-watched');
                 call.endReply('display-watched');
+                const { voiceHooks } = await import('@/voice/context/voiceHooks');
                 const listed = await call.askFor('What are you watching?', 'getVoiceWatches', {});
                 expect(listed).toMatchObject({ ok: true, watches: [
-                    { kind: 'run', label: run.runId, id: expect.any(String) }, { kind: 'marked_region' },
+                    // A Run is known by the Session it belongs to; Voice may not read its ID aloud.
+                    { kind: 'run', label: voiceHooks.readSessionName({ serverId: environment.accountConnection.home.id, sessionId: SESSION_ID }), id: expect.any(String) },
+                    { kind: 'marked_region' },
                 ] });
+                expect(listed.watches[0].label).not.toContain(run.runId);
                 const [runWatch] = listed.watches as { id: string }[];
                 call.beginReply('listed-watches');
                 call.endReply('listed-watches');
