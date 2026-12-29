@@ -6,6 +6,8 @@ import { watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { ReadGuestSessionFollowSourceProjection } from '@/agent/runtime/session/follow/sessionFollowSourceHydrator';
+import { decodeBase64 } from '@/api/encryption';
 import { configuration } from '@/configuration';
 import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 
@@ -130,6 +132,31 @@ export async function readCurrentMachineSignInForRunner(
   return response?.ok && response.result.kind === 'admitted_facts' && response.result.facts.kind === 'machine_sign_in'
     ? response.result.facts.token : null;
 }
+
+/** Ask this runner's daemon for the first bounded projection and its prepared source key. */
+export const readCurrentRunnerGuestSessionFollowSourceProjection: ReadGuestSessionFollowSourceProjection = async ({
+  destinationSessionId: sessionId, projection, signal,
+}) => {
+  const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  if (!path) return null;
+  const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+    authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId },
+    signal,
+    timeoutMs: null,
+    createRequest: token => ({ v: 1, context: { token, sessionId },
+      operation: { kind: 'admitted_facts.read', demand: { kind: 'guest_session_follow_source', projection } } }),
+  });
+  signal.throwIfAborted();
+  if (!response?.ok || response.result.kind !== 'admitted_facts' || response.result.facts.kind !== 'guest_session_follow_source') return null;
+  const { projection: page, dataKey: encodedKey } = response.result.facts;
+  if (!encodedKey) return { projection: page };
+  const dataKey = decodeBase64(encodedKey);
+  if (dataKey.byteLength !== 32) {
+    dataKey.fill(0);
+    return { projection: page };
+  }
+  return { projection: page, dataKey };
+};
 
 /** The existing Session capability selects the policy's Account and source. */
 export async function readCurrentRunnerAgentStartPolicyV1(

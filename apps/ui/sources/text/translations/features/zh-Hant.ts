@@ -18077,6 +18077,7 @@ const sessionFollowTranslations: Pick<Record<
             "addSource": "從另一個工作階段傳送更新…",
             "chooseDestinationTitle": "在其他工作階段中關注",
             "chooseSourceTitle": "從另一個工作階段傳送更新",
+            "guestComputerDisclosure": "如果接收工作階段在別人的電腦上執行，電腦的擁有者就能閱讀更新。",
             "row": ({ title }) => `來自「${title}」的更新`,
             "nextTurn": "下一輪",
             "wakeOnHumanChange": "有人新增訊息時喚醒",

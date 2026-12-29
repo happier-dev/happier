@@ -306,6 +306,7 @@ export class MachineRpcMachineKindMismatchError extends RpcError {
   constructor(
     readonly machineId: string,
     readonly expectedKind: 'persistent' | 'ephemeral_session_runner',
+    readonly persistentCustodianAccountId?: string,
   ) {
     super(`Machine ${machineId} is not a ${expectedKind}`, 'machine_kind_mismatch');
     this.name = 'MachineRpcMachineKindMismatchError';
@@ -486,7 +487,10 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   }
   const actualMachineKind = raw?.kind ?? 'persistent';
   if (params.requiredMachineKind && actualMachineKind !== params.requiredMachineKind) {
-    throw new MachineRpcMachineKindMismatchError(params.machineId, params.requiredMachineKind);
+    const persistentAccess = actualMachineKind === 'persistent' ? AccessibleMachineAccessV1Schema.safeParse(raw.access) : undefined;
+    throw new MachineRpcMachineKindMismatchError(
+      params.machineId, params.requiredMachineKind, persistentAccess?.data?.custodian.accountId,
+    );
   }
   const access = raw?.access === undefined ? undefined : AccessibleMachineAccessV1Schema.parse(raw.access);
   const parsedAccessClass = MachineAccessClassV1Schema.safeParse(raw.accessClass);

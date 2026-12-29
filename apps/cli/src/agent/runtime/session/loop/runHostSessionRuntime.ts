@@ -337,7 +337,7 @@ import { createWorkflowStepWithdrawal } from '@/agent/runtime/session/contextOnl
 import { createSessionFollowContextReconciler } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
 import type { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
 import type { createSessionFollowSourceHydrator } from '@/agent/runtime/session/follow/sessionFollowSourceHydrator';
-import type { SessionFollowSourceMaterialController } from '@/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
+import { createSessionFollowSourceMaterialResolver, type SessionFollowSourceMaterialController } from '@/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
 import { measureSessionFollowUtf8Bytes, resolveSessionFollowContextUtf8AllowanceV1, sameSessionFollowContextAllowanceUsage } from '@/agent/runtime/session/follow/sessionFollowContextBudget';
 import { createLiveWorkPrompt } from '@/agent/prompting/coding/liveWorkPrompt';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
@@ -1270,6 +1270,7 @@ async function runHostedSessionRuntime(
     logger.warn(`${config.uiLogPrefix} Session teardown failed`, readUnexpectedActionErrorDiagnosticV1(error));
   };
   let disposeSessionFollowWake: (() => void) | null = null;
+  let disposeGuestFollowSourceMaterial: (() => void) | undefined;
   try {
   const sessionTag = runtimeOpts.sessionCreationTag
     ? SessionCreationTagV1Schema.parse(runtimeOpts.sessionCreationTag)
@@ -2302,8 +2303,23 @@ async function runHostedSessionRuntime(
     credentials: runtimeOpts.credentials,
     sourceMaterialResolver: config.sessionFollowSourceMaterialResolver,
   };
+  const attach = runtimeOpts.sessionAttachSecret;
+  const guestRuntime = attach?.encryptionMode === 'e2ee' && !followSource.sourceMaterialResolver
+    ? attach.restrictedSessionRuntime : undefined;
+  const guestMaterial = guestRuntime ? createSessionFollowSourceMaterialResolver() : undefined;
+  disposeGuestFollowSourceMaterial = guestMaterial?.dispose;
+  const hydrationSource: Parameters<typeof createSessionFollowSourceHydrator>[0] = guestRuntime && guestMaterial ? {
+    session: followSource.session,
+    credentials: { token: guestRuntime.machineBearer, encryption: null },
+    sourceMaterialResolver: guestMaterial,
+    readGuestSourceProjection: async (request) => {
+      const { readCurrentRunnerGuestSessionFollowSourceProjection } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
+      request.signal.throwIfAborted();
+      return await readCurrentRunnerGuestSessionFollowSourceProjection(request);
+    },
+  } : followSource;
   let discussionIntake: ReturnType<typeof createDiscussionFollowInputIntake> | undefined;
-  let hydrateFollowSource = deps.createSessionFollowSourceHydratorFn?.(followSource);
+  let hydrateFollowSource = deps.createSessionFollowSourceHydratorFn?.(hydrationSource);
   const defaultSessionFollowContextReconciler = createSessionFollowContextReconciler({
     session: currentLifecycleSession,
     intakeDiscussionObservation: async (request) => {
@@ -2318,11 +2334,11 @@ async function runHostedSessionRuntime(
       if (!hydrateFollowSource) {
         const { createSessionFollowSourceHydrator } = await import('@/agent/runtime/session/follow/sessionFollowSourceHydrator');
         request.signal.throwIfAborted();
-        hydrateFollowSource ??= createSessionFollowSourceHydrator(followSource);
+        hydrateFollowSource ??= createSessionFollowSourceHydrator(hydrationSource);
       }
       return hydrateFollowSource(request);
     },
-    sourceMaterialController: config.sessionFollowSourceMaterialResolver,
+    sourceMaterialController: guestMaterial ?? followSource.sourceMaterialResolver,
   });
   let liveWorkSessionId: string | undefined;
   let prepareLiveWorkPrompt = createLiveWorkPrompt();
@@ -5303,6 +5319,7 @@ async function runHostedSessionRuntime(
   } finally {
     await runCleanupSteps([
       () => disposeSessionFollowWake?.(),
+      () => disposeGuestFollowSourceMaterial?.(),
       () => workerUpdatePublication?.dispose(),
       () => startupRegistrationLifetime.abort(),
       () => sessionAccountRuntime?.dispose(),

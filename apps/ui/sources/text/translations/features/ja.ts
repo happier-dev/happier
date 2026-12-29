@@ -18116,6 +18116,7 @@ const sessionFollowTranslations: Pick<Record<
             "addSource": "別のセッションから更新を送信…",
             "chooseDestinationTitle": "別のセッションでフォロー",
             "chooseSourceTitle": "別のセッションから更新を送信",
+            "guestComputerDisclosure": "受信側のセッションが他の人のコンピューターで動いている場合、その所有者は更新内容を読むことができます。",
             "row": ({ title }) => `「${title}」からの更新`,
             "nextTurn": "次のターン",
             "wakeOnHumanChange": "人がメッセージを追加したら起動",

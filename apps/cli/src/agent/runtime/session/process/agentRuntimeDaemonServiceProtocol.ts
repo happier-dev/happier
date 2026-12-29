@@ -20,6 +20,10 @@ import { AgentSessionTeamProviderBindingV1Schema } from '@happier-dev/protocol/p
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import {
+  SessionFollowSourceProjectionRequestV1Schema,
+  SessionFollowSourceProjectionResponseV1Schema,
+} from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionPendingEnqueueByMachineRequestV1Schema, type SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { ProviderBrokerRuntimeConsumerV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -234,6 +238,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('configured_acp_launch') }),
   /** The sign-in this computer has now; a guest's Session connects with the computer's. */
   z.strictObject({ kind: z.literal('machine_sign_in') }),
+  z.strictObject({ kind: z.literal('guest_session_follow_source'), projection: SessionFollowSourceProjectionRequestV1Schema }),
   z.strictObject({ kind: z.literal('session_voice_prompt') }),
 ]);
 const SessionProjectPromptShape = { blocks: z.array(z.string()), designPrompt: z.nullable(z.string()) };
@@ -287,6 +292,11 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('configured_acp_launch'), definitionId: z.string().check(z.minLength(1)),
     material: ConfiguredAcpLaunchMaterialV1Schema }),
   z.strictObject({ kind: z.literal('machine_sign_in'), token: z.string().check(z.minLength(1)) }),
+  z.strictObject({
+    kind: z.literal('guest_session_follow_source'),
+    projection: SessionFollowSourceProjectionResponseV1Schema,
+    dataKey: z.optional(z.base64()),
+  }),
   z.strictObject({ kind: z.literal('session_voice_prompt'), preparation: z.strictObject({
     systemAppendBlocks: z.readonly(z.array(z.string())),
     memoryRecallGuidanceEnabled: z.boolean(),

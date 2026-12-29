@@ -1,5 +1,10 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from 'node:crypto';
+import nacl from 'tweetnacl';
+import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createGuestFollowPair } from './sessionFollowGuestSourceKey.testkit';
 import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -43,7 +48,9 @@ import {
     acknowledgeSessionFollowFrontierInTx as acknowledgeSessionFollowFrontierAuthenticatedInTx,
     authorizeSessionFollowSourceKeyPreparation as authorizeSessionFollowSourceKeyPreparationAuthenticated,
     authorizeSessionFollowSourceKeyPreparer,
+    installSessionFollowGuestSourceKey,
     listSessionFollowSources as listSessionFollowSourcesAuthenticated,
+    readSessionFollowGuestSourceKeyRecipient,
     observeSessionFollowSourceRoutes,
     observePendingSessionFollowForDestinationInTx as observeSessionFollowForDestinationInTx,
     projectSessionFollowSourceForRunnerInTx,
@@ -166,6 +173,49 @@ const SEEDED_SOURCE = {
 
 describe('SessionFollowEdge service', () => {
     let harness: LightSqliteHarness;
+
+    it('authenticates the cold guest carrier and requires a prepared edge even on a warm projection', async () => {
+        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient, custodian } = await createGuestFollowPair();
+        const input = { accountId, sourceSessionId, destinationSessionId, authentication };
+        const target = { homeId, machineId: machine.id, accountId, installationId: publicRecipient.installationId,
+            start: { id: destinationSessionId } };
+        const project = (includeGuestSourceKey: boolean, guestRuntime = target) => inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, {
+            principal: runtimePrincipal(accountId), destinationSessionId, guestRuntime,
+            request: { v: 1, relation: 'follower', sourceSessionId, afterTranscriptSeq: 0, observedTranscriptSeq: 0, limit: 1,
+                ...(includeGuestSourceKey ? { includeGuestSourceKey: true } : {}) },
+        }));
+        expect(await setSessionFollowSource({ ...input, policy: { preset: 'everything' } })).toMatchObject({ ok: true, value: { changed: true } });
+        expect(await project(true)).toBeNull();
+
+        const sourceDataKey = nacl.randomBytes(32);
+        expect(await prepareSessionFollowGuestSourceKeyV1({ ...input, requesterAccountId: accountId, homeId, machineId: machine.id,
+            sourceDataKey, randomBytes: nacl.randomBytes, request: async request => {
+                const answer = request.method === 'GET' ? await readSessionFollowGuestSourceKeyRecipient(input)
+                    : await installSessionFollowGuestSourceKey({ ...input, write: request.body });
+                return answer.ok ? answer.value : answer;
+            } })).toEqual({ kind: 'prepared' });
+
+        const cold = await project(true);
+        expect(cold?.guestSourceKey).toMatchObject({ installationId: publicRecipient.installationId });
+        const carrier = cold!.guestSourceKey!;
+        const open = (destinationId: string) => openMachineInstallationDataKeyEnvelopeV1({
+            envelope: decodeBase64(carrier.envelope), installationXWing: installationXWingFixture(keys.secretKey).recipient,
+            recipient: { ...target, accountId: custodian.id },
+            scope: { purpose: 'session-follow-source', requesterAccountId: accountId, sourceSessionId,
+                destinationSessionId: destinationId, attachedAt: carrier.attachedAt },
+        });
+        expect(await open(destinationSessionId)).toEqual(sourceDataKey);
+        expect(await open(randomUUID())).toBeNull();
+        expect(await project(true, { ...target, installationId: randomUUID() })).toBeNull();
+        const warm = await project(false);
+        expect(warm).toMatchObject({ source: { encryptionMode: 'e2ee' } });
+        expect(warm).not.toHaveProperty('guestSourceKey');
+
+        expect(await removeSessionFollowSource(input)).toMatchObject({ ok: true, value: { changed: true } });
+        expect(await project(false)).toBeNull();
+        expect(await setSessionFollowSource({ ...input, policy: { preset: 'everything' } })).toMatchObject({ ok: true, value: { changed: true } });
+        expect(await project(false)).toBeNull();
+    });
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({

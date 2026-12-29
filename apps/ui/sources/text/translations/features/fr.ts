@@ -18203,6 +18203,7 @@ const sessionFollowTranslations: Pick<Record<
             "addSource": "Envoyer les mises à jour d’une autre session…",
             "chooseDestinationTitle": "Suivre dans une autre session",
             "chooseSourceTitle": "Envoyer les mises à jour d’une autre session",
+            "guestComputerDisclosure": "Si la session destinataire tourne sur l’ordinateur d’une autre personne, cette personne peut lire les mises à jour.",
             "row": ({ title }) => `Mises à jour de « ${title} »`,
             "nextTurn": "Prochain tour",
             "wakeOnHumanChange": "Réveiller quand une personne ajoute un message",

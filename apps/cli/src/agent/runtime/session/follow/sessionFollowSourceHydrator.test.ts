@@ -1124,6 +1124,58 @@ describe('Session Follow source hydrator', () => {
     expect(() => SessionFollowUpdateEnvelopeV1Schema.parse(wireEnvelope)).not.toThrow();
   });
 
+  it('opens an explicit guest Follow on cold catch-up, reuses the bounded page, and can reopen after eviction', async () => {
+    const sourceKey = new Uint8Array(32).fill(58);
+    const ctx = { encryptionKey: sourceKey, encryptionVariant: 'dataKey' as const };
+    const projection = SessionFollowSourceProjectionResponseV1Schema.parse({
+      v: 1,
+      source: {
+        id: 'source', encryptionMode: 'e2ee', metadata: encryptSessionPayload({ ctx, payload: { path: '/source', host: 'guest' } }),
+        metadataLayoutVersion: 0, archivedAt: null, createdAt: 1, updatedAt: 2, active: true, activeAt: 2,
+        thinking: false, thinkingAt: null, latestTurnStatus: null, latestTurnStatusObservedAt: null,
+        latestReadyEventSeq: null, latestReadyEventAt: null, meaningfulActivityAt: null, agentStateVersion: 0,
+      },
+      messages: [{ seq: 2, localId: null, createdAt: 2, content: {
+        t: 'encrypted', c: encryptSessionPayload({ ctx, payload: { role: 'user', content: { type: 'text', text: 'guest Follow marker' } } }),
+      } }],
+      hasMore: false,
+    });
+    let prepared = true;
+    const readGuestSourceProjection = vi.fn(async () => ({
+      projection,
+      ...(prepared ? { dataKey: sourceKey.slice() } : {}),
+    }));
+    const fetchRunnerSourceProjection = vi.fn(async () => projection);
+    const material = createSessionFollowSourceMaterialResolver();
+    const hydrate = createSessionFollowSourceHydrator({
+      session: destinationSession,
+      credentials: { token: 'guest-session-bearer', encryption: null },
+      sourceMaterialResolver: material,
+      readGuestSourceProjection,
+      deps: { fetchRunnerSourceProjection },
+    });
+    const signal = new AbortController().signal;
+    const follow = { ...observation, observed: { ...observation.observed, transcriptSeq: 2 } };
+    try {
+      expect((await hydrate({ observation: follow, signal }))?.recentMessages).toEqual([
+        expect.objectContaining({ text: 'guest Follow marker' }),
+      ]);
+      expect(readGuestSourceProjection).toHaveBeenCalledTimes(1);
+      expect(fetchRunnerSourceProjection).toHaveBeenCalledTimes(0);
+      expect((await hydrate({ observation: follow, signal }))?.recentMessages).toHaveLength(1);
+      expect(readGuestSourceProjection).toHaveBeenCalledTimes(1);
+      expect(fetchRunnerSourceProjection).toHaveBeenCalledTimes(1);
+
+      material.retainSources([]);
+      prepared = false;
+      expect(await hydrate({ observation: follow, signal })).toMatchObject({
+        reason: 'source_unavailable', recentMessages: [],
+      });
+      prepared = true;
+      expect((await hydrate({ observation: follow, signal }))?.recentMessages).toHaveLength(1);
+    } finally { material.dispose(); }
+  });
+
   it('hydrates an E2EE source from explicitly supplied standalone material without Account key fallback', async () => {
     const sourceDataKey = new Uint8Array(32).fill(41);
     const encryptedContent = encryptSessionPayload({

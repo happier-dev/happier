@@ -66,6 +66,7 @@ export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
   { method: 'GET', route: '/v1/sessions/:sessionId/turns' },
   { method: 'GET', route: '/v2/sessions/:sessionId/pending' },
   { method: 'GET', route: '/v2/sessions/:sessionId/draft-presence' },
+  { method: 'POST', route: '/v2/sessions/:sessionId/follows/source-projection' },
   { method: 'GET', route: '/v2/sessions/:sessionId/execution-runs/:runId/pending' },
   { method: 'GET', route: '/v2/sessions/:sessionId/messages/reply-capability' },
   { method: 'GET', route: '/v2/sessions/:sessionId/messages/by-local-id/:localId/reply', enrolledStepInput: true },
@@ -205,6 +206,20 @@ export async function readAuthorizationRecipientV1({ binding, installationRecipi
   return verified ? await loadInstallationRecipientV1(verified) : null;
 }
 
+type GuestSessionInstallationRecipientInput = Readonly<{
+  binding: InstallationRecipientInput['binding'] & Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId'>;
+  installation: InstallationRecipientInput['installation'];
+  managedId?: string;
+}>;
+
+/** Verifies the exact foreign installation for Session birth and later Session key delivery. */
+export async function verifyGuestSessionInstallationRecipientV1(input: GuestSessionInstallationRecipientInput) {
+  const { binding, installation } = input;
+  if (binding.accountId === binding.custodianAccountId
+    || installation.accessClass !== 'full' && (!installation.custodianRecipient || !installation.installationBinding)) return null;
+  return verifyInstallationRecipientV1(input);
+}
+
 type RestrictedSpawnRecipientInput = Readonly<{
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
     'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'
@@ -223,14 +238,14 @@ type RestrictedSpawnRecipientInput = Readonly<{
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation, managedId }: RestrictedSpawnRecipientInput) {
   const sameAccount = binding.accountId === binding.custodianAccountId;
   const step = binding.enrolledWorkflowRunStep;
-  const { custodianRecipient, installationBinding } = installation;
   if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
     && !isBackgroundRunRequestV1(binding.actionId))
     || binding.accountEncryptionMode !== 'e2ee'
-    || step && (!sameAccount || binding.actionId !== 'session.spawn_new') || sameAccount && !step && installation.accessClass !== 'restricted'
-    || installation.installationId !== binding.installationId
-    || (sameAccount || installation.accessClass !== 'full') && (!custodianRecipient || !installationBinding)) return null;
-  return verifyInstallationRecipientV1({ binding, installation, ...(managedId ? { managedId } : {}) });
+    || step && (!sameAccount || binding.actionId !== 'session.spawn_new')) return null;
+  const recipient = { binding, installation, ...(managedId ? { managedId } : {}) };
+  if (!sameAccount) return verifyGuestSessionInstallationRecipientV1(recipient);
+  if (!step && installation.accessClass !== 'restricted' || !installation.custodianRecipient || !installation.installationBinding) return null;
+  return verifyInstallationRecipientV1(recipient);
 }
 
 export async function sealRestrictedSpawnSessionDataKeyV1(input: RestrictedSpawnRecipientInput & Readonly<{

@@ -1,3 +1,8 @@
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { bindSessionFollowGuestSourceKeyPathV1, SessionFollowGuestSourceKeyWriteV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { expect, it, vi } from 'vitest';
@@ -20,17 +25,18 @@ import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountE
 
 import { prepareSessionFollowSourceKey } from '@/components/sessions/follow/prepareSessionFollowSourceKey';
 
-it.each(['current', 'unrelated-key'] as const)('prepares Follow from the served source (%s)', async (mode) => {
+it.each(['current', 'unrelated-key', 'offline-guest', 'old-home', 'source-forbidden'] as const)('prepares Follow from the served source (%s)', async (mode) => {
     const homes = createHomeGovernanceHarness();
     const request = createSessionReadBatchFetchBoundary(homes.request);
     const restoreState = storage.getState();
     const serverUrl = 'https://follow-source.test';
     const accountId = 'follow-owner';
+    const homeId = 'srv_follow_source';
     const secret = new Uint8Array(32).fill(13);
     const credentials = { token: createAccountTokenForTests(accountId), secret: Buffer.from(secret).toString('base64url') };
     installHomeGovernanceBoundaries({ ...homes, request });
     installDisconnectedServerSocketBoundary();
-    const serverId = await homes.addHome({ name: 'Follow', serverUrl, accountId, credentials, accountEncryptionMode: 'e2ee' });
+    const serverId = await homes.addHome({ name: 'Follow', serverUrl, accountId, credentials, accountEncryptionMode: 'e2ee', serverIdentityId: homeId });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
     homes.answer(serverId, 'POST /v1/sessions', { select: input => {
         if (!input || typeof input !== 'object' || !('sharedMetadata' in input)) throw new Error('Expected Session birth');
@@ -44,7 +50,7 @@ it.each(['current', 'unrelated-key'] as const)('prepares Follow from the served 
         homes.answer(serverId, `/v2/sessions/${body.session.id}`, { body });
         return { body: { ...body, created: true } };
     } });
-    const restored = await restoreServerAccountForTest({ serverUrl, accountId, credentials, request });
+    const restored = await restoreServerAccountForTest({ serverUrl, accountId, credentials, request, serverIdentityId: homeId });
     try {
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
         const createSession = async (tag: string) => createSessionCreateOrLoad({
@@ -59,15 +65,65 @@ it.each(['current', 'unrelated-key'] as const)('prepares Follow from the served 
             throw new Error('The Session writer did not publish a current source envelope');
         }
         // A Runner without Follow support reports that limitation after the source opens.
-        const runner = createMachineFixture({ id: 'runner', kind: 'ephemeral_session_runner' });
+        const isGuest = mode === 'offline-guest' || mode === 'old-home' || mode === 'source-forbidden';
+        const custodianAccountId = 'runner-owner';
+        const installationId = 'runner-installation';
+        const runner = isGuest
+            ? createMachineFixture({ id: 'runner', kind: 'persistent', active: false, installationId, metadata: null,
+                availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+                access: { role: 'use', resourceMode: 'e2ee', accessState: 'ready',
+                    custodian: { accountId: custodianAccountId, displayName: 'Owner' } },
+            })
+            : createMachineFixture({ id: 'runner', kind: 'ephemeral_session_runner' });
         const destination = createSessionFixture({ id: 'destination', serverId, ownerAccountId: accountId,
-            metadata: { path: '/workspace', host: 'runner', machineId: runner.id } });
+            metadata: { host: 'runner', machineId: runner.id,
+                ...(isGuest ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : { path: '/workspace' }) } });
         storage.setState(state => ({
             sessions: { ...state.sessions, [destination.id]: destination },
             machineListByServerId: { ...state.machineListByServerId, [serverId]: [runner] },
             machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'idle' },
         }));
         const input = { serverId, sourceSessionId: session.id, destinationSessionId: destination.id };
+        if (isGuest) {
+            const path = bindSessionFollowGuestSourceKeyPathV1(input);
+            const get = expect.objectContaining({ serverId, method: 'GET', token: credentials.token });
+            if (mode === 'old-home' || mode === 'source-forbidden') {
+                homes.answer(serverId, 'GET ' + path, mode === 'old-home'
+                    ? { status: 404 }
+                    : { status: 403, body: { error: 'session_follow_source_forbidden' } });
+                await expect(prepareSessionFollowSourceKey(input)).resolves.toEqual(mode === 'old-home'
+                    ? { kind: 'waiting', reason: 'runner_key_unavailable' }
+                    : { kind: 'waiting', reason: 'source_key_unavailable', cause: 'session_follow_source_forbidden' });
+                expect(homes.requests.filter(request => request.path === path)).toEqual([get]);
+                return;
+            }
+
+            const keys = deriveEd25519KeyPair(new Uint8Array(32).fill(9));
+            const installationRecipient = { ...installationRecipientAnswerFixture(keys, installationId), accessClass: 'full' };
+            const attachedAt = 123;
+            homes.answer(serverId, 'GET ' + path, { body: { v: 1, outcome: 'recipient', homeId, requesterAccountId: accountId,
+                custodianAccountId, machineId: runner.id, installationId, attachedAt, installationRecipient } });
+            homes.answer(serverId, 'PUT ' + path, { body: { v: 1, outcome: 'installed' } });
+            await expect(prepareSessionFollowSourceKey(input)).resolves.toEqual({ kind: 'prepared' });
+            const requests = homes.requests.filter(request => request.path === path);
+            expect(requests).toEqual([get, expect.objectContaining({ serverId, method: 'PUT', token: credentials.token })]);
+            const write = SessionFollowGuestSourceKeyWriteV1Schema.parse(requests[1]?.input);
+            expect(write).toMatchObject({ installationId, attachedAt });
+            const opened = await openMachineInstallationDataKeyEnvelopeV1({
+                envelope: decodeBase64(write.envelope),
+                recipient: { homeId, accountId: custodianAccountId, machineId: runner.id, installationId },
+                installationXWing: installationXWingFixture(keys.secretKey).recipient,
+                scope: { purpose: 'session-follow-source', requesterAccountId: accountId, sourceSessionId: session.id,
+                    destinationSessionId: destination.id, attachedAt },
+            });
+            const accountEncryption = await resolveScopedAccountEncryption({ serverId, serverUrl, credentials });
+            const sourceDataKey = await accountEncryption?.decryptEncryptionKey(session.dataEncryptionKey, {
+                serverId, accountId, sessionId: session.id, dataKeyPurpose: 'session', currentDataKeyOnly: true,
+            });
+            expect(sourceDataKey).toBeInstanceOf(Uint8Array);
+            expect(opened).toEqual(sourceDataKey);
+            return;
+        }
         if (mode === 'unrelated-key') {
             await expect(prepareSessionFollowSourceKey(input)).resolves.toEqual({ kind: 'waiting', reason: 'unsupported' });
             const { session: other } = await createSession('other');
@@ -97,7 +153,7 @@ it.each(['current', 'unrelated-key'] as const)('prepares Follow from the served 
             .finally(() => { settled = true; });
         try {
             const request = await Promise.race([opening.promise, follow.then(() => { throw new Error('Follow returned before opening the Session envelope'); })]);
-            expect(request).toMatchObject({ scope: { serverId, accountId }, workClass: 'interactive' });
+            expect(request).toMatchObject({ scope: { serverId: homeId, accountId }, workClass: 'interactive' });
             abort.abort();
             await vi.waitFor(() => expect(settled, 'the cancelled Follow releases its opening while the worker is held').toBe(true));
             await expect(follow).resolves.toMatchObject({ error: { name: 'AbortError' } });

@@ -8,6 +8,7 @@ import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '../messages/sessionTranscri
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { TurnIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
+import { SessionFollowGuestSourceKeyValueV1Schema } from './sessionFollowSourceKeyPreparationV1.js';
 
 export const SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 = SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1;
 
@@ -18,10 +19,13 @@ export const SessionFollowSourceProjectionRequestV1Schema = lazyZodSchema(() => 
   relation: z._default(z.enum(['follower', 'manager', 'rule']), 'follower'),
   attachedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   readMode: z.optional(z.literal('incremental')),
+  includeGuestSourceKey: z.optional(z.literal(true)),
   afterTranscriptSeq: z.number().check(z.int(), z.minimum(0)),
   observedTranscriptSeq: z.number().check(z.int(), z.minimum(0)),
   limit: z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1)),
-}).check(z.refine((value) => value.afterTranscriptSeq <= value.observedTranscriptSeq), z.refine((value) => (value.relation === 'manager') === (value.attachedAt !== undefined), { path: ['attachedAt'] }), z.refine(value => !value.localInputId || value.relation === 'follower', { path: ['localInputId'] })));
+}).check(z.refine((value) => value.afterTranscriptSeq <= value.observedTranscriptSeq), z.refine((value) => (value.relation === 'manager') === (value.attachedAt !== undefined), { path: ['attachedAt'] }), z.refine(value => !value.localInputId || value.relation === 'follower', { path: ['localInputId'] }),
+  z.refine(value => !value.includeGuestSourceKey || value.relation === 'follower' && value.localInputId === undefined,
+    { path: ['includeGuestSourceKey'] })));
 
 export const SessionFollowSourceProjectionV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.trim(), z.minLength(1)),
@@ -68,6 +72,7 @@ export const SessionFollowSourceProjectionResponseV1Schema = lazyZodSchema(() =>
   source: SessionFollowSourceProjectionV1Schema,
   messages: z.array(SessionFollowSourceProjectionMessageV1Schema).check(z.maxLength(SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1)),
   hasMore: z.boolean(),
+  guestSourceKey: z.optional(SessionFollowGuestSourceKeyValueV1Schema),
 }));
 
 export type SessionFollowSourceProjectionRequestV1 = z.infer<typeof SessionFollowSourceProjectionRequestV1Schema>;

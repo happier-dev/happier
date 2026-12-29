@@ -5,21 +5,16 @@ import type { SessionFollowSourceDeliveryStateV1 } from '@happier-dev/protocol/s
 import { resolveSessionFollowRuleOccurrenceEvaluatorV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 
 import { t } from '@/text';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-
-import { isEncryptedFollowSourceUnavailableOnDestination } from './resolveSessionFollowDestinationTargets';
 
 export type SessionFollowSourceRuntimeState =
     | SessionFollowSourceDeliveryStateV1
     | 'waiting_for_runtime'
     | 'runtime_unsupported'
     | 'waiting_for_source_key'
-    /**
-     * Not a wait: this destination runtime holds no key material it could ever use
-     * for this source, so repeating the preparation cannot change the answer.
-     */
     | 'runner_key_unavailable'
     /**
      * Also not a wait: this client holds no usable encryption material for the SOURCE Session,
@@ -84,17 +79,13 @@ export function resolveSessionFollowSourceRuntimeState(input: Readonly<{
 }>): SessionFollowSourceRuntimeState {
     if (input.deliveryState === 'paused_archived') return 'paused_archived';
     if (input.personRuleEvaluation) return resolveSessionFollowPersonRulePendingState(input.personRuleEvaluation) ?? 'eligible';
-    if (input.machine && input.sourceEncryptionMode !== 'plain'
-        && isEncryptedFollowSourceUnavailableOnDestination(input.machine, input.accountScope?.accountId)) {
-        return 'runner_key_unavailable';
+    const needsSourceKey = input.sourceEncryptionMode !== 'plain' && input.preparedInUiLifetime !== true;
+    if (needsSourceKey && readForeignMachineRole(input.machine, input.accountScope?.accountId) !== undefined) {
+        return 'waiting_for_source_key';
     }
     if (!input.machine || !isMachineReachable(input.accountScope, input.machine, input.nowMs)) return 'waiting_for_runtime';
     if (!supportsMachineSessionFollowContextV1(input.machine.operationProtocolCapabilities)) return 'runtime_unsupported';
-    if (
-        !isPersistentMachine(input.machine)
-        && input.sourceEncryptionMode !== 'plain'
-        && input.preparedInUiLifetime !== true
-    ) return 'waiting_for_source_key';
+    if (!isPersistentMachine(input.machine) && needsSourceKey) return 'waiting_for_source_key';
     if (input.hasPendingUpdates === true) return 'catch_up_pending';
     return 'eligible';
 }
@@ -117,6 +108,16 @@ export function refineSessionFollowSourceStateWithPreparationReason(
         case 'runner_key_unavailable': return 'runner_key_unavailable';
         case 'source_key_unavailable': return 'source_key_unavailable';
     }
+}
+
+export function canRetrySessionFollowSourceKeyPreparation(
+    state: SessionFollowSourceRuntimeState,
+    guestDestination: boolean,
+): boolean {
+    return state === 'waiting_for_source_key'
+        || state === 'waiting_for_runtime'
+        || state === 'source_key_unavailable'
+        || (guestDestination && state === 'runner_key_unavailable');
 }
 
 /** The one label owner for every source runtime state, picker and editor alike. */

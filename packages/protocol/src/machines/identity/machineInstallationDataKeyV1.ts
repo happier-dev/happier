@@ -16,6 +16,8 @@ import { verifyMachineInstallationBindingV1, type MachineInstallationBindingPayl
 export type MachineInstallationDataKeyScopeV1 =
     | Readonly<{ purpose: 'session'; sessionId: string }>
     | Readonly<{ purpose: 'machine' }>
+    | Readonly<{ purpose: 'session-follow-source'; requesterAccountId: string; sourceSessionId: string;
+        destinationSessionId: string; attachedAt: number }>
     /** The one-request key of a limited API token's call. */
     | Readonly<{ purpose: 'external-action-request'; requestId: string }>;
 
@@ -38,6 +40,12 @@ export function machineInstallationDataKeyContextV1(
         purpose: scope.purpose,
         homeId, accountId, machineId, installationId,
         ...(scope.purpose === 'session' ? { sessionId: scope.sessionId } : {}),
+        ...(scope.purpose === 'session-follow-source' ? {
+            requesterAccountId: scope.requesterAccountId,
+            sourceSessionId: scope.sourceSessionId,
+            destinationSessionId: scope.destinationSessionId,
+            attachedAt: scope.attachedAt,
+        } : {}),
         ...(scope.purpose === 'external-action-request' ? { requestId: scope.requestId } : {}),
     }));
 }
@@ -79,7 +87,7 @@ export async function sealAdmittedMachineInstallationDataKeyEnvelopeV1(input: Re
     const { loadXWingDraft11 } = await import('../../crypto/xWingDraft11.js');
     return sealEncryptedDataKeyEnvelopeV1({
         suite: 'other',
-        purpose: input.scope.purpose,
+        purpose: input.scope.purpose === 'session-follow-source' ? 'session' : input.scope.purpose,
         context: machineInstallationDataKeyContextV1(input.installation, input.scope),
         dataKey: input.dataKey,
         recipientPublicKey,
@@ -99,7 +107,7 @@ export async function openMachineInstallationDataKeyEnvelopeV1(input: Readonly<{
     const opened = openEncryptedDataKeyEnvelopeV1({
         envelope: input.envelope,
         recipient: input.installationXWing,
-        purpose: input.scope.purpose,
+        purpose: input.scope.purpose === 'session-follow-source' ? 'session' : input.scope.purpose,
         context: machineInstallationDataKeyContextV1(input.recipient, input.scope),
         kem: await loadXWingDraft11(),
     });

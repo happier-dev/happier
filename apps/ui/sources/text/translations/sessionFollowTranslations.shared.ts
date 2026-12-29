@@ -112,6 +112,7 @@ export const en = {
         "addSource": "Send updates from another session…",
         "chooseDestinationTitle": "Follow in another session",
         "chooseSourceTitle": "Send updates from another session",
+        "guestComputerDisclosure": "If the receiving session runs on someone else’s computer, its owner can read the updates.",
         "row": ({ title }: { title: string }) => `Updates from “${title}”`,
         "nextTurn": "Next turn",
         "wakeOnHumanChange": "Wake when a person adds a message",

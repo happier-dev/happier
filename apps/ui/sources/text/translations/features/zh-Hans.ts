@@ -18056,6 +18056,7 @@ const sessionFollowTranslations: Pick<Record<
             "addSource": "从另一个会话发送更新…",
             "chooseDestinationTitle": "在其他会话中关注",
             "chooseSourceTitle": "从另一个会话发送更新",
+            "guestComputerDisclosure": "如果接收会话在别人的电脑上运行，电脑的所有者可以阅读更新。",
             "row": ({ title }) => `来自“${title}”的更新`,
             "nextTurn": "下一轮",
             "wakeOnHumanChange": "有人添加消息时唤醒",

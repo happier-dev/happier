@@ -18208,6 +18208,7 @@ const sessionFollowTranslations: Pick<Record<
             "addSource": "Отправлять обновления из другой сессии…",
             "chooseDestinationTitle": "Следить в другой сессии",
             "chooseSourceTitle": "Отправлять обновления из другой сессии",
+            "guestComputerDisclosure": "Если сеанс-получатель запущен на чужом компьютере, владелец компьютера может читать обновления.",
             "row": ({ title }) => `Обновления из «${title}»`,
             "nextTurn": "Следующий ход",
             "wakeOnHumanChange": "Запускать, когда человек добавляет сообщение",

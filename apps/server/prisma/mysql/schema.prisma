@@ -2807,6 +2807,8 @@ model SessionFollowEdge {
     setByAnotherPerson     Boolean @default(false)
     /// Strict FollowPolicyV1 JSON; no implicit policy for a new relation.
     policyJson            String @db.LongText
+    /// Sealed standalone source key for the current guest installation and this edge.
+    guestSourceKey Json?
     deliveredTranscriptSeq     Int    @default(0)
     deliveredReadyEventSeq     Int    @default(0)
     deliveredAgentStateVersion Int    @default(0)

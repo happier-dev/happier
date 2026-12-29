@@ -1,6 +1,13 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { SESSION_FOLLOW_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { afterEach, expect, it, vi } from 'vitest';
-import axios from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
 import { z } from 'zod/mini';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -9,10 +16,11 @@ import {
   sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import {
-  SessionFollowSourceKeyPrepareAuthorizationV1Schema, SessionFollowSourceKeyPrepareRequestV1Schema,
+  SessionFollowGuestSourceKeyWriteV1Schema, SessionFollowSourceKeyPrepareAuthorizationV1Schema, SessionFollowSourceKeyPrepareRequestV1Schema,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { createRequesterEncryptionResolver, requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import type { RpcHandler } from '@/api/rpc/types';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -45,6 +53,11 @@ afterEach(() => vi.restoreAllMocks());
 
 it.each([
   ['direct', 'prepares a layout-0 source through real Session/Runner resolution'],
+  ['guest-destination', 'seals the standalone source key to the foreign persistent installation without using its RPC'],
+  ['guest-agent', 'signs preparation for the original Agent requester using their Session key on another Account’s installation'],
+  ['guest-older-home', 'waits when an older Home lacks guest key preparation'],
+  ['guest-home-source-not-found', 'preserves the typed Home refusal when the source disappeared'],
+  ['guest-foreign-source', 'does not forward a Session key owned by someone else'],
   ['unrelated-key', 'leaves Follow waiting when the source row has a different Session key'],
   ['source-dispatch', 'prepares the source-dispatch admitted input through real Session/Runner resolution and installs only the standalone source key'],
   ['source-cost', 'measures 20 private rules and 200 encountered Sessions through semantic Pending admission'],
@@ -88,7 +101,9 @@ it.each([
     dataKey: key, recipientPublicKey: publicKey, randomBytes,
   }));
   const row = (id: string, key: Uint8Array) => ({ ...createSessionNotificationContextFixture(id),
-    active: true, archivedAt: null, ownerAccountId: 'account-1', origin: { kind: 'none' as const },
+    active: true, archivedAt: null,
+    ownerAccountId: id === sourceSessionId && mode === 'guest-foreign-source' ? 'other-source-account' : 'account-1',
+    origin: { kind: 'none' as const },
     seq: id === destinationSessionId ? 0 : 7,
     ...(id === destinationSessionId ? {} : { latestTurnId: 'source-turn', latestTurnStatus: 'failed' as const }),
     encryptionMode: 'e2ee' as const, dataEncryptionKey: seal(key),
@@ -111,6 +126,12 @@ it.each([
     homeServerIdentityId: 'home-one', creatorAccountId: 'account-1', machineId,
     activationId: '11111111-1111-4111-8111-111111111111', installationId: 'runner-installation',
     machineContentKeyFingerprint: computeRunnerMachineContentKeyFingerprintV1(runnerKey) };
+  const hasGuestDestination = mode === 'guest-destination' || mode === 'guest-agent'
+    || mode === 'guest-older-home' || mode === 'guest-home-source-not-found' || mode === 'guest-foreign-source';
+  const guestInstallationId = 'guest-installation';
+  const guestCustodian = 'other-account';
+  const guestAttachedAt = 42;
+  const guestKeyPath = `/v2/sessions/${destinationSessionId}/follows/${sourceSessionId}/guest-source-key`;
   const paths: string[] = [];
   const reads = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
@@ -154,6 +175,24 @@ it.each([
     if (path.startsWith('/v2/sessions/') && costSources.has(costSourceId)) return { status: 200,
       data: { session: row(costSourceId, sourceKey) } };
     if (path === `/v2/sessions/${destinationSessionId}`) return { status: 200, data: { session: row(destinationSessionId, destinationKey) } };
+    if (hasGuestDestination && path === guestKeyPath) {
+      if (mode === 'guest-older-home' || mode === 'guest-home-source-not-found') {
+        throw new AxiosError('Not found', AxiosError.ERR_BAD_REQUEST, undefined, undefined, {
+          status: 404,
+          statusText: 'Not Found',
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+          data: mode === 'guest-home-source-not-found' ? { error: 'source_not_found' } : { error: 'Route not found' },
+        });
+      }
+      return { status: 200, data: { v: 1, outcome: 'recipient', homeId: 'home-one', requesterAccountId: 'account-1',
+        custodianAccountId: guestCustodian, machineId, installationId: guestInstallationId, attachedAt: guestAttachedAt,
+        installationRecipient: { ...installationRecipientAnswerFixture(signing, guestInstallationId), accessClass: 'full' } } };
+    }
+    if (hasGuestDestination && path === `/v1/machines/${machineId}`) {
+      return { status: 200, data: { machine: { id: machineId, kind: 'persistent', storageMode: 'e2ee', installationId: guestInstallationId,
+        access: { custodian: { accountId: guestCustodian, displayName: 'Other Account' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } } } };
+    }
     if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
       id: machineId, kind: 'ephemeral_session_runner', storageMode: 'e2ee', installationId: payload.installationId,
       dataEncryptionKey: seal(runnerKey), runnerContentKeyBinding: {
@@ -226,6 +265,83 @@ it.each([
   let receiverDispatcher: ReturnType<typeof createSessionFollowOccurrenceDispatcher> | null = null;
   let primedRulesCache: ReturnType<typeof createAccountSessionFollowRuleCache> | null = null;
   try {
+    if (hasGuestDestination) {
+      const writes = vi.spyOn(axios, 'put').mockResolvedValue({ status: 200, data: { v: 1, outcome: 'installed' } });
+      const serverHttpBaseUrl = 'https://home.example';
+      const serverIdentityId = 'home-one';
+      const relayInstallationId = 'relay-installation';
+      const relaySigning = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+      const target = { kind: 'session' as const, sessionId: destinationSessionId };
+      const requestId = 'agent-guest-follow';
+      let installedCredentials = credentials;
+      let context: ActionExecutorContext = {};
+      let signedAuthorizationToken: string | undefined;
+      if (mode === 'guest-agent') {
+        const installedAccountId = 'installed-account';
+        const installedMachineKey = new Uint8Array(32).fill(83);
+        installedCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: installedAccountId })).toString('base64url')}.signature`,
+          encryption: { type: 'dataKey', machineKey: installedMachineKey, publicKey: nacl.box.keyPair.fromSecretKey(installedMachineKey).publicKey } };
+        const envelope = { v: 1 as const, requestId, target, input: { receiver: target, source: { kind: 'session', sessionId: sourceSessionId },
+          policy: { preset: 'quiet' } } };
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-agent-follow', binding: {
+          serverIdentityId, accountId: 'account-1', custodianAccountId: installedAccountId, accountEncryptionMode: 'e2ee',
+          authentication: { kind: 'account', tokenEpoch: 0 }, actionId: SESSION_FOLLOW_SET_ACTION_ID_V1, requestId,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+          machineId: 'relay-machine', installationId: relayInstallationId,
+          sessionActionSource: { machineId: 'relay-machine', installationId: relayInstallationId },
+          sessionActionOrigin: { v: 1, requestId, caller: { kind: 'session', sessionId: sourceSessionId, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'source-turn', callerPermissionMode: null },
+        } });
+        const isCurrent = async () => true;
+        const requester = { authorization, credentials, serverHttpBaseUrl, isCurrent,
+          resolveEncryption: createRequesterEncryptionResolver(credentials, serverIdentityId, isCurrent) } satisfies RequesterAccountActionTransportContext;
+        const projection = { accountId: 'account-1', serverId: serverIdentityId, accountEncryptionMode: 'e2ee' as const,
+          projectAccountRowCipher: projectRowCipher, isCurrent, readArtifact: async () => null, [requesterActionContext]: requester };
+        context = { surface: 'agent', externalActionTarget: target,
+          externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: projection } };
+        signedAuthorizationToken = authorization.token;
+      }
+      const prepare = createSessionFollowSourceKeyPreparationAfterSet({ credentials: installedCredentials,
+        serverHttpBaseUrl, serverIdentityId, externalActionMachineRequestPrivateKey: relaySigning.secretKey,
+        externalActionMachineInstallationId: relayInstallationId });
+      const result = await prepare({ sourceSessionId, destinationSessionId, context });
+      expect(paths.filter(path => path === `/v1/machines/${machineId}`)).toHaveLength(1);
+      expect(paths).toContain(guestKeyPath);
+      expect(request).toBeUndefined();
+      if (mode === 'guest-home-source-not-found') {
+        expect(result).toEqual({ kind: 'waiting', reason: 'source_key_unavailable', cause: 'source_not_found' });
+        expect(writes).not.toHaveBeenCalled();
+        return;
+      }
+      if (mode === 'guest-older-home' || mode === 'guest-foreign-source') {
+        expect(result).toEqual({ kind: 'waiting',
+          reason: mode === 'guest-older-home' ? 'runner_key_unavailable' : 'source_key_unavailable' });
+        expect(writes).not.toHaveBeenCalled();
+        return;
+      }
+      expect(result).toEqual({ kind: 'prepared' });
+      expect(writes).toHaveBeenCalledTimes(1);
+      const [url, raw, options] = writes.mock.calls[0]!;
+      expect(new URL(String(url)).pathname).toBe(guestKeyPath);
+      const body = SessionFollowGuestSourceKeyWriteV1Schema.parse(raw);
+      if (signedAuthorizationToken) {
+        expect(options?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(SESSION_FOLLOW_SET_ACTION_ID_V1);
+        expect(options?.headers?.Authorization).toBeUndefined();
+        expect(verifyExternalActionMachineRequestV1({ authorizationToken: signedAuthorizationToken, effectActionId: SESSION_FOLLOW_SET_ACTION_ID_V1,
+          target, installationId: relayInstallationId, requestId, method: 'PUT', path: guestKeyPath, body,
+          signature: String(options?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: relaySigning.publicKey })).toBe(true);
+      } else {
+        expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      }
+      expect(body).toMatchObject({ installationId: guestInstallationId, attachedAt: guestAttachedAt });
+      expect(await openMachineInstallationDataKeyEnvelopeV1({
+        envelope: decodeBase64(body.envelope),
+        recipient: { homeId: 'home-one', accountId: guestCustodian, machineId, installationId: guestInstallationId },
+        installationXWing: installationXWingFixture(signing.secretKey).recipient,
+        scope: { purpose: 'session-follow-source', requesterAccountId: 'account-1', sourceSessionId, destinationSessionId, attachedAt: guestAttachedAt },
+      })).toEqual(sourceKey);
+      return;
+    }
     if (mode === 'direct' || mode === 'unrelated-key') {
       const prepare = createSessionFollowSourceKeyPreparationAfterSet({ credentials,
         serverHttpBaseUrl: 'https://home.example', serverIdentityId: 'home-one' });

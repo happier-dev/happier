@@ -1,11 +1,24 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
-import { SessionFollowSourceKeyPrepareResponseV1Schema, buildSessionFollowSourceKeyPrepareRequestV1, resolveSessionFollowSourceKeyPreparationFailureV1, type SessionFollowSourceKeyPrepareAuthorizationV1, type SessionFollowSourceKeyPrepareRequestV1, type SessionFollowSourceKeyPreparationResultV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import {
+    SessionFollowSourceKeyPrepareResponseV1Schema,
+    buildSessionFollowSourceKeyPrepareRequestV1,
+    prepareSessionFollowGuestSourceKeyV1,
+    resolveSessionFollowSourceKeyPreparationFailureV1,
+    type SessionFollowGuestSourceKeyRequestV1,
+    type SessionFollowSourceKeyPrepareAuthorizationV1,
+    type SessionFollowSourceKeyPrepareRequestV1,
+    type SessionFollowSourceKeyPreparationResultV1,
+} from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { supportsMachineSessionFollowContextV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 
 import { encodeBase64 } from '@/encryption/base64';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { createServerRequestForResolvedServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { sessionDataKeyAgreesWithServedOwnerMetadata } from '@/sync/api/session/refreshOwnSessionDataKey';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storage';
@@ -24,8 +37,6 @@ import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdent
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
-import { isEncryptedFollowSourceUnavailableOnDestination } from './resolveSessionFollowDestinationTargets';
-
 export type SessionFollowSourceKeyPreparationResult = SessionFollowSourceKeyPreparationResultV1;
 
 // Only a standalone `e2ee` DEK is transferable; the owner-only historical reader
@@ -36,6 +47,8 @@ type PreparationContext = Readonly<{
     scope: 'scoped';
     serverId: string;
     accountId: string;
+    homeId?: string;
+    requestGuest: (request: SessionFollowGuestSourceKeyRequestV1) => Promise<unknown>;
     resolveSourceCrypto: (sessionId: string) => Promise<SourceCryptoContext>;
     release: () => Promise<void>;
 }>;
@@ -75,10 +88,34 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
         const context = await resolveServerAccountRequestContext({ serverId, preferScoped: true, signal: options?.signal });
         if (context.scope !== 'scoped') throw new Error('Expected scoped Follow preparation context');
         const { encryption } = context;
+        const homeId = resolvePortableServerIdentityForRoutingId(context.targetServerId);
+        const request = createServerRequestForResolvedServerScope({
+            context,
+            activeRequest: async () => { throw new Error('Follow requires an explicit Home'); },
+        });
         return {
             scope: 'scoped',
             serverId: context.targetServerId,
             accountId: context.targetAccountId,
+            ...(homeId ? { homeId } : {}),
+            requestGuest: (guestRequest) => request(guestRequest.path, {
+                method: guestRequest.method,
+                signal: options?.signal,
+                ...(guestRequest.method === 'PUT' ? {
+                    body: JSON.stringify(guestRequest.body),
+                    headers: { 'Content-Type': 'application/json' },
+                } : {}),
+            }, options?.intent === 'retry' ? { retry: 'none' } : undefined, async response => {
+                if (!response.ok && (response.status < 400 || response.status >= 500)) {
+                    throw new Error('Guest Follow key request failed');
+                }
+                try {
+                    return await response.json();
+                } catch (error) {
+                    if (response.status === 404) return null;
+                    throw error;
+                }
+            }),
             resolveSourceCrypto: async (sessionId) => {
                 const crypto = await resolveScopedSessionCryptoContext({
                     serverId: context.targetServerId,
@@ -125,13 +162,13 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
             ),
         );
         if (!exactMachineId) return null;
-        const target = readMachineControlTargetForSession({ serverId, accountId, sessionId });
-        // The control-target owner may resolve a same-locality replacement for
-        // ordinary Session operations. A Session Follow DEK is bound to the
-        // current exact Runner and must never follow that redirect.
-        if (!target || target.machineId !== exactMachineId) return null;
         const machine = resolveServerScopedMachine(state, serverId, exactMachineId);
-        return machine ? { machineId: exactMachineId, machine } : null;
+        if (!machine) return null;
+        // Guest preparation goes through Home and needs no directory on the
+        // host. The ordinary Machine route still requires its exact control target.
+        if (readForeignMachineRole(machine, accountId) === undefined
+            && readMachineControlTargetForSession({ serverId, accountId, sessionId })?.machineId !== exactMachineId) return null;
+        return { machineId: exactMachineId, machine };
     },
     callMachine: async ({ serverId, accountId, machineId, request, authorization, signal }) => (
         await machineRpcWithServerScope({
@@ -150,9 +187,8 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
 };
 
 /**
- * Prepares one already-committed Follow edge for an E2EE ephemeral Runner.
- * Every invocation re-opens the source Session and re-resolves the destination's
- * exact current Machine; no readiness is inferred from edge eligibility.
+ * Prepares one already-committed Follow edge for a guest installation or an E2EE
+ * ephemeral Runner. The Home admits the exact recipient before a key is sent.
  */
 export async function prepareSessionFollowSourceKey(
     input: Readonly<{ serverId: string; sourceSessionId: string; destinationSessionId: string; intent?: 'retry'; signal?: AbortSignal }>,
@@ -188,11 +224,28 @@ export async function prepareSessionFollowSourceKey(
         });
         if (!destination) return { kind: 'waiting', reason: 'runner_unreachable' };
         if ((typeof destination.machine.revokedAt === 'number' && destination.machine.revokedAt > 0)
-            || isMachineReplaced(destination.machine)
-            || destination.machine.availability?.kind === 'locked') return { kind: 'waiting', reason: 'runner_unreachable' };
-        if (isEncryptedFollowSourceUnavailableOnDestination(destination.machine, context.accountId)) {
-            return { kind: 'waiting', reason: 'runner_key_unavailable' };
+            || isMachineReplaced(destination.machine)) return { kind: 'waiting', reason: 'runner_unreachable' };
+        if (readForeignMachineRole(destination.machine, context.accountId) !== undefined) {
+            if (sourceCrypto.encryptionMode !== 'e2ee' || sourceCrypto.viewerRole !== 'owner') {
+                return { kind: 'waiting', reason: 'source_key_unavailable' };
+            }
+            try {
+                return await prepareSessionFollowGuestSourceKeyV1({
+                    sourceSessionId: input.sourceSessionId,
+                    destinationSessionId: input.destinationSessionId,
+                    sourceDataKey: sourceCrypto.sessionDataKey,
+                    requesterAccountId: context.accountId,
+                    homeId: context.homeId,
+                    machineId: destination.machineId,
+                    randomBytes: getRandomBytes,
+                    request: context.requestGuest,
+                });
+            } catch {
+                input.signal?.throwIfAborted();
+                return { kind: 'waiting', reason: 'runner_unreachable' };
+            }
         }
+        if (destination.machine.availability?.kind === 'locked') return { kind: 'waiting', reason: 'runner_unreachable' };
         if (isPersistentMachine(destination.machine)) return { kind: 'not_needed' };
         if (sourceCrypto.encryptionMode !== 'e2ee') {
             return { kind: 'waiting', reason: 'source_key_unavailable' };

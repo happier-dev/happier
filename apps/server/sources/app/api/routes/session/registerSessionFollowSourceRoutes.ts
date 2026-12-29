@@ -1,4 +1,6 @@
 import { GetOtherSessionFollowSourceResponseSchema, ListSessionFollowSourcesQuerySchema, ListSessionFollowSourcesRecoveryResponseSchema, ListSessionFollowSourcesResponseSchema, RemoveSessionFollowSourceResponseSchema, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceRequestSchema, SetSessionFollowSourceResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyRecipientResponseV1Schema,
+    SessionFollowGuestSourceKeyWriteV1Schema, SessionFollowSourceKeyPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { parseOtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import { SessionFollowSourceProjectionRequestV1Schema, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowObserveInactiveRequestV1Schema, SessionFollowObserveInactiveResponseV1Schema, SessionFollowPendingReceiversResponseV1Schema,
@@ -22,6 +24,8 @@ import {
     setSessionFollowSource,
     setOtherSessionFollowSource,
     projectSessionFollowSourceForRunner,
+    readSessionFollowGuestSourceKeyRecipient,
+    installSessionFollowGuestSourceKey,
     observePendingSessionFollowForInactiveDestination,
     observeSessionFollowSourceRoutes,
     observeFollowSourceOccurrenceRoutes,
@@ -323,13 +327,45 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
         }));
     });
 
-    app.post("/v2/sessions/:destinationSessionId/follows/source-projection", {
+    app.get(SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, {
+        preHandler: [app.authenticate, requireFeature],
+        config: { apiTokenSessionAction: 'follow.set', restrictedCredentialBinding: {
+            scope: 'session', session: 'params.destinationSessionId', additionalSessions: ['params.sourceSessionId'], allowSessionRuntime: false,
+        } },
+        schema: { params: sourceParamsSchema, response: { 200: SessionFollowGuestSourceKeyRecipientResponseV1Schema, ...errorResponses } },
+    }, async (request, reply) => {
+        const params = sourceParamsSchema.safeParse(request.params);
+        if (!params.success) return reply.code(400).send({ error: 'invalid_parameters' });
+        const result = await readSessionFollowGuestSourceKeyRecipient({ ...params.data, accountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) });
+        if (!result.ok) return reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
+        return reply.send(result.value);
+    });
+
+    app.put(SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, {
+        preHandler: [app.authenticate, requireFeature],
+        config: { apiTokenSessionAction: 'follow.set', restrictedCredentialBinding: {
+            scope: 'session', session: 'params.destinationSessionId', additionalSessions: ['params.sourceSessionId'], allowSessionRuntime: false,
+        } },
+        schema: { params: sourceParamsSchema, response: { 200: SessionFollowSourceKeyPrepareResponseV1Schema, ...errorResponses } },
+    }, async (request, reply) => {
+        const params = sourceParamsSchema.safeParse(request.params);
+        const write = SessionFollowGuestSourceKeyWriteV1Schema.safeParse(request.body);
+        if (!params.success || !write.success) return reply.code(400).send({ error: 'invalid_parameters' });
+        const result = await installSessionFollowGuestSourceKey({ ...params.data, accountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request), write: write.data });
+        if (!result.ok) return reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
+        return reply.send(result.value);
+    });
+
+    const projectionParamsSchema = z.strictObject({ sessionId: z.string().check(z.minLength(1)) });
+    app.post("/v2/sessions/:sessionId/follows/source-projection", {
         preHandler: [app.authenticate, requireFeature],
         config: {
-            restrictedCredentialBinding: { scope: "session", session: "params.destinationSessionId" },
+            restrictedCredentialBinding: { scope: "session", session: "params.sessionId" },
         },
         schema: {
-            params: destinationParamsSchema,
+            params: projectionParamsSchema,
             body: SessionFollowSourceProjectionRequestV1Schema,
             response: {
                 200: SessionFollowSourceProjectionResponseV1Schema,
@@ -341,7 +377,7 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
             },
         },
     }, async (request, reply) => {
-        const params = destinationParamsSchema.safeParse(request.params);
+        const params = projectionParamsSchema.safeParse(request.params);
         const body = SessionFollowSourceProjectionRequestV1Schema.safeParse(request.body);
         if (!params.success || !body.success) {
             return reply.code(404).send({ error: "session_follow_source_unavailable" });
@@ -349,8 +385,12 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
         const projection = await projectSessionFollowSourceForRunner({
             principal: request.sessionRuntimePrincipal ?? { kind: 'destination_runtime', destinationRuntimeAccountId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request) },
-            destinationSessionId: params.data.destinationSessionId,
+            destinationSessionId: params.data.sessionId,
             request: body.data,
+            ...(request.restrictedMachineSessionAdmission?.kind === 'runtime-call'
+                && request.externalActionExecutionCustodianAccountId !== undefined
+                && request.externalActionExecutionCustodianAccountId !== request.userId
+                ? { guestRuntime: request.restrictedMachineSessionAdmission } : {}),
         });
         if (!projection) return reply.code(404).send({ error: "session_follow_source_unavailable" });
         return reply.send(projection);

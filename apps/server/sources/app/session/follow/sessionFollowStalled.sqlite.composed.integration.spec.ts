@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import nacl from 'tweetnacl';
+import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createGuestFollowPair } from './sessionFollowGuestSourceKey.testkit';
 import axios, { AxiosError } from 'axios';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -26,7 +31,8 @@ import { readSessionManagerInTx, setSessionManager } from '@/app/session/follow/
 import { parseStoredSessionLatestTurnStatus } from '@/app/session/listing/rows';
 import { readCurrentSourceSessionFollowFrontier, writeSessionFollowFrontierColumns } from '@/app/session/relations/sessionEdgeFrontier';
 import { acknowledgeSessionFollowFrontierInTx, authorizeSessionFollowSourceKeyPreparer, observePendingSessionFollowForDestinationInTx,
-    projectSessionFollowSourceForRunnerInTx, removeSessionFollowSource, setSessionFollowSource } from './sessionFollowEdgeService';
+    installSessionFollowGuestSourceKey, projectSessionFollowSourceForRunnerInTx, readSessionFollowGuestSourceKeyRecipient,
+    removeSessionFollowSource, setSessionFollowSource } from './sessionFollowEdgeService';
 import { acknowledgeAccountVoiceFollowInTx, observePendingAccountVoiceFollowInTx, setAccountSessionFollow } from './accountFollowService';
 import { acknowledgeAdmittedSessionFollowInputInTx } from './sessionFollowEdgeService';
 import { readAdmittedSessionFollowInputInTx, sessionFollowInputFrontiers } from './sessionFollowRuleProgress';
@@ -78,6 +84,124 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         await db.session.deleteMany();
         await db.machine.deleteMany();
         await db.account.deleteMany();
+    });
+
+    it('reopens the prepared encrypted Follow at a cold guest turn without the sender and settles it once', async () => {
+        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient, custodian } = await createGuestFollowPair();
+        const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
+        const edge = { accountId, sourceSessionId, destinationSessionId, authentication };
+        const principal = { kind: 'destination_runtime' as const, destinationRuntimeAccountId: accountId, authentication };
+        const guestRuntime = { homeId, machineId: machine.id, accountId, installationId: publicRecipient.installationId,
+            start: { id: destinationSessionId } };
+        const source = await db.session.update({ where: { id: sourceSessionId }, data: {
+            active: true, lastActiveAt: new Date(0), latestTurnId: 'source-turn', latestTurnStatus: 'in_progress',
+        } });
+        expect(await setSessionFollowSource({ ...edge, policy: { preset: 'quiet' } })).toMatchObject({ ok: true, value: { changed: true } });
+
+        const { createSessionFollowSourceHydrator } = await vi.importActual<
+            typeof import('../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceHydrator')
+        >('../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceHydrator');
+        const { createSessionFollowSourceMaterialResolver } = await vi.importActual<
+            typeof import('../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceMaterialResolver')
+        >('../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceMaterialResolver');
+        const { encryptSessionPayload } = await vi.importActual<
+            typeof import('../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec')
+        >('../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
+        const acknowledgements: Array<ReturnType<typeof acknowledgeSessionFollowFrontierInTx>> = [];
+        const observe = () => inTx(tx => observePendingSessionFollowForDestinationInTx(tx, { principal, destinationSessionId }));
+        const receiver = await db.session.update({ where: { id: destinationSessionId }, data: { publisherGeneration: 1n } });
+        const session = {
+            sessionId: destinationSessionId,
+            runSessionFollowSourceRequest: async <T>({ request }: { request: () => Promise<T> }) => await request(),
+            observePendingSessionFollow: async () => ({ ok: true, publisherGeneration: receiver.publisherGeneration.toString(), ...await observe() }),
+            acknowledgeSessionFollow: (request: Omit<Parameters<typeof acknowledgeSessionFollowFrontierInTx>[1],
+                'principal' | 'destinationSessionId' | 'expectedPublisherGeneration'> & { expectedPublisherGeneration: string }) => {
+                const parsed = SessionFollowAcknowledgeRequestV1Schema.parse({ ...request, v: 1, destinationSessionId });
+                if ('localInputId' in parsed) throw new Error('Expected the ordinary follower acknowledgement');
+                const result = inTx(tx => acknowledgeSessionFollowFrontierInTx(tx, {
+                    ...parsed, principal, expectedPublisherGeneration: BigInt(parsed.expectedPublisherGeneration),
+                }));
+                acknowledgements.push(result);
+                return result;
+            },
+        };
+        type HydrateObservation = ReturnType<typeof createSessionFollowSourceHydrator>;
+        const { createSessionFollowContextReconciler } = await vi.importActual<{
+            createSessionFollowContextReconciler: (options: {
+                session: typeof session; hydrateObservation: HydrateObservation; maxFollowContextUtf8Bytes: number;
+            }) => (input: { signal: AbortSignal }) => Promise<{
+                updates: readonly SessionFollowUpdateEnvelopeV1[];
+                workerUpdates?: readonly WorkerUpdateV1[];
+                recheckAdmission: (signal: AbortSignal) => Promise<boolean>;
+                acknowledgeAccepted: (input: { kind: 'admitted_input'; localInputId: string; userMessageSeq: number }) => void;
+            } | null>;
+        }>('../../../../../cli/src/agent/runtime/session/follow/sessionFollowContextReconciler');
+        const dataKey = nacl.randomBytes(32);
+        const ctx = { encryptionKey: dataKey, encryptionVariant: 'dataKey' as const };
+        const encrypt = (payload: unknown) => encryptSessionPayload({ ctx, payload });
+        const marker = 'One encrypted update on the guest’s next turn';
+        await db.sessionMessage.create({ data: { sessionId: sourceSessionId, seq: 1, localId: randomUUID(), messageRole: 'agent',
+            content: { t: 'encrypted', c: encrypt({ role: 'agent', content: { type: 'codex', data: { type: 'message', message: marker } } }) },
+            transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' } } });
+        await db.session.update({ where: { id: sourceSessionId }, data: { seq: 1, metadata: encrypt({ path: '/source' }) } });
+        expect(await expireSessionPublisherCandidates({ candidates: [{ sessionId: sourceSessionId, observedFence: source.lastActiveAt }] }))
+            .toMatchObject([{ status: 'expired', sessionId: sourceSessionId }]);
+        expect((await observe()).observations).toMatchObject([{ relation: 'follower', observed: { turn: { id: 'source-turn', status: 'stalled' } } }]);
+
+        const signal = new AbortController().signal;
+        const reopen = () => {
+            const material = createSessionFollowSourceMaterialResolver();
+            cleanups.push(material.dispose);
+            const hydrateObservation = vi.fn(createSessionFollowSourceHydrator({
+                session,
+                credentials: { token: 'guest-runtime', encryption: null },
+                sourceMaterialResolver: material,
+                // Simulate the daemon process carrying the admitted scope into Home, then opening with its installation identity.
+                readGuestSourceProjection: async ({ projection }) => {
+                    const response = await inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, { principal, guestRuntime,
+                        destinationSessionId, request: { ...projection, includeGuestSourceKey: true } }));
+                    if (!response) return null;
+                    const { guestSourceKey, ...page } = response;
+                    const key = guestSourceKey && await openMachineInstallationDataKeyEnvelopeV1({
+                        envelope: decodeBase64(guestSourceKey.envelope), installationXWing: installationXWingFixture(keys.secretKey).recipient,
+                        recipient: { ...guestRuntime, accountId: custodian.id },
+                        scope: { purpose: 'session-follow-source', requesterAccountId: accountId, sourceSessionId,
+                            destinationSessionId, attachedAt: guestSourceKey.attachedAt },
+                    });
+                    return { projection: page, ...(key ? { dataKey: key } : {}) };
+                },
+            }));
+            return { hydrateObservation, prepare: createSessionFollowContextReconciler({ session, hydrateObservation, maxFollowContextUtf8Bytes: 8192 }) };
+        };
+        expect((await reopen().prepare({ signal }))?.workerUpdates ?? []).toEqual([]);
+
+        expect(await prepareSessionFollowGuestSourceKeyV1({ ...edge, requesterAccountId: accountId, homeId, machineId: machine.id,
+            sourceDataKey: dataKey, randomBytes: nacl.randomBytes, request: async request => {
+                const answer = request.method === 'GET' ? await readSessionFollowGuestSourceKeyRecipient(edge)
+                    : await installSessionFollowGuestSourceKey({ ...edge, write: request.body });
+                return answer.ok ? answer.value : answer;
+            } })).toEqual({ kind: 'prepared' });
+        dataKey.fill(0);
+
+        const cold = reopen();
+        const prepared = await cold.prepare({ signal });
+        if (!prepared) throw new Error('Expected the cold guest to prepare the persisted Follow');
+        expect(await prepared.recheckAdmission(signal)).toBe(true);
+        expect(await cold.hydrateObservation.mock.results[0]?.value).toMatchObject({
+            recentMessages: [expect.objectContaining({ text: marker })],
+        });
+        expect(prepared.workerUpdates).toMatchObject([{ ownerState: 'stalled', workerId: sourceSessionId }]);
+        expect(renderSessionInputContextPromptV1({ transformedUserText: 'Continue', sessionFollowUpdates: prepared.updates,
+            workerUpdates: prepared.workerUpdates })).toContain(sourceSessionId);
+        // The provider transport commits the destination's next accepted user turn before Follow acknowledges it.
+        const acceptedInputId = randomUUID();
+        await publishAcceptedTurnFixture(destinationSessionId, 'guest-turn');
+        await db.sessionMessage.create({ data: { sessionId: destinationSessionId, seq: 1, localId: acceptedInputId,
+            messageRole: 'user', acceptedTurnId: 'guest-turn', content: { t: 'encrypted', c: 'opaque accepted destination input' } } });
+        prepared.acknowledgeAccepted({ kind: 'admitted_input', localInputId: acceptedInputId, userMessageSeq: 1 });
+        expect(acknowledgements).toHaveLength(1);
+        expect(await acknowledgements[0]).toMatchObject({ ok: true, delivered: { transcriptSeq: 1, turn: { id: 'source-turn', status: 'stalled' } } });
+        expect(await reopen().prepare({ signal })).toBeNull();
     });
 
     async function fixture(status: 'in_progress' | 'completed' = 'in_progress', policy: FollowPolicyV1 = { preset: 'everything' }) {

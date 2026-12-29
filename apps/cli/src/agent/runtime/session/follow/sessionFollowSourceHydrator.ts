@@ -14,7 +14,11 @@ import type {
 import type { SessionFollowSessionPendingObservationV1, SessionFollowAdmittedInputObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { isAuthoritativeHumanSessionFollowMessageV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowUpdateEnvelopeV1';
 import { isSessionFollowTurnEqualV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
-import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
+import {
+  SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1,
+  type SessionFollowSourceProjectionRequestV1,
+  type SessionFollowSourceProjectionResponseV1,
+} from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { resolveVoiceSessionUpdatePolicyV1, resolveVoiceSourceDisclosureV1 } from '@happier-dev/protocol/voice/sourceDisclosureV1';
 import { parseSessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
@@ -62,16 +66,11 @@ export type SessionFollowHydrationObservationV1 = SessionFollowSessionPendingObs
 type SessionFollowPendingObservationV1 = SessionFollowHydrationObservationV1;
 
 /**
- * Encryption-context seam for Lane 13 restricted-Runner prepared source keys.
- *
- * This is the typed extension point consumed by the ordinary Follow source
- * hydrator below. Lane 13 owns the receiver/lifetime that installs material;
- * this module never materializes keys, stores them on disk, or invents
- * Account-wide keys. The ordinary Account daemon path resolves `plain` or uses
- * its own Account credentials; a Runner destination supplies this resolver once
- * Lane 13 lands, and one reconciler serves both runtime kinds.
+ * A Runner has only its prepared source Session keys. The ordinary Account
+ * path continues to resolve Plain content or read with its Account credentials.
  */
 export type SessionFollowSourceMaterialResolver = Readonly<{
+  hasPreparedDataKey?: (sourceSessionId: string) => boolean;
   installPreparedDataKey(input: Readonly<{
     sourceSessionId: string;
     dataKey: Uint8Array;
@@ -84,6 +83,12 @@ export type SessionFollowSourceMaterialResolver = Readonly<{
     | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array }>
     | Readonly<{ mode: 'unavailable' }>;
 }>;
+
+export type ReadGuestSessionFollowSourceProjection = (input: Readonly<{
+  destinationSessionId: string;
+  projection: SessionFollowSourceProjectionRequestV1;
+  signal: AbortSignal;
+}>) => Promise<Readonly<{ projection: SessionFollowSourceProjectionResponseV1; dataKey?: Uint8Array }> | null>;
 
 export type SessionFollowHydratorDeps = Readonly<{
   resolveSourceTransport?: typeof resolveSessionTransportContext;
@@ -341,6 +346,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
   session: Pick<ApiSessionClient, 'sessionId' | 'runSessionFollowSourceRequest'>;
   credentials: StoredCredentials;
   sourceMaterialResolver?: SessionFollowSourceMaterialResolver | null;
+  readGuestSourceProjection?: ReadGuestSessionFollowSourceProjection;
   /**
    * Account-owned Voice disclosure ceiling for this read, from the one Protocol
    * owner the foreground Voice path also asks
@@ -392,22 +398,52 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       return null;
     }
 
-    const useRunnerProjection = input.sourceMaterialResolver && !input.deps?.resolveSourceTransport;
+    const { sourceMaterialResolver, readGuestSourceProjection } = input;
+    const useRunnerProjection = sourceMaterialResolver && !input.deps?.resolveSourceTransport;
+    const runnerProjectionRequest = (afterTranscriptSeq: number): SessionFollowSourceProjectionRequestV1 => ({
+      v: 1,
+      sourceSessionId: observation.sourceSessionId,
+      relation: observation.relation ?? 'follower',
+      ...('kind' in observation ? { localInputId: observation.localInputId } : {}),
+      ...(observation.attachedAt !== undefined ? { attachedAt: observation.attachedAt } : {}),
+      readMode: 'incremental',
+      afterTranscriptSeq,
+      observedTranscriptSeq: observation.observed.transcriptSeq,
+      limit: SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1,
+    });
     const fetchRunnerPage = async (afterTranscriptSeq: number, requestSignal = signal) => await input.session.runSessionFollowSourceRequest({
       credentials: input.credentials,
       request: async () => await fetchRunnerProjection({
+        ...runnerProjectionRequest(afterTranscriptSeq),
         token: input.credentials.token,
         destinationSessionId,
-        sourceSessionId: observation.sourceSessionId,
-        ...('kind' in observation ? { localInputId: observation.localInputId } : {}),
-        ...(observation.relation ? { relation: observation.relation, attachedAt: observation.attachedAt } : {}),
-        readMode: 'incremental',
-        afterTranscriptSeq,
-        observedTranscriptSeq: observation.observed.transcriptSeq,
-        limit: SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1,
         signal: requestSignal,
       }),
     });
+    const fetchFirstRunnerPage = async () => {
+      const afterTranscriptSeq = observation.delivered.transcriptSeq;
+      if (!readGuestSourceProjection || !sourceMaterialResolver || observation.relation !== 'follower'
+        || 'kind' in observation || selectionChannel === 'voice'
+        || sourceMaterialResolver.hasPreparedDataKey?.(observation.sourceSessionId)) {
+        return await fetchRunnerPage(afterTranscriptSeq);
+      }
+
+      const result = await readGuestSourceProjection({
+        destinationSessionId, projection: runnerProjectionRequest(afterTranscriptSeq), signal,
+      });
+      if (!result) return null;
+      const { projection, dataKey } = result;
+      try {
+        signal.throwIfAborted();
+        if (projection.source.id !== observation.sourceSessionId) return null;
+        if (projection.source.encryptionMode === 'e2ee' && dataKey) {
+          sourceMaterialResolver.installPreparedDataKey({ sourceSessionId: observation.sourceSessionId, dataKey });
+        }
+        return projection;
+      } finally {
+        dataKey?.fill(0);
+      }
+    };
     const fetchAccountPageAfter = async (afterSeq: number) => await input.session.runSessionFollowSourceRequest({
       credentials: input.credentials,
       request: async () => await fetchPage({
@@ -424,7 +460,8 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
     // restricted Runner projection; manager reads always traverse originals.
     if (readMode === 'initial_current_snapshot' && useRunnerProjection) return null;
     const runnerProjection = useRunnerProjection
-      ? await fetchRunnerPage(observation.delivered.transcriptSeq).catch(error => {
+      ? await fetchFirstRunnerPage().catch(error => {
+          signal.throwIfAborted();
           if ('kind' in observation) {
             const preparationError = classifyHomeReadPreparationError(error);
             if (preparationError !== error) throw preparationError;

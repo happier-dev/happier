@@ -15021,6 +15021,16 @@ export async function startDaemonSessionControlRuntime(
                     && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent() }) : null;
               return facts ? { ok: true as const, result: { kind: 'admitted_facts' as const, facts } } : unavailable;
             }
+            if (operation.kind === 'admitted_facts.read' && operation.demand.kind === 'guest_session_follow_source') {
+              if (!trackedSession || request.context.executionRunSnapshotId) return unavailable;
+              const { readGuestSessionFollowSourceProjection } = await import('../agentRuntime/readGuestSessionFollowSourceProjection');
+              const facts = await readGuestSessionFollowSourceProjection({
+                trackedSession, projection: operation.demand.projection,
+                signal: context.signal ?? shutdownCancellationDomains.daemonWorkSignal,
+                home: { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl },
+              });
+              return facts ? { ok: true, result: { kind: 'admitted_facts', facts } } : unavailable;
+            }
             const prepareSkills = async (input: Omit<Parameters<typeof import('../agentRuntime/prepareAdmittedSessionSkills').prepareAdmittedSessionSkills>[0],
               'sessionId' | 'machineId' | 'contributes' | 'skillRuntimeRegistry' | 'agentHasActionChannel' | 'skillStore' | 'startSkills' | 'startValues'>) => {
               const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');

@@ -18175,6 +18175,7 @@ const sessionFollowTranslations: Pick<Record<
             "addSource": "Invia aggiornamenti da un’altra sessione…",
             "chooseDestinationTitle": "Segui in un'altra sessione",
             "chooseSourceTitle": "Invia aggiornamenti da un’altra sessione",
+            "guestComputerDisclosure": "Se la sessione che riceve gli aggiornamenti è in esecuzione sul computer di un’altra persona, quella persona può leggerli.",
             "row": ({ title }) => `Aggiornamenti da “${title}”`,
             "nextTurn": "Prossimo turno",
             "wakeOnHumanChange": "Riattiva quando una persona aggiunge un messaggio",

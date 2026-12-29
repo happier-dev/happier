@@ -2487,6 +2487,18 @@ export function isExternalActionManagedWakeRootV1(root: Pick<ExternalActionExecu
       : root.machineRuntimeDemand === 'required' && root.target.kind === 'session');
 }
 
+export const ExternalActionInstallationRecipientV1Schema = lazyZodSchema(() => z.strictObject({
+  installationId: ExternalActionTargetIdV1Schema,
+  installationPublicKey: MachineInstallationPublicKeySchema,
+  installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+  installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
+  /** The installation's own class, not the requester's: only a Full one may lack the signed binding. */
+  accessClass: z.optional(MachineAccessClassV1Schema),
+  /** Signed binding of these keys, or a cold computer's from the arm that enrolled it; the sealer verifies it before sealing. */
+  installationBinding: z.optional(z.union([MachineInstallationStoredBindingSchema, MachineInstallationBindingV2Schema])),
+  custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
+}));
+
 /** Authorization material: usable only together with the selected Machine's request signature. */
 export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     v: z.ZodMiniLiteral<1>;
@@ -2499,15 +2511,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     providerDescribeCodec: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     invocationTransportKey: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
-    installationRecipient: z.ZodMiniOptional<z.ZodMiniObject<{
-        installationId: typeof ExternalActionTargetIdV1Schema;
-        installationPublicKey: typeof MachineInstallationPublicKeySchema;
-        installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
-        installationXWingKeySignature: z.ZodMiniOptional<typeof MachineInstallationXWingKeySignatureV1Schema>;
-        accessClass: z.ZodMiniOptional<typeof MachineAccessClassV1Schema>;
-        installationBinding: z.ZodMiniOptional<z.ZodMiniUnion<readonly [typeof MachineInstallationStoredBindingSchema, typeof MachineInstallationBindingV2Schema]>>;
-        custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
-    }, z.core.$strict>>;
+    installationRecipient: z.ZodMiniOptional<typeof ExternalActionInstallationRecipientV1Schema>;
     managedFiniteWake: z.ZodMiniOptional<z.ZodMiniObject<{
         target: typeof ManagedWakeTargetV1Schema;
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
@@ -2532,17 +2536,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   /** Credential-free key for reopening this exact envelope on its signed installation. */
   invocationTransportKey: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   /** The installation this work is sealed to. The sender takes it out before it passes the authorization on. */
-  installationRecipient: z.optional(z.strictObject({
-    installationId: ExternalActionTargetIdV1Schema,
-    installationPublicKey: MachineInstallationPublicKeySchema,
-    installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-    installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
-    /** The installation's own class, not the requester's: only a Full one may lack the signed binding. */
-    accessClass: z.optional(MachineAccessClassV1Schema),
-    /** Signed binding of these keys, or a cold computer's from the arm that enrolled it; the sealer verifies it before sealing. */
-    installationBinding: z.optional(z.union([MachineInstallationStoredBindingSchema, MachineInstallationBindingV2Schema])),
-    custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
-  })),
+  installationRecipient: z.optional(ExternalActionInstallationRecipientV1Schema),
   /** Home-proved finite placement hint and private custody; neither retargets the root. */
   managedFiniteWake: z.optional(z.strictObject({
     target: ManagedWakeTargetV1Schema,

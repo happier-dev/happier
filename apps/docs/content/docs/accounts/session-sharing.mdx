@@ -665,6 +665,15 @@ context remains available for a later turn.
 Following is on by default (`HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED=0` is the
 operator opt-out).
 
+When you explicitly Follow one of your own encrypted Sessions from a guest
+Session in the same Home, an authorized device seals only the source Session’s
+data key for that Follow and that guest installation. The Home stores the
+sealed copy. The computer’s owner can read the delivered context and decrypt
+other content they obtain that uses the same key. The ordinary Session read
+and write permissions still apply. **Unfollow** or loss of the required access
+removes the sealed key from the Home. The computer’s owner can retain material
+they already received.
+
 For details, see [Session read and unread state](/organize/session-read-state).
 
 ## Typical workflows

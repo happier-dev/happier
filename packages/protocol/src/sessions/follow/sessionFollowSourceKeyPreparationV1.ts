@@ -2,12 +2,14 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 
-import { decodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
-import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
+import { ENCRYPTED_DATA_KEY_V1_BYTES, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
+import { ExternalActionInstallationRecipientV1Schema } from '../../actions/externalActionApi.js';
+import { SessionFollowSourcesErrorCodeV1Schema, SessionFollowSourcesErrorResponseSchema } from './sessionFollowSourcesApi.js';
 
 const SessionIdZodSchema = asProtocolZod(SessionIdSchema);
 
@@ -96,7 +98,7 @@ export type SessionFollowSourceKeyPreparationWaitingReasonV1 = z.infer<
 >;
 
 /** Diagnostic branch only: never includes native errors, content, or authority. */
-export const SessionFollowSourceKeyPreparationWaitingCauseV1Schema = lazyZodSchema(() => z.enum([
+export const SessionFollowSourceKeyPreparationWaitingCauseV1Schema = lazyZodSchema(() => z.union([z.enum([
   'credentials_unavailable',
   'action_context_unavailable',
   'preparation_exception',
@@ -117,7 +119,7 @@ export const SessionFollowSourceKeyPreparationWaitingCauseV1Schema = lazyZodSche
   'machine_target_not_current',
   'machine_rpc_failed',
   'machine_rpc_invalid_response',
-]));
+]), SessionFollowSourcesErrorCodeV1Schema]));
 export type SessionFollowSourceKeyPreparationWaitingCauseV1 = z.infer<
   typeof SessionFollowSourceKeyPreparationWaitingCauseV1Schema
 >;
@@ -208,4 +210,105 @@ export function resolveSessionFollowSourceKeyPreparationFailureV1(
 
 export function decodeSessionFollowSourceDataEncryptionKeyV1(value: string): Uint8Array {
   return decodeBase64(SourceDataEncryptionKeyBase64Schema.parse(value), 'base64');
+}
+
+const GuestSourceKeyIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+export const SessionFollowGuestSourceKeyValueV1Schema = lazyZodSchema(() => z.strictObject({
+  installationId: GuestSourceKeyIdSchema,
+  attachedAt: z.number().check(z.int(), z.nonnegative()),
+  envelope: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_OTHER_TAG)),
+}));
+export type SessionFollowGuestSourceKeyValueV1 = z.infer<typeof SessionFollowGuestSourceKeyValueV1Schema>;
+export const SessionFollowGuestSourceKeyWriteV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  ...SessionFollowGuestSourceKeyValueV1Schema.shape,
+}));
+export type SessionFollowGuestSourceKeyWriteV1 = z.infer<typeof SessionFollowGuestSourceKeyWriteV1Schema>;
+
+export const SessionFollowGuestSourceKeyRecipientResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('outcome', [
+  z.strictObject({ v: z.literal(1), outcome: z.literal('not_needed') }),
+  SessionFollowSourceKeyPrepareResponseV1Schema,
+  z.strictObject({
+    v: z.literal(1),
+    outcome: z.literal('recipient'),
+    homeId: GuestSourceKeyIdSchema,
+    requesterAccountId: GuestSourceKeyIdSchema,
+    custodianAccountId: GuestSourceKeyIdSchema,
+    machineId: GuestSourceKeyIdSchema,
+    installationId: GuestSourceKeyIdSchema,
+    attachedAt: z.number().check(z.int(), z.nonnegative()),
+    installationRecipient: ExternalActionInstallationRecipientV1Schema,
+  }),
+]));
+export type SessionFollowGuestSourceKeyRecipientResponseV1 = z.infer<typeof SessionFollowGuestSourceKeyRecipientResponseV1Schema>;
+
+export const SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1 =
+  '/v2/sessions/:destinationSessionId/follows/:sourceSessionId/guest-source-key';
+
+export function bindSessionFollowGuestSourceKeyPathV1(input: Readonly<{ sourceSessionId: string; destinationSessionId: string }>): string {
+  return SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1
+    .replace(':destinationSessionId', () => encodeURIComponent(input.destinationSessionId))
+    .replace(':sourceSessionId', () => encodeURIComponent(input.sourceSessionId));
+}
+
+export type SessionFollowGuestSourceKeyRequestV1 =
+  | Readonly<{ method: 'GET'; path: string }>
+  | Readonly<{ method: 'PUT'; path: string; body: SessionFollowGuestSourceKeyWriteV1 }>;
+
+const GUEST_SOURCE_KEY_UNAVAILABLE = { kind: 'waiting', reason: 'runner_key_unavailable' } as const;
+
+function readGuestSourceKeyPreparationFailure(response: unknown): SessionFollowSourceKeyPreparationResultV1 {
+  const refusal = SessionFollowSourcesErrorResponseSchema.safeParse(response);
+  if (!refusal.success) return GUEST_SOURCE_KEY_UNAVAILABLE;
+  const cause = refusal.data.error;
+  const reason = cause === 'source_not_found' || cause === 'source_unavailable' || cause === 'session_not_found'
+    || cause === 'session_archived' || cause === 'session_follow_source_forbidden' ? 'source_key_unavailable'
+    : cause === 'feature_unavailable' ? 'unsupported' : 'runner_key_unavailable';
+  return { kind: 'waiting', reason, cause };
+}
+
+/** The requesting device seals only this source key to the Home-admitted guest recipient. */
+export async function prepareSessionFollowGuestSourceKeyV1(input: Readonly<{
+  sourceSessionId: string;
+  destinationSessionId: string;
+  sourceDataKey: Uint8Array | null;
+  requesterAccountId: string;
+  homeId?: string;
+  machineId?: string;
+  randomBytes: (length: number) => Uint8Array;
+  request: (request: SessionFollowGuestSourceKeyRequestV1) => Promise<unknown>;
+}>): Promise<SessionFollowSourceKeyPreparationResultV1> {
+  const path = bindSessionFollowGuestSourceKeyPathV1(input);
+  const response = await input.request({ method: 'GET', path });
+  const admission = SessionFollowGuestSourceKeyRecipientResponseV1Schema.safeParse(response);
+  if (!admission.success) return readGuestSourceKeyPreparationFailure(response);
+  const recipient = admission.data;
+  if (recipient.outcome === 'not_needed') return { kind: 'not_needed' };
+  if (recipient.outcome === 'installed') return { kind: 'prepared' };
+  const { requesterAccountId, custodianAccountId, installationId, machineId, homeId, attachedAt, installationRecipient } = recipient;
+  if (requesterAccountId !== input.requesterAccountId || input.homeId !== undefined && homeId !== input.homeId
+    || input.machineId !== undefined && machineId !== input.machineId) return GUEST_SOURCE_KEY_UNAVAILABLE;
+
+  if (input.sourceDataKey?.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {
+    return { kind: 'waiting', reason: 'source_key_unavailable' };
+  }
+  const { verifyGuestSessionInstallationRecipientV1 } = await import('../creation/sessionCreationAuthorizationV1.js');
+  const verified = await verifyGuestSessionInstallationRecipientV1({
+    binding: { accountId: requesterAccountId, custodianAccountId, machineId, installationId, serverIdentityId: homeId },
+    installation: installationRecipient,
+  });
+  if (!verified) return GUEST_SOURCE_KEY_UNAVAILABLE;
+  const { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } = await import('../../machines/identity/machineInstallationDataKeyV1.js');
+  const envelope = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({
+    installation: verified.expected,
+    dataKey: input.sourceDataKey,
+    scope: { purpose: 'session-follow-source', requesterAccountId, sourceSessionId: input.sourceSessionId,
+      destinationSessionId: input.destinationSessionId, attachedAt },
+    randomBytes: input.randomBytes,
+  });
+  if (!envelope) return GUEST_SOURCE_KEY_UNAVAILABLE;
+  const written = await input.request({ method: 'PUT', path, body: { v: 1, installationId, attachedAt, envelope: encodeBase64(envelope) } });
+  return SessionFollowSourceKeyPrepareResponseV1Schema.safeParse(written).success
+    ? { kind: 'prepared' }
+    : readGuestSourceKeyPreparationFailure(written);
 }
