@@ -76,6 +76,26 @@ afterEach(async () => {
 });
 
 describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
+  it('explains why a later variable source is disabled while earlier sources can still be inserted', async () => {
+    const { t } = await import('@/text');
+    const producer = (id: string) => ({ kind: 'step' as const, id, name: id,
+      document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+      producer('earlier'), { kind: 'code', id: 'consumer', code: 'return input;', input: [] }, producer('later'),
+    ] });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Scope', definition }));
+    const insert = vi.fn();
+    const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="consumer"
+      pins={[]} onInsert={insert} testIDPrefix="editor-step-io" />);
+    const row = (name: string) => screen.findAllByType(Item).find(item => item.props.title === name);
+    expect(row('later')?.props).toMatchObject({ disabled: true, subtitle: t('workflows.input.scopeRunsLater') });
+    expect(row('later')?.props.onPress).toBeUndefined();
+    await screen.pressByTestIdAsync(row('earlier')?.props.testID);
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ reference: expect.objectContaining({
+      producer: expect.objectContaining({ blockId: 'earlier' }),
+    }) }));
+  });
+
   it('lets Values recover a failed selected Run while Schema remains usable', async () => {
     const definition = createWorkflowDefinitionFixture({
       inputs: [{ name: 'repo', valueType: 'string', required: true }],

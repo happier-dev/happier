@@ -5474,8 +5474,9 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             if (!canvas || !input || !output) throw new Error('Expected the dimmed Canvas and both Step I/O side panes');
             const option = (field: string) => screen.findAll(node => typeof node.props.testID === 'string'
                 && node.props.testID.startsWith(`${inputPane}-option-`) && node.props.testID.includes(`"${field}"`)).length > 0;
-            const countInputProjections = () => inputProjection.mock.calls.filter(([, consumer, , presentation]) =>
-                consumer === 'analyze' && presentation?.includeUnavailable !== true).length;
+            // The prompt edit contains no mention query, so suggestion lookups do not project inputs.
+            const countInputProjections = () => inputProjection.mock.calls.filter(([, consumer]) =>
+                consumer === 'analyze').length;
             expect(option('report1')).toBe(true);
             expect(canvasProjection.mock.calls.length).toBeGreaterThan(0);
             expect(countInputProjections()).toBeGreaterThan(0);

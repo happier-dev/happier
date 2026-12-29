@@ -33,6 +33,7 @@ import { formatWorkflowProblemMessage } from '../../presentation/workflowProblem
 
 import {
   formatWorkflowValueOptionLabel,
+  formatWorkflowValueUnavailableReason,
   listWorkflowConditionValueOptions,
   type WorkflowConditionValueOption,
   type WorkflowValueContext,
@@ -205,8 +206,10 @@ export function WorkflowStepIoInputPane(
   );
   const draftOptions = React.useMemo(() => listWorkflowConditionValueOptions(draft, props.blockId, undefined, {
     ...props.valueContext,
+    includeUnavailable: true,
   }).filter(option => !option.opensPath), [draft, props.blockId, props.valueContext]);
-  const draftOptionIds = React.useMemo(() => new Set(draftOptions.map(option => option.id)), [draftOptions]);
+  const draftOptionIds = React.useMemo(() => new Set(draftOptions.flatMap(option =>
+    option.unavailableReason === undefined ? [option.id] : [])), [draftOptions]);
   const optionsDraft = mode === 'values' ? valuesDraft : draft;
   const options = React.useMemo(
     () =>
@@ -214,6 +217,7 @@ export function WorkflowStepIoInputPane(
         : listWorkflowConditionValueOptions(optionsDraft, props.blockId, undefined, {
         ...props.valueContext,
         includeAuthoredItemResults: true,
+        includeUnavailable: true,
         ...(props.runDefinition == null ? {} : { recordedTriggerEvents: {
           definition: props.runDefinition, values: props.runDetail?.triggerEventValues ?? [],
         } }),
@@ -263,7 +267,8 @@ export function WorkflowStepIoInputPane(
   const searchingValues = mode === 'values' && search.length > 0;
   const visitProducerPaths = React.useCallback((readProducerProgress: (path: WorkflowInvocationPathV1) => WorkflowProgressEnvelopeV1 | undefined) => {
     if (mode !== 'values' || valuesDraft === null) return;
-    for (const { group: title, reference } of scopedOptions) {
+    for (const { group: title, reference, unavailableReason } of scopedOptions) {
+      if (unavailableReason !== undefined) continue;
       // Values search can match the body of a row in a folded group.
       if (!searchingValues && folded.has(title)) continue;
       // Use the same occurrence and pin rules when requesting and displaying a value.
@@ -288,7 +293,7 @@ export function WorkflowStepIoInputPane(
   const visible = scopedOptions.filter(option => {
     if (search.length === 0 || `${formatWorkflowValueOptionLabel(option)} ${option.category}`
       .toLocaleLowerCase().includes(search)) return true;
-    if (matchingValues === null) return false;
+    if (matchingValues === null || option.unavailableReason !== undefined) return false;
     const value = readValue(option.reference);
     if (value === undefined) return false;
     const detail = formatValue(value, selectedRun);
@@ -414,6 +419,17 @@ export function WorkflowStepIoInputPane(
                 ? null
                 : rows.map((option) => {
                     const label = formatWorkflowValueOptionLabel(option);
+                    if (option.unavailableReason !== undefined) {
+                      return <Item
+                        key={option.id}
+                        title={label}
+                        subtitle={formatWorkflowValueUnavailableReason(option.unavailableReason)}
+                        density="compact"
+                        disabled
+                        showChevron={false}
+                        testID={`${testIDPrefix}-input-option-${option.id}`}
+                      />;
+                    }
                     const value = mode === 'values' ? readValue(option.reference) : undefined;
                     const valueDetail = mode === 'schema'
                       ? (option.typeLabel ?? undefined)

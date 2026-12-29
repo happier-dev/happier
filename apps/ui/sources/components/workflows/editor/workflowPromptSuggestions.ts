@@ -9,9 +9,8 @@ import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompl
 import type { ComposerEditorReference } from '@/components/ui/forms/composerEditor/composerEditorTypes';
 import { parseComposerSuggestionQuery } from '@/components/autocomplete/composerSuggestionGrammar';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { t } from '@/text';
 
-import { formatWorkflowValueOptionLabel, listWorkflowConditionValueOptions, type WorkflowValueContext } from './workflowConditionValueOptions';
+import { formatWorkflowValueOptionLabel, formatWorkflowValueUnavailableReason, listWorkflowConditionValueOptions, type WorkflowValueContext } from './workflowConditionValueOptions';
 
 /** The validator owns scope and existence; both the live field and its picture consume its result. */
 export function resolveWorkflowPromptReferenceStates(
@@ -62,9 +61,7 @@ export function createWorkflowPromptSuggestions<Reference extends WorkflowAction
             if (option.unavailableReason !== undefined) return [{
                 kind: 'composerReference', key: `workflow:${option.id}`, text: '', label,
                 group: option.group, disabled: true,
-                description: option.unavailableReason === 'runs_later'
-                    ? t('workflows.input.scopeRunsLater') : option.unavailableReason === 'another_lane'
-                        ? t('workflows.input.scopeAnotherLane') : t('workflows.input.scopeUnavailable'),
+                description: formatWorkflowValueUnavailableReason(option.unavailableReason),
             }];
             const binding = bindWorkflowValueToken(params.step.input, option.reference, label);
             return [{

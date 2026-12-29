@@ -37,6 +37,15 @@ export type WorkflowConditionValueOption = Readonly<{
   unavailableReason?: WorkflowProducerOption['unavailableReason'];
 }>;
 
+/** One translation of the producer owner's disabled reason for every variable picker. */
+export function formatWorkflowValueUnavailableReason(reason: NonNullable<WorkflowConditionValueOption['unavailableReason']>): string {
+  switch (reason) {
+    case 'runs_later': return t('workflows.input.scopeRunsLater');
+    case 'another_lane': return t('workflows.input.scopeAnotherLane');
+    case 'another_scope': return t('workflows.input.scopeUnavailable');
+  }
+}
+
 const UNKNOWN: WorkflowConditionValueFacts = { type: 'unknown' };
 const TEXT: WorkflowConditionValueFacts = { type: 'text' };
 const NUMBER: WorkflowConditionValueFacts = { type: 'number' };
