@@ -591,6 +591,7 @@ async function transformAgentContextPromptBeforeDispatch(params: Readonly<{
 export async function runPermissionModePromptLoop(opts: {
   providerName: string;
   uploadWorkspace?: string;
+  readIndexedSkill?: StructuredInputCatalogReaders['readIndexedSkill'];
   agentMessageType: ACPProvider;
   explicitPermissionMode: PermissionMode | undefined;
   session: ApiSessionClient;
@@ -1632,6 +1633,7 @@ export async function runPermissionModePromptLoop(opts: {
           catalogs: {
             readReferenceAction: opts.readReferenceAction,
             readWidgetMentions: opts.readWidgetMentions,
+            readIndexedSkill: opts.readIndexedSkill,
             ...(typeof opts.runtime.listSkills === 'function' ? { listSkills: () => opts.runtime.listSkills!() } : {}),
             ...(typeof opts.runtime.listVendorPlugins === 'function' ? { listVendorPlugins: () => opts.runtime.listVendorPlugins!() } : {}),
           },

@@ -34,6 +34,9 @@ import { readRequiredRunSkillFailure, resolveRunnerSkills, type ResolveRunnerSki
 import { prepareGeminiNativeMcpShaping } from '../../../../../../packages/plugins/gemini/src/agent/mcp/shaping';
 import { resolveHappierSkillIdentity } from './resolveHappierSkillIdentity';
 import { prepareSessionSkillPlan } from './prepareSessionSkillPlan';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { buildOpenCodePromptParts } from '../../../../../../packages/plugins/opencode/src/agent/runtime/server/promptParts';
 import { publishRunnerSkillNotice } from './publishRunnerSkillNotice';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -566,6 +569,42 @@ describe('runner skill resolution', () => {
     expect(result.delivery?.items).toContainEqual(expect.objectContaining({ skillId, name: 'check' }));
     expect(await readFile(join(result.delivery!.skillsRoot, 'check', 'SKILL.md'), 'utf8')).toContain('Plugin instructions');
   });
+  it('sends the explicitly selected indexed library skill with the first OpenCode input', async () => {
+    const { input, artifacts } = await fixture();
+    const skills = await resolveRunnerSkills({
+      ...input,
+      agentId: 'opencode',
+      contributes: undefined,
+      sessionMetadata: { skillSelectionV1: {
+        v: 1, forceIncludeSkillIds: ['library'], forceExcludeSkillIds: [], excludeNativeSkillNames: [],
+      } },
+    }, { artifacts });
+    expect(skills.indexItems).toContainEqual(expect.objectContaining({ skillId: 'library', name: 'sample' }));
+    const skillMention = {
+      kind: MENTION_KIND_V1.skill, ref: buildMentionRefForKindV1(MENTION_KIND_V1.skill, 'library'),
+      token: '$sample', start: 0, end: 7,
+    };
+    const listSkills = vi.fn(async () => ({ supported: true, skills: [] }));
+    const prepare = (ref: string) => prepareSessionInputForProviderDispatch({
+      prompt: { text: '$sample review', structuredInput: { v: 1, mentions: [{ ...skillMention, ref }] } },
+      transformedUserText: '$sample review',
+      providerNativeCommand: false,
+      signal: new AbortController().signal,
+      localId: 'first-input',
+      services: { catalogs: {
+        readIndexedSkill: (id) => skills.readIndexedSkill?.(id),
+        listSkills,
+      } },
+    });
+    const prepared = await prepare(skillMention.ref);
+    const parts = await buildOpenCodePromptParts({ text: prepared.requiredPrompt, structuredInput: prepared.structuredInput });
+    expect(parts).toEqual([{ type: 'text', text: expect.stringContaining('Full body') }]);
+    expect(listSkills).not.toHaveBeenCalled();
+    await expect(prepare(buildMentionRefForKindV1(MENTION_KIND_V1.skill, 'different-id')))
+      .rejects.toMatchObject({ code: 'mention_reference_unresolved' });
+    expect(listSkills).toHaveBeenCalledTimes(1);
+  });
+
   it('uses explicit Run Skills and inherits pending parent Skill conversion for an MCP-only Run', async () => {
     const { input, artifacts, store } = await fixture();
     const { credentials: _credentials, accountSnapshot, operationContext: _context, ...common } = input;

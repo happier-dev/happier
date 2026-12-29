@@ -210,7 +210,11 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
     : (input.prompt.fileReviewNoteContext ?? []).map(({ note }) =>
       `<happier_review_note>${JSON.stringify({ text: formatFileReviewNoteV1(note, 'agent') })
         .replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')}</happier_review_note>`).join('\n\n');
-  return [[rendered, reviewNoteText].filter(Boolean).join('\n\n'), ...runFollowNotices].filter(Boolean).join('\n');
+  const skillInstructions = context.indexedSkillInstructions?.length
+    ? ['The user selected these Happier skill instructions for this request.', ...context.indexedSkillInstructions].join('\n\n')
+    : '';
+  return [[rendered, input.inertHappierText?.(skillInstructions) ?? skillInstructions, reviewNoteText]
+    .filter(Boolean).join('\n\n'), ...runFollowNotices].filter(Boolean).join('\n');
 }
 
 /** The shared final host preparation boundary for normal input and in-flight steer. */

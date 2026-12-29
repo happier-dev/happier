@@ -32,7 +32,7 @@ import { resolveFirstPartySkillFeatures } from './resolveFirstPartySkillFeatures
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { projectPromptBundleActionEntriesV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
+import { projectPromptBundleActionEntriesV1, readSkillBundleMarkdownV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { prepareSessionStackSkillMigration } from '@/agent/runtime/startupMetadataUpdate';
 import { resolveSessionStackSkillSelectionForMigration } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import { traceSkillPreparationPhase } from './traceSkillPreparationPhase';
@@ -73,6 +73,8 @@ export type RunnerSkillsResult = Readonly<{
   appliedSelection?: import('@happier-dev/protocol/reach/sessionCapabilitySelectionV1').SessionSkillSelectionV1;
   delivery?: AgentSessionSkillDelivery; plan: SessionSkillPlanV1;
   indexItems: readonly SkillLibraryItemV1[]; unavailable?: true;
+  /** In-process read of the prepared index; the protected runner uses its admitted skill reader. */
+  readIndexedSkill?: (skillId: string) => string | null | undefined;
   /** The rules of a Session's person may add more than the plan names; their device couldn't judge every one. */
   incomplete?: true;
   unavailableReason?: RunnerSkillsUnavailableReason;
@@ -189,7 +191,22 @@ async function deliverSelectedSkills({ input, selected, selection, agentSkills, 
     return { ...found, plan, indexItems: [], unavailable: true, unavailableReason: 'content_unreadable' };
   }
   const delivered = () => plan.items.filter(item => item.state === 'delivered');
-  if (plan.plan === 'index') return { ...found, selectedIds, plan, indexItems: delivered().flatMap(item => contents.has(item.skillId) ? [contents.get(item.skillId)!.item] : []) };
+  if (plan.plan === 'index') {
+    const indexed = new Map<string, NonNullable<ReturnType<typeof contents.get>>>();
+    for (const { skillId } of delivered()) {
+      const content = contents.get(skillId);
+      if (content) indexed.set(skillId, content);
+    }
+    return {
+      ...found, selectedIds, plan,
+      indexItems: Array.from(indexed.values(), content => content.item),
+      readIndexedSkill: skillId => {
+        const content = indexed.get(skillId);
+        if (!content) return undefined;
+        return content.item.userInvocable ? readSkillBundleMarkdownV1(content.body.entries) : null;
+      },
+    };
+  }
   // Unknown native state cannot change a retained folder, including on a later live reapply.
   if (nativeSkills.status === 'failed') return { ...found, plan, indexItems: [], unavailable: true, unavailableReason: 'native_scan_failed' };
   const nativeDisables = plan.nativeDisables.filter(item => item.state === 'applied').map(({ name, path }) => ({ name, path }));

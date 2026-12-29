@@ -40,6 +40,8 @@ type MetadataRecord = Record<string, unknown>;
 
 export type StructuredInputCatalogReaders = Readonly<{
   listSkills?: () => Promise<unknown>;
+  /** Undefined defers to the native catalog. Null means the indexed skill could not be opened. */
+  readIndexedSkill?: (skillId: string, signal?: AbortSignal) => string | null | undefined | Promise<string | null | undefined>;
   listVendorPlugins?: () => Promise<unknown>;
   readWidgetMentions?: (references: readonly WidgetMentionReference[], signal?: AbortSignal) => Promise<readonly WidgetMentionResolution[]>;
   readReferenceAction?: (actionId: 'workflow.definition.get' | 'widgets.item.list' | 'widgets.catalog.list', input: unknown, signal?: AbortSignal) => Promise<unknown>;
@@ -65,7 +67,9 @@ export type StructuredInputComposerReferenceResolver = Readonly<{
  * to the current Provider prompt at the dispatch choke point and is never
  * written back to `structuredInput`.
  */
-export type StructuredInputProviderDispatchContext = StructuredInputDispatchContextV1;
+export type StructuredInputProviderDispatchContext = StructuredInputDispatchContextV1 & Readonly<{
+  indexedSkillInstructions?: readonly string[];
+}>;
 
 export class StructuredInputComposerReferenceUnavailableError extends Error {
   readonly code = 'composer_reference_unavailable';
@@ -862,9 +866,25 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   const catalogs = params.catalogs ?? {};
   const unresolved: string[] = [];
   const composerReferences = collectComposerReferences(sources.mentions, unresolved);
-  const [skillMentions, vendorPluginMentions, composerContextEntries, attachmentProjection, resolvedMentions] = await Promise.all([
-    resolveKind({
-      references: collectReferencedOpaques(sources.mentions, MENTION_KIND_V1.skill),
+  const skillReferences = collectReferencedOpaques(sources.mentions, MENTION_KIND_V1.skill);
+  const indexedSkillInstructions: string[] = [];
+  const resolveSkillMentions = async () => {
+    const readIndexedSkill = catalogs.readIndexedSkill;
+    let nativeReferences = skillReferences;
+    if (readIndexedSkill && skillReferences.length > 0) {
+      params.signal?.throwIfAborted();
+      const indexed = await Promise.all(skillReferences.map(({ opaque }) => readIndexedSkill(opaque, params.signal)));
+      params.signal?.throwIfAborted();
+      nativeReferences = skillReferences.filter(({ ref }, index) => {
+        const instructions = indexed[index];
+        if (instructions === undefined) return true;
+        if (instructions === null) unresolved.push(ref);
+        else indexedSkillInstructions.push(instructions);
+        return false;
+      });
+    }
+    return await resolveKind({
+      references: nativeReferences,
       read: catalogs.listSkills,
       parse: parseSkillCatalog,
       indexBy: (item) => resolveSkillCatalogItemIdentityV1(item)?.id ?? null,
@@ -872,7 +892,10 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
       catalog: 'skills',
       unresolved,
       ...(params.onDiagnostic ? { onDiagnostic: params.onDiagnostic } : {}),
-    }),
+    });
+  };
+  const [skillMentions, vendorPluginMentions, composerContextEntries, attachmentProjection, resolvedMentions] = await Promise.all([
+    resolveSkillMentions(),
     resolveKind({
       references: collectReferencedOpaques(sources.mentions, MENTION_KIND_V1.vendorPlugin),
       read: catalogs.listVendorPlugins,
@@ -979,5 +1002,6 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   return Object.freeze({
     structuredInput,
     promptContext,
+    ...(indexedSkillInstructions.length ? { indexedSkillInstructions } : {}),
   });
 }

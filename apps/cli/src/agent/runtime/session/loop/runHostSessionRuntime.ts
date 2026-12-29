@@ -177,6 +177,8 @@ import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { createScheduledSessionWakes } from '@/agent/runtime/session/contextOnly/scheduledSessionWakes';
 import { createAdmittedSkillReader } from '@/prompts/skills/runtime/createAdmittedSkillReader';
+import { SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
+import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { bindHappierSessionTasks } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { createAdmittedRoleOverridesSource } from '@/session/roles/admittedRoleOverrides';
@@ -2736,6 +2738,7 @@ async function runHostedSessionRuntime(
       const targetSession = currentLifecycleSession;
       return {
         sessionId: targetSession.sessionId,
+        inertHappierText: text => makeHappierAuthoredPromptTextInertForSession(text, targetSession.getMetadataSnapshot()),
         uploadWorkspace,
         materializeDiscussionAttachmentsForDispatch: input => targetSession.materializeDiscussionAttachmentsForDispatch(input),
         reconcileSessionInputForProviderDispatch: input => targetSession.reconcileSessionInputForProviderDispatch(input),
@@ -2745,6 +2748,7 @@ async function runHostedSessionRuntime(
         catalogs: {
           readReferenceAction,
           readWidgetMentions,
+          readIndexedSkill,
           ...(runtimeForInFlightSteer?.listSkills ? { listSkills: () => runtimeForInFlightSteer!.listSkills!() } : {}),
           ...(runtimeForInFlightSteer?.listVendorPlugins ? { listVendorPlugins: () => runtimeForInFlightSteer!.listVendorPlugins!() } : {}),
         },
@@ -3346,6 +3350,20 @@ async function runHostedSessionRuntime(
   } satisfies Pick<AccountSettingsSnapshotResolver,
     'savedSecretSources' | 'readOperationContext' | 'admittedAccountScopeKey' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>);
   let runnerSkills: RunnerSkillsResult | null = null;
+  let protectedSkillReader: ReturnType<typeof createAdmittedSkillReader> | undefined;
+  const readIndexedSkill: NonNullable<StructuredInputCatalogReaders['readIndexedSkill']> = async (skillId, signal) => {
+    const skills = runnerSkills;
+    if (skills?.plan.plan !== 'index' || skills.unavailable) return undefined;
+    if (skills.readIndexedSkill) {
+      const instructions = skills.readIndexedSkill(skillId);
+      return instructions === undefined || isSessionOpenAccountCurrent() ? instructions : null;
+    }
+    const item = skills.indexItems.find(entry => entry.skillId === skillId);
+    if (!item) return undefined;
+    if (!item.userInvocable || !protectedSkillReader) return null;
+    const result = SkillReadResultV1Schema.safeParse(await protectedSkillReader({ skillId, signal }, { surface: 'mcp' }));
+    return result.success && result.data.skillId === skillId ? result.data.skillMd : null;
+  };
   const recordAppliedSkills = (result: RunnerSkillsResult) => {
     runnerSkills = result;
     void publishRunnerSkillNotice(currentLifecycleSession, result).catch(error =>
@@ -3426,19 +3444,20 @@ async function runHostedSessionRuntime(
     const runnerMcpSavedSecretResources = activeRunnerMcpAccountSnapshot?.savedSecretResources;
     const skillSessionId = currentLifecycleSession.sessionId;
     const readAdmittedFacts = readAdmittedSkillFacts();
+    protectedSkillReader = readAdmittedFacts ? createAdmittedSkillReader({
+      sessionId: skillSessionId,
+      signal: startupRegistrationLifetime.signal,
+      isCurrent: () => currentLifecycleSession.sessionId === skillSessionId && readAdmittedSkillFacts() === readAdmittedFacts,
+      readItems: () => readRunnerDeliveredSkillItems(runnerSkills),
+      readAdmittedFacts,
+    }) : undefined;
     const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
       ...(scheduledWakeAccountId ? { sessionWakeControl } : {}),
       ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
       getSessionRoleContext: () => sessionRoleContext,
       readCodingPromptBehavior: () => resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.() ?? null,
       getCurrentSessionSkillItems: () => readRunnerDeliveredSkillItems(runnerSkills),
-      ...(readAdmittedFacts ? { readAdmittedSkill: createAdmittedSkillReader({
-        sessionId: skillSessionId,
-        signal: startupRegistrationLifetime.signal,
-        isCurrent: () => currentLifecycleSession.sessionId === skillSessionId && readAdmittedSkillFacts() === readAdmittedFacts,
-        readItems: () => readRunnerDeliveredSkillItems(runnerSkills),
-        readAdmittedFacts,
-      }) } : {}),
+      ...(protectedSkillReader ? { readAdmittedSkill: protectedSkillReader } : {}),
       getCurrentResolvedRoles: sessionRoleContext.readResolvedRoles,
       getPluginMcpRuntimeRegistry: () => config.pluginMcpRuntimeRegistry ?? config.pluginRuntimeRegistryLease?.registry ?? null,
       getPluginMcpPort: () => daemonTurnContributionsBridge?.pluginMcp ?? null,
@@ -5325,6 +5344,7 @@ async function runHostedSessionRuntime(
           await (deps.runPermissionModePromptLoopFn ?? runPermissionModePromptLoop)({
             ...loopParams,
             uploadWorkspace,
+            readIndexedSkill,
             prepareHostContext: effectivePrepareHostContext,
           });
         },
