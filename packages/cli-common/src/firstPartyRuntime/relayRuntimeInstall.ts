@@ -1318,6 +1318,26 @@ export async function readUnfinishedPersonalHomeUpdatePayload(params: Readonly<{
     return candidatePayloadDir ? { payloadRoot: candidatePayloadDir, versionId: record.candidate.state.version } : null;
 }
 
+/**
+ * A put-back that only needs finishing: the previous version opened the Home afterwards, or nobody had to start it.
+ * Null while the previous version still owes its answer.
+ */
+async function readFinishedPersonalHomePutBack(params: Readonly<{
+    layout: PersonalHomeRuntimeLayout;
+    record: PersonalHomeUpdateRecoveryRecordV1;
+}>): Promise<Readonly<{ startReceipt: string | null }> | null> {
+    if ((await inspectPersonalHomeRestoreRecovery(params.layout)).status !== 'finalization_available') return null;
+    if (!params.record.priorRunning || !params.record.previousServiceDefinitionExisted) return { startReceipt: null };
+    const text = await readFile(join(params.layout.dataDir, 'startup-receipt.json'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+    });
+    const receipt = tryParseJsonObject(text);
+    return receipt?.nonce === params.record.expectedStartupNonce
+        && parsePersonalHomeAuthenticatedReadiness(receipt?.personalHomeReadiness)?.homeServerIdentityId === params.record.restorePoint.homeServerIdentityId
+        ? { startReceipt: text } : null;
+}
+
 async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
     layout: PersonalHomeRuntimeLayout;
     record: PersonalHomeUpdateRecoveryRecordV1;
@@ -1344,9 +1364,12 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
     goBack?: boolean;
 }>): Promise<Readonly<{ baseUrl: string; version: string | null; keptInstalledVersion?: string }>> {
     const references = resolvePersonalHomeUpdateRecoveryReferences({ layout: params.layout, record: params.record });
-    const cleanup = async () => {
+    const removeBackups = async () => {
         await rm(references.runtimeBackupRoot, { recursive: true, force: true });
         await rm(references.restorePointPath, { force: true });
+    };
+    const cleanupFinishedUpdate = async () => {
+        await removeBackups();
         await removePersonalHomeUpdateRecoveryRecord(params.layout);
     };
     const serverBinaryPath = join(params.installRoot, 'bin', params.serverBinaryName);
@@ -1358,7 +1381,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         const purpose = parsePersonalHomeRuntimePurpose(state?.purpose);
         if (!(await lstat(serverBinaryPath)).isFile()) throw new Error('The committed Personal Home runtime is unavailable');
         const result = { baseUrl: purpose.canonicalServerUrl, version: typeof state?.version === 'string' ? state.version : null };
-        await cleanup();
+        await cleanupFinishedUpdate();
         return result;
     }
     const candidateSpec = buildRelayRuntimeServiceSpec({
@@ -1373,6 +1396,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         }), { runCommands: params.runServiceCommands });
     };
     const restoreFacts = await inspectPersonalHomeRestoreRecovery(params.layout);
+    const finishedPutBack = await readFinishedPersonalHomePutBack(params);
     const openRestorePoint = async (): Promise<PersonalHomeRestorePoint> => {
         if (!params.openPersonalHomeRestorePoint) {
             throw new Error('The canonical Personal Home restore-point owner is unavailable');
@@ -1387,8 +1411,9 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
     const stopHome = async () => {
         await quarantine();
         await params.assertPersonalHomeStopped();
-        // Going back was interrupted between two states: the data from before it is the Home's data again.
-        if (restoreFacts.status === 'none' || restoreFacts.status === 'finalization_available') return;
+        // Going back was interrupted before the previous version opened the Home: the data from before it is
+        // the Home's data again.
+        if (restoreFacts.status === 'none' || finishedPutBack) return;
         const recovered = await (await openRestorePoint()).recover();
         if (recovered.outcome === 'recovery_required') throw new Error(recovered.error ?? 'The interrupted return to the previous version could not be undone');
     };
@@ -1404,6 +1429,8 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
             restorePoint = await openRestorePoint();
             // The previous program opens this Home only with the start its unfinished update waits for.
             if (!nonce) await writePersonalHomeUpdateRecoveryRecord(params.layout, { ...params.record, expectedStartupNonce: previousNonce });
+            // From here a receipt can only come from the previous version. Once it has opened the Home, that stays known.
+            if (!finishedPutBack) await rm(receiptPath, { force: true });
             await restoreRelayRuntimeInstallState({
                 platform: params.layout.platform,
                 payloadDir: params.installRoot,
@@ -1417,7 +1444,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
                 previousStateText: params.record.runtimeBackup.previousStateText,
             });
             // A copy that was already put back is only finished: the previous version may have run since.
-            if (restoreFacts.status !== 'finalization_available') {
+            if (!finishedPutBack) {
                 const restored = await restorePoint.restore(params.personalHomeRestoreHooks ?? {});
                 if (restored.outcome !== 'restored') {
                     throw new Error(`Personal Home restore did not complete (${restored.outcome})${restored.error ? `: ${restored.error}` : ''}`);
@@ -1429,7 +1456,6 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
                     [SERVER_STARTUP_RECEIPT_PATH_ENV]: receiptPath,
                     [SERVER_STARTUP_RECEIPT_NONCE_ENV]: previousNonce,
                 };
-                await rm(receiptPath, { force: true });
                 const priorSpec = buildRelayRuntimeServiceSpec({
                     serviceName: params.serviceName,
                     installRoot: params.installRoot,
@@ -1471,24 +1497,37 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
             if (finalization.outcome !== 'finalized' && finalization.outcome !== 'none') {
                 throw new Error(`Personal Home restore finalization did not complete (${finalization.outcome})${finalization.error ? `: ${finalization.error}` : ''}`);
             }
+            // Once the previous Home has answered, stop offering to restore its older data.
             await restorePoint.dispose();
-            const priorState = tryParseJsonObject(params.record.runtimeBackup.previousStateText ?? '');
-            const priorBaseUrl = resolveConfiguredSelfHostBaseUrl({
-                fallbackBaseUrl: 'http://127.0.0.1:3005',
-                envText: params.record.runtimeBackup.previousEnvText ?? '',
-            });
-            await cleanup();
-            return { baseUrl: priorBaseUrl, version: typeof priorState?.version === 'string' ? priorState.version : null };
         } catch (error) {
-            await quarantine().catch(() => undefined);
-            // The data from before the press stays the Home's data until the previous version answered.
-            // When this fails, its journal stays and the next attempt puts that data back first.
-            // A copy an earlier attempt put back may have been used since: both sides stay as they are.
-            if (!previousAnswered && restoreFacts.status !== 'finalization_available') await restorePoint?.recover().catch(() => undefined);
+            let stopFailure: unknown;
+            try {
+                await quarantine();
+                // When a restore cannot be undone safely, keep its journal for the next attempt.
+                // A copy an earlier attempt put back may have been used since: both sides stay as they are.
+                if (restorePoint && !previousAnswered && !finishedPutBack) {
+                    await params.assertPersonalHomeStopped();
+                    await restorePoint.recover().catch(() => undefined);
+                }
+            } catch (failure) {
+                stopFailure = failure;
+            }
+            // A later start that fails doesn't undo that this version had opened the Home and may have written to it.
+            if (finishedPutBack?.startReceipt) await writeOwnerOnlyTextFile(receiptPath, finishedPutBack.startReceipt);
             throw createInterruptedUpdateError('retry_prior_runtime', error, {
+                stopFailure,
                 previous: await readPreviousPersonalHomeVersion(params).catch(() => null),
             });
         }
+        const priorState = tryParseJsonObject(params.record.runtimeBackup.previousStateText ?? '');
+        const priorBaseUrl = resolveConfiguredSelfHostBaseUrl({
+            fallbackBaseUrl: 'http://127.0.0.1:3005',
+            envText: params.record.runtimeBackup.previousEnvText ?? '',
+        });
+        // Without its record the update can't select the prepared runtime any more; only then it may go.
+        await removePersonalHomeUpdateRecoveryRecord(params.layout);
+        await removeBackups();
+        return { baseUrl: priorBaseUrl, version: typeof priorState?.version === 'string' ? priorState.version : null };
     }
     const result = { baseUrl: candidate.state.purpose.canonicalServerUrl, version: candidate.state.version };
     try {
@@ -1561,7 +1600,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
             stopFailure, previous: await readPreviousPersonalHomeVersion(params).catch(() => null),
         });
     }
-    await cleanup();
+    await cleanupFinishedUpdate();
     return result;
 }
 
@@ -1763,7 +1802,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             throw new PersonalHomeGoBackUnavailableError(true);
         }
         // The previous version was already put back and only its answer is outstanding: finish that before any update.
-        const finishGoingBack = (await inspectPersonalHomeRestoreRecovery(personalHomeUpdateLayout)).status === 'finalization_available';
+        const finishGoingBack = await readFinishedPersonalHomePutBack({ layout: personalHomeUpdateLayout, record: interruptedUpdate }) !== null;
         const goBack = params.goBackToPreviousVersion === true || finishGoingBack;
         const finished = await reconcileInterruptedPersonalHomeUpdate({
             ...interruptedUpdateContext,

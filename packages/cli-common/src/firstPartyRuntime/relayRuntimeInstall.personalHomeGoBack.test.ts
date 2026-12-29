@@ -8,12 +8,12 @@ import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The service manager is real; only its OS process boundary is simulated.
-const processBoundary = vi.hoisted(() => ({ run: (_command: string, _args: readonly string[]) => undefined as void }));
+const processBoundary = vi.hoisted(() => ({ run: (_command: string, _args: readonly string[]) => undefined as number | undefined }));
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawnSync: (command: string, args: readonly string[] = []) => {
-    processBoundary.run(command, args);
-    return { status: 0, signal: null, stdout: '', stderr: '', pid: process.pid, output: [] };
+    const status = processBoundary.run(command, args) ?? 0;
+    return { status, signal: null, stdout: '', stderr: '', pid: process.pid, output: [] };
   },
 }));
 
@@ -27,9 +27,23 @@ import { inspectPersonalHomeRestoreRecovery, recoverPersonalHomeRestoreWithLease
 import {
   readPersonalHomeUpdateRecoveryRecord,
   readPreviousPersonalHomeVersion,
+  resolvePersonalHomeUpdateRecoveryReferences,
   resolvePersonalHomeUpdateRecoveryPath,
   writePersonalHomeUpdateRecoveryRecord,
 } from './personalHome/updateRecovery.js';
+
+// Interrupt the real installer at the filesystem boundary for removing its update record.
+const cleanupBoundary = vi.hoisted(() => ({ interruptAt: '' }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    rm: (path: Parameters<typeof fs.rm>[0], options?: Parameters<typeof fs.rm>[1]) => {
+      if (path === cleanupBoundary.interruptAt) throw new Error('interrupted at update record removal');
+      return fs.rm(path, options);
+    },
+  };
+});
 
 // What a 0.3 program for SQLite really carries; some of these steps exist only for PostgreSQL.
 const sqliteSteps = RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.filter(({ name }) =>
@@ -67,7 +81,11 @@ describe('going back to the previous version of an own Home after a failed updat
     writeFileSync(join(payloadRoot, 'happier-server'), version);
     return join(payloadRoot, 'happier-server');
   };
-  const update = async (version: string, options: Readonly<{ migrations?: boolean; goBack?: true }> = {}) => {
+  const update = async (version: string, options: Readonly<{
+    migrations?: boolean;
+    goBack?: true;
+    assertStopped?: () => Promise<void>;
+  }> = {}) => {
     const { layout, archive } = paths();
     const open = async () => ({
       backup: { path: archive, manifest: { homeServerIdentityId: 'home-expected', schemaVersion: 'schema-v1' } },
@@ -80,7 +98,7 @@ describe('going back to the previous version of an own Home after a failed updat
       env: { PORT: new URL(canonicalServerUrl).port, AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' },
       ...(options.goBack ? { goBackToPreviousVersion: true } : {}),
       resolvePersonalHomeUpdateLayout: async () => layout,
-      assertPersonalHomeStopped: async () => undefined,
+      assertPersonalHomeStopped: options.assertStopped ?? (async () => undefined),
       readPersonalHomeWasRunning: async () => true,
       runMigrationCommand: async () => { if (migrationFails) throw new Error('no space left on device'); },
       createPersonalHomeRestorePoint: async () => {
@@ -96,6 +114,56 @@ describe('going back to the previous version of an own Home after a failed updat
     const { layout } = paths();
     const record = await readPersonalHomeUpdateRecoveryRecord(layout);
     return record && await readPreviousPersonalHomeVersion({ layout, record });
+  };
+
+  /** The updater ended after it had put the previous data back; what that version then answered. */
+  const interruptAfterRestore = async (answeredHome: string, databaseCopy = true) => {
+    const { layout } = paths();
+    const id = randomUUID();
+    const stage = join(dirname(layout.dataDir), `${basename(layout.dataDir)}.restore-stage-1-${id}`);
+    const targets = [
+      [layout.databasePath, 'database/home.sqlite'], [layout.publicFilesDir, 'files/public'], [layout.privateFilesDir, 'files/private'],
+      [layout.masterSecretPath, 'secrets/handy-master-secret.txt'], [layout.storageKeyringPath, 'secrets/server-storage-keyring.json'],
+      [layout.authKeyringPath, 'secrets/server-auth-keyring.json'], [layout.derivedDataDir, 'derived'],
+    ] as const;
+    const kept = new Set<string>([layout.databasePath, layout.masterSecretPath]);
+    const copyOf = (target: string) => `${target}.restore-rollback-${id}`;
+    const write = async (path: string, target: string, note: string) => {
+      await mkdir(dirname(path), { recursive: true });
+      if (target !== layout.databasePath) return writeFileSync(path, note);
+      const database = openPersonalHomeSqliteDatabase(path);
+      database.exec('CREATE TABLE SimpleCache (key TEXT, value TEXT)');
+      database.exec(`INSERT INTO SimpleCache VALUES ('server.identity.v1', 'home-expected'), ('note', '${note}')`);
+      database.close();
+    };
+    for (const target of kept) {
+      await write(target, target, 'written since');
+      if (databaseCopy || target !== layout.databasePath) await write(copyOf(target), target, 'from before the press');
+    }
+    const contents = () => [...kept].map((target) => readFileSync(target));
+    const current = contents();
+    const beforePress = databaseCopy ? [...kept].map((target) => readFileSync(copyOf(target))) : [];
+    await mkdir(join(layout.dataDir, '.operations'), { recursive: true });
+    const journalPath = join(layout.dataDir, '.operations', 'restore-journal.json');
+    writeFileSync(journalPath, JSON.stringify({
+      version: 2, phase: 'completed', stage, wasRunning: true,
+      configurationRollbackArtifact: join(layout.configDir, `server.env.${randomUUID()}.restore-rollback`),
+      entries: targets.map(([target, source]) => ({
+        target, source: join(stage, source), rollback: copyOf(target), hadTarget: kept.has(target), state: 'promoted',
+      })),
+    }));
+    expect(await inspectPersonalHomeRestoreRecovery(layout)).toMatchObject({ status: 'finalization_available' });
+    restorePoint.recover.mockImplementation(async () => await recoverPersonalHomeRestoreWithLease({
+      layout, operationLeaseHeld: true, isHomeRunning: async () => false, stopHome: async () => undefined,
+      startHome: async () => undefined, healthCheck: async () => true,
+      readDataCountsFromDatabase: async () => ({ accountCount: 1, sessionCount: 1 }), recoverConfiguration: async () => undefined,
+    }));
+    const record = (await readPersonalHomeUpdateRecoveryRecord(layout))!;
+    writeFileSync(join(layout.dataDir, 'startup-receipt.json'), JSON.stringify({
+      nonce: record.expectedStartupNonce, pid: 1, host: '127.0.0.1', port: Number(new URL(canonicalServerUrl).port),
+      personalHomeReadiness: { authenticated: true, accountCount: 1, sessionCount: 1, homeServerIdentityId: answeredHome },
+    }));
+    return { layout, journalPath, contents, current, beforePress };
   };
 
   beforeEach(async () => {
@@ -136,6 +204,7 @@ describe('going back to the previous version of an own Home after a failed updat
   });
   afterEach(async () => {
     processBoundary.run = () => undefined;
+    cleanupBoundary.interruptAt = '';
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(homeDir, { recursive: true, force: true });
   });
@@ -151,6 +220,25 @@ describe('going back to the previous version of an own Home after a failed updat
     expect(restorePoint.finalize).toHaveBeenCalledOnce();
     expect(await readPersonalHomeUpdateRecoveryRecord(paths().layout)).toBeNull();
     expect(existsSync(paths().archive)).toBe(false);
+  });
+
+  it('can update the same version after an interruption at rollback record removal', async () => {
+    broken.add('0.3.2');
+    await expect(update('0.3.2')).rejects.toMatchObject({ code: 'personal_home_update_retry_required' });
+
+    const { layout } = paths();
+    const record = (await readPersonalHomeUpdateRecoveryRecord(layout))!;
+    const references = resolvePersonalHomeUpdateRecoveryReferences({ layout, record });
+    expect(existsSync(references.runtimeBackupRoot)).toBe(true);
+    cleanupBoundary.interruptAt = resolvePersonalHomeUpdateRecoveryPath(layout);
+    await expect(update('', { goBack: true })).rejects.toThrow('interrupted at update record removal');
+    expect(restorePoint.finalize).toHaveBeenCalledOnce();
+    expect(await readFile(paths().installedBinary, 'utf8')).toBe('0.3.1');
+
+    cleanupBoundary.interruptAt = '';
+    broken.delete('0.3.2');
+    await expect(update('0.3.2')).resolves.toMatchObject({ version: '0.3.2' });
+    expect(await readPersonalHomeUpdateRecoveryRecord(layout)).toBeNull();
   });
 
   it('offers the previous version with the time of its data once the new one was started, and goes back on request', async () => {
@@ -186,54 +274,46 @@ describe('going back to the previous version of an own Home after a failed updat
     await expect(update('0.3.2')).resolves.toMatchObject({ version: '0.3.2' });
   });
 
+  it('leaves the restore available when the service manager cannot stop the previous Home', async () => {
+    broken.add('0.3.2').add('0.3.1');
+    await expect(update('0.3.2')).rejects.toMatchObject({ code: 'personal_home_update_retry_required' });
+
+    const run = processBoundary.run;
+    let stillRunning = false;
+    processBoundary.run = (command, args) => {
+      if (command === 'systemctl' && args.includes('disable') && stillRunning) return 1;
+      const status = run(command, args);
+      if (command === 'systemctl' && args.includes('restart')) stillRunning = true;
+      return status;
+    };
+    await expect(update('', { goBack: true, assertStopped: async () => {
+      if (stillRunning) throw new Error('Personal Home service is still active');
+    } })).rejects.toMatchObject({
+      code: 'personal_home_update_retry_required',
+      cause: expect.objectContaining({ message: 'The previous version did not open the expected Home' }),
+    });
+
+    expect(started.at(-1)).toBe('0.3.1');
+    expect(stillRunning).toBe(true);
+    expect(restorePoint.recover).not.toHaveBeenCalled();
+    expect(await previous()).toMatchObject({ version: '0.3.1' });
+
+    processBoundary.run = run;
+    broken.delete('0.3.1');
+    await expect(update('', { goBack: true })).resolves.toMatchObject({ version: '0.3.1' });
+  });
+
   it.each([
     { cleanup: 'not begun', databaseCopy: true },
     { cleanup: 'interrupted after the database', databaseCopy: false },
   ])('keeps what the previous version wrote after it was put back (clean-up $cleanup)', async ({ databaseCopy }) => {
     broken.add('0.3.2').add('0.3.1');
     await expect(update('0.3.2')).rejects.toThrow();
-    const { layout } = paths();
-    // The updater ended right after the previous version was back; the Home has been used since.
-    const id = randomUUID();
-    const stage = join(dirname(layout.dataDir), `${basename(layout.dataDir)}.restore-stage-1-${id}`);
-    const targets = [
-      [layout.databasePath, 'database/home.sqlite'], [layout.publicFilesDir, 'files/public'], [layout.privateFilesDir, 'files/private'],
-      [layout.masterSecretPath, 'secrets/handy-master-secret.txt'], [layout.storageKeyringPath, 'secrets/server-storage-keyring.json'],
-      [layout.authKeyringPath, 'secrets/server-auth-keyring.json'], [layout.derivedDataDir, 'derived'],
-    ] as const;
-    const kept = new Set<string>([layout.databasePath, layout.masterSecretPath]);
-    const copyOf = (target: string) => `${target}.restore-rollback-${id}`;
-    const write = async (path: string, target: string, note: string) => {
-      await mkdir(dirname(path), { recursive: true });
-      if (target !== layout.databasePath) return writeFileSync(path, note);
-      const database = openPersonalHomeSqliteDatabase(path);
-      database.exec('CREATE TABLE SimpleCache (key TEXT, value TEXT)');
-      database.exec(`INSERT INTO SimpleCache VALUES ('server.identity.v1', 'home-expected'), ('note', '${note}')`);
-      database.close();
-    };
-    for (const target of kept) {
-      await write(target, target, 'written since');
-      if (databaseCopy || target !== layout.databasePath) await write(copyOf(target), target, 'from before the press');
-    }
-    const writtenSince = [...kept].map((target) => readFileSync(target));
-    await mkdir(join(layout.dataDir, '.operations'), { recursive: true });
-    const journalPath = join(layout.dataDir, '.operations', 'restore-journal.json');
-    writeFileSync(journalPath, JSON.stringify({
-      version: 2, phase: 'completed', stage, wasRunning: true,
-      configurationRollbackArtifact: join(layout.configDir, `server.env.${randomUUID()}.restore-rollback`),
-      entries: targets.map(([target, source]) => ({
-        target, source: join(stage, source), rollback: copyOf(target), hadTarget: kept.has(target), state: 'promoted',
-      })),
-    }));
-    expect(await inspectPersonalHomeRestoreRecovery(layout)).toMatchObject({ status: 'finalization_available' });
-    restorePoint.recover.mockImplementation(async () => await recoverPersonalHomeRestoreWithLease({
-      layout, operationLeaseHeld: true, isHomeRunning: async () => false, stopHome: async () => undefined,
-      startHome: async () => undefined, healthCheck: async () => true,
-      readDataCountsFromDatabase: async () => ({ accountCount: 1, sessionCount: 1 }), recoverConfiguration: async () => undefined,
-    }));
+    // The Home has been used since.
+    const { layout, journalPath, contents, current } = await interruptAfterRestore('home-expected', databaseCopy);
 
     await expect(update('0.3.3')).rejects.toMatchObject({ code: 'personal_home_update_retry_required' });
-    expect([...kept].map((target) => readFileSync(target))).toEqual(writtenSince);
+    expect(contents()).toEqual(current);
     expect(restorePoint.restore).not.toHaveBeenCalled();
     expect(await inspectPersonalHomeRestoreRecovery(layout)).toMatchObject({ status: 'finalization_available' });
 
@@ -241,7 +321,36 @@ describe('going back to the previous version of an own Home after a failed updat
     broken.delete('0.3.1');
     restorePoint.finalize.mockImplementation(async () => { await rm(journalPath); return { outcome: 'finalized', removedPaths: [] }; });
     await expect(update('0.3.3')).resolves.toMatchObject({ version: '0.3.3' });
-    expect([...kept].map((target) => readFileSync(target))).toEqual(writtenSince);
+    expect(contents()).toEqual(current);
+  });
+
+  it('finishes going back to a Home that was stopped before the update, though no version had to answer', async () => {
+    broken.add('0.3.2');
+    await expect(update('0.3.2')).rejects.toThrow();
+    const { layout, journalPath, contents, current } = await interruptAfterRestore('home-expected', false);
+    await rm(join(layout.dataDir, 'startup-receipt.json'));
+    const record = (await readPersonalHomeUpdateRecoveryRecord(layout))!;
+    await writePersonalHomeUpdateRecoveryRecord(layout, { ...record, priorRunning: false });
+    restorePoint.finalize.mockImplementation(async () => { await rm(journalPath); return { outcome: 'finalized', removedPaths: [] }; });
+
+    await expect(update('0.3.3')).resolves.toMatchObject({ version: '0.3.3' });
+    expect(contents()).toEqual(current);
+    expect(restorePoint.finalize).toHaveBeenCalledOnce();
+    expect(started).toEqual(['0.3.1', '0.3.2', '0.3.3']);
+  });
+
+  it('undoes going back when the previous version never opened the Home and a newer version arrives', async () => {
+    broken.add('0.3.2');
+    await expect(update('0.3.2')).rejects.toThrow();
+    // 0.3.1 could not be stopped after it had failed, so its data stayed in place.
+    const { layout, contents, beforePress } = await interruptAfterRestore('home-not-opened');
+    broken.add('0.3.1');
+
+    await expect(update('0.3.3')).resolves.toMatchObject({ version: '0.3.3' });
+    expect(contents()).toEqual(beforePress);
+    expect(started.at(-1)).toBe('0.3.3');
+    expect(await inspectPersonalHomeRestoreRecovery(layout)).toMatchObject({ status: 'none' });
+    expect(await readPersonalHomeUpdateRecoveryRecord(layout)).toBeNull();
   });
 
   it('offers no way back once the new version has answered, also not when a newer one then fails', async () => {
