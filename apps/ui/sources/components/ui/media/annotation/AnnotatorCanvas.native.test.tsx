@@ -184,6 +184,21 @@ describe('native annotator gesture completion', () => {
     expect(annotator.store.getState().document).toEqual(before);
   });
 
+  it('moves just the tip when both selected arrow endpoints are within touch reach', async () => {
+    const short = { ...arrow, from: { x: 25, y: 30 }, to: { x: 45, y: 30 } };
+    const annotator = editor([short]);
+    annotator.setTool('select');
+    annotator.select(short.id);
+    const screen = await mount(annotator);
+    const gesture = pan(screen);
+    await act(async () => {
+      gesture.__handlers.onBegin!(event(45, 30));
+      gesture.__handlers.onUpdate!(event(55, 55));
+      gesture.__handlers.onEnd!(event(55, 55), true);
+    });
+    expect(annotator.store.getState().document.marks).toEqual([{ ...short, to: { x: 55, y: 55 } }]);
+  });
+
   it('drags the visible arrow over a later blur', async () => {
     const annotator = editor([arrow, blur]);
     annotator.setTool('select');

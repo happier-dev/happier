@@ -151,7 +151,19 @@ export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
     }
     if (state.tool === 'select') {
       const chosen = state.document.marks.find((mark) => mark.id === state.selection);
-      const handle = chosen ? selectionHandles(chosen, scale, measureMarkText).find(({ at }) => Math.abs(at.x - point.x) <= reach && Math.abs(at.y - point.y) <= reach) : undefined;
+      const handles = chosen ? selectionHandles(chosen, scale, measureMarkText) : [];
+      let handle: (typeof handles)[number] | undefined;
+      let nearest = Infinity;
+      for (const candidate of handles) {
+        const dx = candidate.at.x - point.x;
+        const dy = candidate.at.y - point.y;
+        if (Math.abs(dx) > reach || Math.abs(dy) > reach) continue;
+        const distance = dx * dx + dy * dy;
+        if (distance >= nearest) continue;
+        handle = candidate;
+        nearest = distance;
+        if (chosen?.kind !== 'arrow') break;
+      }
       if (chosen && handle) {
         touch.current = { kind: 'resize', mark: chosen, handle: handle.kind, from: point };
         return;
