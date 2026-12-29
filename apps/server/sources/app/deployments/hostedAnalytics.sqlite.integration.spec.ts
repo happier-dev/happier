@@ -280,7 +280,9 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             const selected = [...rows.entries()].filter(([, row]) => row.partition === partition);
             if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
                 const ids = new Set(parseClickHouseStringArrayParam(input.searchParams.get('param_ids')));
-                const existing = selected.filter(([, row]) => ids.has(row.id)).map(([, row]) => JSON.stringify({ id: row.id }));
+                const actor = input.searchParams.get('param_actorId');
+                const existing = selected.filter(([, row]) => ids.has(row.id) && (actor === null || row.actor_id === actor))
+                    .map(([, row]) => JSON.stringify({ id: row.id }));
                 await onReadExisting?.();
                 return new Response(existing.join('\n'));
             }
@@ -1192,6 +1194,62 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(await originalUsage()).toMatchObject({ reserved: 0, settled: 3 });
         },
     );
+
+    it.each([
+        { removal: 'Environment', written: 0 },
+        { removal: 'Environment', written: 1 },
+        { removal: 'person', written: 0 },
+        { removal: 'person', written: 1 },
+    ])('settles allowance before $removal erasure ($written stored)', async ({ removal, written }) => {
+        vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
+        await start();
+        registerDeploymentRoutes(app);
+        const f = await fixture(false);
+        const sibling = await fixture(false, f.ownerId);
+        const send = (target: Fixture, visitor: string, ...ids: string[]) =>
+            ingest(target, {}, ids.map(id => ({ id, name: 'purchase', actorId: visitor })));
+        expect((await send(f, actorId, 'seed-one', 'seed-two')).statusCode).toBe(200);
+        failInsert = written === 0;
+        loseInsertResponse = written === 1;
+        onInsert = async () => {
+            onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+        };
+        expect((await send(f, actorId, 'uncertain')).statusCode).toBe(503);
+        expect(rows.size).toBe(2 + written);
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+        onReadExisting = undefined;
+        onInsert = undefined;
+        failInsert = false;
+        loseInsertResponse = false;
+        terminalInsertIds.add(lastInsertId);
+
+        if (removal === 'Environment') {
+            const environment = await db.deploymentEnvironment.update({
+                where: { id: f.environmentId }, data: { controllerMachineId: null },
+            });
+            const response = await app.inject({
+                method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/delete`,
+                headers: { authorization: `Bearer ${f.token}` },
+                payload: { serverId, environmentId: f.environmentId, expectedRevision: environment.revision,
+                    requestKey: randomUUID(), teardownDeploymentIds: [] },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+            await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+        } else {
+            expect((await query(f, f, 'deleteActor')).json()).toEqual({ ok: true, result: { deleted: 2 + written } });
+            expect((await query(f, f, 'deleteActor')).json()).toEqual({ ok: true, result: { deleted: 0 } });
+        }
+        expect(rows.size).toBe(0);
+        const response = await send(sibling, 'another-visitor', 'replacement');
+        expect(response.statusCode, response.body).toBe(written ? 429 : 200);
+        expect(response.json()).toMatchObject(written
+            ? { code: 'hosted_analytics_events_limit', current: 3 }
+            : { accepted: 1 });
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+        expect((await send(sibling, 'another-visitor', 'over-limit')).json())
+            .toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+    });
 
     it('refuses oversized public payloads without reserving or writing any events', async () => {
         await start();

@@ -837,6 +837,51 @@ describe('ClickHouse HTTP transport', () => {
         expect(await store.lastSampleAt('p')).toBe(123);
     });
 
+    it.each([2, 4000])('checks quiescence for %i inserts within the HTTP field limit', async count => {
+        const inserts = Array.from({ length: count }, (_, index) => ({
+            queryId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+            writeBefore: index === 0 || index === count - 1 ? 99 : 101,
+        }));
+        const runningId = inserts.at(-1)!.queryId;
+        const requests = { processes: 0, queryLog: 0 };
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+            const url = new URL(String(input));
+            const field = url.search.slice(1).split('&').find(part => part.startsWith('param_queryIds='));
+            const encodedBytes = field?.slice('param_queryIds='.length).length ?? 0;
+            if (encodedBytes > store.eventIdLookupParameter.maxBytes) {
+                return new Response('HTTP field is too long', { status: 400 });
+            }
+
+            const binding = url.searchParams.get('param_queryIds') ?? '';
+            const queryIds = Array.from(binding.matchAll(/'([^']+)'/g), match => match[1]!);
+            const sql = String(init?.body);
+            if (sql.startsWith('CREATE TABLE')) return new Response();
+            if (sql.includes('system.processes')) {
+                requests.processes++;
+                return new Response(JSON.stringify({
+                    observedAt: 100, runningIds: queryIds.filter(id => id === runningId),
+                }));
+            }
+            if (sql.includes('system.query_log')) {
+                requests.queryLog++;
+                return new Response(queryIds.filter(id => id !== runningId && id !== inserts[0]!.queryId)
+                    .map(query_id => JSON.stringify({ query_id })).join('\n'));
+            }
+            return new Response('unexpected ClickHouse query', { status: 400 });
+        };
+        const store = createClickHouseAnalyticsStore({ url: 'http://example.test:8123', fetch });
+
+        await expect(store.quiescentInsertIds(inserts)).resolves.toEqual(
+            new Set(inserts.slice(0, -1).map(({ queryId }) => queryId)),
+        );
+        if (count === 2) {
+            expect(requests).toEqual({ processes: 1, queryLog: 1 });
+        } else {
+            expect(requests.processes).toBeGreaterThan(1);
+            expect(requests.queryLog).toBeGreaterThan(1);
+        }
+    });
+
     it('encodes Array(String) and Array(Int64) HTTP parameters in ClickHouse quoted-array syntax', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>()
             .mockResolvedValueOnce(new Response()) // CREATE TABLE

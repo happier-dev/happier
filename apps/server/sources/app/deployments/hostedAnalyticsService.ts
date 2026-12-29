@@ -14,7 +14,7 @@ import { readAnalyticsOverview, createAnalyticsEventNormalizer, createAnalyticsI
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { readHostedAnalyticsIngestConfiguration } from './hostedAnalyticsConfiguration';
 import { readHostedAnalyticsEventsAllowanceInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
-import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { acquireAccountSessionOwnerMetadataFenceInTx, acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { readHostedUsageBucketInTx, releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { db, getDbProviderFromEnv } from '@/storage/db';
@@ -52,6 +52,7 @@ const insertClaimSuperseded = new Error('Hosted Analytics event claim superseded
 type ChargeOwner = Pick<HostedUsageBucketKey, 'ownerKind' | 'ownerId'>;
 
 type ClaimRow = Readonly<{ key: string; value: string; createdAt: Date }>;
+type EventClaim = ClaimRow & { eventId: string };
 type AnalyticsStore = ReturnType<typeof createClickHouseAnalyticsStore>;
 
 function submittedClaimValue(submission: string, owner: ChargeOwner | undefined, eventId: string): string {
@@ -134,9 +135,9 @@ async function settleSubmittedClaims(
         return groupClaimKeys([...values.keys()], key => values.get(key)!);
     };
     return inTx(async tx => {
-        for (const accountId of [...accounts].sort()) {
-            await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, 'content');
-        }
+        // An erasure retry can outlive a payer Account. Lock the surviving payers;
+        // the refund updates an existing bucket and cannot recreate an erased one.
+        await acquireAccountSessionOwnerMetadataFencesInTx(tx, [...accounts], 'content');
         if (reconcile) {
             // Environment erasure follows the tombstone. Its removed rows do not prove a failed insert.
             if (!await lockLiveAnalyticsEnvironmentInTx(tx, environmentId)) return 0;
@@ -151,6 +152,97 @@ async function settleSubmittedClaims(
         }
         return confirmedCount;
     }, usageTx);
+}
+
+function addSubmittedEventClaim(
+    submissions: Map<string, EventClaim[]>, submission: string, event: EventClaim,
+): void {
+    const claims = submissions.get(submission);
+    if (claims) claims.push(event);
+    else submissions.set(submission, [event]);
+}
+
+async function observeSubmittedEventClaims(
+    clickhouse: AnalyticsStore, partition: string, submissions: ReadonlyMap<string, EventClaim[]>,
+    erasure?: Readonly<{ actorId?: string }>,
+): Promise<{ refunded: ClaimRow[]; confirmed: ClaimRow[] }> {
+    const refunded: ClaimRow[] = [];
+    const confirmed: ClaimRow[] = [];
+    type SubmittedEvents = { insert: ReturnType<typeof submittedInsert>; claims: EventClaim[] };
+    const releaseFailed = () => log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+    const observeBatch = async (batch: readonly SubmittedEvents[]) => {
+        if (!batch.length) return;
+        try {
+            // Partition erasure has already waited for all admitted inserts. Actor erasure only
+            // settles rows it sees for that person, so a missing row never proves a refund here.
+            const quiescent = erasure ? undefined : await clickhouse.quiescentInsertIds(batch.map(({ insert }) => insert));
+            const eligible = quiescent ? batch.filter(({ insert }) => quiescent.has(insert.queryId)) : batch;
+            if (!eligible.length) return;
+            const written = await clickhouse.existingEventIds(
+                partition, eligible.flatMap(({ claims }) => claims.map(claim => claim.eventId)), erasure?.actorId,
+            );
+            if (erasure) {
+                for (const { claims } of eligible) {
+                    for (const claim of claims) {
+                        if (written.has(claim.eventId)) confirmed.push(claim);
+                        else if (erasure.actorId === undefined) refunded.push(claim);
+                    }
+                }
+                return;
+            }
+
+            const withStoredEvents = eligible.filter(({ claims }) => claims.some(claim => written.has(claim.eventId)));
+            // A stored row could predate an expired submission that never reached the store.
+            // Keep the delayed submitter's right to refund its own duplicate charge until terminal proof.
+            const terminal = withStoredEvents.length
+                ? await clickhouse.quiescentInsertIds(withStoredEvents.map(({ insert }) => ({ queryId: insert.queryId })))
+                    .catch(() => { releaseFailed(); return undefined; })
+                : undefined;
+            for (const { insert, claims } of eligible) {
+                const reachedStore = terminal?.has(insert.queryId);
+                for (const claim of claims) {
+                    if (!written.has(claim.eventId)) refunded.push(claim);
+                    else if (reachedStore) confirmed.push(claim);
+                }
+            }
+        } catch (error) {
+            // A retry must still have the rows it needs to distinguish absence from a spent unit.
+            if (erasure) throw error;
+            releaseFailed();
+        }
+    };
+    // Reuse the intake event count and ClickHouse's HTTP parameter budget. A single submission keeps its original lookup.
+    let batch: SubmittedEvents[] = [];
+    let eventCount = 0;
+    let parameterBytes = 0;
+    const { maxBytes, measureBytes } = clickhouse.eventIdLookupParameter;
+    for (const [submission, claims] of submissions) {
+        const bytes = measureBytes(claims.map(claim => claim.eventId));
+        if (batch.length && (eventCount + claims.length > ANALYTICS_INGEST_LIMITS_V1.batchEvents
+            || parameterBytes + bytes > maxBytes)) {
+            await observeBatch(batch);
+            batch = [];
+            eventCount = 0;
+            parameterBytes = 0;
+        }
+        batch.push({ insert: submittedInsert(submission), claims });
+        eventCount += claims.length;
+        parameterBytes += bytes;
+    }
+    await observeBatch(batch);
+    return { refunded, confirmed };
+}
+
+async function settleAnalyticsClaimsBeforeErasing(
+    clickhouse: AnalyticsStore, partition: string, environmentId: string, rows: readonly ClaimRow[], actorId?: string,
+): Promise<void> {
+    const submissions = new Map<string, EventClaim[]>();
+    for (const row of rows) {
+        const { submission, eventId } = readSubmittedClaim(row.value);
+        if (eventId !== undefined) addSubmittedEventClaim(submissions, submission, { ...row, eventId });
+    }
+    const { refunded, confirmed } = await observeSubmittedEventClaims(clickhouse, partition, submissions, { actorId });
+    await settleSubmittedClaims(environmentId, refunded, confirmed, new Date());
 }
 
 async function settleLimitedAnalyticsClaims(
@@ -186,7 +278,6 @@ async function settleLimitedAnalyticsClaims(
           AND ${createdAtColumn} < ${sqlTimestampParam(sql, dialect, monthEnd)}
     `);
 
-    type EventClaim = ClaimRow & { eventId: string };
     const scopes = new Map<string, { id: string; submissions: Map<string, EventClaim[]> }>();
     let sawCandidate = false;
     for (const row of rows) {
@@ -206,59 +297,10 @@ async function settleLimitedAnalyticsClaims(
             scope = { id: id!, submissions: new Map() };
             scopes.set(partition, scope);
         }
-        const event = { ...row, createdAt, eventId: claim.eventId };
-        const claims = scope.submissions.get(claim.submission);
-        if (claims) claims.push(event);
-        else scope.submissions.set(claim.submission, [event]);
+        addSubmittedEventClaim(scope.submissions, claim.submission, { ...row, createdAt, eventId: claim.eventId });
     }
     for (const [partition, { id, submissions }] of scopes) {
-        const refunded: ClaimRow[] = [];
-        const confirmed: ClaimRow[] = [];
-        type SubmittedEvents = { insert: ReturnType<typeof submittedInsert>; claims: EventClaim[] };
-        const releaseFailed = () => log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
-        const observeBatch = async (batch: readonly SubmittedEvents[]) => {
-            try {
-                const quiescent = await clickhouse.quiescentInsertIds(batch.map(({ insert }) => insert));
-                const eligible = batch.filter(({ insert }) => quiescent.has(insert.queryId));
-                if (!eligible.length) return;
-                const written = await clickhouse.existingEventIds(partition, eligible.flatMap(({ claims }) => claims.map(claim => claim.eventId)));
-                const withStoredEvents = eligible.filter(({ claims }) => claims.some(claim => written.has(claim.eventId)));
-                // A stored row could predate an expired submission that never reached the store.
-                // Keep the delayed submitter's right to refund its own duplicate charge until terminal proof.
-                const terminal = withStoredEvents.length
-                    ? await clickhouse.quiescentInsertIds(withStoredEvents.map(({ insert }) => ({ queryId: insert.queryId })))
-                        .catch(() => { releaseFailed(); return undefined; })
-                    : undefined;
-                for (const { insert, claims } of eligible) {
-                    const reachedStore = terminal?.has(insert.queryId);
-                    for (const claim of claims) {
-                        if (!written.has(claim.eventId)) refunded.push(claim);
-                        else if (reachedStore) confirmed.push(claim);
-                    }
-                }
-            } catch {
-                releaseFailed();
-            }
-        };
-        // Reuse the intake event count and ClickHouse's HTTP parameter budget. A single submission keeps its original lookup.
-        let batch: SubmittedEvents[] = [];
-        let eventCount = 0;
-        let parameterBytes = 0;
-        const { maxBytes, measureBytes } = clickhouse.eventIdLookupParameter;
-        for (const [submission, claims] of submissions) {
-            const bytes = measureBytes(claims.map(claim => claim.eventId));
-            if (batch.length && (eventCount + claims.length > ANALYTICS_INGEST_LIMITS_V1.batchEvents
-                || parameterBytes + bytes > maxBytes)) {
-                await observeBatch(batch);
-                batch = [];
-                eventCount = 0;
-                parameterBytes = 0;
-            }
-            batch.push({ insert: submittedInsert(submission), claims });
-            eventCount += claims.length;
-            parameterBytes += bytes;
-        }
-        await observeBatch(batch);
+        const { refunded, confirmed } = await observeSubmittedEventClaims(clickhouse, partition, submissions);
         const confirmedCount = await settleSubmittedClaims(id, refunded, confirmed, now, true);
         if (confirmedCount) publishCommittedChange(id);
     }
@@ -295,14 +337,6 @@ async function insertSimpleCacheIfAbsentInTx(
     return inserted;
 }
 
-async function readSubmittedInserts(quiescencePrefix: string) {
-    const submitted = await db.simpleCache.findMany({
-        where: { key: { startsWith: quiescencePrefix } },
-        select: { value: true },
-    });
-    return submitted.map(({ value }) => submittedInsert(value));
-}
-
 export type HostedAnalyticsEnvironmentScope = Readonly<{
     projectSourceId: string;
     id: string;
@@ -314,12 +348,19 @@ export type HostedAnalyticsEnvironmentScope = Readonly<{
 function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
     const { url } = readHostedAnalyticsIngestConfiguration(env);
     const store = url ? createClickHouseAnalyticsStore({ url }) : undefined;
-    return async (partition: string, markerKey: string): Promise<boolean> => {
+    return async (partition: string, environmentId: string, markerKey: string): Promise<boolean> => {
         if (!store) return false;
         const inflightPrefix = hostedAnalyticsInFlightPrefix(partition);
         const quiescencePrefix = hostedAnalyticsQuiescencePrefix(partition);
-        const submitted = await readSubmittedInserts(quiescencePrefix);
+        const pending = await db.simpleCache.findMany({
+            where: { OR: [{ key: { startsWith: inflightPrefix } }, { key: { startsWith: quiescencePrefix } }] },
+            select: { key: true, value: true, createdAt: true },
+        });
+        const submitted = pending.filter(({ key }) => key.startsWith(quiescencePrefix))
+            .map(({ value }) => submittedInsert(value));
         if (!await store.hasQuiescentInserts(submitted)) return false;
+        await settleAnalyticsClaimsBeforeErasing(store, partition, environmentId,
+            pending.filter(({ key }) => key.startsWith(inflightPrefix)));
         await store.clear(partition);
         await inTx(async tx => {
             await tx.simpleCache.deleteMany({
@@ -360,7 +401,7 @@ export async function finishHostedAnalyticsEnvironmentErasure(environmentId: str
             where: { key: `${environmentErasurePrefix}${environmentId}` }, select: { key: true, value: true },
         }), { singleStatementRead: true });
         if (!marker) return true;
-        return await createHostedAnalyticsPartitionEraser(env)(marker.value, marker.key);
+        return await createHostedAnalyticsPartitionEraser(env)(marker.value, environmentId, marker.key);
     } catch {
         log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_environment_erasure_retry_failed' });
         return false;
@@ -375,7 +416,7 @@ export async function finishPendingHostedAnalyticsEnvironmentErasures(env: NodeJ
     const erasePartition = createHostedAnalyticsPartitionEraser(env);
     for (const marker of markers) {
         try {
-            await erasePartition(marker.value, marker.key);
+            await erasePartition(marker.value, marker.key.slice(environmentErasurePrefix.length), marker.key);
         } catch {
             log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_environment_erasure_retry_failed' });
         }
@@ -790,6 +831,11 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 case 'properties': return await run(schemas.properties.input, input => clickhouse.listCatalog({ ...input, kind: 'properties', signal }));
                 case 'export': return await run(schemas.export.input, input => clickhouse.exportEvents({ ...input, signal }));
                 case 'deleteActor': return await run(schemas.deleteActor.input, async ({ partition, actorId, environmentId }) => {
+                    const pending = await db.simpleCache.findMany({
+                        where: { key: { startsWith: hostedAnalyticsInFlightPrefix(partition) } },
+                        select: { key: true, value: true, createdAt: true },
+                    });
+                    await settleAnalyticsClaimsBeforeErasing(clickhouse, partition, environmentId, pending, actorId);
                     const result = await clickhouse.deleteActor(partition, actorId);
                     if (result.deleted > 0) publishCommittedChange(environmentId);
                     return result;

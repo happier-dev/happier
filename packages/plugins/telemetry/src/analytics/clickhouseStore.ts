@@ -78,6 +78,29 @@ function encodeParameter(value: BindingValue): string {
         : String(item)).join(',')}]`;
 }
 
+const eventIdLookupParameter = {
+    // ClickHouse 24.8 applies its default http_max_field_value_size before URL decoding.
+    maxBytes: 128 * 1024,
+    // Counting the name and brackets for each submission gives an upper bound for the combined value.
+    measureBytes: (ids: readonly string[]) => new URLSearchParams({ param_ids: encodeParameter(ids) }).toString().length,
+};
+
+function* queryIdLookupSlices(queryIds: Iterable<string>): Generator<string[]> {
+    let slice: string[] = [];
+    let bytes = 0;
+    for (const queryId of queryIds) {
+        const size = eventIdLookupParameter.measureBytes([queryId]);
+        if (slice.length && bytes + size > eventIdLookupParameter.maxBytes) {
+            yield slice;
+            slice = [];
+            bytes = 0;
+        }
+        slice.push(queryId);
+        bytes += size;
+    }
+    if (slice.length) yield slice;
+}
+
 function storedProperty(key: string) {
     return `properties[{${key}:String}]`;
 }
@@ -169,7 +192,7 @@ export function createClickHouseAnalyticsStore(options: {
     queryLivePartitionCounts(partitions: readonly string[], until: number, signal?: AbortSignal): Promise<
         readonly { partition: string; events: number; pageviews: number }[]>;
     eventIdLookupParameter: Readonly<{ maxBytes: number; measureBytes(ids: readonly string[]): number }>;
-    existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
+    existingEventIds(partition: string, ids: readonly string[], actorId?: string): Promise<ReadonlySet<string>>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
     quiescentInsertIds(inserts: readonly InsertObservation[]): Promise<ReadonlySet<string>>;
     hasQuiescentInserts(inserts: readonly InsertObservation[]): Promise<boolean> } {
@@ -375,46 +398,44 @@ export function createClickHouseAnalyticsStore(options: {
         const pending = new Map(inserts.filter(({ queryId, failure }) =>
             !(failure instanceof Error && 'finishedInsertQueryId' in failure && failure.finishedInsertQueryId === queryId),
         ).map(insert => [insert.queryId, insert.writeBefore]));
-        const bounded = [...pending].filter(([, writeBefore]) => writeBefore !== undefined);
-        if (bounded.length) {
+        const boundedIds = [...pending].filter(([, writeBefore]) => writeBefore !== undefined).map(([queryId]) => queryId);
+        for (const queryIds of queryIdLookupSlices(boundedIds)) {
             // This sample is on the same single-node store as the insert. An expired query can
             // still own a block admitted earlier, so require both expiry and absence from the process list.
             const [sample] = await lookup<{ observedAt: number; runningIds: string[] }>(
                 `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
                 FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
-                { queryIds: bounded.map(([queryId]) => queryId) });
+                { queryIds });
             if (sample && Number.isSafeInteger(sample.observedAt) && Array.isArray(sample.runningIds)
                 && sample.runningIds.every(id => typeof id === 'string')) {
                 const running = new Set(sample.runningIds);
-                for (const [queryId, writeBefore] of bounded) {
+                for (const queryId of queryIds) {
+                    const writeBefore = pending.get(queryId);
                     if (writeBefore !== undefined && sample.observedAt >= writeBefore && !running.has(queryId)) {
                         pending.delete(queryId);
                     }
                 }
             }
         }
-        if (!pending.size) return pending;
-        const rows = await lookup<{ query_id: string }>(
-            `SELECT DISTINCT query_id FROM system.query_log
-            WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
-            AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
-            { queryIds: [...pending.keys()] });
-        for (const row of rows) pending.delete(row.query_id);
+        for (const queryIds of queryIdLookupSlices(pending.keys())) {
+            const rows = await lookup<{ query_id: string }>(
+                `SELECT DISTINCT query_id FROM system.query_log
+                WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
+                AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
+                { queryIds });
+            for (const row of rows) pending.delete(row.query_id);
+        }
         return pending;
     }
 
     return {
-        eventIdLookupParameter: {
-            // ClickHouse 24.8 applies its default http_max_field_value_size before URL decoding.
-            maxBytes: 128 * 1024,
-            // Counting the name and brackets for each submission gives an upper bound for the combined value.
-            measureBytes: ids => new URLSearchParams({ param_ids: encodeParameter(ids) }).toString().length,
-        },
-        async existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
+        eventIdLookupParameter,
+        async existingEventIds(partition: string, ids: readonly string[], actorId?: string): Promise<ReadonlySet<string>> {
             if (!ids.length) return new Set();
+            const filter = actorId === undefined ? '' : ' AND actor_id = {actorId:String}';
             const rows = await lookup<{ id: string }>(
-                'SELECT DISTINCT id FROM analytics_events WHERE partition = {partition:String} AND id IN {ids:Array(String)}',
-                { partition, ids },
+                `SELECT DISTINCT id FROM analytics_events WHERE partition = {partition:String} AND id IN {ids:Array(String)}${filter}`,
+                actorId === undefined ? { partition, ids } : { partition, ids, actorId },
             );
             return new Set(rows.map(row => row.id));
         },
