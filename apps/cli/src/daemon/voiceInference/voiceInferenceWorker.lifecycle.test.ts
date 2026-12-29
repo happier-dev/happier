@@ -1027,7 +1027,9 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       transcribeAudio: async () => { throw new Error('unused'); },
     }) });
     const send = vi.fn(async (_update: unknown) => {});
-    const observation = lifecycle.getModelsStatus(null, { send }).catch(error => error);
+    const observation = lifecycle.getModelsStatus(null, {
+      send, signal: new AbortController().signal,
+    }).catch(error => error);
     try {
       await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
         kind: 'snapshot',
