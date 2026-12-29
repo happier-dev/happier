@@ -39,7 +39,6 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
-import { Encryption, openPublicShareReviewEmailsWithAvailableKeys } from '@/sync/encryption/encryption';
 import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -3027,6 +3026,7 @@ function createAccountDirectoryCredentialCustody(
         const contentRoot = retainedContentKey.contentRoot === undefined
             ? undefined : decodeBase64(retainedContentKey.contentRoot, 'base64');
         try {
+            const { Encryption } = await import('@/sync/encryption/encryption');
             const encryption = await Encryption.createFromContentKeyPair({
                 publicKey: decodeBase64(retainedContentKey.publicKey, 'base64'),
                 machineKey,
@@ -3076,6 +3076,7 @@ function createAccountDirectoryCredentialCustody(
         const contentRoot = record.retainedContentKey.contentRoot === undefined
             ? undefined : decodeBase64(record.retainedContentKey.contentRoot, 'base64');
         try {
+            const { openPublicShareReviewEmailsWithAvailableKeys } = await import('@/sync/encryption/encryption');
             const addresses = await openPublicShareReviewEmailsWithAvailableKeys({
                 emails, legacyContentKey, contentRoots: contentRoot ? [contentRoot] : undefined, signal,
             });
