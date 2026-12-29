@@ -56,6 +56,7 @@ import { AppRailHoverScope } from './AppShellPeek';
 import {
     buildAppRailEntries,
     buildAppRailPlacementItems,
+    isActiveAppRailItem,
     resolveAppRailEntryColumn,
     type AppRailBotEntry,
     type AppRailBotSlot,
@@ -263,7 +264,7 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
                         entries={overflow}
                         bots={overflowBots}
                         botNeighbors={botNeighbors}
-                        active={overflow.some((entry) => entry.id === activeId)}
+                        active={overflow.some(item => isActiveAppRailItem(item, activeId))}
                         onOpen={open}
                         onCustomize={props.onCustomize}
                         renderFooter={renderFooter}
@@ -668,7 +669,7 @@ export const AppRailFooterItem = React.memo(function AppRailFooterItem(props: Re
     if (props.item.id === 'app-rail-usage' && destination) return <AppRailUsage renderTrigger={props.renderTrigger} destination={destination} />;
     if (props.item.id === 'app-rail-machines' && destination) return <AppRailMachines renderTrigger={props.renderTrigger} destination={destination}
         shortcutCommandId={entry?.shortcut}
-        selected={props.activeId === entry?.id} />;
+        selected={isActiveAppRailItem(props.item, props.activeId)} />;
     if (props.item.id === 'app-rail-updates') return <AppRailUpdates renderTrigger={props.renderTrigger} />;
     if (props.item.id === 'app-rail-account') {
         const account = <AppRailAccount showName={props.showAccountName} renderTrigger={props.renderTrigger

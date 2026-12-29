@@ -33,7 +33,7 @@ import { AppRailBotPin } from './AppRailBots';
 import { AppRailSlot } from './AppRailSlot';
 import { AppRailHoverScope } from './AppShellPeek';
 import { APP_RAIL_ICON_GLYPH_SIZE_PX, APP_RAIL_ITEM_SIZE_PX, APP_RAIL_ITEM_SLOT_PX } from './appRailMetrics';
-import type { AppRailEntry, AppRailPlacementItem } from './appRailModel';
+import { isActiveAppRailItem, type AppRailEntry, type AppRailPlacementItem } from './appRailModel';
 import {
   AppRailPopoverSideContext,
   type AppRailPopoverSide,
@@ -242,7 +242,7 @@ const AppSidebarNavigationPart = React.memo(function AppSidebarNavigationPart(
         entries={overflow}
         bots={rowBots}
         botNeighbors={botNeighbors}
-        active={overflow.some((entry) => entry.id === activeId)}
+        active={overflow.some(item => isActiveAppRailItem(item, activeId))}
         onOpen={open}
         onCustomize={customize}
         renderFooter={renderFooter}

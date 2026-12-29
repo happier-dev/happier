@@ -162,6 +162,30 @@ describe('AppRail More activation through DropdownMenu', () => {
             container.remove();
         }
     });
+    it('marks More current when the active Machines destination is in its footer entries', async () => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const entries = buildAppRailEntries(resolveCompactAppDestinations({
+            builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [],
+        }));
+        const render = (activeId: string) => <InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+            <AppRailSurface entries={entries} activeId={activeId} onOpen={() => {}}
+                preferences={{ orderedIds: [], placements: { 'app-rail-machines': 'overflow' } }}
+                renderFooter={() => null} />
+        </InboxSummaryProvider></InjectedAuthProvider>;
+        try {
+            await act(async () => root.render(render('machines')));
+            const more = () => container.querySelector<HTMLElement>('[data-testid="app-rail-more.trigger"]');
+            expect(more()?.getAttribute('aria-pressed')).toBe('true');
+            expect(more()?.tabIndex).toBe(0);
+            await act(async () => root.render(render('projects')));
+            expect(more()?.getAttribute('aria-pressed')).toBe('false');
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
     it.each(['projects', 'inbox'])('keeps one rail Tab stop on %s, visits overflow and footer with arrows, and activates only on Enter/Space', async (activeId) => {
         const container = document.createElement('div');
         document.body.appendChild(container);
