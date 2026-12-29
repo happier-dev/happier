@@ -1,3 +1,5 @@
+export { DEFAULT_WORKSPACE_ARCHIVE_EXCLUDED_TOP_LEVEL_DIRS } from '../policy/workspaceArchivePolicy.js';
+
 /** Existing file-transfer chunk and inactivity settings, shared by destinations. */
 export const FILES_TRANSFER_CHUNK_CONFIG_MAX_BYTES = 5_000_000;
 

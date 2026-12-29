@@ -321,6 +321,7 @@ describe('file transfers (download)', () => {
       })).resolves.toEqual({
         success: false,
         error: 'Zip exceeds entry count limit',
+        errorCode: 'download_too_large',
       });
 
       const result = writers.mock.results[0];
@@ -396,6 +397,7 @@ describe('file transfers (download)', () => {
     })).resolves.toEqual({
       success: false,
       error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR,
+      errorCode: 'download_too_large',
     });
   });
 
@@ -417,6 +419,7 @@ describe('file transfers (download)', () => {
     })).resolves.toEqual({
       success: false,
       error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR,
+      errorCode: 'download_too_large',
     });
   });
 

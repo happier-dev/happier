@@ -274,7 +274,7 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         expect(removeEntry).toHaveBeenCalledTimes(1);
         expect(click).not.toHaveBeenCalled();
         expect(result).toEqual({ ok: false, error: quotaError.message });
-        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: quotaError.message });
+        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: quotaError.message, reason: 'other' });
     });
 
     it('reports an explicit cancel while a browser download is receiving bytes', async () => {
@@ -310,7 +310,7 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
             });
         });
 
-        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: 'File exceeds the web download size limit' });
+        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: 'File exceeds the web download size limit', reason: 'tooLarge' });
         expect(harness.rpcRequests.some(request => request.method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK)).toBe(false);
         expect(click).not.toHaveBeenCalled();
         expect(createObjectURL).not.toHaveBeenCalled();
@@ -332,7 +332,7 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
             });
         });
 
-        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: 'Downloaded size exceeded expected size' });
+        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: 'Downloaded size exceeded expected size', reason: 'other' });
         expect(createObjectURL).not.toHaveBeenCalled();
         expect(click).not.toHaveBeenCalled();
     });

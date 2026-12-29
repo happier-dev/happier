@@ -26,6 +26,17 @@ export function describeUploadFailureReason(reason: TransferFailureReason, machi
     }
 }
 
+/** Why a download ended. What only an upload can meet (the Machine taking a file) never words one. */
+export function describeDownloadFailure(reason: TransferFailureReason, machineName: string): string {
+    switch (reason) {
+        case 'tooLarge': return t('files.transfers.failureReasons.tooLargeToDownload');
+        case 'other':
+        case 'executionUnavailable':
+        case 'unconfirmed': return t('files.transfers.failureReasons.downloadFailed');
+        default: return describeUploadFailureReason(reason, machineName);
+    }
+}
+
 export function describeUploadFailure(reason: TransferFailureReason, machineName: string, details?: FilesystemEffectFailureDetailsV1): string {
     if (details?.reason === 'upload_size_limit') {
         return t('files.transfers.failureReasons.tooLargeWithLimit', { limit: formatHappierDataBytes(details.maxBytes, { kind: 'storage', locale: getAppFormattingLocale() }) });

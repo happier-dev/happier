@@ -57,6 +57,7 @@ import type { Encryption } from '@/sync/encryption/encryption';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { getAccountSettingsRouteRouterMockRef, installAccountSettingsRouteModuleMocks } from '@/__tests__/routes/(app)/settings/accountSettingsRouteTestHelpers';
@@ -111,6 +112,24 @@ import { OPENCODE_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../packages
 
 installTokenStorageWebPlatformMocks();
 installAccountSettingsRouteModuleMocks();
+/** The rented computer's own answer to a download: the transport to its daemon, which this file has none of. */
+const guestDownloads = vi.hoisted(() => [] as Array<Readonly<{ machineId: string; rootPath: string; path: string; asZip: boolean;
+    signal: AbortSignal | null | undefined; settle: (failure?: Readonly<{ error: string; errorCode?: string }>) => void }>>);
+vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/transfers/runtime/transferRuntime')>(),
+    downloadDaemonWorkspaceFileToDestination: (async params => {
+        const answer = createDeferred<Readonly<{ error: string; errorCode?: string }> | undefined>();
+        params.signal?.addEventListener('abort', () => answer.resolve({ error: 'aborted' }), { once: true });
+        guestDownloads.push({ machineId: params.machineId, rootPath: params.rootPath, ...params.request, signal: params.signal, settle: answer.resolve });
+        const failure = await answer.promise;
+        if (failure) return { ok: false, ...failure };
+        const file = { name: 'field-guide.zip', sizeBytes: 3 };
+        await params.onInit?.(file);
+        await params.destination.writeBytes(new Uint8Array([1, 2, 3]));
+        await params.destination.close?.();
+        return { ok: true, ...file };
+    }) satisfies typeof import('@/sync/domains/transfers/runtime/transferRuntime').downloadDaemonWorkspaceFileToDestination,
+}));
 const browser = await (await import('@/dev/testkit/harness/browserRuntimeHarness')).installBrowserRuntimeForTests({
     url: 'https://encryption-settings.test', onNavigate: () => {},
 });
@@ -141,7 +160,10 @@ const { readSavedSecretReferenceInContext } = await import('@/sync/api/account/a
 const { executeSessionFollowAction } = await import('@/sync/api/session/sessionFollowApi');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { AccountEncryptionSettingsSection } = await import('./AccountEncryptionSettingsSection');
-const { renderSettingsView } = await import('@/dev/testkit');
+const { renderScreen, renderSettingsView } = await import('@/dev/testkit');
+const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+const { getActiveServerAccountScope: readActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const { Modal, ModalProvider } = await import('@/modal');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -1974,7 +1996,7 @@ async function createEnrolledComputerFixture(accountId: string) {
 /** A readable Account and one computer its Home provides, with the page open. The Home's worker, which deletes it at the provider, is `settle`. */
 async function withHomeComputer(run: (view: Readonly<{
     press: (question?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void | Promise<void> }>) => Promise<{ work: Promise<void> }>;
-    add: (name: string) => Promise<string>; addWorkingSessions: (name: string, id?: string) => Promise<void>;
+    add: (name: string) => Promise<string>; addWorkingSessions: (name: string, id?: string, path?: string) => Promise<void>;
     turnOff: () => Promise<void>; screen: Awaited<ReturnType<typeof renderSettingsView>>;
     alert: MockInstance<typeof Modal.alertAsync>; confirm: MockInstance<typeof Modal.confirm>;
     row: (id?: string) => Promise<{ desired: string; allocation: string }>; settle: (ids?: readonly string[]) => Promise<void>; mode: () => Promise<string>;
@@ -1999,7 +2021,7 @@ async function withHomeComputer(run: (view: Readonly<{
             admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: accountId }, allocation: 'bound', desired: 'start', desiredWhen: 'now',
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } })).id;
         const first = await add('Build box');
-        const addWorkingSessions = async (name: string, id = first) => {
+        const addWorkingSessions = async (name: string, id = first, path = '/home/test') => {
             const machine = await createEnrolledComputerFixture(accountId);
             await db.managedMachine.update({ where: { id }, data: { enrolledMachineId: machine.id } });
             const sessions = [{ name, status: 'in_progress' }, { name: 'Finished work', status: 'completed' }] as const;
@@ -2009,7 +2031,7 @@ async function withHomeComputer(run: (view: Readonly<{
                     ...Object.fromEntries(sessions.map(session => {
                         const sessionId = randomUUID();
                         return [sessionId, createSessionListRenderableSessionFixture({ id: sessionId, active: true,
-                            metadata: { path: '/home/test', machineId: machine.id, name: session.name }, latestTurnStatus: session.status })];
+                            metadata: { path, machineId: machine.id, name: session.name }, latestTurnStatus: session.status })];
                     })),
                 } },
             })));
@@ -2036,8 +2058,8 @@ const askedAgain = (confirm: MockInstance<typeof Modal.confirm>) => confirm.mock
 
 it('says in the one question which cloud computers go, and one yes deletes them and turns encryption on', async () => {
     await withHomeComputer(async ({ press, turnOff, screen, alert, confirm, row, settle, mode }) => {
-        const { work } = await press({ inspectReview: (summary, confirmLabel) => {
-            expect(summary).toContain('Build box');
+        const { work } = await press({ inspectReview: async (summary, confirmLabel) => {
+            expect(await readQuestionBody()).toContain('Build box');
             expect(summary).toContain('settingsAccount.encryptionCloudDeleteMessage');
             expect(summary).not.toContain('managedMachines.dependencies.busySessions');
             expect(confirmLabel).toBe('settingsAccount.encryptionCloudDeleteConfirm');
@@ -2064,7 +2086,7 @@ it.each(['cancelled', 'refused'] as const)('shows the Plain Account on reopen wh
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
     try {
         await withHomeComputer(async ({ press, alert, confirm, row, settle, mode }) => {
-            const { work } = await press({ inspectReview: summary => expect(summary).toContain('Build box') });
+            const { work } = await press({ inspectReview: async () => expect(await readQuestionBody()).toContain('Build box') });
             await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
             expect(migrations).toEqual([400]);
 
@@ -2113,8 +2135,8 @@ it.each(['cancelled', 'refused'] as const)('shows the Plain Account on reopen wh
                         .find(node => typeof node.props.onValueChange === 'function');
                     await vi.waitFor(() => expect(control()?.props).toMatchObject({ disabled: false, value: false }));
                     expect(screen.getTextContent()).not.toContain('Build box');
-                    await toggle(true, { inspectReview: (summary, confirmLabel) => {
-                        expect(summary).not.toContain('Build box');
+                    await toggle(true, { inspectReview: async (_summary, confirmLabel) => {
+                        expect(await readQuestionBody()).not.toContain('Build box');
                         expect(confirmLabel).toBe('settingsAccount.enableEncryptionConfirmTitle');
                     } });
                     expect(askedAgain(vi.mocked(Modal.confirm))).toEqual([]);
@@ -2127,21 +2149,21 @@ it.each(['cancelled', 'refused'] as const)('shows the Plain Account on reopen wh
     } finally { prompt.mockRestore(); }
 });
 
-it('lists working Sessions from both cloud computers together after their names', async () => {
+it('lists working Sessions from both cloud computers together', async () => {
     await withHomeComputer(async ({ press, add, addWorkingSessions, row }) => {
         const id = await add('Docs box');
         await addWorkingSessions('Build work');
         await addWorkingSessions('Docs work', id);
-        const { work } = await press({ approve: false, inspectReview: summary => {
+        const { work } = await press({ approve: false, inspectReview: async summary => {
+            const body = await readQuestionBody();
+            expect(body).toContain('Build box');
+            expect(body).toContain('Docs box');
             const parts = summary?.split('\n\n') ?? [];
-            const computerList = parts.findIndex(part => part.includes('Build box') && part.includes('Docs box'));
-            expect(computerList).toBeGreaterThan(parts.indexOf('settingsAccount.encryptionCloudDeleteMessage'));
             const warnings = parts.filter(part => part.startsWith('managedMachines.dependencies.busySessions'));
             expect(warnings).toHaveLength(1);
             expect(warnings[0]).toContain('Build work');
             expect(warnings[0]).toContain('Docs work');
             expect(warnings[0]).not.toContain('Finished work');
-            expect(parts.indexOf(warnings[0])).toBeGreaterThan(computerList);
         } });
         await act(async () => { await work; });
         expect(await row()).toMatchObject({ desired: 'start' });
@@ -2344,9 +2366,10 @@ it('deletes a Team-funded personal rental after approval while preserving the Te
             expect.objectContaining({ machine: expect.objectContaining({ id: first, custodianAccountId: accountId }) }),
             expect.objectContaining({ machine: expect.objectContaining({ id: teamComputer.id, custodianAccountId: accountId }) }),
         ]) });
-        const inspectReview = (summary: string | undefined) => {
-            expect(summary).toContain('Build box');
-            expect(summary).not.toContain('Team box');
+        const inspectReview = async () => {
+            const body = await readQuestionBody();
+            expect(body).toContain('Build box');
+            expect(body).not.toContain('Team box');
         };
         const cancelled = await press({ approve: false, inspectReview });
         await act(async () => { await cancelled.work; });
@@ -2394,11 +2417,10 @@ it('asks about a cloud computer that only appeared after the yes, and about no o
         await vi.waitFor(async () => expect(await row(id)).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
         await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }));
         expect(askedAgain(confirm)).toHaveLength(1);
-        expect(JSON.stringify(askedAgain(confirm))).toContain('Docs box');
-        expect(JSON.stringify(askedAgain(confirm))).not.toContain('Build box');
-        const paragraphs = askedAgain(confirm)[0]?.[2]?.messageParagraphs?.map(({ text }) => text) ?? [];
-        expect(paragraphs.at(-1)).toBe(t('managedMachines.dependencies.busySessions', { sessions: 'Docs work' }));
-        expect(paragraphs.at(-2)).toContain('Docs box');
+        const body = await readQuestionBody();
+        expect(body).toContain('Docs box');
+        expect(body).not.toContain('Build box');
+        expect(askedAgain(confirm)[0]?.[1]).toContain(t('managedMachines.dependencies.busySessions', { sessions: 'Docs work' }));
         await settle();
         await settle([id]);
         await act(async () => { await work; });
@@ -2444,6 +2466,188 @@ it('names the cloud computer that could not be deleted, keeps the Account readab
         expect(await row()).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
         expect(migrations).toEqual([400, 400, 200]);
         expect(await mode()).toBe('e2ee');
+    });
+});
+
+/** The question as the person sees it: its body and its footer, which `Modal.show` was given. */
+async function openQuestion() {
+    const config = vi.mocked(Modal.show).mock.calls.filter(([shown]) => shown.chrome?.testID === 'actions.confirmation-review.modal').at(-1)?.[0];
+    if (!config) throw new Error('Expected the question');
+    function Card() {
+        const [open, setOpen] = React.useState(true);
+        const [footer, setFooter] = React.useState<React.ReactNode>(null);
+        const setChrome = React.useCallback((chrome: Readonly<{ kind: string; footer?: React.ReactNode }> | null) => setFooter(chrome?.footer ?? null), []);
+        const close = React.useCallback(() => setOpen(false), []);
+        const content = React.useMemo(() => React.createElement(config!.component, { ...config!.props, onClose: close, setChrome }), [close, setChrome]);
+        return open ? <>{content}{footer}</> : null;
+    }
+    return renderScreen(<Card />);
+}
+
+async function readQuestionBody() {
+    const card = await openQuestion();
+    const text = card.getTextContent();
+    await card.unmount();
+    return text;
+}
+
+const DOWNLOAD = 'cloud-computer-files.download:/home/test/field-guide';
+const DELETE = 'actions.confirmation-review.decision-approve';
+
+function clearGuestDownloads() {
+    guestDownloads.length = 0;
+    const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:field-guide');
+    onTestFinished(() => { url.mockRestore(); });
+}
+
+it('downloads a workspace from the question, and deletes only once its file is there', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, row, settle, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { work } = await press({ inspectReview: async () => {
+            const card = await openQuestion();
+            expect(card.getTextContent()).toContain('Build box');
+            expect(card.getTextContent()).toContain('field-guide');
+            await card.pressByTestIdAsync(DOWNLOAD);
+            expect(guestDownloads).toMatchObject([{ rootPath: '/home/test/field-guide', path: '/home/test/field-guide', asZip: true }]);
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBe(true);
+            expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudDownloadRunning');
+            await act(async () => { guestDownloads[0]!.settle(); });
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudDownloaded'));
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBeUndefined();
+            expect(await row()).toMatchObject({ desired: 'start' });
+            await card.pressByTestIdAsync(DELETE);
+            await card.unmount();
+        } });
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        await settle();
+        await act(async () => { await work; });
+        expect(await mode()).toBe('e2ee');
+    });
+});
+
+it('says why a download failed and holds Delete until it is there or skipped', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, row, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { work } = await press({ approve: false, inspectReview: async () => {
+            const card = await openQuestion();
+            await card.pressByTestIdAsync(DOWNLOAD);
+            await act(async () => { guestDownloads[0]!.settle({ error: 'Zip exceeds total input size limit', errorCode: 'download_too_large' }); });
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('files.transfers.failureReasons.tooLargeToDownload'));
+            expect(card.getTextContent()).not.toContain('Zip exceeds');
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBe(true);
+            await card.pressByTestIdAsync('cloud-computer-files.retry:/home/test/field-guide');
+            expect(guestDownloads).toHaveLength(2);
+            await act(async () => { guestDownloads[1]!.settle({ error: 'gone', errorCode: 'machine_carrier_unavailable' }); });
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('files.transfers.failureReasons.carrierUnavailable'));
+            await card.pressByTestIdAsync('cloud-computer-files.skip:/home/test/field-guide');
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBeUndefined();
+            await card.unmount();
+        } });
+        await act(async () => { await work; });
+        expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([]);
+        expect(await mode()).toBe('plain');
+    });
+});
+
+it('stops the download and changes nothing when the person cancels the question meanwhile', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, row, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { work } = await press({ approve: false, inspectReview: async () => {
+            const card = await openQuestion();
+            await card.pressByTestIdAsync(DOWNLOAD);
+            await card.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+            expect(guestDownloads[0]!.signal?.aborted).toBe(true);
+            await card.unmount();
+        } });
+        await act(async () => { await work; });
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+        expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([]);
+        expect(await mode()).toBe('plain');
+    });
+});
+
+it('offers no download for a computer without a workspace and deletes it with one press', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, row, settle, mode }) => {
+        const { work } = await press({ inspectReview: async () => {
+            const card = await openQuestion();
+            expect(card.getTextContent()).toContain('Build box');
+            expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudNoWorkspace');
+            expect(card.getTextContent()).not.toContain('settingsAccount.encryptionCloudFilesHint');
+            await card.pressByTestIdAsync(DELETE);
+            await card.unmount();
+        } });
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        await settle();
+        await act(async () => { await work; });
+        expect(guestDownloads).toEqual([]);
+        expect(await mode()).toBe('e2ee');
+    });
+});
+
+it('offers no download from a computer that is off, says so, and still deletes it with one press', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, first, row, settle, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { enrolledMachineId } = await db.managedMachine.findUniqueOrThrow({ where: { id: first }, select: { enrolledMachineId: true } });
+        await act(async () => { await publishMachineInventoryForTest(readActiveServerAccountScope()!, [createMachineFixture({ id: enrolledMachineId!, active: false, activeAt: 0 })]); });
+        const { work } = await press({ inspectReview: async () => {
+            const card = await openQuestion();
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudFilesOff'));
+            expect(card.findByTestId(DOWNLOAD)).toBeNull();
+            await card.pressByTestIdAsync(DELETE);
+            await card.unmount();
+        } });
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        await settle();
+        await act(async () => { await work; });
+        expect(guestDownloads).toEqual([]);
+        expect(await mode()).toBe('e2ee');
+    });
+});
+
+it('offers the same downloads when it asks about a computer the first question could not name', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, row, settle, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        refusedPath = '/v1/machines/managed/actions/list';
+        const { work } = await press({ inspectReview: () => { refusedPath = undefined; } });
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        const card = await openQuestion();
+        expect(card.getTextContent()).toContain('Build box');
+        await card.pressByTestIdAsync(DOWNLOAD);
+        expect(guestDownloads).toMatchObject([{ rootPath: '/home/test/field-guide', asZip: true }]);
+        await card.unmount();
+        await settle();
+        await act(async () => { await work; });
+        expect(await mode()).toBe('e2ee');
+    });
+});
+
+it('names the one of two cloud computers that could not be deleted and keeps the Account readable', async () => {
+    await withHomeComputer(async ({ press, add, screen, first, row, settle, mode }) => {
+        const second = await add('Docs box');
+        setRuntimeFetch((input, init) => new URL(String(input)).pathname === '/v1/machines/managed/controller/admit-control'
+            && String(init?.body).includes(second)
+            ? Promise.resolve(Response.json({ code: 'credential_unavailable' }, { status: 409 })) : homeFetch(input, init));
+        try {
+            const { work } = await press();
+            await vi.waitFor(async () => expect(await row(first)).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+            await settle([first]);
+            await act(async () => { await work; });
+        } finally { setRuntimeFetch(homeFetch); }
+        expect(screen.findByTestId('settings-account-encryption-cloud-problem')).toBeTruthy();
+        expect(screen.findByTestId(`settings-account-encryption-cloud-computer:${second}`)).toBeTruthy();
+        expect(screen.findByTestId(`settings-account-encryption-cloud-computer:${first}`)).toBeNull();
+        expect(await row(first)).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+        expect(await row(second)).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([400]);
+        expect(await mode()).toBe('plain');
     });
 });
 

@@ -159,6 +159,22 @@ describe('resolveWorkspaceFileDownloadSource', () => {
         expect(archive.includes(Buffer.from('hello.txt'))).toBe(true);
     });
 
+    it('says in its code that a folder is too large for one archive', async () => {
+        const root = createWorkspace();
+        mkdirSync(join(root, 'project', '.git'), { recursive: true });
+        for (const name of ['a.txt', 'b.txt', '.git/history']) writeFileSync(join(root, 'project', name), 'file');
+        const { configuration } = await import('@/configuration');
+        const limit = vi.spyOn(configuration, 'filesZipMaxEntryCount', 'get');
+        try {
+            const request = { workingDirectory: root, path: 'project', asZip: true };
+            limit.mockReturnValue(1);
+            await expect(resolveWorkspaceFileDownloadSource(request)).resolves.toMatchObject({ success: false, errorCode: 'download_too_large' });
+            // What the archive leaves out doesn't count.
+            limit.mockReturnValue(2);
+            await expect(resolveWorkspaceFileDownloadSource(request)).resolves.toMatchObject({ success: true });
+        } finally { limit.mockRestore(); }
+    });
+
     it('confines a publication download despite a broader OS-user policy, including symlink escapes', async () => {
         const root = createWorkspace();
         mkdirSync(join(root, 'workspace'));
@@ -330,6 +346,7 @@ describe('resolveWorkspaceFileDownloadSource', () => {
         ).resolves.toEqual({
             success: false,
             error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR,
+            errorCode: 'download_too_large',
         });
     });
 });

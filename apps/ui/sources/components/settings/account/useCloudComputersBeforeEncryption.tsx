@@ -1,21 +1,20 @@
 import * as React from 'react';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { isManagedMachineGoneForGood } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 
 import { confirmActionReview } from '@/components/approvals/ActionConfirmationReview';
+import { ACCOUNT_SETTINGS } from '@/components/settings/account/accountSettings';
+import { CloudComputerFilesBeforeDelete, type CloudComputerFacts } from '@/components/settings/account/CloudComputerFilesBeforeDelete';
 import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
 import { Item } from '@/components/ui/lists/Item';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { ManagedMachineReadError, readManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
 import { buildManagedMachineDeleteInput, readManagedMachineDeleteRefusal, readManagedMachineDeleteSubject, readManagedMachineWorkingSessionNames, sendAnsweredManagedMachineDelete,
 } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { readPresetsAllowingCloudRuns, type CloudRunsPreset } from '@/components/settings/machines/managed/machinePresetCloudRuns';
 import { retainManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
-import { Modal } from '@/modal';
 import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -89,7 +88,7 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
             // Only one the switch's question couldn't name is asked about here.
             const unnamed = toDelete.filter(({ machine }) => !agreed.has(machine.id));
             if (unnamed.length > 0 && !await confirmCloudComputersDelete(unnamed.map(({ machine }) => readFacts(machine)),
-                workingSessionsOn(scope, unnamed), leaving.signal)
+                workingSessionsOn(scope, unnamed), scope.serverId, leaving.signal)
                 || leaving.signal.aborted) return 'stopped';
 
             setState({ kind: 'deleting', computers: rows });
@@ -142,7 +141,6 @@ type ConfirmationPresenter = NonNullable<ActionExecutorDeps['presentUserActionCo
 type DeleteAnswer = ReturnType<typeof readManagedMachineDeleteSubject>;
 type Inventory = ReturnType<typeof retainManagedMachineInventory>;
 type InventoryMachine = NonNullable<ReturnType<Inventory['getMachine']>>;
-type CloudComputerFacts = Readonly<{ name: string; size?: HomeComputeSizeV1 }>;
 
 function readOwnHomeComputers(inventory: Inventory, scope: ActiveServerAccountScopeLifetime['scope']): readonly InventoryMachine[] {
     const read = inventory.getSnapshot();
@@ -168,18 +166,16 @@ async function readComputersToDelete(lifetime: ActiveServerAccountScopeLifetime 
 }
 
 function readFacts(machine: InventoryMachine): CloudComputerFacts {
-    return { name: readName(machine), size: readManagedMachineIncludedHours(machine)?.size };
+    return { name: readName(machine), size: readManagedMachineIncludedHours(machine)?.size,
+        ...(machine.enrolledMachineId ? { machineId: machine.enrolledMachineId } : {}) };
 }
-
-const sizeText = (size: HomeComputeSizeV1 | undefined) => size ? cloudComputerSizeText(size) : '';
 
 function workingSessionsOn(scope: ActiveServerAccountScopeLifetime['scope'], computers: readonly Readonly<{ machine: InventoryMachine }>[]): readonly string[] {
     return readManagedMachineWorkingSessionNames(scope, computers.flatMap(({ machine }) => machine.enrolledMachineId ? [machine.enrolledMachineId] : []));
 }
 
-function cloudComputerDeleteParagraphs(computers: readonly CloudComputerFacts[], workingSessionNames: readonly string[]): string[] {
+function cloudComputerDeleteParagraphs(workingSessionNames: readonly string[]): string[] {
     return [t('settingsAccount.encryptionCloudDeleteMessage'),
-        computers.map(({ name, size }) => [name, sizeText(size)].filter(Boolean).join(' · ')).join('\n'),
         ...(workingSessionNames.length ? [t('managedMachines.dependencies.busySessions', { sessions: workingSessionNames.join(', ') })] : [])];
 }
 
@@ -193,16 +189,23 @@ export function confirmEncryptionSwitch({ actionId, input, preview, context }: P
         actionId, actionArgs: input, preview, summaryPlacement: 'host',
         title: title ?? t('approvals.untitled'),
         summary: [summary, ...(cloudRunsStop ? [t('settingsAccount.encryptionCloudRunsStop')] : []),
-            ...(deletes ? cloudComputerDeleteParagraphs(computers, workingSessionNames) : [])].filter(Boolean).join('\n\n') || null,
+            ...(deletes ? cloudComputerDeleteParagraphs(workingSessionNames) : [])].filter(Boolean).join('\n\n') || null,
         confirmLabel: deletes ? t('settingsAccount.encryptionCloudDeleteConfirm') : confirmLabel ?? t('approvals.approve'),
-        irreversible: false, destructive: deletes, serverId, ...(context.signal ? { signal: context.signal } : {}),
+        irreversible: false, destructive: deletes, serverId,
+        ...(deletes ? { renderDetails: onHold => <CloudComputerFilesBeforeDelete serverId={serverId} computers={computers} onHold={onHold} /> } : {}),
+        ...(context.signal ? { signal: context.signal } : {}),
     });
 }
 
-export function confirmCloudComputersDelete(computers: readonly CloudComputerFacts[], workingSessionNames: readonly string[], signal?: AbortSignal): Promise<boolean> {
-    return Modal.confirm(t('settingsAccount.encryptionCloudDeleteTitle'), undefined, {
-        messageParagraphs: cloudComputerDeleteParagraphs(computers, workingSessionNames).map(text => ({ text })),
-        cancelText: t('common.keep'), confirmText: t('settingsAccount.encryptionCloudDeleteConfirm'), destructive: true, signal,
+export function confirmCloudComputersDelete(computers: readonly CloudComputerFacts[], workingSessionNames: readonly string[],
+    serverId: string | null, signal?: AbortSignal): Promise<boolean> {
+    return confirmActionReview({
+        actionId: 'settings.invoke', preview: undefined, summaryPlacement: 'host',
+        actionArgs: { anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor, input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' } },
+        title: t('settingsAccount.encryptionCloudDeleteTitle'), summary: cloudComputerDeleteParagraphs(workingSessionNames).join('\n\n'),
+        confirmLabel: t('settingsAccount.encryptionCloudDeleteConfirm'), irreversible: false, destructive: true, serverId,
+        renderDetails: onHold => <CloudComputerFilesBeforeDelete serverId={serverId} computers={computers} onHold={onHold} />,
+        ...(signal ? { signal } : {}),
     });
 }
 

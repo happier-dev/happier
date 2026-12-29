@@ -176,7 +176,7 @@ describe('workspace file native download actions through the prepared carrier', 
         await act(async () => {
             await expect(transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Cache deletion failed') });
         });
-        expect(transfers.api().downloadState).toEqual({ status: 'error', error: expect.stringContaining('Cache deletion failed') });
+        expect(transfers.api().downloadState).toEqual({ status: 'error', error: expect.stringContaining('Cache deletion failed'), reason: 'other' });
         await act(async () => {
             expect(await transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).toEqual({ ok: true });
         });
@@ -253,7 +253,7 @@ describe('workspace file native download actions through the prepared carrier', 
         actions.saveFile.mockRejectedValue(new Error('Document write failed'));
         const transfers = await renderTransfers();
         await act(async () => { expect(await transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).toEqual({ ok: false, error: 'Document write failed' }); });
-        expect(transfers.api().downloadState).toEqual({ status: 'error', error: 'Document write failed' });
+        expect(transfers.api().downloadState).toEqual({ status: 'error', error: 'Document write failed', reason: 'other' });
         expect((await fs).files.size).toBe(0);
     });
 
