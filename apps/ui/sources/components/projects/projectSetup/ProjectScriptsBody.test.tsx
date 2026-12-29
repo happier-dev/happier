@@ -274,7 +274,7 @@ function presentDefinition(
 const declared = {
   version: 1,
   scripts: { test: { source: nativeRef('test') } },
-};
+} satisfies ProjectManifestV1;
 
 describe('Project task Saved Secret bindings (owner decision 2026-11-05)', () => {
   it('offers Project-scoped Secret selection after a refused Run without replaying it', async () => {

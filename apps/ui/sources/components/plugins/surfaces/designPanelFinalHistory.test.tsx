@@ -77,7 +77,7 @@ it.each([
         lifetimeSignal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted });
     const handleRead = createPluginSurfaceResourceReadHandler({ pluginId: DESIGN_PLUGIN_ID, hostResourceStore: mountedStore });
     const surface = createPluginSurfaceContextFixture({
-        mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
+        mount: { kind: 'embedded', role: 'widget', presentation: 'content' }, target: { kind: 'session', sessionId: session.sessionId },
         accountScope: { serverId: session.serverId, accountId },
     });
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface,
