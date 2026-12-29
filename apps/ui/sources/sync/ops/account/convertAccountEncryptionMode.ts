@@ -269,6 +269,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             }
         };
         const homeRequest = capturedRequest.request;
+        const migrationScope = capturedRequest;
         const target = capturedRequest.target;
         // Terminal cleanup remains bound to the old Home/Account even after its active scope retires.
         const cleanupRequest = createServerFetchAtEndpoint({ endpointUrl: target.serverUrl,
@@ -374,10 +375,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const readSharingInventory = async () => {
             let artifactShares: ItemSharesV1 | undefined;
             const [todoRows, artifactRows, discussionsInventory, pluginDataInventory, machinePresetShares] = await Promise.all([
-                fetchAccountEncryptionMigrationKvInventory({ namespace: 'todo', credentials, request: homeRequest, scope: capturedRequest }),
-                fetchAccountEncryptionMigrationArtifactInventory({ credentials, request: homeRequest, scope: capturedRequest,
+                fetchAccountEncryptionMigrationKvInventory({ namespace: 'todo', credentials, request: homeRequest, scope: migrationScope }),
+                fetchAccountEncryptionMigrationArtifactInventory({ credentials, request: homeRequest, scope: migrationScope,
                     encryptionMode: currentness.mode, onShares: shares => { artifactShares = shares; } }),
-                fetchAccountEncryptionMigrationDiscussionInventory({ request: homeRequest, token: credentials.token, scope: capturedRequest }),
+                fetchAccountEncryptionMigrationDiscussionInventory({ request: homeRequest, token: credentials.token, scope: migrationScope }),
                 readAccountEncryptionMigrationPluginDataInventory(homeRequest, params.signal),
                 nextMode === 'e2ee' && expectedAudience ? readMachinePresetShares({
                     scope: homeScope, homeId: expectedAudience.serverIdentityId, request: homeRequest, readOwnedMachines, signal: params.signal,
