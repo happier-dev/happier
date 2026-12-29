@@ -18,6 +18,7 @@ import type {
     AgentExternalSessionsResolvedIdentity,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
+    ExternalAgentObservationLeafFactV1,
     ExternalAgentObservationSnapshotV1,
     ExternalSessionStatusDemandDaemonMessageV1,
 } from '@happier-dev/protocol';
@@ -461,6 +462,73 @@ describe('composed External Session observation demand', () => {
         await registration.dispose();
         expect(connectionListenerCount).toBe(1);
         expect(transcriptOrFollowFetches).toEqual([]);
+    });
+
+    it('settles to Idle when OpenCode invalidates a blocked Working status read', async () => {
+        const createOpenCodeObservation = await loadOpenCodeObservationFactory();
+        const subscription = Promise.withResolvers<OpenCodeSubscription>();
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const endpoint = 'http://127.0.0.1:49196';
+        const remoteSessionId = 'ses-external';
+        let reads = 0;
+        const readManagedEndpoint: AgentExternalSessionsManagedEndpointRead = async ({ pathAndQuery }) => {
+            expect(new URL(pathAndQuery, endpoint).pathname).toBe('/session/status');
+            const type = ++reads === 1 ? 'busy' : 'idle';
+            if (type === 'busy') {
+                started.resolve();
+                await release.promise;
+            }
+            return {
+                ok: true, status: 200, statusText: 'OK',
+                headers: { 'content-type': 'application/json' },
+                body: Response.json({ [remoteSessionId]: { type } }).body,
+            };
+        };
+        const contribution = createOpenCodeObservation({
+            env: { HAPPIER_OPENCODE_SERVER_URL: endpoint },
+            now: () => reads + 1_000,
+            subscribeGlobalEvents: async (input) => {
+                subscription.resolve(input);
+                await new Promise<void>((resolve) => input.signal.addEventListener('abort', () => resolve(), { once: true }));
+            },
+        });
+        const source = linkedSource(remoteSessionId, endpoint, '/work/project');
+        const { resourceKey, linkKey } = contribution.describeResource(source);
+        const resource = { pluginId: 'happier.agent.opencode', agentLocalId: 'opencode', occurrenceId: '1', resourceKey };
+        const reconciler = createExternalSessionObservationReconciler({
+            acquireObserver: async ({ requestReconcile, requestTranscriptRefresh, signal, emit }) =>
+                await contribution.observeResource({
+                    resourceKey, signal, requestReconcile, requestTranscriptRefresh, emit, managedEndpointRead: readManagedEndpoint,
+                }),
+            reconcileResource: async (request) => await contribution.reconcileResource({
+                ...request, resourceKey, managedEndpointRead: readManagedEndpoint,
+            }),
+        });
+        const facts: ExternalAgentObservationLeafFactV1[] = [];
+        try {
+            await reconciler.reconcileLink({
+                resource,
+                link: { sessionId: 'session-external', linkGeneration: 'link-1', linkKey, linkedSource: source, changeObservation: 'observe_resource' },
+                demand: { passiveEvent: true, persistedPolicy: false, fallbackDemand: true },
+                onFacts: (received) => facts.push(...received),
+            });
+            const { onEvent } = await subscription.promise;
+            const delivery = { provenance: 'accepted-live', connectionGeneration: 1 } as const;
+            onEvent({ type: 'session.status', properties: { sessionID: remoteSessionId, status: { type: 'busy' } } }, delivery);
+            await started.promise;
+            onEvent({ type: 'session.status', properties: { sessionID: remoteSessionId, status: { type: 'idle' } } }, delivery);
+            onEvent({ type: 'session.idle', properties: { sessionID: remoteSessionId } }, delivery);
+            const settled = reconciler.reconcileResource(resource);
+            release.resolve();
+            await settled;
+            expect(facts.filter((fact) => fact.kind === 'turn_phase').map((fact) => fact.value))
+                .toEqual(['working', 'idle']);
+            expect(reads).toBe(2);
+        } finally {
+            release.resolve();
+            await reconciler.dispose();
+        }
     });
 
     it('admits correlated and gap refresh only through current transcript demand', async () => {
