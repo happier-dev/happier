@@ -4,6 +4,7 @@ import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion
 import { bindAdmittedDetachedReviewRunPorts, bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { refuseExecutionRunOutsideCallerLimits, type ExecutionRunCallerLimits } from '@/agent/runtime/bridges/executionRun/callerLimits';
 import { narrowWorkAuthority } from '@/agent/runtime/bridges/executionRun/takeExecutionRunInput';
+import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputCausalPermissionAuthorityV1';
 import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
@@ -1826,6 +1827,9 @@ export function createExecutionRunRpcActionExecutor(
             actionRequestAttributionV1: callerContext.actionRequestAttributionV1, sessionActionOrigin: callerContext.sessionActionOrigin,
           }, starter.accountId);
         if (!ownerAccountId || typeof actionRequestAttributionV1 === 'string') return invalidParams();
+        const workAuthority = callerContext.causalPermissionAuthority == null ? undefined
+          : SessionInputCausalPermissionAuthorityV1Schema.safeParse(callerContext.causalPermissionAuthority);
+        if (workAuthority?.success === false) return invalidParams();
         const { modelId, modelSelection, teamCredentialModel } = selected.selection;
         const grant = callerContext.externalActionCredential?.grant;
         const callerInputConstraints = callerContext.callerInputConstraints
@@ -1847,8 +1851,8 @@ export function createExecutionRunRpcActionExecutor(
           runtimeAccountId: ownerAccountId, defaultSessionId: sessionId, serverId: host.serverId,
           actionRequestAttributionV1, signal: callerContext.signal,
           [personRunStarterAccountId]: starter.accountId,
-          causalPermissionAuthority: callerContext.causalPermissionAuthority
-            ? narrowWorkAuthority(callerContext.causalPermissionAuthority, selected.ceiling)
+          causalPermissionAuthority: workAuthority
+            ? narrowWorkAuthority(workAuthority.data, selected.ceiling)
             : { kind: 'admittedSessionInputV1', admittedPermissionCeiling: selected.ceiling },
           ...(personAtHost && origin && isExecutionRunDraftLaunchOriginV1(origin, sessionId)
             ? { executionRunLaunchOrigin: origin } : {}),
