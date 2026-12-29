@@ -54,32 +54,21 @@ function ListingPreview({ item, lifetime }: Readonly<{
   return <Item title={t('capabilities.store.community.listing.previewUnavailable')} mode="info" showChevron={false} />;
 }
 
-export function CommunityReportListing({ lifetime, reportId, readAt }: Readonly<{
-  lifetime: ServerAccountScopeLifetime;
-  reportId: string;
-  readAt: number | null;
-}>) {
-  const router = useRouter();
+export function useCommunityReportListing(
+  lifetime: ServerAccountScopeLifetime | null,
+  reportId: string,
+  readAt: number | null,
+) {
   const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
   const [result, setResult] = React.useState<HomeGovernanceQueryOutcome<CommunityIndexReportedListingV1> | null>(null);
-  const compareRequest = React.useRef<AbortController | null>(null);
-  const comparisonModal = React.useRef<string | null>(null);
 
-  React.useLayoutEffect(() => {
-    setResult(null);
-    return () => {
-      compareRequest.current?.abort();
-      if (comparisonModal.current) Modal.hide(comparisonModal.current);
-      comparisonModal.current = null;
-    };
-  }, [lifetime, reportId, attempt]);
-
+  React.useLayoutEffect(() => { setResult(null); }, [lifetime, reportId, attempt]);
   React.useEffect(() => {
+    if (!lifetime) return;
     const controller = new AbortController();
     const isCurrent = () => !controller.signal.aborted && lifetime.isCurrent();
     function settle(outcome: HomeGovernanceQueryOutcome<CommunityIndexReportedListingV1>) {
-      if (!isCurrent()) return;
-      setResult(shown => outcome.kind === 'succeeded' || shown?.kind !== 'succeeded' ? outcome : shown);
+      if (isCurrent()) setResult(outcome);
     }
     void readCommunityIndexReportedListing({ scope: lifetime.scope, reportId, signal: controller.signal, isCurrent }).then(
       settle,
@@ -87,6 +76,24 @@ export function CommunityReportListing({ lifetime, reportId, readAt }: Readonly<
     );
     return () => controller.abort();
   }, [lifetime, reportId, attempt, readAt]);
+  return { result, retry };
+}
+
+export function CommunityReportListing({ lifetime, reportId, result, retry }: Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  reportId: string;
+  result: ReturnType<typeof useCommunityReportListing>['result'];
+  retry: () => void;
+}>) {
+  const router = useRouter();
+  const compareRequest = React.useRef<AbortController | null>(null);
+  const comparisonModal = React.useRef<string | null>(null);
+
+  React.useLayoutEffect(() => () => {
+    compareRequest.current?.abort();
+    if (comparisonModal.current) Modal.hide(comparisonModal.current);
+    comparisonModal.current = null;
+  }, [lifetime, reportId]);
 
   async function compare(compareVersion: string) {
     compareRequest.current?.abort();
@@ -102,7 +109,6 @@ export function CommunityReportListing({ lifetime, reportId, readAt }: Readonly<
         void Modal.alertAsync(t('common.error'), homeGovernanceFailureNotice(outcome.failure, { effect: 'read' }).body);
         return;
       }
-      setResult(outcome);
       const { preview, comparison } = outcome.value;
       if (!preview || !comparison) {
         void Modal.alertAsync(t('common.error'), t('capabilities.store.community.listing.previewUnavailable'));

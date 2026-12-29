@@ -1467,6 +1467,43 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real' });
     });
 
+    it('admits report detail and a moderated write against the same publisher authority', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const [owner, admin, member] = await Promise.all([
+            db.account.create({ data: { publicKey: 'report-authority-owner', homeRole: 'owner', encryptionMode: 'plain' } }),
+            db.account.create({ data: { publicKey: 'report-authority-admin', homeRole: 'admin', encryptionMode: 'plain' } }),
+            db.account.create({ data: { publicKey: 'report-authority-member', encryptionMode: 'plain' } }),
+        ]);
+        const [ownerToken, adminToken] = await Promise.all([owner, admin].map(account =>
+            auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } })));
+        async function createReport(publisherAccountId: string, slug: string) {
+            const listing = await db.communityIndexListing.create({ data: {
+                publisherAccountId, publisherByline: 'Publisher', slug, kind: 'designSystem', title: 'Review pending',
+                summary: '', markdownDescription: '', galleryKeys: [], tags: [], license: 'CC0-1.0', status: 'live',
+            } });
+            return db.communityIndexReport.create({ data: { listingId: listing.id, kind: 'abuse', details: 'Incorrect attribution' } });
+        }
+        const [protectedReport, ordinaryReport] = await Promise.all([
+            createReport(owner.id, 'reported-owner-listing'), createReport(member.id, 'reported-member-listing'),
+        ]);
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const read = (reportId: string, token: string) => app.inject({
+                url: `${moderationReportsPath}?reportId=${reportId}`, headers: bearer(token),
+            });
+            const dismiss = (reportId: string) => app.inject({ method: 'POST', url: `${moderationReportsPath}/${reportId}/dismiss`,
+                headers: bearer(adminToken), payload: { reason: 'Reviewed for attribution' } });
+            expect((await read(protectedReport.id, adminToken)).statusCode).toBe(403);
+            expect((await dismiss(protectedReport.id)).statusCode).toBe(403);
+            expect((await read(protectedReport.id, ownerToken)).statusCode).toBe(200);
+            expect((await read(ordinaryReport.id, adminToken)).statusCode).toBe(200);
+            expect((await dismiss(ordinaryReport.id)).statusCode).toBe(200);
+            const audit = await app.inject({ method: 'POST', url: '/v1/home/audit/list', headers: bearer(ownerToken), payload: {} });
+            const decisions = audit.json().items.filter((event: { action: string }) => event.action === 'community_index.report.dismissed');
+            expect(decisions).toEqual([expect.objectContaining({ actor: expect.objectContaining({ accountId: admin.id }),
+                summary: { slug: 'reported-member-listing', reportId: ordinaryReport.id, reason: 'Reviewed for attribution' } })]);
+        }, { authentication: 'real' });
+    });
+
     it('keeps moderation reports reviewable after legacy publisher deletion withdraws a listing', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const [publisher, operator] = await Promise.all([

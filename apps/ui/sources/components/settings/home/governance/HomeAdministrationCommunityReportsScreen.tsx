@@ -35,7 +35,7 @@ import { HomeAdministrationSection } from './HomeAdministrationSection';
 import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
-import { CommunityReportListing } from './CommunityReportListing';
+import { CommunityReportListing, useCommunityReportListing } from './CommunityReportListing';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
 import {
   communityReportKindLabel,
@@ -117,9 +117,13 @@ function CommunityReportPane(
   const lifetime = context.credentialLifetime;
   const [pending, setPending] = React.useState<DecisionOperation | null>(null);
   const inFlightRef = React.useRef(false);
-  const canDecide =
-    context.mutationsAvailable &&
-    context.projection.capabilities.manageAccounts;
+  const canRequestDecision = context.mutationsAvailable && context.projection.capabilities.manageAccounts;
+  const { result: reportedListing, retry: retryReportedListing } = useCommunityReportListing(
+    listingOpen || canRequestDecision ? lifetime : null, report.id, props.readAt,
+  );
+  // The exact report read admits the actor against this publisher through Home's moderation policy.
+  const canDecide = canRequestDecision && reportedListing?.kind === 'succeeded';
+  const decisionFailure = canRequestDecision && reportedListing?.kind === 'failed' ? reportedListing.failure : null;
   const listingOperation = report.listingOperation;
 
   /** Asks for the audited reason first; a cancelled or blank reason sends nothing. */
@@ -228,14 +232,17 @@ function CommunityReportPane(
               onPress={() => setListingOpen(open => !open)}
             />
           </ItemGroup>
-          {listingOpen ? <CommunityReportListing lifetime={lifetime} reportId={report.id} readAt={props.readAt} /> : null}
+          {listingOpen ? <CommunityReportListing lifetime={lifetime} reportId={report.id}
+            result={reportedListing} retry={retryReportedListing} /> : null}
         </>
       ) : null}
       <ItemGroup
         title={t('homeGovernance.communityReports.decision')}
         surface="none"
       >
-        {canDecide ? (
+        {canRequestDecision && !reportedListing ? (
+          <ItemLoadStateRows accessibilityLabel={t('homeGovernance.loading')} state={{ kind: 'loading' }} rows={1} />
+        ) : canDecide ? (
           <SectionButtonRow
             footnote={
               listingOperation === 'restore'
@@ -309,6 +316,8 @@ function CommunityReportPane(
             kind="denied"
             size="line"
             title={t('homeGovernance.communityReports.decisionUnavailable')}
+            reason={decisionFailure && !listingOpen ? homeGovernanceFailureNotice(decisionFailure, { effect: 'read' }).body : undefined}
+            action={decisionFailure?.retryable && !listingOpen ? { label: t('common.retry'), onPress: retryReportedListing } : undefined}
           />
         )}
       </ItemGroup>

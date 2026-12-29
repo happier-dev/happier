@@ -183,6 +183,12 @@ async function addHome(
     body: homeGovernanceProjectionFixture(projection),
   });
   harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports: REPORTS } });
+  const { listing } = reportedListingFixture();
+  for (const report of REPORTS) {
+    harness.answer(home, `GET ${REPORTS_PATH}?reportId=${report.id}`, { body: { reports: [], listing: {
+      ...listing, id: report.slug, status: report.listingOperation === 'restore' ? 'restricted' : 'live',
+    } } });
+  }
   return home;
 }
 
@@ -203,9 +209,9 @@ async function openReport(
 ) {
   await screen.pressByTestIdAsync(`home-community-reports-row:${reportId}`);
   await waitForHomeGovernance(() => {
-    expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(
-      'home-community-report-pane',
-    );
+    expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-community-report-pane');
+    expect(screen.findByTestId('home-community-report-dismiss')
+      ?? screen.findByTestId('home-community-report-decision-unavailable')).not.toBeNull();
   });
 }
 
@@ -334,6 +340,35 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     await screen.pressByTestIdAsync('home-community-reports-retry');
     await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-reports-stale')).toBeNull());
     expect(screen.findByTestId(retained)).not.toBeNull();
+  });
+
+  it('offers an administrator decisions only for the publisher that Home permits them to moderate', async () => {
+    const home = await addHome({
+      viewer: { accountId: 'account-ari', homeRole: 'admin', status: 'active' },
+      capabilities: { ...homeGovernanceProjectionFixture().capabilities, manageHomeRoles: false },
+    });
+    const { listing } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, {
+      status: 403, body: { error: 'home_governance_forbidden' },
+    });
+    harness.answer(home, `GET ${REPORTS_PATH}?reportId=report-spam`, {
+      body: { reports: [], listing: { ...listing, status: 'live' } },
+    });
+    harness.answer(home, DISMISS_PATH, { body: { ok: true } });
+    const screen = await renderReports(home);
+    await openReport(screen, 'report-notice');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-decision-unavailable')).not.toBeNull());
+    for (const operation of ['restrict', 'restore', 'purge', 'dismiss']) {
+      expect(screen.findByTestId(`home-community-report-${operation}`)).toBeNull();
+    }
+    expect(modalState.prompts).toEqual([]);
+
+    await openReport(screen, 'report-spam');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-dismiss')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-community-report-dismiss');
+    await finishDecision(screen, DISMISS_PATH);
+    await waitForHomeGovernance(() => expect(harness.requestsFor(DISMISS_PATH)).toHaveLength(1));
+    expect(harness.requestsFor(DISMISS_PATH)[0]?.input).toEqual({ reason: modalState.promptResult });
   });
 
   it('purges the selected listing through its captured Home with one confirmation', async () => {
@@ -593,7 +628,8 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: REPORTS } });
     const screen = await openReportedListing(home);
     await waitForHomeGovernance(() => expect(textUnder(screen.root)).toContain('homeGovernance.unsupportedBody'));
-    expect(screen.findByTestId('home-community-report-restrict')).not.toBeNull();
+    expect(screen.findByTestId('home-community-report-restrict')).toBeNull();
+    expect(screen.findByTestId('home-community-report-dismiss')).toBeNull();
   });
 
   it('lets an operator restore the listing from its original report without an appeal', async () => {
