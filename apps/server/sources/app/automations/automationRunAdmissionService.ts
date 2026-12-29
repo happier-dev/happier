@@ -624,7 +624,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     scopedConversationMatches: boolean;
     invocationPlacement: boolean;
     runTargetAdmission: WorkflowMachineAdmission | undefined;
-    manualAssignmentAccessDenied: boolean;
+    assignmentAccessDenied: Readonly<{ some: boolean; all: boolean }>;
     pausedBotSessionIds: ReadonlySet<string>;
     parsedTemplate?: ParsedAutomationTemplate;
     presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget; scheduledPreset?: ResolvedManagedAcquirePreset }
@@ -769,7 +769,11 @@ function prepareAutomationRunAdmission(params: Readonly<{
             || params.presetPlacement.reason === "preset_not_found"
             || params.presetPlacement.reason === "preset_archived"
             || params.presetPlacement.reason === "permission_denied");
-    const placementRefusal = cause.kind === "manual" || params.poolId === undefined && !neverStarts ? null
+    const fixedScheduleAccessDenied = cause.kind === "trigger" && cause.triggerKind === "schedule"
+        && params.request.runTargetMachineId === undefined && !usePresetTarget && params.poolId === undefined
+        && params.assignmentAccessDenied.all;
+    const placementRefusal = fixedScheduleAccessDenied ? "permission_denied"
+        : cause.kind === "manual" || params.poolId === undefined && !neverStarts ? null
         : params.presetPlacement?.kind === "unavailable" ? params.presetPlacement.reason
         : !usePresetTarget && targetAssignments.length === 0 ? "pool_no_available_machine" as const : null;
     const admissionAutomation: PreparedAutomationRunAdmission['automation'] = {
@@ -792,7 +796,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
                     : refusesScheduledPreset ? PRESET_MANAGED_BY_OTHER_MEMBER : 'target_unavailable' };
             }
         } else {
-            if (cause.kind === "manual" && params.manualAssignmentAccessDenied) {
+            if (cause.kind === "manual" && params.assignmentAccessDenied.some) {
                 return { kind: "ineligible", reason: "target_unavailable" };
             }
             return { kind: "ineligible", reason: params.invocationPlacement && cause.kind === "trigger"
@@ -1474,7 +1478,6 @@ export async function admitAutomationRunsTx(params: Readonly<{
                 && request.runTargetMachineId !== undefined ? [request.runTargetMachineId] : []),
         ] });
     const pausedBotSessionIds = new Set(pausedSessionRows.map(row => row.id));
-    const deniedAssignmentAutomationIds = new Set<string>();
     // A due schedule waits while a computer lacks the sign-in it was saved with, as its page says. Another start brings its own.
     const scheduledAutomationIds = new Set(placedAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "trigger" && cause.triggerKind === "schedule" ? [request.automationId] : []));
@@ -1487,25 +1490,33 @@ export async function admitAutomationRunsTx(params: Readonly<{
                 custodianAccountId: admission.custodianAccountId, schedule: automation })) assignmentsWithoutSignIn.add(assignment);
         }
     }
-    const automationsById = new Map(automations.map((automation) => [
-        automation.id,
-        {
+    const automationsById = new Map(automations.map((automation) => {
+        let someAccessDenied = false;
+        let deniedAvailableAssignments = 0;
+        const assignments = automation.assignments.flatMap(assignment => {
+            const availability = classifyMachineAvailabilityState(assignment.machine);
+            if (!workflowRecipes.has(automation.id)) {
+                return assignment.machine.accountId === params.accountId
+                    && availability !== "revoked" ? [assignment] : [];
+            }
+            const admission = machineAdmissions.get(assignment.machineId);
+            if (admission?.kind === "denied" && admission.code === "access_denied") {
+                someAccessDenied = true;
+                if (availability === "available") deniedAvailableAssignments += 1;
+            }
+            if (admission?.kind !== "admitted" || assignmentsWithoutSignIn.has(assignment) || availability === "revoked") return [];
+            return [{ ...assignment, admittedMachineRole: admission.role, machine: { ...assignment.machine, installationId: admission.installationId,
+                accountId: admission.custodianAccountId } }];
+        });
+        return [automation.id, {
             ...automation,
-            assignments: automation.assignments.flatMap(assignment => {
-                if (!workflowRecipes.has(automation.id)) {
-                    return assignment.machine.accountId === params.accountId
-                        && classifyMachineAvailabilityState(assignment.machine) !== "revoked" ? [assignment] : [];
-                }
-                const admission = machineAdmissions.get(assignment.machineId);
-                if (admission?.kind === "denied" && admission.code === "access_denied") {
-                    deniedAssignmentAutomationIds.add(automation.id);
-                }
-                if (admission?.kind !== "admitted" || assignmentsWithoutSignIn.has(assignment) || classifyMachineAvailabilityState(assignment.machine) === "revoked") return [];
-                return [{ ...assignment, admittedMachineRole: admission.role, machine: { ...assignment.machine, installationId: admission.installationId,
-                    accountId: admission.custodianAccountId } }];
-            }),
-        },
-    ]));
+            assignments,
+            assignmentAccessDenied: {
+                some: someAccessDenied,
+                all: deniedAvailableAssignments > 0 && deniedAvailableAssignments === automation.assignments.length,
+            },
+        }];
+    }));
     const scopedConversationMatches = new Array<boolean>(placedAdmissions.length).fill(false);
     const pendingConversationChecks: Array<{
         position: number;
@@ -1645,7 +1656,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             scopedConversationMatches: scopedConversationMatches[index] === true,
             invocationPlacement,
             runTargetAdmission: request.runTargetMachineId === undefined ? undefined : machineAdmissions.get(request.runTargetMachineId),
-            manualAssignmentAccessDenied: deniedAssignmentAutomationIds.has(request.automationId),
+            assignmentAccessDenied: cloudAutomation?.assignmentAccessDenied ?? { some: false, all: false },
             pausedBotSessionIds,
             parsedTemplate: parsedTemplatesById.get(request.automationId),
             presetPlacement,

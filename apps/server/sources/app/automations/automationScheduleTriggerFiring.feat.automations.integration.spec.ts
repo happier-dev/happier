@@ -13,10 +13,12 @@ import { setHomeSettings } from "@/app/home/settings/homeSettings";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { inTx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
+import { removeMachineAccessGrantInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { retainMachinePresenceTransitionInTx } from "@/app/presence/machinePresenceTransitions";
 import { cancelWorkflowRunTx } from "@/app/workflows/workflowRunService";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { computeAccountPqBindingDigestV1 } from "@happier-dev/protocol/auth/accountRecoveryRotation";
 import { createLegacyCredentialFixtureIdentity } from "@/app/api/routes/connect/testkit/qualifiedConnectedAccountFixtureIdentity";
@@ -678,6 +680,66 @@ describe("Automation schedule trigger firing (integration)", () => {
             expect(response.statusCode).toBe(409);
             expect(response.json()).toEqual({ error: 'pool_no_available_machine' });
         });
+    });
+
+    it.each([
+        { mode: "plain", fallback: false },
+        { mode: "e2ee", fallback: false },
+        { mode: "plain", fallback: true },
+    ])("lists the $mode Run after its Machine grant is withdrawn (second assignment: $fallback)", async ({ mode, fallback }) => {
+        const { id: custodianId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        const { id: requesterId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machine = await db.machine.create({ data: { id: MACHINE_ID, accountId: custodianId, active: true,
+            accessClass: "full", installationId: randomUUID(), metadata: encodePlainMachineStoredContent({
+                host: "test-host", platform: "linux", happyCliVersion: "0.3.0", homeDir: "/home/test", happyHomeDir: "/home/test/.happier",
+            }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64") } });
+        if (mode === "e2ee") {
+            await createRotatedE2eeAccount({ existingAccountId: requesterId });
+            // The Home treats the encrypted Workflow as opaque for this admission.
+            await db.account.update({ where: { id: requesterId }, data: { accountScopedWriteV2At: null } });
+        }
+        await makeShareEligibleForTest(custodianId, requesterId);
+        const sharing = { machineId: machine.id, actorAccountId: custodianId, principal: { kind: "account" as const, accountId: requesterId } };
+        await expect(inTx(tx => setMachineAccessGrantInTx(tx, {
+            ...sharing, level: "view", accessClass: mode === "plain" ? "restricted" : "full",
+        }))).resolves.toMatchObject({ kind: "saved" });
+
+        const recipe = executionRecipe();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const secondMachine = fallback ? await db.machine.create({ data: {
+            id: randomUUID(), accountId: requesterId, active: true, installationId: randomUUID(),
+            metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
+        } }) : null;
+        const saved = await createAutomation({ accountId: requesterId, input: {
+            automationId: randomUUID(), name: "Run on shared computer", enabled: true,
+            executionRecipe: mode === "plain" ? recipe : { ...recipe, workflow: { t: "encrypted", c: "sealed-workflow" } },
+            assignments: [{ machineId: machine.id }],
+            triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "once", scheduledAt: dueAt.getTime() } } }],
+        } });
+        // Older saved triggers can still have multiple assignments.
+        if (secondMachine) {
+            await db.automationAssignment.create({ data: {
+                automationId: saved.id, machineId: secondMachine.id, enabled: true, priority: 1,
+            } });
+        }
+        await expect(inTx(tx => removeMachineAccessGrantInTx(tx, sharing))).resolves.toMatchObject({ kind: "removed", effectiveAccess: "none" });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const response = await app.inject({ method: "GET", url: `/v3/automations/${saved.id}/runs`,
+                headers: { "x-test-user-id": requesterId } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json().runs).toEqual([
+                expect.objectContaining(secondMachine ? { state: "queued" } : { state: "failed", errorCode: "permission_denied" }),
+            ]);
+        });
+        const assignments = await db.automationRunAssignment.findMany({
+            where: { run: { automationId: saved.id } }, select: { machineId: true },
+        });
+        expect(assignments).toEqual(secondMachine ? [{ machineId: secondMachine.id }] : []);
     });
 
     it("records a paused Bot's absolute occurrence as skipped and never replays it after resume", async () => {

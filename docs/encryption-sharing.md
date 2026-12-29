@@ -1420,7 +1420,9 @@ Run keeps it until it ends. A Machine that was off names the people it keeps
 trigger custody for when it reconnects, and the Home answers for those without
 access. No answer keeps the custody. A Machine that never reconnects keeps its
 copy. The trigger's schedule reads as
-held with `machine_access_ended`.
+held with `machine_access_ended`. When Machine admission denies access to all enabled fixed
+assignments and their installations are still current, the due occurrence appears in Run
+history with `permission_denied` and has no Run assignment.
 
 A schedule on another person's Machine runs with the sign-in it was saved with. Without it no
 occurrence starts, and `readScheduleComputerHolds` says why: `machine_restricted`, `sign_in_ended`
