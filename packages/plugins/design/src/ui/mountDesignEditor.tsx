@@ -3090,8 +3090,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const confirmed = accepted && snapshot.frames[accepted.frameId]?.frameRevision === accepted.frameRevision;
       // A newer body may include a peer's upload even when the visible layers still match.
       const unseenAdvance = revision.bodyVersion > active.revision.bodyVersion && (source === 'own-write' || !previous);
-      layerHistory.invalidate(entry => (unseenAdvance && 'restore' in entry)
-        || historyLost(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
+      const assetsChanged = previous !== undefined && !pluginJsonValuesEqual(previous.assets, snapshot.assets);
+      layerHistory.invalidate(entry => 'restore' in entry ? unseenAdvance || assetsChanged
+        : historyLost(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
       committed = snapshot;
     }
     if (!root || input.signal.aborted) return;

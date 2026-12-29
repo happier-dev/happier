@@ -2,6 +2,8 @@
 import { watchDesignAppearance } from './designAppearance.js';
 import { setDesignTranslations } from './designText.js';
 import { act } from 'react';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { DiscussionListQueryV1Schema } from '@happier-dev/protocol/discussions/query';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -4793,6 +4795,17 @@ describe('Studio editing commands', () => {
                     savedBy = undefined;
                 }
             },
+            async addFontFromAnotherStudio(bytes: Uint8Array) {
+                const fontUrl = 'https://fonts.gstatic.com/s/instrumentserif/regular.woff2';
+                const http = { async request({ url }: { url: string }) {
+                    return { status: 200, body: url === fontUrl ? bytes : new TextEncoder()
+                        .encode(`@font-face { font-family: 'Instrument Serif'; src: url(${fontUrl}) format('woff2'); }`) };
+                } };
+                await designMediaActions[DESIGN_ACTION_IDS.fontsAdd].run({
+                    artifactId: 'work', expectedRevision: head.revision, family: 'Instrument Serif',
+                }, { ...artifactBoundary, services: { ...artifactBoundary.services, http } } as
+                    Parameters<typeof designMediaActions[typeof DESIGN_ACTION_IDS.fontsAdd]['run']>[1]);
+            },
             /** What the host pushes when the App loses the Home, and when it is connected again. */
             connection: (state: 'lost' | 'back') => presenceListener?.(state === 'lost' ? null : { v: 1, artifactId: 'work', state: 'active', viewers: [] }), nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             editFromAnotherStudio: async (operations: unknown, targetFrameId = frameId) => designActions[DESIGN_ACTION_IDS.edit].run({
@@ -5105,6 +5118,10 @@ describe('Studio editing commands', () => {
         expect(f.status).toHaveBeenLastCalledWith('');
     });
 
+    async function readStudioTestFont() {
+        return new Uint8Array(await readFile(resolve(process.cwd(), '../../../apps/website/public/r11/media/design/fonts/instrument-serif.woff2')));
+    }
+
     it.each(['insert', 'undo', 'upload', 'rename', 'single writer'] as const)('keeps template history safe during %s', async scenario => {
         const template = createPricingWork();
         const f = await studio({ observeSaves: 'plain', template });
@@ -5137,7 +5154,11 @@ describe('Studio editing commands', () => {
         if (scenario === 'upload') {
             await insertTemplate();
             expect(Object.keys(f.scene().frames).length).toBeGreaterThan(framesAfterInsert.length);
-            reopenAfter(f.uploadFromAnotherStudio);
+            const font = await readStudioTestFont();
+            reopenAfter(async () => {
+                await f.uploadFromAnotherStudio();
+                await f.addFontFromAnotherStudio(font);
+            });
         }
         if (scenario === 'undo') reopenAfter(peerText);
 
@@ -5146,13 +5167,17 @@ describe('Studio editing commands', () => {
         await act(async () => band('Undo').click());
         if (scenario === 'undo') await act(async () => band('Redo').click());
         if (scenario === 'upload') {
-            expect(f.scene().assets).toHaveLength(1);
+            expect(f.scene().assets).toHaveLength(2);
             await act(async () => band('Undo').click());
+            await act(async () => band('Redo').click());
         }
 
         await f.reload();
         if (scenario === 'insert' || scenario === 'undo') expect(f.nodes()[textId]).toMatchObject({ text: 'Peer text' });
-        if (scenario === 'upload') expect(f.scene().assets).toHaveLength(1);
+        if (scenario === 'upload') {
+            expect(f.scene().assets).toHaveLength(2);
+            expect(f.media()?.fontFaces.map(face => face.family)).toEqual(['Instrument Serif']);
+        }
         if (scenario === 'rename') {
             expect(undoOffered).toBe(true);
             expect(f.host.textContent).toContain('Renamed by peer');
@@ -6039,6 +6064,34 @@ describe('Studio editing commands', () => {
     });
 
     const ownAgent = { kind: 'agent', accountId: 'owner', sessionId: 'side-chat' } as const;
+
+    it.each(['Undo', 'Redo'] as const)('retires whole-Design %s after reopening with newly imported media', async direction => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        await f.saveObservedText(textId, 'Ordinary Agent save', ownAgent);
+        await act(async () => f.publishRevision());
+        expect(band('Undo').disabled).toBe(false);
+        if (direction === 'Redo') await act(async () => band('Undo').click());
+        expect(band(direction).disabled).toBe(false);
+
+        const font = await readStudioTestFont();
+        await f.uploadFromAnotherStudio();
+        await f.addFontFromAnotherStudio(font);
+        const mediaIds = [...f.scene().assets];
+        expect(mediaIds).toHaveLength(2);
+        // A refused local write takes the ordinary reopen path before any revision notification arrives.
+        const readsBefore = f.reopen.mock.calls.length;
+        f.conflict();
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        expect(f.reopen).toHaveBeenCalledTimes(readsBefore + 1);
+        expect(f.status).toHaveBeenLastCalledWith('The Design work changed.');
+
+        await act(async () => band(direction).click());
+        await f.reload();
+        expect(f.scene().assets).toEqual(mediaIds);
+        expect(f.media()?.fontFaces).toEqual([{ assetId: createDesignPackageAssetV1('font/woff2', font).assetId, family: 'Instrument Serif' }]);
+    });
 
     it.each(['plain', 'e2ee'] as const)('undoes an ordinary Agent save on a %s Design before the canvas edit it followed', async mode => {
         const f = await studio({ observeSaves: mode });
