@@ -360,7 +360,12 @@ export function formatUserActionRequest(
         : '';
     const sessionReference = formatSessionReference(sessionId, resolved, 'the Session with this request');
     const instructions = presentation === 'answer_current_turn'
-        ? 'If the person is answering this question in the current turn, call answerUserActionRequest with this Session and request. Never send the answer as a new message. For unrelated speech, continue the conversation normally.'
+        ? 'An explicit instruction to tell or ask a named Session takes priority over this pending question. '
+            + 'A standalone question for Voice gets a spoken answer. '
+            + 'To answer this request, call answerUserActionRequest with the exact session_id and request_id below. '
+            + 'A plain yes or no can select a listed Yes or No label, and “the recommended one” can select a label marked Recommended. '
+            + 'In values, copy only the exact offered label before any “—” description. For an answer outside the choices, put the words you heard in freeText. '
+            + 'Never send an answer as a new message.'
         : 'Interrupt your previous plan and present this request to the human now. Do not call other tools or send new coding-session work until the human answers. Ask the human for the missing input. Reply with answerUserActionRequest, never with a new message.';
     return trimIdent(`
         Coding assistant needs user input to continue in ${sessionReference}:

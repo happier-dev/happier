@@ -371,9 +371,9 @@ describe('local voice engine agent behavior', () => {
         readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ streamId: 'stream-after-card', assistantText: '' }));
         emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript, confidence: 0.9 }] });
         await lifecycle.commitInput(VOICE_AGENT_GLOBAL_SESSION_ID);
-        expect(startTurnRpc).toHaveBeenCalledWith(expect.objectContaining({
-            payload: expect.objectContaining({ message: expect.stringContaining(transcript) }),
-        }));
+        const { message } = ExecutionRunTurnStreamStartRequestSchema.parse(startTurnRpc.mock.lastCall?.[0].payload);
+        expect(message).toContain(transcript);
+        expect(message).not.toContain(requestId);
     });
 
     it.each(['choice', 'repeated choice', 'free text', 'text only', 'during reply', 'during speech', 'stopped before the first sound'] as const)('presents a pending Agent question and settles the Local turn for %s', async kind => {
@@ -548,7 +548,14 @@ describe('local voice engine agent behavior', () => {
         startTurnRpc.mockImplementationOnce(async ({ payload }) => {
             const { message } = ExecutionRunTurnStreamStartRequestSchema.parse(payload);
             modelMessage.resolve(message);
-            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ streamId: 'stream-answer', assistantText: '', actions: [answerTool] }));
+            const sessionIdFromContext = /<session_id>([^<]+)<\/session_id>/.exec(message)?.[1];
+            const requestIdFromContext = /<request_id>([^<]+)<\/request_id>/.exec(message)?.[1];
+            const actions = sessionIdFromContext && requestIdFromContext
+                ? [{ t: 'answerUserActionRequest', args: {
+                    sessionId: sessionIdFromContext, requestId: requestIdFromContext, answers: [answer],
+                } }]
+                : [];
+            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ streamId: 'stream-answer', assistantText: '', actions }));
             return { streamId: 'stream-answer' };
         });
         startTurnRpc.mockImplementationOnce(async () => {
