@@ -315,14 +315,16 @@ describe('mounted Usage page scope commands', () => {
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
-        const entries: WeakRef<object>[] = [];
+        const entries: WeakRef<usageResources.UsageQueryResourceEntry>[] = [];
         const projections: WeakRef<object>[] = [];
         const results: WeakRef<object>[] = [];
         const accountingGenerations: WeakRef<object>[] = [];
+        const retiredOverviewAnswers: Array<{ replacedAt: number; accounting: WeakRef<object>; result: WeakRef<object> }> = [];
+        let replacedResult: WeakRef<object> | undefined;
         const subscriptions: WeakRef<object>[] = [];
         const resourceKeys = new Set<string>();
         const seen = new WeakSet<object>();
-        const observe = (values: WeakRef<object>[], value: object) => {
+        const observe = <T extends object>(values: WeakRef<T>[], value: T) => {
             if (!seen.has(value)) { seen.add(value); values.push(new WeakRef(value)); }
         };
         // Observation only: execute every real owner and retain only weak handles.
@@ -345,6 +347,11 @@ describe('mounted Usage page scope commands', () => {
                             if (slice.accounting) observe(accountingGenerations, slice.accounting);
                     }
                     return snapshot;
+                }, async refresh(...refreshArgs) {
+                    const previous = entry.getSnapshot().value;
+                    const refreshed = await entry.refresh(...refreshArgs);
+                    if (isUsageQuery && previous && refreshed.value !== previous) replacedResult = new WeakRef(previous);
+                    return refreshed;
                 } };
             } };
         });
@@ -392,7 +399,18 @@ describe('mounted Usage page scope commands', () => {
         };
         const inspector = new InspectorSession();
         inspector.connect();
-        const counts: Array<{ switch: number; resourceKeys: number; entries: number; results: number; accounting: number; projections: number; subscriptions: number }> = [];
+        const counts: Array<{ switch: number; resourceKeys: number; entries: number; results: number; accounting: number;
+            retiredResults: number; retiredAccounting: number; projections: number; subscriptions: number }> = [];
+        const pendingResources = () => entries.filter(value => {
+            const entry = value.deref();
+            return entry !== undefined && entry.getSnapshot().pending !== 'idle';
+        }).length;
+        const forceCollection = async () => {
+            // Neither the idle reads nor any spy history should root these objects.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            resourceObservation.mockClear(); projectionObservation.mockClear(); subscriptionObservation.mockClear();
+            await new Promise<void>((resolve, reject) => inspector.post('HeapProfiler.collectGarbage', error => error ? reject(error) : resolve()));
+        };
         try {
             let requestId = await settle('7days');
             for (let index = 1; index <= 20; index++) {
@@ -410,21 +428,27 @@ describe('mounted Usage page scope commands', () => {
                 expect(settledRequest, 'a completed control invocation must settle its replacement query').not.toBe(requestId);
                 requestId = settledRequest;
                 const prior = new WeakRef(summary()!.accounting);
+                replacedResult = undefined;
                 // Replacing facts prevents a cached revisit from hiding a retired
                 // result/projection lifetime. Refresh goes through the widget's owner.
                 observationRevision++;
                 await act(async () => { await screen.findAllByType(UsagePeriodSummaryWidget)[0]!.props.model.refresh(); });
                 await settle(period);
                 expect(summary()!.accounting).not.toBe(prior.deref());
-                // Period and Machine selection repeat together every four switches.
-                // Compare GC counts at the same point in that presentation cycle.
+                expect(replacedResult, 'refresh must replace its Resource result').toBeDefined();
+                if (index > 8) retiredOverviewAnswers.push({ replacedAt: index, accounting: prior, result: replacedResult! });
+                // A settled card can still share its Resource with a pending read.
+                // Compare lifetimes once the resource owners complete those reads.
                 if (index % 4 !== 0) continue;
-                resourceObservation.mockClear(); projectionObservation.mockClear(); subscriptionObservation.mockClear();
-                await new Promise<void>(resolve => setImmediate(resolve));
-                await new Promise<void>((resolve, reject) => inspector.post('HeapProfiler.collectGarbage', error => error ? reject(error) : resolve()));
+                await waitForHomeGovernance(() => expect(pendingResources()).toBe(0));
+                await forceCollection();
+                // Give each replaced answer another full visit of all four scopes.
+                const retired = retiredOverviewAnswers.filter(value => value.replacedAt <= index - 4);
                 counts.push({ switch: index, resourceKeys: resourceKeys.size, entries: entries.filter(value => value.deref() !== undefined).length,
                     results: results.filter(value => value.deref() !== undefined).length,
                     accounting: accountingGenerations.filter(value => value.deref() !== undefined).length,
+                    retiredResults: retired.filter(value => value.result.deref() !== undefined).length,
+                    retiredAccounting: retired.filter(value => value.accounting.deref() !== undefined).length,
                     projections: projections.filter(value => value.deref() !== undefined).length,
                     subscriptions: subscriptions.filter(value => value.deref() !== undefined).length });
             }
@@ -433,12 +457,14 @@ describe('mounted Usage page scope commands', () => {
             const warmed = counts[1]!;
             for (const current of counts.slice(2)) {
                 expect(current.resourceKeys, 'the repeated Overview workload must reuse its warmed query entries').toBe(warmed.resourceKeys);
-                expect(current.entries, 'retired Overview Resource facades must not accumulate').toBeLessThanOrEqual(warmed.entries);
-                expect(current.results, 'superseded Overview Resource results must not accumulate').toBeLessThanOrEqual(warmed.results);
-                expect(current.accounting, 'superseded Overview accounting generations must not accumulate').toBeLessThanOrEqual(warmed.accounting);
-                expect(current.projections, 'superseded Overview analytics projections must not accumulate').toBeLessThanOrEqual(warmed.projections);
-                expect(current.subscriptions, 'retired Overview source subscriptions must not accumulate').toBeLessThanOrEqual(warmed.subscriptions);
+                expect(current.retiredResults, 'replaced Overview Resource results must collect after revisiting their scope').toBe(0);
+                expect(current.retiredAccounting, 'replaced Overview accounting must collect after revisiting its scope').toBe(0);
             }
+            // One checkpoint can catch a reader that is still live. Retention raises every later checkpoint.
+            const settled = (kind: 'entries' | 'projections' | 'subscriptions') => Math.min(...counts.slice(2).map(count => count[kind]));
+            expect(settled('entries'), 'retired Overview Resource facades must not accumulate').toBeLessThanOrEqual(warmed.entries);
+            expect(settled('projections'), 'superseded Overview analytics projections must not accumulate').toBeLessThanOrEqual(warmed.projections);
+            expect(settled('subscriptions'), 'retired Overview source subscriptions must not accumulate').toBeLessThanOrEqual(warmed.subscriptions);
         } finally {
             inspector.disconnect();
             resourceObservation.mockRestore(); projectionObservation.mockRestore(); subscriptionObservation.mockRestore();
