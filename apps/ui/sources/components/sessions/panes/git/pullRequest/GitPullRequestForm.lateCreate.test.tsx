@@ -1,7 +1,9 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Linking } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createScmCapabilities } from '@happier-dev/protocol/scm';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -10,6 +12,12 @@ import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 
 // The Machine's answer is the boundary; the draft store, the operation lock and both forms stay real.
 const openOrReuse = vi.hoisted(() => vi.fn());
+const openComposeRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>();
+    return { ...actual, machineRpcWithServerScope: (request: Parameters<typeof actual.machineRpcWithServerScope>[0]) =>
+        request.method === RPC_METHODS.SCM_PULL_REQUEST_OPEN_COMPOSE ? openComposeRpc(request) : actual.machineRpcWithServerScope(request) };
+});
 vi.mock('@/sync/ops/sessionScm', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/ops/sessionScm')>(),
     sessionScmPullRequestOpenOrReuse: openOrReuse,
@@ -45,6 +53,48 @@ afterEach(async () => {
     standardCleanup();
     await homes.reset();
     openOrReuse.mockReset();
+    openComposeRpc.mockReset();
+});
+
+it('reports a refused provider handoff and retries it without spending the draft', async () => {
+    const serverId = await homes.addHome({ name: 'Draft Home', serverUrl: 'https://pr-late-create.example.test', accountId: 'draft-account' });
+    const machine = createMachineFixture();
+    storage.getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true,
+        metadata: { machineId: machine.id, host: 'tester.local', path: '/repo' } })]);
+    storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+    const repositoryWebUrl = 'https://github.com/o/r';
+    const composeUrl = `${repositoryWebUrl}/compare/dev...topic`;
+    openComposeRpc.mockResolvedValue({
+        success: true, composeUrl,
+        nextAction: { kind: 'openUrl', purpose: 'compose', url: composeUrl, allowedBaseUrl: repositoryWebUrl, urlSafety: provider.urlSafety },
+    });
+    const opener = vi.spyOn(Linking, 'openURL')
+        .mockRejectedValueOnce(new Error('System opener unavailable')).mockResolvedValue(undefined);
+    vi.stubGlobal('open', undefined);
+    const onCreated = vi.fn();
+    const screen = await renderScreen(<GitPullRequestForm sessionId="s1" serverId={serverId}
+        snapshot={{ ...snapshot,
+            capabilities: createScmCapabilities({ writePullRequestCreate: false }),
+            pullRequestStatus: { ...snapshot.pullRequestStatus!, provider: { ...provider, repositoryWebUrl }, composeUrl },
+        }} machineReachable placement="sidebar" onClose={() => {}} onCreated={onCreated} />);
+    try {
+        await act(async () => { screen.changeTextByTestId('git-pull-request-form-body', 'Keep this description'); });
+        await screen.pressByTestIdAsync('git-pull-request-form-create');
+        await vi.waitFor(() => expect(opener).toHaveBeenCalledWith(composeUrl));
+        await vi.waitFor(() => expect(screen.findByTestId('git-pull-request-form-failure')).not.toBeNull());
+        expect(screen.findByTestId('git-pull-request-form-provider-page')).toBeNull();
+        expect(screen.findByTestId('git-pull-request-form-body')?.props.value).toBe('Keep this description');
+
+        await screen.pressByTestIdAsync('git-pull-request-form-create');
+        await vi.waitFor(() => expect(screen.findByTestId('git-pull-request-form-provider-page')).not.toBeNull());
+        expect(screen.findByTestId('git-pull-request-form-failure')).toBeNull();
+        expect(openOrReuse).not.toHaveBeenCalled();
+        expect(onCreated).not.toHaveBeenCalled();
+    } finally {
+        await screen.unmount();
+        opener.mockRestore();
+        vi.unstubAllGlobals();
+    }
 });
 
 describe('a pull request that is created while its form is open somewhere else', () => {

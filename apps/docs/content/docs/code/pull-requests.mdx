@@ -69,8 +69,9 @@ If Happier cannot create a request directly, it opens the provider's compare
 page so you can finish in the browser.
 
 In development builds, that fallback is reported as input still needed, not as
-a created request. An uncertain response after a write requires checking for
-the existing request before trying again.
+a created request. If the compare page cannot open, Happier shows the failure
+and keeps your draft so you can try again. An uncertain response after a write
+requires checking for the existing request before trying again.
 
 ### Default branch guard
 
