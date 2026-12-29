@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/protocol/browser/control/v1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOperationTerminalResultV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -91,7 +92,7 @@ export function findLatestBrowserOpenOperation(
     let latest: ActionOperationSnapshotV1 | null = null;
     for (const operation of state.operationsByKey.values()) {
         const snapshot = operation.snapshot;
-        if (operation.serverId !== scope.serverId || snapshot.actionId !== 'browser.view.open'
+        if (operation.serverId !== scope.serverId || snapshot.actionId !== BROWSER_VIEW_OPEN_ACTION_ID_V1
             || snapshot.scope.accountId !== scope.accountId || snapshot.scope.machineId !== scope.machineId
             || snapshot.scope.sessionId !== scope.sessionId) continue;
         if (!latest || snapshot.createdAt > latest.createdAt) latest = snapshot;
@@ -104,16 +105,9 @@ export function needsBrowserOpenResult(snapshot: ActionOperationSnapshotV1 | nul
     return snapshot?.state === 'succeeded' && snapshot.result === undefined;
 }
 
-export function readBrowserOpenFirstUse(
-    state: ActionOperationStoreSnapshot,
-    scope: BrowserOpenFirstUseScope,
-    /** The latest operation with its result recovered by `get`, when the store only has the list entry. */
-    recovered?: ActionOperationSnapshotV1 | null,
-): BrowserOpenFirstUse | null {
-    const latest = findLatestBrowserOpenOperation(state, scope);
+export function projectBrowserOpenFirstUse(latest: ActionOperationSnapshotV1 | null): BrowserOpenFirstUse | null {
     if (!latest) return null;
-    const projected = projectBrowserOpenOperation(recovered && recovered.operationId === latest.operationId
-        && recovered.revision >= latest.revision ? recovered : latest);
+    const projected = projectBrowserOpenOperation(latest);
     switch (projected?.kind) {
         case 'preparing': return PREPARING;
         case 'connecting': return CONNECTING;
@@ -133,7 +127,7 @@ export function readBrowserOpenFirstUse(
 export type BrowserOpenAcceptance = Readonly<{ operationId: string; targetUrl: string | null }>;
 
 export function readBrowserOpenAcceptance(request: ApprovalRequest): BrowserOpenAcceptance | null {
-    if (request.actionId !== 'browser.view.open' || request.execution?.ok !== true) return null;
+    if (request.actionId !== BROWSER_VIEW_OPEN_ACTION_ID_V1 || request.execution?.ok !== true) return null;
     const accepted = BrowserOpenViewInProgressV1Schema.safeParse(request.execution.result);
     if (!accepted.success) return null;
     const command = BrowserOpenViewCommandV1Schema.safeParse(request.actionArgs);
@@ -144,7 +138,7 @@ export function readBrowserOpenAcceptance(request: ApprovalRequest): BrowserOpen
 /** The page named by the approval receipt that carries this operation's acceptance. */
 export function readBrowserOpenTargetUrl(artifacts: readonly DecryptedArtifact[], operationId: string): string | null {
     for (const artifact of artifacts) {
-        if (artifact.header?.actionId !== 'browser.view.open' || typeof artifact.body !== 'string') continue;
+        if (artifact.header?.actionId !== BROWSER_VIEW_OPEN_ACTION_ID_V1 || typeof artifact.body !== 'string') continue;
         const parsed = approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body);
         const acceptance = parsed?.family === 'built_in' ? readBrowserOpenAcceptance(parsed.request) : null;
         if (acceptance?.operationId === operationId) return acceptance.targetUrl;

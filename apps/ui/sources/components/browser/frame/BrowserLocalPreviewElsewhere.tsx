@@ -73,7 +73,7 @@ export function BrowserLocalPreviewElsewhere(props: Readonly<{
     onOpenInManagedBrowser?: () => void | Promise<unknown>;
 }>): React.ReactElement {
     const machineIds = React.useMemo(() => [props.machineId], [props.machineId]);
-    const machineName = useMachineDisplayNamesById(machineIds)[props.machineId] ?? null;
+    const machineName = useMachineDisplayNamesById(machineIds, { serverId: props.serverId ?? undefined })[props.machineId] ?? null;
     // A Machine that can't be reached runs nothing for this viewer: its presence owner says so instead.
     const { outage } = useHomeMachineReachability({ serverId: props.serverId, machineId: props.machineId });
     const { publicPreviewFeatureState: sharing, publicPreviewStatusEnabled } = useLocalServicePresentationFeatures(props.serverId);

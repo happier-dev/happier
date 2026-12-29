@@ -266,12 +266,9 @@ function BrowserPageDialog(
               testID: `${props.testID}-cancel`,
               onPress: () => respond(false),
             },
-            // A prompt's typed value is read on press-in, before a blur can race it (as the app's prompt does).
             {
               text: t('common.ok'),
               testID: `${props.testID}-ok`,
-              onPressIn:
-                dialog.type === 'prompt' ? () => respond(true) : undefined,
               onPress: () => respond(true),
             },
           ];

@@ -171,6 +171,26 @@ describe('SessionViewerScope presentable sources', () => {
             expect(pane?.scopeState?.details.tabs.map(tab => tab.key)).toEqual(['file:a']);
         });
 
+        it('returns to the same qualified plugin pane and its prior built-in selection when Browser floats', async () => {
+            await mount('session_online');
+            const destination = {
+                kind: 'plugin',
+                destination: { pluginId: 'acme.review', localId: 'review' },
+                instanceKey: 'selected-review',
+            } as const;
+            await act(async () => {
+                pane!.openRight({ tabId: 'git', present: false });
+                pane!.selectRightDestination(destination);
+            });
+            presentPane.mockClear();
+            await open('browser');
+            await apply({ kind: 'viewer.dock' });
+            expect(pane?.scopeState?.right.selectedDestination).toEqual({ kind: 'builtin', id: 'browser' });
+            await apply({ kind: 'viewer.float' });
+            expect(pane?.scopeState?.right).toMatchObject({ isOpen: true, selectedDestination: destination, activeTabId: 'git' });
+            expect(presentPane).not.toHaveBeenCalled();
+        });
+
         it.each([false, true])('returns the Browser dock to its previous right pane without navigating (previously open: %s)', async (previouslyOpen) => {
             await mount('session_online');
             if (previouslyOpen) await act(async () => { pane?.openRight({ tabId: 'git', present: false }); });

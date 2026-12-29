@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import {
-    WEBVIEW_LOAD_FAILED_ERROR_CODE,
+    WEB_IFRAME_NON_FRAMABLE_ERROR_CODE,
     type BrowserViewLifecycleEmitter,
 } from '@/sync/domains/browser/control/lifecycle';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control/state';
@@ -140,7 +140,7 @@ export function ExternalUrlTarget(props: Readonly<{
                         },
                         onError: () => {
                             framability.onError();
-                            onLifecycle?.({ kind: 'loadFailed', errorCode: WEBVIEW_LOAD_FAILED_ERROR_CODE, url: externalUrl });
+                            onLifecycle?.({ kind: 'loadFailed', errorCode: WEB_IFRAME_NON_FRAMABLE_ERROR_CODE, url: externalUrl });
                         },
                         ...(props.diagnostics ? { diagnostics: props.diagnostics } : {}),
                         ...(props.automation ? { automation: props.automation } : {}),

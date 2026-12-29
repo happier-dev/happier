@@ -569,6 +569,7 @@ describe('BrowserShell', () => {
     });
     await screen.update(render());
     expect(progress()).toHaveLength(0);
+    expect(screen.findByTestId('browser-shell-status-action')).toBeTruthy();
 
     state = applyBrowserControlEvent(state, {
       ...navigation, kind: 'navigationStarted', eventId: 'retry-started', pendingUrl: 'https://preview.happier.test/next',
@@ -2638,6 +2639,41 @@ describe('BrowserShell', () => {
     // Without a first-use open the empty chrome stays empty.
     const idle = await render({ machineName: 'Remote', playerState: null });
     expect(idle.findByTestId('browser-shell-address')?.props.value).toBe('');
+  });
+
+  it('shows the scoped provisioning refusal in Browser technical details', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const { BrowserStreamedSurfaceScope } = await import('./streamed/BrowserStreamedSurfaceScope');
+    const { createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
+    const failure = ActionExecuteFailureSchema.parse({
+      ok: false,
+      errorCode: 'browser_runtime_provisioning_failed',
+      error: 'Private installation trace',
+      requestId: 'browser-provisioning-refused',
+      effectAttempted: false,
+      failureCause: { phase: 'action.owner', errorClass: 'HttpStatusError', errorCode: 'forbidden', httpStatus: 403 },
+    });
+    const screen = await renderScreen(
+      <BrowserStreamedSurfaceScope runtime={{ machineName: 'Remote', playerState: null, firstUse: 'installFailed', firstUseFailure: failure }}>
+        <BrowserShell
+          browserSessionId="browser_session_1"
+          platform="web"
+          state={createBrowserControlState()}
+          onCommand={vi.fn()}
+          launchpadRows={[]}
+          launchpadRefreshStatus="idle"
+          testID="browser-shell"
+        />
+      </BrowserStreamedSurfaceScope>,
+    );
+    try {
+      await screen.pressByTestIdAsync('browser-shell-launchpad-agent-browser-details-toggle');
+      expect(screen.getTextContent()).toContain('browser-provisioning-refused');
+      expect(screen.getTextContent()).toContain('forbidden');
+      expect(screen.getTextContent()).not.toContain('Private installation trace');
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('keeps the launchpad beside a failed first open and hands the sandbox action to its card', async () => {

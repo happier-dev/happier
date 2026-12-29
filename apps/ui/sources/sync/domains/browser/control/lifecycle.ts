@@ -33,6 +33,9 @@ export function isClientRenderedBrowserEngine(engineKind: BrowserRenderEngineKin
  */
 export const WEBVIEW_LOAD_FAILED_ERROR_CODE = 'webview_load_failed';
 
+export const WEB_IFRAME_NON_FRAMABLE_ERROR_CODE = 'web_iframe_non_framable';
+export const DESKTOP_WEBVIEW_RENDER_CRASHED_ERROR_CODE = 'desktop_webview_render_crashed';
+
 /**
  * The view a lifecycle signal targets. Page-load lifecycle is keyed by view identity only; the
  * reducer cases (`navigationStarted/Finished/Failed/loadingProgressChanged`) update the view by id.

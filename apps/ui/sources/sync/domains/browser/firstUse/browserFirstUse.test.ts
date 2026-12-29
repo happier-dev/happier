@@ -7,9 +7,10 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 import {
+    findLatestBrowserOpenOperation,
+    projectBrowserOpenFirstUse,
     projectBrowserOpenOperation,
     readBrowserOpenAcceptance,
-    readBrowserOpenFirstUse,
     readBrowserOpenTargetUrl,
     readBrowserSandboxInstallOutcome,
 } from './browserFirstUse';
@@ -26,12 +27,12 @@ function open(overrides: Record<string, unknown> = {}) {
 }
 
 function read() {
-    return readBrowserOpenFirstUse(actionOperationStore.getSnapshot(), scope);
+    return projectBrowserOpenFirstUse(findLatestBrowserOpenOperation(actionOperationStore.getSnapshot(), scope));
 }
 
 afterEach(() => actionOperationStore.reset());
 
-describe('readBrowserOpenFirstUse', () => {
+describe('projectBrowserOpenFirstUse', () => {
     it('is preparing while the Machine-targeted open reports browser_runtime_provisioning, then connecting', () => {
         actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [open()] });
         expect(read()).toEqual({ kind: 'connecting' });
@@ -49,9 +50,8 @@ describe('readBrowserOpenFirstUse', () => {
         const fetched = open({ revision: 2, state: 'succeeded', settledAt: 3,
             result: { v: 1, commandId: 'c', status: 'failed', adapterKind: 'chromiumSidecar',
                 error: { code: 'sandbox_unavailable', message: 'Managed Chromium sandbox is unavailable.' } } });
-        expect(readBrowserOpenFirstUse(actionOperationStore.getSnapshot(), scope, fetched)).toEqual({ kind: 'sandboxUnavailable' });
-        // A fetched record of another operation never answers for this one.
-        expect(readBrowserOpenFirstUse(actionOperationStore.getSnapshot(), scope, { ...fetched, operationId: 'other' })).toBeNull();
+        actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [fetched], snapshotComplete: true });
+        expect(read()).toEqual({ kind: 'sandboxUnavailable' });
     });
 
     it('settles a dispatched open into waiting for its page, and reads typed failures from the exact open', () => {

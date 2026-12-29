@@ -12,6 +12,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
+import { BrowserStatusBar } from '../BrowserStatusBar';
 import { ExternalUrlTarget } from './ExternalUrlTarget';
 
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async (_url: string) => true));
@@ -183,11 +184,14 @@ describe('ExternalUrlTarget (web)', () => {
             const [state, setState] = React.useState<ReturnType<typeof createBrowserControlState>>(() => ({ ...createBrowserControlState(),
                 viewsById: { [initialView.viewId]: initialView } }));
             const view = state.viewsById[initialView.viewId];
-            return <ExternalUrlTarget testID="external-url" view={view}
-                onOpenInSystemBrowser={openInSystemBrowser(view)} onLifecycle={lifecycle => {
-                    const event = browserViewLifecycleEvent(view, lifecycle);
-                    if (event) setState(previous => applyBrowserControlEvent(previous, event));
-                }} />;
+            return <>
+                <BrowserStatusBar testID="retained-page-status" view={view} onRetry={() => {}} />
+                <ExternalUrlTarget testID="external-url" view={view}
+                    onOpenInSystemBrowser={openInSystemBrowser(view)} onLifecycle={lifecycle => {
+                        const event = browserViewLifecycleEvent(view, lifecycle);
+                        if (event) setState(previous => applyBrowserControlEvent(previous, event));
+                    }} />
+            </>;
         }
         const screen = await renderScreen(<PendingNavigation />);
         await act(async () => {
@@ -195,6 +199,7 @@ describe('ExternalUrlTarget (web)', () => {
         });
         const action = screen.findByTestId('external-url-non-framable-action');
         expect(action).toBeTruthy();
+        expect(screen.findHostByTestId('retained-page-status') !== null).toBe(false);
         await act(async () => { (action?.props as { onPress?: () => void }).onPress?.(); });
         await vi.waitFor(() => { expect(openExternalUrlMock).toHaveBeenCalledWith(destination); });
     });

@@ -18,6 +18,7 @@ import type {
 } from '@/sync/domains/browser/adapters/desktopWebViewBridge';
 
 import { DesktopWebViewEngine, type DesktopWebViewEngineBridge } from './DesktopWebViewEngine';
+import { BrowserStatusBar } from '../../BrowserStatusBar';
 import { LocalPreviewTarget } from '../../adapters/LocalPreviewTarget.web';
 import { buildInjectedBrowserDiagnosticsScript } from '@/components/browser/adapters/diagnostics';
 import { applyBrowserControlEvent, createBrowserControlState } from '@/sync/domains/browser/control/reducer';
@@ -956,16 +957,29 @@ describe('DesktopWebViewEngine', () => {
                 },
             } satisfies DesktopBrowserPageInfoResult);
 
-        const screen = await renderScreen(
-            <DesktopWebViewEngine
-                view={createExternalDesktopView()}
-                profileId="profile_external_1"
-                testID="desktop-webview"
-                bridge={bridge}
-                onLifecycle={onLifecycle}
-                nowMs={() => 5_000}
-            />,
-        );
+        function CrashRecovery() {
+            const [state, setState] = React.useState(() => {
+                const view = createExternalDesktopView();
+                return { ...createBrowserControlState(), viewsById: { [view.viewId]: view } };
+            });
+            const view = state.viewsById.view_external_1!;
+            return <>
+                <BrowserStatusBar testID="retained-page-status" view={view} onRetry={() => {}} />
+                <DesktopWebViewEngine
+                    view={view}
+                    profileId="profile_external_1"
+                    testID="desktop-webview"
+                    bridge={bridge}
+                    onLifecycle={signal => {
+                        onLifecycle(signal);
+                        const event = browserViewLifecycleEvent(view, signal);
+                        if (event) setState(previous => applyBrowserControlEvent(previous, event));
+                    }}
+                    nowMs={() => 5_000}
+                />
+            </>;
+        }
+        const screen = await renderScreen(<CrashRecovery />);
         await flushHookEffects({ cycles: 3, turns: 3 });
 
         // A crashed render process surfaces a recoverable frame with a Reload affordance — not a
@@ -976,6 +990,7 @@ describe('DesktopWebViewEngine', () => {
         expect(onLifecycle).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'navigationStateChanged' }));
         const reload = screen.findByTestId('desktop-webview-crashed-action');
         expect(reload).not.toBeNull();
+        expect(screen.findHostByTestId('retained-page-status') !== null).toBe(false);
 
         vi.mocked(bridge.navigateView).mockClear();
         await screen.pressByTestIdAsync('desktop-webview-crashed-action');

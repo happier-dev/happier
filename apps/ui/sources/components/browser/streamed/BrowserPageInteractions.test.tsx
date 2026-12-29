@@ -124,12 +124,23 @@ describe('BrowserPageInteractions', () => {
         }}
       />,
     );
+    answer.mockClear();
+    const prompt = screen.findHostByTestId('page-dialog-input')!;
+    await act(async () => { prompt.props.onChangeText('My draft'); });
+    const ok = screen.findHostByTestId('page-dialog-ok')!;
+    await act(async () => {
+      ok.props.onPressIn?.({});
+      prompt.props.onBlur?.({ nativeEvent: {} });
+      ok.props.onPressOut?.({});
+    });
+    expect(answer).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('page-dialog-ok');
+    expect(answer).toHaveBeenCalledTimes(1);
     expect(answer).toHaveBeenLastCalledWith({
       kind: 'dialog',
       dialogId: 'd2',
       accept: true,
-      promptText: 'Lumen',
+      promptText: 'My draft',
     });
   });
 

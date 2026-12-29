@@ -6,7 +6,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -183,10 +183,15 @@ describe('useBrowserPreviewRecovery', () => {
     const { useBrowserPreviewRecovery } = await import('./useBrowserPreviewRecovery');
     const { BrowserFrameUnavailable } = await import('./frame/BrowserFrameUnavailable');
     const home = await addBrowserHome('https://offline-preview.example.test');
+    const activeHome = await addBrowserHome('https://active-preview.example.test');
     const base = await createShellState();
     const now = Date.now();
     const scope = { sourceServerId: home.id, sourceAccountId: 'viewer-account' };
-    storage.getState().applyMachines([createMachineFixture({ id: target.machineId, presenceProtocolVersion: 1, activeAt: now, updatedAt: now })], true, scope);
+    storage.getState().applyMachines([createMachineFixture({ id: target.machineId, presenceProtocolVersion: 1, activeAt: now, updatedAt: now,
+      metadata: createMachineMetadataFixture({ displayName: 'Preview Studio' }) })], true, scope);
+    storage.getState().applyMachines([createMachineFixture({ id: target.machineId, presenceProtocolVersion: 1, activeAt: now, updatedAt: now,
+      metadata: createMachineMetadataFixture({ displayName: 'Active Laptop' }) })], true,
+    { sourceServerId: activeHome.id, sourceAccountId: 'viewer-account' });
     // The Home's own answer about the computer, as its socket brings it.
     const publish = async (active: boolean, activeAt: number) => act(async () => {
       storage.getState().applyMachineActivityUpdates([{ id: target.machineId, active, activeAt }], scope);
@@ -209,6 +214,7 @@ describe('useBrowserPreviewRecovery', () => {
     try {
       expect(await card(hook.getCurrent())).toEqual({ ended: true, unreachable: false, tryAgain: false });
       await publish(false, now + 1);
+      expect(hook.getCurrent().machineName).toBe('Preview Studio');
       expect(await card(hook.getCurrent())).toEqual({ ended: false, unreachable: true, tryAgain: true });
       await publish(true, now + 2);
       expect(await card(hook.getCurrent())).toEqual({ ended: true, unreachable: false, tryAgain: false });

@@ -43,6 +43,7 @@ import {
     type DesktopBrowserViewCommandRequest,
 } from '@/sync/domains/browser/adapters/desktopWebViewBridge';
 import {
+    DESKTOP_WEBVIEW_RENDER_CRASHED_ERROR_CODE,
     WEBVIEW_LOAD_FAILED_ERROR_CODE,
     type BrowserViewLifecycleEmitter,
     type BrowserViewLifecycleSignal,
@@ -147,7 +148,7 @@ function desktopPageInfoLifecycleSignal(pageInfo: DesktopBrowserPageInfo, url: s
         case 'failed':
             return { kind: 'loadFailed', errorCode: pageInfo.lastError?.reason ?? WEBVIEW_LOAD_FAILED_ERROR_CODE, url };
         case 'crashed':
-            return { kind: 'loadFailed', errorCode: 'desktop_webview_render_crashed', url };
+            return { kind: 'loadFailed', errorCode: DESKTOP_WEBVIEW_RENDER_CRASHED_ERROR_CODE, url };
         case 'idle':
             return null;
     }
