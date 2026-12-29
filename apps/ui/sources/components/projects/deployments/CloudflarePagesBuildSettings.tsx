@@ -32,7 +32,7 @@ type PagesBuildSettingsProps = Readonly<{
 
 export function CloudflarePagesBuildSettings({ target, lifetime, invoke, machineId, projectName, identity, credentialRef, review }: PagesBuildSettingsProps) {
   const title = t('deploymentRecovery.action.cloudflare_pages_build_failed');
-  const readFailed = t('state.namedFailed', { name: target.title });
+  const readFailed = t('pluginSurfaces.state.namedFailed', { name: target.title });
   const [loading, setLoading] = React.useState(false);
   const [errorText, setErrorText] = React.useState<string>();
   const address = { projectName, credentialRef, providerAccountId: identity.providerAccountId, providerResourceId: identity.providerResourceId };

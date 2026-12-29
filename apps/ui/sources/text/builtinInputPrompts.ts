@@ -449,6 +449,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Sites": "browserShell.loginImport.sitesTitle",
   "Switch account now": "session.usageLimitRecovery.actions.switchAccountNow",
   "Tool": "tools.common.unknownToolTitle",
+  "Transcript": "settings.transcript",
   "Workflow": "sessionsList.sectionIcons.workflow",
 };
 
