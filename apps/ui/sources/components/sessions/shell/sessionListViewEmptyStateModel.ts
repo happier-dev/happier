@@ -261,7 +261,9 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
             mode: 'empty',
             titleKey: 'sessionsList.queryAttentionEmptyTitle',
             descriptionKey: 'sessionsList.queryScopeEmptyDescription',
-            action: 'clear_filters',
+            action: input.filters.attention === input.defaults.attention && input.filters.scope === input.defaults.scope
+                ? null
+                : 'clear_filters',
         };
     }
     if (!input.includeInactive && input.hasHiddenInactiveSessions) {
