@@ -11,7 +11,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowEditorDraftFromDefinition, projectMountedWorkflowDraftDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { callWorkflowAction, type WorkflowActionCallerContext, type WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
 import type { WorkflowMountedDraftActions } from '@/sync/ops/actions/workflowAuthoringAction';
@@ -284,7 +284,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
             const current = readSnapshot();
             const validation = validateWorkflowEditorDraft(current.draft, { triggerEvents: triggers.triggerEvents });
             return WorkflowMountedDraftV1Schema.parse({ scope: source.lifetime.scope, draftId: current.draft.draftId,
-                name: current.draft.name, definition: projectNativeJsonValueForTransport(buildWorkflowDefinitionCandidate(current.draft)),
+                name: current.draft.name, definition: projectMountedWorkflowDraftDefinition(current.draft),
                 blockLabels: walkWorkflowBlocks(current.draft.blocks).map(block => ({ id: block.id, label: workflowBlockReferenceLabel(block) })),
                 settings: { description: current.description, projectTarget: current.projectTarget, executionTarget: current.executionTarget,
                     triggers: projectNativeJsonValueForTransport(current.triggers) },

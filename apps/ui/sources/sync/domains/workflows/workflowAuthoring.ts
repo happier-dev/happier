@@ -82,6 +82,11 @@ export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): Wo
   };
 }
 
+/** Mounted reads expose unfinished numbers as JSON null alongside the original draft's validation issues. */
+export function projectMountedWorkflowDraftDefinition(draft: WorkflowEditorDraft): JsonValue {
+  return JSON.parse(JSON.stringify(buildWorkflowDefinitionCandidate(draft)));
+}
+
 export type WorkflowDraftValidation = WorkflowValidationResult;
 
 /** Whether the workflow's defaults choose an Agent (directly or as an engine choice) for the steps that inherit it. */

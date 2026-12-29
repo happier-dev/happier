@@ -488,6 +488,74 @@ it('opens both conditional Sentence branches in their existing cards and retains
     }
 });
 
+it('reads both mounted drafts while a Quick Sentence timeout is unfinished', async () => {
+    const home = await sourceHome();
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const { ModalProvider } = await import('@/modal');
+    const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+    const { WorkflowDraftGetResultV1Schema } = await import('@happier-dev/protocol/actions/workflowAuthoringAction');
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'code', id: 'check', code: 'return 1;' }] });
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const { hook: other, address: otherAddress } = await mountAgentSentence(home);
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={{ name: 'Check work', definition, trigger, project: { machineId: 'machine-a', directory: '/repo' } }}
+            accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            wrapper: ({ children }) => <ModalProvider>{children}</ModalProvider>,
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : element.type === 'ScrollView' ? { scrollTo() {} } : null,
+        });
+        try {
+            const executor = createDefaultActionExecutor();
+            const context = { surface: 'ui', authority: 'present_user' } as const;
+            const scope = home.lifetime.scope;
+            const read = async (draftId?: string) => {
+                const response = await executor.execute(WORKFLOW_AUTHORING_ACTION_ID.draftGet,
+                    draftId === undefined ? { scope } : { scope, draftId }, context);
+                expect(response).toMatchObject({ ok: true, result: { status: 'available' } });
+                if (!response.ok) throw new Error('Expected mounted drafts');
+                const result = WorkflowDraftGetResultV1Schema.parse(response.result);
+                if (result.status !== 'available') throw new Error('Expected mounted drafts');
+                return result.drafts;
+            };
+            await screen.pressByTestIdAsync('workflow-builder-sentence-step:check');
+            await screen.pressByTestIdAsync('workflow-builder-code-check-options');
+            await screen.pressByTestIdAsync('workflow-builder-step-io-centre-tabs:step');
+
+            const [otherBefore] = await read(otherAddress.draftId);
+            const before = await read();
+            expect(before).toHaveLength(2);
+            const sentence = before.find(draft => draft.draftId !== otherAddress.draftId)!;
+            expect(sentence.definition).toMatchObject({ blocks: [{ id: 'check' }] });
+
+            const changeTimeout = (value: string) => act(async () => screen.changeTextByTestId('workflow-builder-step-io-code-timeout', value));
+            await changeTimeout('45.');
+            const [unfinished] = await read(sentence.draftId);
+            expect(unfinished).toMatchObject({ dirty: true, definition: { blocks: [{ id: 'check', timeoutMs: null }] },
+                validationIssues: expect.arrayContaining([expect.objectContaining({ path: '/blocks/0/timeoutMs' })]) });
+            expect(await read(otherAddress.draftId)).toEqual([otherBefore]);
+            expect(await read()).toEqual(expect.arrayContaining([unfinished, otherBefore]));
+            await act(async () => {
+                expect(await executor.execute(WORKFLOW_AUTHORING_ACTION_ID.draftSave, { scope, draftId: sentence.draftId }, context))
+                    .toMatchObject({ ok: true, result: { status: 'refused', reason: 'invalid_workflow' } });
+            });
+            expect(home.creates).toHaveLength(0);
+
+            await changeTimeout('45.5s');
+            const [repaired] = await read(sentence.draftId);
+            expect(repaired?.definition).toMatchObject({ blocks: [{ id: 'check', timeoutMs: 45_500 }] });
+            expect(repaired?.validationIssues).not.toContainEqual(expect.objectContaining({ path: '/blocks/0/timeoutMs' }));
+            expect(await read()).toEqual(expect.arrayContaining([repaired, otherBefore]));
+        } finally {
+            await screen.unmount();
+            await other.unmount();
+        }
+    } finally {
+        restorePopover();
+    }
+});
+
 it('edits both a Check first script and another Code step from Quick Sentence', async () => {
     const home = await sourceHome();
     const { ModalProvider } = await import('@/modal');
