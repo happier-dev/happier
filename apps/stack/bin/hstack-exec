@@ -174,6 +174,34 @@ esac
 # Removes a folder. Tests leave read-only folders behind; files keep their mode, they are links to shared copies.
 discard() { find "$1" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null; rm -rf "$1"; }
 
+# Leaves of a run's folder only what both its list of files and the new one name alike and nobody wrote into since: that has
+# the time of kept files. The rest goes, also what the run made. The new list then lies in the folder, so both go together.
+# On 29 December 2026 looking at 82,000 files took about a second, and linking all of them anew 3 to 15.
+tidy() { # folder list
+  node -e '
+    const fs = require("fs"), [run, list] = process.argv.slice(1), kept = run + "/.git/kept";
+    const read = file => fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "", text = read(list);
+    const names = text => new Map(text.split("\n").filter(Boolean).map(line => /^(\d+ \w+) (.*)$/.exec(line)).map(([, is, name]) => [name, is]));
+    const now = names(text), before = list === kept ? now : names(read(kept)), folders = new Set();
+    for (const name of now.keys()) {
+      for (let at = name.lastIndexOf("/"); at > 0 && !folders.has(name.slice(0, at)); at = name.lastIndexOf("/", at - 1)) folders.add(name.slice(0, at));
+    }
+    const look = folder => {
+      // A test may have closed it. With an error the whole folder goes.
+      if (!(fs.statSync(run + "/" + folder).mode & 0o200)) throw new Error(folder);
+      for (const one of fs.readdirSync(run + "/" + folder, { withFileTypes: true })) {
+        const name = folder + one.name, path = run + "/" + name, is = now.get(name);
+        if (one.isDirectory() && folders.has(name)) { look(name + "/"); continue; }
+        if (one.isFile() && is && is === before.get(name)) {
+          const at = fs.lstatSync(path);
+          if (at.mtimeMs === 1e12 && (at.mode & 0o777) === (is.startsWith("100755") ? 0o755 : 0o644)) continue;
+        }
+        fs.rmSync(path, { recursive: true, force: true });
+      }
+    };
+    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(kept, text);' "$@" 2>/dev/null
+}
+
 # Ends the programs of this user that work in a folder. A test can start one in a systemd scope of its own, which
 # stays when the scope of the run is stopped.
 end_programs() { # folder
@@ -209,7 +237,10 @@ end_run() { # stop-command folders
   eval "$1"
   aside=${run%/*}/gone.$$.$RANDOM
   case "$run" in
-    */.happier-stack/run/runs/*) exec 6>"${run%/runs/*}/places/gone"; lock -s 6; ! mv "$run" "$aside" || { set -- "$1" "$aside${2#"$run"}"; exec 5>&-; } ;;
+    */.happier-stack/run/runs/*)
+      # The next run here takes over the sources.
+      if [ -e "$run/.git/kept" ] && end_programs "$run" && tidy "$run" "$run/.git/kept"; then set -- "$1" "${2#"$run"}"; exec 5>&-
+      else exec 6>"${run%/runs/*}/places/gone"; lock -s 6; ! mv "$run" "$aside" || { set -- "$1" "$aside${2#"$run"}"; exec 5>&-; }; fi ;;
   esac
   printf '%s\n' "$2" | while IFS= read -r folder; do [ -z "$folder" ] || { end_programs "$folder"; discard "$folder"; }; done
 }
@@ -542,13 +573,15 @@ serve() { # checkout-id folder wait size places needs command...
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
   mkdir -p "$base/places" "$base/runs" "$base/files" "$base/cache" "$mirror" && cd "$base" || exit 1
   # Folders of runs that ended without cleaning up, and the installations of checkouts that nobody used for three days.
-  for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
+  for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || [ -e "$old/.git/kept" ] || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
   touch "$mirror/used"
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
   # What a run uses it holds by links of its own, so a kept file can go at any time. Beside the run and every ten minutes:
   # on 28 December 2026 looking took 6 seconds on a full worker, and deleting the 16 GB that no run had used for 6 hours 90.
   if [ "$(free_disk_mb "$base")" -lt 60000 ] && [ -z "$(find trimmed-files -mmin -10 2>/dev/null)" ]; then
-    touch trimmed-files; nice find files -type f -cmin +360 -delete </dev/null >/dev/null 2>&1 &
+    # Those with more links are in the folder of a place, and deleting them would free nothing.
+    touch trimmed-files; rm -f $(find runs/*/.git/kept -mmin +360 2>/dev/null)
+    nice find files -type f -links 1 -cmin +360 -delete </dev/null >/dev/null 2>&1 &
   fi
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
   trim_cache trimmed-cache 12e9 cache
@@ -583,12 +616,16 @@ serve() { # checkout-id folder wait size places needs command...
   case " $*" in
     *test*|*typecheck*|*runTypeScriptCli*) writes_sources "$*" || copied='generated|(^|/)package\.json$' ;;
   esac
-  run=$base/runs/$place; discard "$run"
+  run=$base/runs/$place
+  # Copies would take 1.8 GB in each place, so they get a folder of their own that goes with the run.
+  [ "${copied:0:1}" != '^' ] || run=$run.own
+  [ -e "$run/.git/kept" ] || discard "$run"
   # Copying would otherwise go into the folder that is still there.
-  if [ -e "$run" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
-  list=$base/places/$place.list; rm -rf "$list"; mkdir "$run" "$list" || exit 1
+  if [ -e "$run" ] && [ ! -e "$run/.git/kept" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
+  list=$base/places/$place.list; rm -rf "$list"; mkdir -p "$run" "$list" || exit 1
   # The caller names every file with its content, and sends the contents this worker does not have.
   read -r bytes; head -c "$bytes" | gzip -dc >"$list/files"
+  case "$run" in *.own) ;; *) tidy "$run" "$list/files" || { discard "$run"; mkdir "$run"; tidy "$run" "$list/files"; } || exit 1 ;; esac
   kept_files "$list/files" "$run" "$copied" </dev/null >"$list/missing" || { rm -rf "$list"; exit 1; }
   if [ -s "$list/missing" ]; then
     # One run at a time receives contents: those that come together to a worker without them would each write all.
@@ -600,7 +637,7 @@ serve() { # checkout-id folder wait size places needs command...
   exec 6>&-
   cut -d' ' -f3- "$list/files" | LC_ALL=C sort >"$list/names"
   # Dependencies: one installed copy per state of the files that decide them, shared by all runs with that state.
-  # Of a package.json, the exports and the scripts that no installation runs do not count.
+  # Of a package.json, the exports, the files to publish and the scripts that no installation runs do not count.
   native=$(cd "$run" && {
     declare -f build_native
     grep -E '^(apps/cli/native|packages/iroh-native)/.*\.(rs|go|toml|lock|mod|sum|mjs)$' "$list/names" | tr '\n' '\0' | xargs -0 cksum
@@ -613,7 +650,7 @@ serve() { # checkout-id folder wait size places needs command...
       for (const file of fs.readFileSync(0, "utf8").trim().split("\n")) {
         let text = fs.readFileSync(file, "utf8");
         try {
-          const { exports, scripts = {}, ...rest } = JSON.parse(text);
+          const { exports, files, scripts = {}, ...rest } = JSON.parse(text);
           text = JSON.stringify([rest, Object.entries(scripts).filter(([name]) => /install|prepare|^generate/.test(name))]);
         } catch {}
         console.log(file, text);
@@ -651,6 +688,13 @@ serve() { # checkout-id folder wait size places needs command...
       grep -F '[hstack-exec]' "$installed/install.log" >&2
       # Only what the installation added stays.
       mv "$installed/files/node_modules" "$installed/"
+      # A foreign package inside one of ours goes aside, and a link takes its place: 26,000 of 31,000 files on 29 December 2026.
+      (cd "$installed/files" && find . -name node_modules -prune | while IFS= read -r own; do
+        for one in "$own"/[!@]* "$own"/@*/*; do
+          [ -d "$one" ] && [ ! -L "$one" ] || continue
+          one=${one#./}; mkdir -p "$installed/nested/${one%/*}" && mv "$one" "$installed/nested/$one" && ln -s "$installed/nested/$one" "$one"
+        done
+      done)
       (cd "$installed/files" && tr '\n' '\0' <"$list/names" | xargs -0 rm -f --; find . -type d -empty -delete)
       touch "$installed.ok"
     fi
@@ -672,7 +716,7 @@ serve() { # checkout-id folder wait size places needs command...
     rm "$run/node_modules/@prisma/client"; cp -Rp "$installed/node_modules/@prisma/client" "$run/node_modules/@prisma/"
   fi
   # For commands that ask Git for the list of files.
-  (cd "$run" && git init -q && git add -N .) >/dev/null 2>&1
+  (cd "$run" && git init -q && sed $'s/ /\t/2' "$list/files" | git update-index --index-info) >/dev/null 2>&1
   rm -rf "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
   # Translating the sources takes most of the time of a test run, so all runs share what Vitest keeps. Our patch to Vitest
@@ -742,7 +786,7 @@ run_there() {
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache still_takes disk_left_mb memory_gb free_memory emergency_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -f say discard tidy end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache still_takes disk_left_mb memory_gb free_memory emergency_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then

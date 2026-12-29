@@ -248,6 +248,44 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   assert.match(readFileSync(kept(readFileSync(join(repo, 'packages/a/package.json'), 'utf8')), 'utf8'), /1\.0\.0/);
 });
 
+test('a place keeps the sources for its next run, and nothing that the last one wrote', { skip }, async t => {
+  const { run, write, repo, worker } = checkout(t);
+  write('packages/a/src/replaced.js', 'committed'); write('packages/a/src/deleted.js', 'committed');
+  write('packages/a/src/moved/one.js', 'committed'); write('packages/a/src/later', 'a file'); write('a name.txt', 'committed');
+  write('probe.test.mjs', `import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+    import { execFileSync } from 'node:child_process';
+    const read = path => existsSync(path) ? statSync(path).isDirectory() ? readdirSync(path).join() : readFileSync(path, 'utf8') : 'none';
+    console.log(JSON.stringify({ folder: statSync('packages/a/src').ino, texts: ['packages/a/src/replaced.js', 'packages/a/src/deleted.js', 'packages/a/src/moved',
+      'packages/a/src/later', 'a name.txt', 'left', 'packages/a/node_modules', 'packages/b/node_modules/left'].map(read), files: execFileSync('git', ['ls-files'], { encoding: 'utf8' }) }));
+    for (const path of ['packages/a/src/replaced.js', 'packages/a/src/deleted.js']) rmSync(path);
+    writeFileSync('packages/a/src/replaced.js', 'by the run');
+    mkdirSync('left/deep', { recursive: true }); writeFileSync('left/deep/file', ''); chmodSync('left', 0o755);
+    mkdirSync('packages/a/node_modules', { recursive: true }); writeFileSync('packages/b/node_modules/left', '');
+    if (process.argv[2]) chmodSync('packages/a/src', 0o555);`);
+  const probe = (...more) => { const result = run('--target=w', '--', 'node', 'probe.test.mjs', ...more); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+  const same = ['committed', 'committed', 'one.js', 'a file', 'committed', 'none', 'none', 'none'];
+  const first = probe();
+  assert.deepEqual(first.texts, same);
+  const left = join(worker, '.happier-stack/run/runs/small-1');
+  assert.equal(existsSync(join(left, 'packages/a/src/index.js')), true, 'the sources stay');
+  // It is cleared after the caller has the result.
+  while (existsSync(join(left, 'left')) || existsSync(join(left, 'node_modules'))) await sleep(50, null, { signal: t.signal });
+  const second = probe();
+  assert.deepEqual(second, first, 'the same folder with the same files');
+  rmSync(join(repo, 'packages/a/src/moved'), { recursive: true }); rmSync(join(repo, 'packages/a/src/later'));
+  write('packages/a/src/later/two.js', 'now a folder'); write('a name.txt', 'edited');
+  const third = probe('close');
+  assert.deepEqual(third.texts, ['committed', 'committed', 'none', 'two.js', 'edited', 'none', 'none', 'none']);
+  assert.equal(third.folder, first.folder);
+  assert.match(third.files, /^a name\.txt$/mu);
+  // The run closed a folder: all of them are made anew.
+  assert.deepEqual(probe().texts, third.texts);
+  // Another kind of run writes into its sources, so it gets copies in a folder of its own.
+  const copies = run('--target=w', '--', 'sh', '-c', 'pwd; echo changed >packages/a/src/index.js');
+  assert.match(copies.stdout, /small-1\.own$|large-1\.own$/mu);
+  assert.equal(readFileSync(join(left, 'packages/a/src/index.js'), 'utf8'), 'module.exports = "committed";\n');
+});
+
 test('the bytes that arrive on a worker are those of the last edit', { skip }, t => {
   const { run, write, repo } = checkout(t);
   const at = (path, time) => execFileSync('touch', ['-h', '-d', `@${time}`, join(repo, path)]);
@@ -274,13 +312,13 @@ test('the bytes that arrive on a worker are those of the last edit', { skip }, t
 test('a run stops when the folder of an earlier one cannot be removed', { skip: skip || (process.getuid() === 0 && 'root may remove everything') }, t => {
   const { run, worker } = checkout(t);
   const runs = join(worker, '.happier-stack/run/runs');
-  mkdirSync(join(runs, 'large-1/old'), { recursive: true });
+  mkdirSync(join(runs, 'large-1.own/old'), { recursive: true });
   chmodSync(runs, 0o555);
   const result = run('--target=w', '--', 'echo', 'started');
   chmodSync(runs, 0o755);
   assert.equal(result.status, 75, result.stderr);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /could not remove \S+\/runs\/large-1 on /);
+  assert.match(result.stderr, /could not remove \S+\/runs\/large-1\.own on /);
 });
 
 test('a lost connection is not reported as the result of the command', { skip }, t => {
@@ -493,27 +531,27 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   assert.match(plain.stdout, /\/runs\/small-1\//, plain.stderr);
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
   const types = run('--target=w', '--base=HEAD', '--', 'sh', '-c', 'pwd; : typecheck');
-  assert.match(types.stdout, /\/runs\/large-1\n/, types.stderr);
+  assert.match(types.stdout, /\/runs\/large-1(?:\.own)?\n/, types.stderr);
   // The types of one package take 2 GB, those of an app many times that.
   for (const [folder, size] of [['packages/b', 'small'], ['apps/cli', 'large']]) {
     const own = run('--target=w', '--base=HEAD', '--', 'sh', '-c', `pwd; : --dir ${folder} typecheck`);
-    assert.match(own.stdout, new RegExp(`/runs/${size}-1\n`), own.stderr);
+    assert.match(own.stdout, new RegExp(`/runs/${size}-1(?:\\.own)?\n`), own.stderr);
   }
   // The checks of the documentation take less than 3 GB; an open checkout is no reason for a large place.
   for (const command of ['pnpm --dir apps/docs run types:check', 'pnpm --dir apps/docs run check:content', 'pnpm run tsc -p packages/b/tsconfig.json --noEmit']) {
     const docs = run('--target=w', '--', 'sh', '-c', `pwd; : ${command}`);
-    assert.match(docs.stdout, /\/runs\/small-\d\n/, docs.stderr);
+    assert.match(docs.stdout, /\/runs\/small-\d(?:\.own)?\n/, docs.stderr);
   }
   const all = run('--target=w', '--', 'sh', '-c', 'pwd; : pnpm run tsc -p packages/tests/tsconfig.json');
-  assert.match(all.stdout, /\/runs\/large-\d\n/, all.stderr);
+  assert.match(all.stdout, /\/runs\/large-\d(?:\.own)?\n/, all.stderr);
   // A journey starts a Server, a daemon and an Agent.
   const journey = run('--target=w', '--base=HEAD', '--', 'node', '-p', 'process.cwd()', 'suites/a.slow.e2e.test.ts');
-  assert.match(journey.stdout, /\/runs\/large-1\n/, journey.stderr);
+  assert.match(journey.stdout, /\/runs\/large-1(?:\.own)?\n/, journey.stderr);
   const marker = 300_000 + process.pid;
   const large = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`);
   await new Promise(resolve => large.stdout.once('data', resolve));
   const small = run('--target=w', '--', 'node', 'a.test.js');
-  assert.match(small.stdout, /\/runs\/small-1\n/, small.stderr);
+  assert.match(small.stdout, /\/runs\/small-1(?:\.own)?\n/, small.stderr);
   large.kill('SIGKILL');
   await gone(marker);
 });
@@ -774,7 +812,7 @@ test('a worker takes as many small runs at once as its list entry says', { skip 
   const second = start('--target=w', '--', 'sh', '-c', 'pwd', 'a.test.js');
   const output = new Promise(resolve => { let text = ''; second.stdout.on('data', chunk => { text += chunk; }); second.once('close', () => resolve(text)); });
   // A large run has a place of its own. It takes longer than the second one needs to find a free place.
-  assert.match(run('--target=w', '--', 'pwd').stdout, /\/runs\/large-1\n/);
+  assert.match(run('--target=w', '--', 'pwd').stdout, /\/runs\/large-1\.own\n/);
   first.kill('SIGKILL');
   assert.match(await output, /\/runs\/small-1\n/);
   await gone(marker);
@@ -1495,9 +1533,11 @@ test('a worker whose disk gets short removes the contents that no run used for h
   assert.equal(run('--target=w', '--', 'true').status, 0);
   assert.ok(existsSync(kept));
   write('gone.txt', 'something else');
+  // Where the disk of these tests is short itself, the first run has already looked.
+  rmSync(join(worker, '.happier-stack/run/trimmed-files'), { force: true });
   // The time of the last use can't be set, so the look for it is turned around: what was used within 6 hours goes.
   writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 50000000 0% /\n', { mode: 0o755 });
-  writeFileSync(join(base, 'worker-bin/find'), '#!/bin/sh\nPATH="${PATH#*:}"\ncase "$*" in "files -type f -cmin +360 -delete") exec find files -type f -cmin -360 -delete ;; esac\nexec find "$@"\n', { mode: 0o755 });
+  writeFileSync(join(base, 'worker-bin/find'), '#!/bin/sh\nPATH="${PATH#*:}"\ncase "$*" in "files -type f -links 1 -cmin +360 -delete") exec find files -type f -links 1 -cmin -360 -delete ;; esac\nexec find "$@"\n', { mode: 0o755 });
   const { status, stderr } = run('--target=w', '--', 'true'); assert.equal(status, 0, stderr);
   for (let tries = 0; tries < 50 && existsSync(kept); tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
   assert.ok(!existsSync(kept));
