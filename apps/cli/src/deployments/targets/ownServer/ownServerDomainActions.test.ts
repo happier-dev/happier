@@ -307,7 +307,8 @@ it.each([DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, 'deployments.domains.verify'] as co
 
 it('publishes only the maintenance toggle and returns a refused Domain body as a typed outcome', async () => {
     const detail = createDeploymentEnvironmentDetailV1();
-    const { id: environmentId, serverId, controllerMachineId: machineId, revision, createdByAccountId: accountId } = detail.environment;
+    const { id: environmentId, serverId, controllerMachineId: machineId, revision } = detail.environment;
+    const accountId = 'owner';
     const link = detail.targetLinks[0]!.targetLink;
     const [member] = link.members;
     if (!member) throw new Error('Expected an installed member');
@@ -537,7 +538,7 @@ describe('ownServer domain fan-out cost contracts', () => {
                 desired: false, listener: 'privateOrigin' as const, dockerEngineId: 'engine',
                 content: { contentArtifactId: d.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
                 placement: {
-                    serverId, accountId: environment.environment.createdByAccountId,
+                    serverId, accountId: 'owner',
                     environmentId: environment.environment.id, targetLinkId: link.id, domainId: d.id,
                     machineId, installationId: 'inst-1', requestId: 'req-1',
                     actionOperationId: 'op-1', nativeServer: 'privateOrigin',
@@ -698,7 +699,7 @@ describe('ownServer domain fan-out cost contracts', () => {
             v: 1, id: 'domain-telemetry-stale', environmentId: environment.environment.id, targetLinkId: link.id,
             revision: 4, state: 'active', contentArtifactId: 'art-telemetry-stale', contentHeaderVersion: 1, contentBodyVersion: 1,
             createdByAccountId: environment.environment.createdByAccountId, createdAtMs: 1, updatedAtMs: 1,
-            placements: [{ placement: { serverId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+            placements: [{ placement: { serverId: environment.environment.serverId, accountId: 'owner',
                 environmentId: environment.environment.id, targetLinkId: link.id, domainId: 'domain-telemetry-stale',
                 machineId: controllerMachineId, installationId: 'inst-1', actionOperationId: 'op-0', requestId: 'req-0',
                 nativeServer: 'privateOrigin' }, content: { contentArtifactId: 'art-telemetry-stale', contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -708,7 +709,7 @@ describe('ownServer domain fan-out cost contracts', () => {
             v: 1, id: 'domain-telemetry-current', environmentId: environment.environment.id, targetLinkId: link.id,
             revision: 3, state: 'active', contentArtifactId: 'art-telemetry-current', contentHeaderVersion: 1, contentBodyVersion: 1,
             createdByAccountId: environment.environment.createdByAccountId, createdAtMs: 1, updatedAtMs: 1,
-            placements: [{ placement: { serverId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+            placements: [{ placement: { serverId: environment.environment.serverId, accountId: 'owner',
                 environmentId: environment.environment.id, targetLinkId: link.id, domainId: 'domain-telemetry-current',
                 machineId: controllerMachineId, installationId: 'inst-1', actionOperationId: 'op-0', requestId: 'req-0',
                 nativeServer: 'privateOrigin' }, content: { contentArtifactId: 'art-telemetry-current', contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -748,7 +749,7 @@ describe('ownServer domain fan-out cost contracts', () => {
                     addedDomains.push(input);
                     return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision + 1,
                         domain: { ...staleTelemetryDomain, revision: 5, state: 'pending',
-                            placements: [{ placement: { serverId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+                            placements: [{ placement: { serverId: environment.environment.serverId, accountId: 'owner',
                                 environmentId: environment.environment.id, targetLinkId: link.id, domainId: staleTelemetryDomain.id,
                                 machineId: controllerMachineId, installationId: 'inst-1', actionOperationId: 'op-1', requestId: 'req-1',
                                 nativeServer: 'privateOrigin' }, content: { contentArtifactId: 'art-telemetry-stale', contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -786,8 +787,8 @@ describe('ownServer domain fan-out cost contracts', () => {
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'move-reconcile-1',
             target: { kind: 'machine', machineId: controllerMachineId }, input: { environmentId: environment.environment.id } });
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'tok', binding: {
-            serverIdentityId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
-            custodianAccountId: environment.environment.createdByAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+            serverIdentityId: environment.environment.serverId, accountId: 'owner',
+            custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
             machineId: controllerMachineId, installationId: 'inst-1', actionId: 'deployments.deploy',
             requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         } });
@@ -812,7 +813,8 @@ describe('ownServer domain fan-out cost contracts', () => {
 
 it('settles a protected direct probe binding when reconciling an already active ordinary Domain', async () => {
     const environment = createDeploymentEnvironmentDetailV1();
-    const { id: environmentId, serverId, createdByAccountId: accountId, controllerMachineId: machineId } = environment.environment;
+    const { id: environmentId, serverId, controllerMachineId: machineId } = environment.environment;
+    const accountId = 'owner';
     const link = environment.targetLinks[0]!.targetLink;
     const member = link.members[0]!;
     const reference = { contentArtifactId: 'legacy-domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };

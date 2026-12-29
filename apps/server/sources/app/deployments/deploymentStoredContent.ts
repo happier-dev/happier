@@ -106,7 +106,8 @@ export async function admitDeploymentStoredContentReadsInTx(tx: Tx,
             ownerControlled.has(ownershipKey(read.artifact.id, owner.kind, owner.kind === 'team' ? owner.teamId : owner.accountId)));
         if (authorityFailure) return authorityFailure;
         // A Home Artifact from an encrypted Account cannot be supplied as prepared Machine content.
-        if (preserveOwnerMode && read.artifact.encryptionMode === 'plain' && read.artifact.ownerEncryptionMode !== 'plain') {
+        if (preserveOwnerMode && read.artifact.owner.kind === 'account'
+            && read.artifact.encryptionMode === 'plain' && read.artifact.ownerEncryptionMode !== 'plain') {
             return deploymentFailure('deployment_content_unavailable');
         }
         if (pendingDeploy && (read.artifact.encryptionMode === 'plain') !== (pendingDeploy.t === 'plain')) {

@@ -1,5 +1,13 @@
 # Compatibility and version skew
 
+## Deployment creator attribution after Account erasure (unreleased 0.3)
+
+Retained Environment, Target Link and Domain headers can carry a null
+`createdByAccountId` after the creator Account is erased. Earlier strict 0.3
+readers reject those headers. Use matching App, CLI, daemon and Home builds
+with the creator migration before erasing the Account. Later readers still
+accept stored headers that carry a creator Account ID.
+
 ## Repository Compose copy counts (unreleased 0.3)
 
 A repository Compose selection can carry an optional `copiesPerComputer` list

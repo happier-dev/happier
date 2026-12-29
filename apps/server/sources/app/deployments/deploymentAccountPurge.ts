@@ -3,6 +3,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
 import type { AccountErasurePreviewResponseV1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { deploymentContentReference } from './deploymentStoredContent';
 import type { Tx } from '@/storage/inTx';
@@ -79,7 +80,7 @@ async function forIds(values: readonly string[], mutate: (ids: string[]) => Prom
  * Neither phase grants authority to erase an Account or another person's graph.
  */
 export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Readonly<{
-    accountId: string; preflight?: boolean;
+    accountId: string; preflight?: boolean; endingTeamIds?: ReadonlySet<string>;
 }>): Promise<PurgeDecision> {
     const { accountId } = input;
     const busy = deploymentInProgressStates();
@@ -89,11 +90,12 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         orderBy: { id: 'asc' }, select: { id: true } });
     if (requested) return refused('running_work', { deploymentId: requested.id });
     const artifacts = await tx.artifact.findMany({ where: { accountId }, select: { id: true } });
-    // The database clears settled Receipt references when their Artifact is erased.
     const artifactIds = new Set(artifacts.map(row => row.id));
-    const references = await readProjectSourceContentReferencesInTx(tx, { artifactIds: [...artifactIds], receiptStates: busy });
-    const runningContent = references.find(ref => ref.expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+    const references = await readProjectSourceContentReferencesInTx(tx, { artifactIds: [...artifactIds] });
+    const runningContent = references.find(ref => ref.deploymentReceiptState && busy.includes(ref.deploymentReceiptState));
     if (runningContent) return refused('running_work', { artifactId: runningContent.contentArtifactId });
+    const receiptContentEnvironmentIds = new Set(references.flatMap(ref =>
+        ref.expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && ref.environmentId ? [ref.environmentId] : []));
     const authored = await tx.deploymentEnvironment.findMany({ where: { createdByAccountId: accountId },
         select: { projectSourceId: true } });
     const ownedSourceIds = new Set((await readAccountOwnedProjectSourceIdsInTx(tx, accountId)).map(row => row.id));
@@ -156,13 +158,13 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         } }));
     }
     const environments: (typeof sources)[number]['deploymentEnvironments'] = [];
-    const handoffs = new Map<string, string>();
     const retiredEnvironmentContent: string[] = [];
     const retiredLinks: string[] = [];
     const retiredLinkPlacements: string[] = [];
     const retiredLinkMemberships: string[] = [];
     const retiredDomains: string[] = [];
     const retiringSetups = new Map<string, string>();
+    const continuingTeamContentSources: ProjectSourceV1[] = [];
     for (const source of sources) {
         if (!source.deploymentDefaults && source.deploymentEnvironments.length === 0 && !setupSourceIds.has(source.id)) continue;
         const authoredEnvironment = authoredSourceIds.has(source.id);
@@ -172,6 +174,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             authoredEnvironment || authoredDefaults || setupSourceIds.has(source.id) || ownedSourceIds.has(source.id)
                 ? { projectSourceId: source.id } : {});
         const owner = sourceOwner(parsed.data);
+        const teamContinues = owner.kind === 'team' && !input.endingTeamIds?.has(owner.teamId);
         if (owner.kind === 'account' && owner.accountId === accountId) {
             environments.push(...source.deploymentEnvironments);
             continue;
@@ -179,14 +182,24 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         const setup = projectSourceSetupContentReference(parsed.data);
         const authoredSetup = setup && artifactIds.has(setup.contentArtifactId) ? setup : null;
         const scope = authoredEnvironment || authoredDefaults || authoredSetup ? { projectSourceId: source.id } : {};
+        const currentAuthoredDefaults = authoredDefaults && source.deploymentDefaults?.contentArtifactId === retiringDefaults.get(source.id);
+        if (teamContinues && source.deletedAt === null && (authoredSetup || currentAuthoredDefaults)) {
+            continuingTeamContentSources.push(parsed.data);
+        }
 
         for (const environment of source.deploymentEnvironments) {
             if (environment.createdByAccountId === accountId) {
-                if (owner.kind !== 'team' || !environment.deletedAt) return refused('source_sharing', scope);
-                environments.push(environment);
-                continue;
+                if (owner.kind !== 'team') return refused('source_sharing', scope);
+                if (!teamContinues && !environment.deletedAt) return refused('source_sharing', scope);
+                if (environment.deletedAt) {
+                    environments.push(environment);
+                    continue;
+                }
             }
             if (liveMachineEnvironmentIds.has(environment.id)) return refused('source_sharing', scope);
+            if (teamContinues && !environment.deletedAt && receiptContentEnvironmentIds.has(environment.id)) {
+                return refused('source_sharing', scope);
+            }
             if (environment.contentArtifactId !== null && artifactIds.has(environment.contentArtifactId)) {
                 if (!environment.deletedAt) return refused('source_sharing', scope);
                 retiredEnvironmentContent.push(environment.id);
@@ -208,12 +221,11 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
                         if (!child.deletedAt) return refused('source_sharing', scope);
                         retired.push(child.id);
                     }
-                    if (child.createdByAccountId !== accountId) continue;
-                    if (!environment.deletedAt && !child.deletedAt) return refused('source_sharing', scope);
-                    handoffs.set(environment.id, environment.createdByAccountId);
+                    if (!teamContinues && child.createdByAccountId === accountId
+                        && !environment.deletedAt && !child.deletedAt) return refused('source_sharing', scope);
                 }
             }
-            if (environment.deployments.some(receipt => busy.includes(receipt.state) && environment.targetLinks.some(link =>
+            if (!teamContinues && environment.deployments.some(receipt => busy.includes(receipt.state) && environment.targetLinks.some(link =>
                 link.id === receipt.targetLinkId && link.createdByAccountId === accountId))) {
                 return refused('running_work', scope);
             }
@@ -221,6 +233,13 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
 
         if (authoredSetup) retiringSetups.set(source.id, authoredSetup.contentArtifactId);
     }
+
+    // Setup and defaults still referenced by a shared Team Source need surviving
+    // custody before erasure can withdraw the Account's Artifacts.
+    const continuingAudiences = await resolveProjectSourceAudiencesInTx(tx, continuingTeamContentSources);
+    const sharedTeamContent = continuingTeamContentSources.find((_, index) =>
+        continuingAudiences[index].some(id => id !== accountId));
+    if (sharedTeamContent) return refused('source_sharing', { projectSourceId: sharedTeamContent.id });
 
     const environmentIds = environments.map(row => row.id);
     const environmentSet = new Set(environmentIds);
@@ -372,17 +391,6 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     await forIds(retiredDomains, ids => tx.deploymentDomain.updateMany({
         where: retiredContentWhere(ids), data: { contentArtifactId: null },
     }), 1);
-    // Chosen principals have no Artifact or placement dependency of their own.
-    for (const { id, createdByAccountId } of await tx.deploymentEnvironment.findMany({
-        where: { createdByAccountId: { not: accountId }, principals: { some: { createdByAccountId: accountId } } },
-        select: { id: true, createdByAccountId: true },
-    })) handoffs.set(id, createdByAccountId);
-    for (const [environmentId, createdByAccountId] of handoffs) {
-        const changeCreator = { where: { environmentId, createdByAccountId: accountId }, data: { createdByAccountId } };
-        await tx.deploymentTargetLink.updateMany(changeCreator);
-        await tx.deploymentDomain.updateMany(changeCreator);
-        await tx.deploymentEnvironmentDeployer.updateMany(changeCreator);
-    }
     // All references are admitted as one graph. Break cycles, then remove
     // leaves before owners. No external side effects occur inside this Tx.
     await clearErasedAccountDeploymentEnvironmentReferencesInTx(tx, { accountId, environmentIds });

@@ -29,7 +29,7 @@ export const DeploymentTargetLinkMetadataV1Schema = lazyZodSchema(() => z.strict
   members: z.array(DeploymentTargetLinkMemberV1Schema),
   machineId: z.optional(DeploymentIdentifierV1Schema), installationId: z.optional(DeploymentIdentifierV1Schema),
   activeDeploymentId: z.optional(DeploymentIdentifierV1Schema), predecessorTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
-  createdByAccountId: DeploymentIdentifierV1Schema,
+  createdByAccountId: z.nullable(DeploymentIdentifierV1Schema),
   createdAtMs: DeploymentTimestampV1Schema, updatedAtMs: DeploymentTimestampV1Schema,
   deletedAtMs: z.optional(DeploymentTimestampV1Schema), detachedAtMs: z.optional(DeploymentTimestampV1Schema),
 }).check(z.refine(link => new Set(link.machines).size === link.machines.length

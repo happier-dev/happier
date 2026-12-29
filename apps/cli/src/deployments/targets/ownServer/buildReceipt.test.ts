@@ -49,6 +49,7 @@ describe('admitted builder receipt production', () => {
     // Candidate blocker 49: the build runs in the Machine owner's daemon, with the owner's Docker config and agents.
     it.each([
         { requester: 'another_account', placedBy: 'colleague-account', builds: false },
+        { requester: 'another_account', placedBy: null, builds: false },
         { requester: 'another_account', placedBy: 'owner-account', builds: true },
         { requester: 'custodian', placedBy: 'colleague-account', builds: true },
     ] as const)('builds for the Machine owner, and for others only an app the owner put here (%o)', async ({ requester, placedBy, builds }) => {

@@ -59,7 +59,7 @@ export const DeploymentDomainProviderPlacementV1Schema = lazyZodSchema(() => z.s
 const DeploymentDomainHeaderMetadataV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1), id, environmentId: id, targetLinkId: id, revision,
     state: DeploymentDomainStateV1Schema,
-    createdByAccountId: id, observedAtMs: z.optional(timestamp),
+    createdByAccountId: z.nullable(id), observedAtMs: z.optional(timestamp),
     placements: z.optional(z.array(DeploymentDomainPlacementV1Schema)),
     provider: z.optional(z.literal(true)), providerPlacement: z.optional(DeploymentDomainProviderPlacementV1Schema),
     /** Exact admitted controller operation; absent for legacy captures without execution custody. */

@@ -59,7 +59,7 @@ const DeploymentEnvironmentHeaderMetadataV1Schema = lazyZodSchema(() => z.strict
   /** True when admitted solely via a Link grant (M1): private Environment content is withheld. */
   contentRedacted: z.optional(z.literal(true)),
   capabilities: DeploymentEnvironmentCapabilitiesV1Schema,
-  createdByAccountId: DeploymentIdentifierV1Schema,
+  createdByAccountId: z.nullable(DeploymentIdentifierV1Schema),
   createdAtMs: DeploymentTimestampV1Schema, updatedAtMs: DeploymentTimestampV1Schema,
   deletedAtMs: z.optional(DeploymentTimestampV1Schema),
 }).check(z.refine(hasCompleteDeploymentPreviewRelationV1,

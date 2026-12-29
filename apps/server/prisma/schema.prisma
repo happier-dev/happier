@@ -4635,8 +4635,8 @@ model DeploymentEnvironment {
     id String @id @default(cuid())
     projectSourceId String
     projectSource ProjectSource @relation(fields: [projectSourceId], references: [id], onDelete: Restrict)
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     revision Int @default(1)
     protection String
     purpose String
@@ -4707,8 +4707,8 @@ model DeploymentEnvironmentDeployer {
     principalKind String
     principalId String
     principalTeamId String?
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     createdAt DateTime @default(now())
 
     @@id([environmentId, purpose, principalKind, principalId])
@@ -4742,8 +4742,8 @@ model DeploymentTargetLink {
     contentArtifact Artifact? @relation(fields: [contentArtifactId], references: [id], onDelete: Restrict)
     contentHeaderVersion Int
     contentBodyVersion Int
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
     deletedAt DateTime?
@@ -4770,8 +4770,8 @@ model DeploymentDomain {
     contentArtifact Artifact? @relation(fields: [contentArtifactId], references: [id], onDelete: Restrict)
     contentHeaderVersion Int
     contentBodyVersion Int
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     observedAt DateTime?
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt

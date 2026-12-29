@@ -90,13 +90,13 @@ headers, including for encrypted Accounts. The same typed facts are available
 in the CLI or agent’s approval preview.
 
 The purge deletes the Account’s own deployment records and their access grants.
-On Team Sources, delete the Environments you created before erasure. Their history
-and analytics go with them. On surviving Environments, the creator takes over
-your retired Targets, removed Domains and chosen deployers, preserving receipts,
-Target lineage and selections. Erasure clears references to your private Artifacts
-on removed Environments, Targets and Domains, leaving their history readable
-without those details. Live records still block erasure if they need your Artifact.
-Live Targets and Domains you added to a live Environment also block erasure.
+On a continuing Team Source, author attribution alone does not block erasure.
+The database clears attribution on retained Environments, Targets, Domains and
+chosen deployers. Already removed Environments authored by the Account may be
+purged with their history and analytics. Erasure clears references to your
+private Artifacts on removed Environments, Targets and Domains, leaving their
+history readable without those details. Live records still block erasure if they
+need your private Artifact.
 On removed Targets and Environments, erasure clears references to your Machines
 while preserving Target history and receipts. A live Target on your Machine
 in a surviving Environment still blocks erasure.

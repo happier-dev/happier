@@ -369,7 +369,8 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
         }
         const references = relatedContent.filter(reference => {
             const id = reference.contentArtifactId;
-            if (hostedCandidates.has(id) && reference.hostedDeploymentAuthorAccountId === byId.get(id)?.accountId) hosted.add(id);
+            if (reference.hostedDeploymentAuthorAccountId && hostedCandidates.has(id)
+                && reference.hostedDeploymentAuthorAccountId === byId.get(id)?.accountId) hosted.add(id);
             return needsSourceAudience.has(id);
         });
         const sourceIds = [...new Set(references.map(reference => reference.projectSourceId))];

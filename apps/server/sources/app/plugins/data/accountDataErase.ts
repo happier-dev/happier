@@ -854,7 +854,7 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
     const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence, accountEnds: true });
     if (custodyRefusal) return { status: 'rejected' as const, code: custodyRefusal.error, items: custodyRefusal.items };
     const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
-        accountId, preflight: true,
+        accountId, preflight: true, endingTeamIds: new Set(teamOwnership.soleOwnerTeams?.map(team => team.id)),
     });
     if (deploymentCleanup.status === "rejected") return deploymentCleanup;
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
@@ -1097,7 +1097,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             || !areAccountErasureBlobsDeleted(await captureAccountErasureBlobLocatorsInTx(tx, input.accountId), capturedLocators)) {
             return stopped({ status: "disabled_pending_completion" });
         }
-        return { status: "admitted" as const, erasureScope };
+        return { status: "admitted" as const, erasureScope, endingTeamIds: new Set(teamOwnership.soleOwnerTeams?.map(team => team.id)) };
     };
     const stepFailed = (step: string) => (error: unknown) => {
         // Phase A already committed credential revocation, and each step is one
@@ -1115,7 +1115,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         const admission = await admitDeletion(tx, preflight.retiringEnvironmentControllerIds, preflight.deploymentContentSourceIds);
         if (admission.status === "stopped") return admission;
         // The deployment owner validates closure before its first mutation, so a refusal changes nothing.
-        const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, { accountId: input.accountId });
+        const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
+            accountId: input.accountId, endingTeamIds: admission.endingTeamIds,
+        });
         if (deploymentCleanup.status === "rejected") {
             return stopped({ status: "failed", code: deploymentCleanup.code, blocker: deploymentCleanup.blocker });
         }

@@ -920,7 +920,7 @@ describe('deployment role host admission', () => {
         if (role === 'teardown') fixture.state.receipt.deployment.operation = 'teardown';
         fixture.state.environment.environment.owner = { kind: 'team', teamId: 'shared-team' };
         const link = fixture.state.environment.targetLinks[0]!.targetLink;
-        link.createdByAccountId = 'another-team-manager';
+        link.createdByAccountId = null;
         await expect(admitDeploymentTargetRoleForHost(fixture.request, fixture.host))
             .rejects.toMatchObject({ code: 'deployment_access_denied' });
         link.createdByAccountId = fixture.input.credentialPrincipal.accountId;
@@ -928,13 +928,13 @@ describe('deployment role host admission', () => {
             .resolves.toMatchObject({ input: { credentialPrincipal: fixture.input.credentialPrincipal } });
     });
 
-    it.each(['direct', 'brokered'] as const)('lets a colleague use a link its author made with a %s Team credential, never one with a personal credential', async deliveryMode => {
+    it.each(['direct', 'brokered'] as const)('uses a %s Team credential after link author erasure and refuses the personal credential', async deliveryMode => {
         for (const role of ['deploy', 'teardown'] as const) {
             const fixture = createDeploymentTargetRoleAdmissionFixture(role);
             if (role === 'teardown') fixture.state.receipt.deployment.operation = 'teardown';
             const selected = fixture.state.environment.targetLinks[0]!;
             fixture.state.environment.environment.owner = { kind: 'team', teamId: 'shared-team' };
-            selected.targetLink.createdByAccountId = 'departed-colleague';
+            selected.targetLink.createdByAccountId = null;
             const resource = { source: 'team_resource' as const, resourceId: 'team-credential' };
             const selection = deliveryMode === 'direct'
                 ? { ...resource, deliveryMode, disclosedMember: fixture.input.credentialRef } : { ...resource, deliveryMode };

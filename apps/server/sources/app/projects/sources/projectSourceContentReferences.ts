@@ -19,6 +19,7 @@ export interface ProjectSourceContentReference {
     readonly environmentId?: string;
     readonly targetLinkId?: string;
     readonly receiptTargetLinkId?: string;
+    readonly deploymentReceiptState?: string;
     readonly hostedDeploymentAuthorAccountId?: string;
 }
 
@@ -65,13 +66,13 @@ export function projectSourceContentTeamCustodyLevels(storedKind: string): Resou
  */
 export async function readProjectSourceContentReferencesInTx(tx: Tx,
     input: Readonly<{ sourceIds: readonly string[] }>
-        | Readonly<{ artifactIds: readonly string[]; receiptStates?: readonly string[]; storedKind?: string }>,
+        | Readonly<{ artifactIds: readonly string[]; storedKind?: string }>,
 ): Promise<ProjectSourceContentReference[]> {
     const references: ProjectSourceContentReference[] = [];
-    const { receiptStates, storedKind } = 'artifactIds' in input ? input : {};
+    const { storedKind } = 'artifactIds' in input ? input : {};
     const includesKind = (kind: string) => storedKind === undefined || kind === storedKind;
     for (const ids of portableQueryChunks({ values: [...new Set('sourceIds' in input ? input.sourceIds : input.artifactIds)],
-        bindingsPerValue: 1, fixedBindings: 1 + (receiptStates?.length ?? 0) })) {
+        bindingsPerValue: 1, fixedBindings: 1 })) {
         const sourceWhere = 'sourceIds' in input ? { projectSourceId: { in: [...ids] } } : {};
         const artifactWhere = 'artifactIds' in input ? { contentArtifactId: { in: [...ids] } } : {};
         const environmentWhere = 'sourceIds' in input ? { environment: sourceWhere } : {};
@@ -89,10 +90,9 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
                 select: { id: true, createdByAccountId: true, environment: { select: { projectSourceId: true } }, ...contentSelect } })
             : [];
         const receipts = includesKind(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1)
-            ? await tx.deployment.findMany({ where: { ...environmentWhere, ...artifactWhere,
-                ...(receiptStates ? { state: { in: [...receiptStates] } } : {}) },
-                select: { environment: { select: { projectSourceId: true } },
-                    targetLinkId: true, requestedByAccountId: true, ...contentSelect } })
+            ? await tx.deployment.findMany({ where: { ...environmentWhere, ...artifactWhere },
+                select: { environment: { select: { projectSourceId: true } }, environmentId: true,
+                    state: true, targetLinkId: true, requestedByAccountId: true, ...contentSelect } })
             : [];
         const domains = includesKind(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1)
             ? await tx.deploymentDomain.findMany({
@@ -106,11 +106,11 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
         }
         for (const { id, createdByAccountId, ...row } of environments) if (row.contentArtifactId !== null) {
             references.push({ ...row, contentArtifactId: row.contentArtifactId, environmentId: id, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-                hostedDeploymentAuthorAccountId: createdByAccountId });
+                ...(createdByAccountId ? { hostedDeploymentAuthorAccountId: createdByAccountId } : {}) });
         }
-        for (const { environment, targetLinkId, requestedByAccountId, ...content } of receipts) if (content.contentArtifactId !== null) {
+        for (const { environment, targetLinkId, state, requestedByAccountId, ...content } of receipts) if (content.contentArtifactId !== null) {
             references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
-                expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, receiptTargetLinkId: targetLinkId,
+                expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, receiptTargetLinkId: targetLinkId, deploymentReceiptState: state,
                 ...(requestedByAccountId ? { hostedDeploymentAuthorAccountId: requestedByAccountId } : {}) });
         }
         for (const { id, environment, createdByAccountId, ...content } of links) {
