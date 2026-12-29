@@ -173,6 +173,8 @@ export const ptCrews = {
     whoIsIn: 'Quem faz parte',
     worksBestWith: 'Funciona melhor com',
     worksBestProposed: 'Um agente desta equipe pode usar',
+    needNamedInCrew: "Mencionado nesta equipe",
+    noMoreSoftwareOrTools: "Esta equipe não menciona outros softwares ou servidores de ferramentas.",
     worksBestHint: 'Você pode conectá-los depois que ela for sua.',
     worksBestDraftHint: "Conecte agora ou depois. Você pode salvar e começar sem eles. Configure o software e as ferramentas depois de criar a equipe.",
     softwareChooseMachine: "Escolha uma máquina para configurar este software.",

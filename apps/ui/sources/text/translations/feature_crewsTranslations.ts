@@ -176,6 +176,8 @@ export const enCrews = {
     whoIsIn: 'Who’s in it',
     worksBestWith: 'Works best with',
     worksBestProposed: 'An agent in this crew can use it',
+    needNamedInCrew: "Named in this crew",
+    noMoreSoftwareOrTools: "This crew names no other software or tool servers.",
     worksBestHint: 'You can connect these after you make it yours.',
     worksBestDraftHint: "Connect these now or later. You can save and start without them. Set up software and tools after you create the Crew.",
     softwareChooseMachine: "Choose a machine to set up this software.",

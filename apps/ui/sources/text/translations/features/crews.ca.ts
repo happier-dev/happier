@@ -173,6 +173,8 @@ export const caCrews = {
     whoIsIn: 'Qui en forma part',
     worksBestWith: 'Funciona millor amb',
     worksBestProposed: 'Un agent d’aquest equip el pot utilitzar',
+    needNamedInCrew: "Esmentat en aquest equip",
+    noMoreSoftwareOrTools: "Aquest equip no esmenta cap altre programari ni servidor d’eines.",
     worksBestHint: 'Els pots connectar quan ja sigui teu.',
     worksBestDraftHint: "Connecta’ls ara o més tard. Pots desar i començar sense ells. Configura el programari i les eines després de crear l’equip.",
     softwareChooseMachine: "Tria una màquina per configurar aquest programari.",

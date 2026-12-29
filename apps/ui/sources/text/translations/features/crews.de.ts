@@ -173,6 +173,8 @@ export const deCrews = {
     whoIsIn: 'Wer dabei ist',
     worksBestWith: 'Funktioniert am besten mit',
     worksBestProposed: 'Ein Agent dieser Crew kann es nutzen',
+    needNamedInCrew: "In dieser Crew genannt",
+    noMoreSoftwareOrTools: "Diese Crew nennt keine weitere Software und keine weiteren Toolserver.",
     worksBestHint: 'Du kannst sie verbinden, sobald die Crew dir gehört.',
     worksBestDraftHint: "Verbinde sie jetzt oder später. Speichern und Starten geht auch ohne. Richte Software und Werkzeuge ein, nachdem du die Crew erstellt hast.",
     softwareChooseMachine: "Wähle einen Computer aus, um diese Software einzurichten.",

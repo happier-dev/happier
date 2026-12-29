@@ -5,6 +5,8 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { projectPortableCrewV1, type PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { DOCKER_ENGINE_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
@@ -88,6 +90,38 @@ async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts'], s
 }
 
 describe('what a published Crew works best with', () => {
+    it('offers software and only the public tool name from a preset used by the Crew', async () => {
+        const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release', name: 'Release',
+            createdAt: 1, updatedAt: 1, needs: {
+                connectedAccounts: [],
+                software: [{ key: 'docker', name: 'Docker Engine', recipe: DOCKER_ENGINE_RECIPE_REF_V1,
+                    requirement: 'required', purpose: '', skipConsequence: '' }],
+                mcpServers: [{ key: 'private-tool-id', name: 'Release documentation', requirement: 'required', purpose: '',
+                    skipConsequence: '', definition: { name: 'private-tool-id', transport: 'stdio',
+                        stdio: { command: { kind: 'literal', value: '/home/author/private-tool' }, args: [] }, env: {}, inputs: [] } }],
+            } });
+        const { copy } = await projectPortableCrewV1({ name: 'Release crew', members: [
+            { rowId: 'release', as: 'session', label: 'Reviewer', job: 'Review the release',
+                setup: { kind: 'preset', presetId: 'release', presetName: 'Release' } },
+        ] }, { role: async () => null, preset: async () => ({ preset, hasSecretBindings: false }), crew: async () => null });
+        const { screen, onSettled } = await openNeeds([], {}, copy);
+        expect(screen.getTextContent()).toContain('Docker Engine');
+        expect(screen.getTextContent()).toContain('Release documentation');
+        expect(screen.getTextContent()).not.toContain('/home/author/private-tool');
+        expect(screen.getTextContent()).not.toContain('private-tool-id');
+        expect(onSettled).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('bot-template-need-proposal:mcp:Release documentation');
+        expect(screen.findByTestId('bot-template-need-field:new:name')?.props.value).toBe('Release documentation');
+        expect(screen.findByTestId('bot-template-mcp-endpoint')?.props.value).toBe('');
+        expect(onSettled).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('bot-template-need-proposal:software:Docker Engine');
+        expect(screen.findByTestId('bot-template-need:software:docker')).not.toBeNull();
+        expect(screen.findByTestId('bot-template-need-proposal:software:Docker Engine')).toBeNull();
+        expect(onSettled).toHaveBeenCalledWith(false);
+    });
+
     it('proposes an account used by the Agent that a member names through its Role', async () => {
         const role = { ...BUILT_IN_ROLES_V1.builder, engine: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: consumer }) } };
         const { copy } = await projectPortableCrewV1({ name: 'Release crew', members: [
@@ -110,6 +144,7 @@ describe('what a published Crew works best with', () => {
         expect(machineRpc).not.toHaveBeenCalled();
         // The id of the author's own MCP server says nothing to anyone else.
         expect(screen.getTextContent()).not.toContain('own-mcp-server');
+        expect(screen.getTextContent()).toContain('crews.noMoreSoftwareOrTools');
 
         await screen.pressByTestIdAsync(`${proposal}:add`);
         expect(screen.findByTestId(proposal)).toBeNull();

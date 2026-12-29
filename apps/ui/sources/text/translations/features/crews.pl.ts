@@ -173,6 +173,8 @@ export const plCrews = {
     whoIsIn: 'Kto do niej należy',
     worksBestWith: 'Działa najlepiej z',
     worksBestProposed: 'Może tego używać agent z tej załogi',
+    needNamedInCrew: "Wymienione w tym zespole",
+    noMoreSoftwareOrTools: "Ten zespół nie wskazuje innego oprogramowania ani serwerów narzędzi.",
     worksBestHint: 'Możesz je połączyć, gdy załoga będzie twoja.',
     worksBestDraftHint: "Połącz je teraz lub później. Bez nich też możesz zapisać i zacząć. Skonfiguruj oprogramowanie i narzędzia po utworzeniu zespołu.",
     softwareChooseMachine: "Wybierz komputer, aby skonfigurować to oprogramowanie.",

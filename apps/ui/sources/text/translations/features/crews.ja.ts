@@ -173,6 +173,8 @@ export const jaCrews = {
     whoIsIn: 'メンバー',
     worksBestWith: '相性のよい接続',
     worksBestProposed: 'このクルーのエージェントが使用できます',
+    needNamedInCrew: "このクルーで指定されています",
+    noMoreSoftwareOrTools: "このクルーには、ほかのソフトウェアやツールサーバーの指定がありません。",
     worksBestHint: '自分用に作成したあとで接続できます。',
     worksBestDraftHint: "今すぐでも後でも接続できます。接続しなくても保存と開始ができます。クルーを作成してからソフトウェアとツールをセットアップできます。",
     softwareChooseMachine: "このソフトウェアをセットアップするマシンを選んでください。",
