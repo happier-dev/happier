@@ -523,6 +523,8 @@ export async function scanTelemetryExceptions(
     }
   } catch (error) {
     if (context.signal.aborted) throw error;
+    // Let the Action host obtain the requester's Collection through its existing Ask.
+    if (isPluginError(error) && error.code === 'requester_account_material_unavailable') throw error;
     return { kind: 'failed', failure: { ...UNAVAILABLE, ...(isPluginError(error) ? { code: error.code } : {}) } };
   }
   return {

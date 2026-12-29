@@ -27,7 +27,7 @@ import {
   TELEMETRY_EXCEPTION_SOURCE_V1,
 } from './source.js';
 import { TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ } from './serviceFactIds.js';
-import { TELEMETRY_EXCEPTION_SOURCE_ACTIONS, environmentFactsResult } from './sourceActions.js';
+import { TELEMETRY_EXCEPTION_SOURCE_ACTIONS, TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS, environmentFactsResult } from './sourceActions.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
 import { context, instance, record } from '../testing/exceptionSourceFixture.js';
@@ -66,6 +66,15 @@ function memberWithUnavailablePersonalIssues() {
 }
 
 describe('built-in Happier exceptions Triage source', () => {
+  it('lets the Action host ask for the requester’s Account data', async () => {
+    const unavailable = new PluginError({ code: 'requester_account_material_unavailable' });
+    const invocation = context(undefined, async () => { throw unavailable; });
+
+    await expect(TELEMETRY_EXCEPTION_SOURCE_ACTIONS[TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.scan].run(
+      { v: 1, instance, page: { kind: 'initial', limit: 5 } }, invocation,
+    )).rejects.toMatchObject({ code: unavailable.code });
+  });
+
   it('reads an admitted Environment issue when the member has no personal Collection', async () => {
     const { issue, invocation, withdraw } = memberWithUnavailablePersonalIssues();
     const scanned = TriageScanResultV1Schema.parse(await scanTelemetryExceptions(
