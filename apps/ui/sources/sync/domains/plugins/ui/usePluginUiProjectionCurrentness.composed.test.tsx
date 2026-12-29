@@ -10,7 +10,7 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { createMachineFixture, flushHookEffects, renderScreen, withPopoverWebGlobals } from '@/dev/testkit';
 import { createAnsweredMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -42,6 +42,97 @@ function ProjectionReader(props: Readonly<{ machineId: string; serverId: string;
     React.useLayoutEffect(() => { props.phases.set(props.reader, projection.phase); });
     return null;
 }
+
+it('refreshes an open plugin page when its Machine registers after Home reconnects', async () => {
+    const accountId = 'plugin-reconnect-account';
+    const machine = createAnsweredMachineFixture({ id: 'plugin-reconnect-machine', storageMode: 'plain',
+        daemonStateVersion: 1, daemonState: { contributionRegistryProjectionRevision: 1 } });
+    let row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
+    let daemonRegistered = true;
+    const sockets: Socket[] = [];
+    const answers: string[] = [];
+    installDisconnectedServerSocketBoundary(socket => {
+        sockets.push(socket);
+        configureConnectedServerSocketBoundary(socket);
+        vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+        vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, packet) => {
+            if (event !== 'rpc-call') return { v: 1, ok: true, admittedSessionIds: [] };
+            if (!packet || typeof packet !== 'object' || !('method' in packet)
+                || typeof packet.method !== 'string' || !('params' in packet)) throw new Error('Invalid RPC packet');
+            expect(packet.method).toBe(`${machine.id}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`);
+            if (!daemonRegistered) {
+                answers.push('unregistered');
+                return { ok: false, error: 'Method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+            }
+            const content = { mode: 'plain' as const };
+            const request = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
+            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: row.daemonStateVersion });
+            const projectionDigest = createHash('sha256').update(JSON.stringify(projection)).digest('hex');
+            const result = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection, projectionDigest });
+            answers.push('ready');
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, request.callId) };
+        });
+    });
+    const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://plugin-reconnect.test',
+        accountId, accountMode: 'plain' }], route: request => {
+        if (request.path === '/v1/machines') return Response.json([row]);
+        return undefined;
+    } });
+    let mountedPage: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+    let reopenedPage: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+    try {
+        const { PluginPresentedExecutionOriginProjectionDemand } = await import('@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand');
+        const serverId = home.homes.home!.id;
+        await waitForHomeGovernance(() => expect(storage.getState().machines[machine.id]).toBeDefined());
+        const socket = sockets[0]!;
+        const phases = new Map<string, string>();
+        const targets = [{ serverIdentityId: serverId, machineId: machine.id }];
+        const page = (reader: string) => <>
+            <PluginPresentedExecutionOriginProjectionDemand targets={targets} />
+            <ProjectionReader machineId={machine.id} serverId={serverId} load={false}
+                reader={reader} sections={PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS} phases={phases} />
+        </>;
+        mountedPage = await renderWithAppProviders(page('mounted'));
+        await waitForHomeGovernance(() => expect(phases.get('mounted')).toBe('current'));
+
+        await act(async () => { socket.disconnect(); });
+        daemonRegistered = false;
+        row = createPlainMachineRowFixture({ id: machine.id, accountId, machine: { ...machine,
+            daemonStateVersion: 2, daemonState: { contributionRegistryProjectionRevision: 2 } } });
+        await act(async () => {
+            socket.connect();
+            deliverServerSocketUpdate(socket, { id: 'home-restart-projection', seq: 2, createdAt: Date.now(),
+                body: { t: 'update-machine', machineId: machine.id, daemonState: { version: 2, value: row.daemonState } } });
+        });
+        const readProjection = () => readCachedDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId,
+            sections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS });
+        await waitForHomeGovernance(() => {
+            expect(answers).toContain('unregistered');
+            expect(readProjection()).toMatchObject({ kind: 'error', reason: 'transport-unavailable' });
+        });
+
+        daemonRegistered = true;
+        await act(async () => {
+            const activity = { type: 'machine-activity', id: machine.id, active: true, activeAt: Date.now(), reconnected: true };
+            for (const listener of socket.listenersAny()) listener('ephemeral', activity);
+        });
+        const expectCurrentGeneration = () => expect(readProjection()).toMatchObject({
+            kind: 'ready', inputs: { pluginProjectionV2: { generation: 2 } },
+        });
+        await waitForHomeGovernance(expectCurrentGeneration);
+        expect(phases.get('mounted')).toBe('current');
+
+        const readsBeforeReopen = answers.length;
+        reopenedPage = await renderWithAppProviders(page('reopened'));
+        await waitForHomeGovernance(() => expect(phases.get('reopened')).toBe('current'));
+        expectCurrentGeneration();
+        expect(answers).toHaveLength(readsBeforeReopen);
+    } finally {
+        if (reopenedPage) await act(async () => reopenedPage!.unmount());
+        if (mountedPage) await act(async () => mountedPage!.unmount());
+        await home.dispose();
+    }
+});
 
 it('describes 172 Machines once across unchanged reconnect cycles and refreshes only real projection changes', async () => {
     const ids = Array.from({ length: 172 }, (_, index) => `idle2-machine-${index}`);

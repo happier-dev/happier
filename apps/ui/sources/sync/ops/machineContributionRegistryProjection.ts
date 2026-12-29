@@ -350,9 +350,10 @@ function classifyMachineProjectionReadError(error: unknown): MachineContribution
     switch (code) {
         case DAEMON_PROJECTION_SECTION_STALE_CODE:
             return 'projection-stale';
+        case RPC_ERROR_CODES.METHOD_NOT_AVAILABLE:
         case RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE:
         case RPC_ERROR_CODES.OUTCOME_UNKNOWN:
-            // This is a read: losing its reply means no current projection is
+            // This is a read: missing a receiver or losing its reply means no current projection is
             // available, not that the Machine is offline or lacks integrations.
             return 'transport-unavailable';
         case RPC_ERROR_CODES.TEAM_AUTHENTICATION_UNAVAILABLE:
@@ -580,7 +581,7 @@ export async function machineContributionRegistryProjectionDescribe(
                 : { machineRecipeTarget: parsed.machineRecipeTarget }),
         };
     } catch (error) {
-        if (isRpcMethodNotFoundError(error) || isRpcMethodNotAvailableError(error)) {
+        if (isRpcMethodNotFoundError(error)) {
             return { supported: false, reason: 'not-supported' };
         }
         return { supported: false, reason: classifyMachineProjectionReadError(error) };
