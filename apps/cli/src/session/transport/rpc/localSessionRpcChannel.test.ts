@@ -7,12 +7,12 @@ import { request as httpRequest } from 'node:http';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { ExecutionRunGetResponseSchema, sealEncryptedDataKeyEnvelopeV1, type ExecutionRunGetResponse } from '@happier-dev/protocol';
 import { projectSocketRpcTargetAcknowledgementV1, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createRequestOrigin, encodeRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -354,26 +354,30 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     const credentials = { token: callerToken, encryption: guest
       ? { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey } : null };
     const target = { kind: 'session' as const, sessionId: SESSION };
-    const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
-      accountId, custodianAccountId: 'acct-owner', authentication: { kind: 'account', tokenEpoch: 1 },
-      accountEncryptionMode: mode, serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation-1',
-      actionId: EXECUTION_RUN_START_ACTION_ID_V1, requestId: 'start-1', requestEnvelopeDigest: 'a'.repeat(43), target,
-    } });
-    const isCurrent = async () => true;
-    const requester = { authorization: admitted, credentials, serverHttpBaseUrl: 'https://home.test',
-      isCurrent, resolveEncryption: async () => null } satisfies RequesterAccountActionTransportContext;
-    const requesterAccountProjection = {
-      [requesterActionContext]: requester, accountId, serverId: 'home', accountEncryptionMode: mode, isCurrent,
-      projectAccountRowCipher: createProjectAccountRowReaderV1({ mode, material: resolveCliAccountScopedCryptoMaterial(credentials) }),
-      readArtifact: async () => { throw new Error('Unexpected artifact read'); },
+    const admit = (actionId: typeof EXECUTION_RUN_START_ACTION_ID_V1 | typeof EXECUTION_RUN_ENSURE_ACTION_ID_V1, requestId: string) => {
+      const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `signed-${requestId}`, binding: {
+        accountId, custodianAccountId: 'acct-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: mode, serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation-1',
+        actionId, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+        ...(guest ? { fullRequesterStart: true, target: { kind: 'machine', machineId: 'machine-1' } } : { target }),
+      } });
+      const isCurrent = async () => true;
+      const requester = { authorization: admitted, credentials, serverHttpBaseUrl: 'https://home.test',
+        isCurrent, resolveEncryption: async () => null } satisfies RequesterAccountActionTransportContext;
+      const requesterAccountProjection = {
+        [requesterActionContext]: requester, accountId, serverId: 'home', accountEncryptionMode: mode, isCurrent,
+        projectAccountRowCipher: createProjectAccountRowReaderV1({ mode, material: resolveCliAccountScopedCryptoMaterial(credentials) }),
+        readArtifact: async () => { throw new Error('Unexpected artifact read'); },
+      };
+      const externalActionExecutionAuthorization = { ...admitted, requesterAccountProjection } satisfies ExternalActionExecutionAuthorizationV1;
+      const runtimeAccountContext = { surface: 'ui', authority: 'present_user', actionRequestId: requestId,
+        externalActionExecutionAuthorization, externalActionTarget: target } satisfies ActionExecutorContext;
+      return { ...runtimeAccountContext, runtimeAccountContext };
     };
-    const externalActionExecutionAuthorization = { ...admitted, requesterAccountProjection } satisfies ExternalActionExecutionAuthorizationV1;
-    const runtimeAccountContext = { surface: 'ui', authority: 'present_user',
-      externalActionExecutionAuthorization, externalActionTarget: target } satisfies ActionExecutorContext;
-    // The guest's browser opened the Session with its provisioned custody. The daemon's
-    // Account sign-in can read the stored record but does not open the browser's envelope.
+    // Only the guest's own device opens this Session envelope. The admitted daemon call uses local Session RPC.
+    const deviceKeys = tweetnacl.box.keyPair();
     const dataEncryptionKey = guest ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
-      dataKey: key, recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64') : null;
+      dataKey: key, recipientPublicKey: deviceKeys.publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64') : null;
     const record = createSessionRecordFixture({ id: SESSION, active: true, encryptionMode: mode, dataEncryptionKey });
     const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const { pathname } = new URL(String(url));
@@ -383,27 +387,63 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       if (pathname === `/v2/sessions/${SESSION}`) return { status: 200, data: { session: record } };
       throw new Error(`Unexpected Home read: ${pathname}`);
     });
-    const completed = { ok: true, status: 'succeeded', result: { run: { runId: 'run-1', callId: 'call-1',
-      sidechainId: 'call-1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, intent: 'delegate',
-      permissionMode: 'default', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-      status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 } } };
+    const result: ExecutionRunGetResponse = { run: { runId: 'run-1', callId: 'call-1', sidechainId: 'call-1',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, intent: 'agent', permissionMode: 'default',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 },
+      latestToolResult: { output: 'The Run completed.' } };
+    const completed = { ok: true, status: 'succeeded', result };
     const manager = new RpcHandlerManager({ scopePrefix: SESSION, scopeKind: 'session', localMachineId: 'machine-1',
-      encryptionMode: mode, encryptionKey: key, encryptionVariant: 'legacy', logger: () => {} });
+      encryptionMode: mode, encryptionKey: key, encryptionVariant: 'dataKey', logger: () => {} });
     const wait = vi.fn(async () => completed);
     manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, wait);
+    let snapshot = result;
+    if (guest) {
+      manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_GET, async input => {
+        expect(input).toMatchObject({ runId: result.run.runId });
+        return snapshot;
+      });
+      manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, async (input, call) => {
+        expect(input).toMatchObject({ runId: result.run.runId, resume: true });
+        expect(call?.localActionContext).toMatchObject({ actionRequestId: 'resume-1',
+          admittedSessionRunStarter: { sessionId: SESSION, accountId } });
+        snapshot = { ...result, run: { ...result.run, status: 'running', finishedAtMs: undefined } };
+        return { ok: true };
+      });
+    }
     relay.forward = packet => manager.handleRequest({ ...packet, callerAuthority: 'present_user' });
     const retire = await registerLocalSessionRpcTarget({ sessionId: SESSION, credentialToken: callerToken,
       ...(guest ? { rpcCalls: false, admittedStarts: true } as const : {}),
       handleRequest: (request, localActionContext) => manager.handleRequest(request, undefined, 'local_session_channel', localActionContext),
       cancelRequest: requestId => manager.cancelTransportRequest(requestId), readTrustedCaller: async () => guest ? trusted.birth : null });
     try {
-      const deps = createCliActionDeps({ token: callerToken, credentials, sessionId: 'cli-global', mode, ctx: null,
-        externalActionMachineInstallationId: 'installation-1', serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+      const transport = { sessionId: 'cli-global', mode, ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
+      const daemon = createCliActionDeps({ ...transport, token: callerToken, credentials,
+        externalActionMachineInstallationId: 'installation-1',
+        externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
         machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => { throw new Error('Unexpected Machine call'); } } });
-      await expect(deps.executionRunWait!(SESSION, { runId: 'run-1' }, { ...runtimeAccountContext, runtimeAccountContext }))
+      const request = { runId: result.run.runId };
+      await expect(daemon.executionRunWait!(SESSION, request, admit(EXECUTION_RUN_START_ACTION_ID_V1, 'start-1')))
         .resolves.toEqual(completed);
       expect(wait).toHaveBeenCalledOnce();
       expect(relay.calls).toBe(guest ? 0 : 1);
+
+      if (guest) {
+        const device = createCliActionDeps({ ...transport, token: callerToken, credentials: { token: callerToken,
+          encryption: { type: 'dataKey', publicKey: deviceKeys.publicKey, machineKey: deviceKeys.secretKey } } });
+        const reread = await device.executionRunGet!(SESSION, request);
+        expect(reread).toEqual({ ok: true, data: result });
+        expect(relay.calls).toBe(1);
+
+        if (!reread.ok) throw new Error('Expected the guest to reopen the completed Run');
+        const reopenedRunId = ExecutionRunGetResponseSchema.parse(reread.data).run.runId;
+        await expect(daemon.executionRunEnsure!(SESSION, { runId: reopenedRunId, resume: true },
+          admit(EXECUTION_RUN_ENSURE_ACTION_ID_V1, 'resume-1'))).resolves.toMatchObject({ ok: true });
+        expect(relay.calls).toBe(1);
+        await expect(device.executionRunGet!(SESSION, request)).resolves.toMatchObject({
+          ok: true, data: { run: { runId: request.runId, status: 'running' } },
+        });
+      }
     } finally { await retire(); home.mockRestore(); }
   });
 
