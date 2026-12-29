@@ -196,14 +196,10 @@ export type SessionTranscriptsActionResultById = {
                 t: 'plain';
                 v: Record<string, JsonValue>;
             };
-            localId?: null | string | undefined;
-            sidechainId?: null | string | undefined;
-            messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
             attentionImpact?: ActionDtoShape_12bbfd990caac010;
             reactions?: ActionDtoShape_e9e9c992468c1793;
             toolOutputAvailability?: ActionDtoShape_f34f01cf94ab096f;
             toolOutputPart?: ActionDtoShape_8ff43e0e44977d01;
-            updatedAt?: number | undefined;
             sourceCreatedAt?: number | undefined;
             sourceUpdatedAt?: number | undefined;
             transcriptObservationProvenance?: ActionDtoShape_11574700c7eb01af;
@@ -216,6 +212,10 @@ export type SessionTranscriptsActionResultById = {
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
             inputAdmissionReceipt?: ActionDtoShape_a1cdc4073ff63468;
+            localId?: null | string | undefined;
+            sidechainId?: null | string | undefined;
+            messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
+            updatedAt?: number | undefined;
             openFailure?: undefined;
         } | {
             id: string;
@@ -226,14 +226,10 @@ export type SessionTranscriptsActionResultById = {
                 v: null;
             };
             openFailure: 'corrupt_or_unopenable' | 'mode_mismatch';
-            localId?: null | string | undefined;
-            sidechainId?: null | string | undefined;
-            messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
             attentionImpact?: ActionDtoShape_12bbfd990caac010;
             reactions?: ActionDtoShape_e9e9c992468c1793;
             toolOutputAvailability?: ActionDtoShape_f34f01cf94ab096f;
             toolOutputPart?: ActionDtoShape_8ff43e0e44977d01;
-            updatedAt?: number | undefined;
             sourceCreatedAt?: number | undefined;
             sourceUpdatedAt?: number | undefined;
             transcriptObservationProvenance?: ActionDtoShape_11574700c7eb01af;
@@ -246,6 +242,10 @@ export type SessionTranscriptsActionResultById = {
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
             inputAdmissionReceipt?: ActionDtoShape_a1cdc4073ff63468;
+            localId?: null | string | undefined;
+            sidechainId?: null | string | undefined;
+            messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
+            updatedAt?: number | undefined;
         })[];
         nextCursor: null | string;
         truncated: boolean;
@@ -384,10 +384,10 @@ export type SessionTranscriptsActionResultById = {
                 usageLimitWaitV1?: undefined | {
                     status: 'armed' | 'checking' | 'paused' | 'waiting';
                     resetAtMs: null | number;
-                    attemptCount: number;
                     issueFingerprint: string;
                     armedAtMs: number;
                     nextCheckAtMs: null | number;
+                    attemptCount: number;
                     runtimeAuthRecoveryAttemptId?: string | undefined;
                 };
             };
