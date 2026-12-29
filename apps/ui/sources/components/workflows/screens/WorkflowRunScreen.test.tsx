@@ -1318,6 +1318,85 @@ afterEach(async () => {
 });
 
 describe('WorkflowRunScreen', () => {
+    it.each([true, false])('opens the exact originating Task only when the viewer can read it (%s)', async (taskReadable) => {
+        const { PluginContributesV2Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+        const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+        const { buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createExternalWorkItemsPluginFixture } = await import('@/dev/testkit/fixtures/workItemsPlugin');
+        const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+        const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the signed-in Run viewer');
+        const { serverId } = accountLifetime.scope;
+        const subject = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-exact', 'original-task-owner') };
+        const entryId = buildTriageEntryRouteSegmentV1(subject);
+        const viewerEntryId = buildTriageEntryRouteSegmentV1({ ...subject, ...internalTaskLocalRefV1('task-exact', accountLifetime.scope.accountId) });
+        const fixture = createExternalWorkItemsPluginFixture({
+            [viewerEntryId]: { title: 'Same id in the viewer account', category: 'started', linkedSessions: [],
+                page: { pageId: 'tasks', subPath: 'selected/wrong-task' } },
+            ...(taskReadable ? { [entryId]: { title: 'Original reconciliation Task', category: 'started' as const, linkedSessions: [],
+                page: { pageId: 'tasks', subPath: 'selected/exact-task' } } } : {}),
+        });
+        const resolve = vi.spyOn(fixture.runtime, 'resolve');
+        const { pluginId } = INTERNAL_TASK_SOURCE_V1;
+        const pluginVersion = fixture.plugin.manifest.version;
+        const contributes = PluginContributesV2Schema.parse(fixture.plugin.manifest.contributes);
+        const target = { ...fixture.client, platform: 'web' as const };
+        const machineId = 'machine-1';
+        const occurrenceId = 'current';
+        const executionOrigin = { serverIdentityId: requireDefined(accountConnection?.home.serverIdentityId, 'Expected the restored Home identity'), materializationRef: { pluginId, machineId, materializationId: 'current' } };
+        const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion, occurrenceId,
+            definition: contributes.workItems[0]!, executionOrigin };
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, workItemsById: { [source.id]: source } };
+        const composition = getInstalledPluginUiClientExecutableComposition();
+        const cache = createPluginReactNativeBundleCache();
+        const identity = { pluginId, contributionId: 'work-items', artifactId: target.artifactId, platform: target.platform,
+            artifactDigest: `sha256:${'a'.repeat(64)}` as const };
+        cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new Uint8Array([0]) });
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: DEFINITION, admission: { kind: 'user' },
+            ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            effects: { resolveTargetAvailability: async () => true },
+            context: { ...ACCEPTED_CONTEXT, subject, authorization: { principal: { kind: 'host' } } },
+        });
+        if (!accepted.ok) throw new Error('Expected Task-started Run fixture');
+        try {
+            expect(await composition.reconcile([{
+                pluginId, pluginVersion, contributes, target, executionOrigin, occurrenceId,
+                hostUiApiRange: '^1.0.0', authority: { serverId, machineId }, cache, identity,
+                moduleReference: { exportName: target.exportName }, accountLifetime, isCurrent: accountLifetime.isCurrent,
+                backend: { backendId: 'commonJs', available: true, async loadInstalledBundle() { return fixture.activateClient; } },
+            }])).toMatchObject([{ result: { ok: true } }]);
+            const screen = await renderRunScreen({ acceptedSnapshot: accepted.snapshot, wrap: element => (
+                <AppShellPluginUiProjectionValueProvider value={{
+                    pluginUiProjection: projection, accountLifetime, interactionEnabled: true, pluginBrowserProjection: null,
+                    phase: 'current', machineId, serverId, platform: 'web', clientExecutableActivation: { status: 'ready' },
+                    reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+                }}>{element}</AppShellPluginUiProjectionValueProvider>
+            ) });
+            try {
+                await vi.waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ itemIds: [entryId] }), expect.anything()));
+                expect(screen.getTextContent()).not.toContain('Same id in the viewer account');
+                if (!taskReadable) {
+                    expect(screen.findByTestId('workflow-run-task')).toBeNull();
+                    return;
+                }
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('Original reconciliation Task'));
+                const taskLink = screen.findByTestId('workflow-run-task')?.findAll(node =>
+                    node.props.accessibilityRole === 'link' && typeof node.props.onPress === 'function').at(0);
+                expect(taskLink).toBeDefined();
+                await act(async () => { invokeTestInstanceHandler(taskLink, 'onPress'); });
+                expect(routerSpy.push).toHaveBeenCalledWith(`/plugins/${pluginId}/tasks/selected/exact-task`);
+            } finally {
+                await act(async () => screen.unmount());
+            }
+        } finally {
+            await composition.unload();
+        }
+    });
     it('shows the retained result to a read-only viewer through the real Run page gate when Workflows is off', async () => {
         workflowsEnabled = false;
         routeState.serverId = servedHomeId;

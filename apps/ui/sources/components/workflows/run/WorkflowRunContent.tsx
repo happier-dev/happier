@@ -249,6 +249,7 @@ export type WorkflowRunContentProps = Readonly<{
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
     /** Frozen accepted-context fact, prepared by the Run read owner. */
     rolesChangedForRun?: boolean;
+    taskLink?: Readonly<{ title: string; onPress: () => void }>;
     inputs?: Readonly<Record<string, JsonValue>>;
     /** Names from the Session display owner for the accepted Run's observed executions. */
     sessionDisplayLabelsById?: ReadonlyMap<string, string>;
@@ -1284,6 +1285,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         ...(props.run.origin.kind === 'direct' && !props.run.origin.originSessionId ? []
             : [{ key: 'origin', text: originLabel, icon: 'tree-structure' as const, testID: `${testIDPrefix}-origin`,
                 ...(openOrigin === undefined ? {} : { onPress: openOrigin, accessibilityLabel: t('workflows.run.openSourceSession') }) }]),
+        ...(props.taskLink ? [{ key: 'task', text: props.taskLink.title, icon: 'check-square' as const,
+            testID: `${testIDPrefix}-task`, onPress: props.taskLink.onPress }] : []),
         ...(props.machineNamePending ? [{ key: 'machine', text: t('common.machine'), pending: true,
             testID: `${testIDPrefix}-machine-name-pending` }]
             : props.machineName ? [{ key: 'machine', text: props.machineName, icon: 'desktop' as const }] : []),
@@ -1297,9 +1300,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         ...(props.starterLabel ? [{ key: 'starter', text: `${t('workflows.destination.display.startedBy')} ${props.starterLabel}`,
             icon: 'user-circle' as const, testID: `${testIDPrefix}-starter` }] : []),
     ], [finishedAtMs, isReplay, openReplaySource, openOrigin, originLabel, props.machineName, props.machineNamePending,
-        props.rolesChangedForRun, props.starterLabel, props.teamLabel, startedAtMs, testIDPrefix]);
+        props.rolesChangedForRun, props.starterLabel, props.taskLink, props.teamLabel, startedAtMs, testIDPrefix]);
     const embeddedHeaderMeta = React.useMemo(
-        () => headerMeta.filter(fact => !fact.pending).map((fact) => ({ key: fact.key, text: fact.text, ...(fact.testID === undefined ? {} : { testID: fact.testID }) })),
+        () => headerMeta.filter(fact => !fact.pending).map((fact) => ({
+            key: fact.key, text: fact.text, ...(fact.testID === undefined ? {} : { testID: fact.testID }),
+            ...(fact.key === 'task' ? { icon: fact.icon, onPress: fact.onPress } : {}),
+        })),
         [headerMeta],
     );
     const selectedInvocation = props.selectedInvocationId === null

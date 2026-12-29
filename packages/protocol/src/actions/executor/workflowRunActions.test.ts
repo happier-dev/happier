@@ -440,7 +440,10 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
   const start = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition }, subject: { entryRef, sourceInstanceId } });
   let admitted: Readonly<Record<string, unknown>> | undefined;
   const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
-    if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+    if (operation.operation === 'get') {
+      if (!admitted) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      return { ...runSnapshot(), acceptedEnvelope: admitted.acceptedEnvelope };
+    }
     if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
     admitted = operation;
     return { kind: 'created', run: runSnapshot().run };
@@ -499,6 +502,10 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
     binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
     envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted?.acceptedEnvelope)) });
   expect(opened).toMatchObject({ kind: 'available', content: { subject: entryRef } });
+  const detail = WorkflowRunGetResultV1Schema.parse(await owner.execute({
+    actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context,
+  }));
+  expect(detail.acceptedContext).toMatchObject({ subject: entryRef });
 });
 
 function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspace?: ReturnType<typeof WorkflowProgressEnvelopeV1Schema.parse>['workspace']) {

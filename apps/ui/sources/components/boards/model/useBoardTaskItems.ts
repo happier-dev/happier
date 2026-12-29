@@ -20,7 +20,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
     const refreshCurrent = React.useRef<(() => Promise<void>) | null>(null);
     const refreshItems = React.useCallback(() => { void refreshCurrent.current?.(); }, []);
     const projection = useAppShellPluginUiProjection(view => ({ accountLifetime: view.accountLifetime,
-        interactionEnabled: view.interactionEnabled, sources: view.pluginUiProjection?.workItemsById ?? NO_SOURCES }));
+        interactionEnabled: view.interactionEnabled, sources: view.pluginUiProjection?.workItemsById ?? NO_SOURCES }), enabled);
     const platform = resolvePluginUiClientExecutablePlatform();
     const composition = getInstalledPluginUiClientExecutableComposition();
     const sources = projection.sources;

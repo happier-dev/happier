@@ -15,14 +15,16 @@ function taskRef(serverId: string, id: string): BoardItemRefV1 {
 export type DiscussionTaskSource = Readonly<{ title: string; href: string | null }>;
 
 /** Reuse the same live, Account-scoped resolution that supplies Boards and Session header Tasks. */
-export function useDiscussionTaskSources(scope: ServerAccountScope, entries: readonly TriageEntryRefV1[], enabled: boolean) {
-    const { serverId } = scope;
-    const demanded = enabled && entries.length > 0;
+export function useDiscussionTaskSources(scope: ServerAccountScope | null, entries: readonly TriageEntryRefV1[], enabled: boolean) {
+    const serverId = scope?.serverId ?? null;
+    const demanded = enabled && scope !== null && entries.length > 0;
     const inAppScope = useAppShellPluginUiProjection(view => areServerAccountScopesEqual(view.accountLifetime?.scope, scope), demanded);
-    const refs = React.useMemo(() => [...new Set(entries.filter(isInternalTaskReferenceV1).map(buildTriageEntryRouteSegmentV1))]
-        .sort().map(id => taskRef(serverId, id)), [entries, serverId]);
+    const refs = React.useMemo(() => serverId === null ? []
+        : [...new Set(entries.filter(isInternalTaskReferenceV1).map(buildTriageEntryRouteSegmentV1))]
+            .sort().map(id => taskRef(serverId, id)), [entries, serverId]);
     const { items, settled } = useBoardTaskItems(serverId, refs, undefined, demanded && inAppScope);
     const resolve = React.useCallback((entry: TriageEntryRefV1): DiscussionTaskSource | null => {
+        if (serverId === null) return null;
         const item = items.get(buildWorkBoardItemKeyV1(taskRef(serverId, buildTriageEntryRouteSegmentV1(entry))));
         return item ? { title: item.title, href: item.page ? buildPluginAppPageRoutePath({
             pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: item.page.pageId, subPath: item.page.subPath,

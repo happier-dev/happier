@@ -594,12 +594,14 @@ const WorkflowRunAcceptedCloudContextV1Schema = lazyZodSchema(() => z.strictObje
   materializedLeaves: z.array(WorkflowMaterializedLeafV1Schema),
   frozenChildren: WorkflowFrozenChildrenV1Schema,
 }));
+const WorkflowRunAcceptedSubjectV1Schema = z.optional(asProtocolZod(TriageEntryRefV1Schema));
 export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     z.ZodMiniObject<{
         startedBy: typeof WorkflowRunStartedByV1Schema;
         source: typeof WorkflowAcceptedAutomationSourceV1Schema;
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
+        subject: typeof WorkflowRunAcceptedSubjectV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
         executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
         roleOverrides: zMini.ZodMiniOptional<typeof WorkflowRoleOverridesV1Schema>;
@@ -612,6 +614,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
         source: z.ZodMiniUnion<readonly [typeof WorkflowAcceptedAutomationSourceV1Schema, typeof WorkflowAcceptedDirectSourceV1Schema]>;
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
+        subject: typeof WorkflowRunAcceptedSubjectV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
         executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
         roleOverrides: zMini.ZodMiniOptional<typeof WorkflowRoleOverridesV1Schema>;
@@ -631,6 +634,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     source: WorkflowAcceptedAutomationSourceV1Schema,
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
+    subject: WorkflowRunAcceptedSubjectV1Schema,
     machineId: WorkflowMachineIdV1Schema,
     executionTarget: WorkflowRunExecutionTargetV1Schema,
     roleOverrides: zMini.optional(WorkflowRoleOverridesV1Schema),
@@ -646,6 +650,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     ]),
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
+    subject: WorkflowRunAcceptedSubjectV1Schema,
     machineId: WorkflowMachineIdV1Schema,
     executionTarget: WorkflowRunExecutionTargetV1Schema,
     roleOverrides: zMini.optional(WorkflowRoleOverridesV1Schema),

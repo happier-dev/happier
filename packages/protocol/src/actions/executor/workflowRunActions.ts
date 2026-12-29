@@ -10,7 +10,7 @@ import {
 } from '../../workflows/workflowRunStorageV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actionIds.js';
 import { projectTriageEntryAutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
-import type { TriageEntryRefV1 } from '../../tasks/entryRefV1.js';
+import { internalTaskAddressFromRefV1, internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1, type TriageEntryRefV1 } from '../../tasks/entryRefV1.js';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '../../workflows/workflowEffectActionIdsV1.js';
 import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBinaryV1.js';
 import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
@@ -569,34 +569,29 @@ function projectAcceptedOrigin(
     ...(origin.discussion ? { discussion: origin.discussion } : {}) } : publicOrigin;
 }
 
-function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1) {
-  const source = accepted.source;
-  return WorkflowRunAcceptedContextV1Schema.parse('origin' in accepted
-    ? {
-        startedBy: accepted.startedBy,
-        source,
-        ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
-        inputs: accepted.inputs,
-        machineId: accepted.machineId,
-        executionTarget: accepted.executionTarget,
-        workspaceTarget: accepted.workspaceTarget,
-        ...(accepted.roleOverrides === undefined ? {} : { roleOverrides: accepted.roleOverrides }),
-        materializedLeaves: accepted.materializedLeaves,
-        frozenChildren: accepted.frozenChildren,
-        origin: projectAcceptedOrigin(accepted.origin),
-      }
-    : {
-        startedBy: accepted.startedBy,
-        source,
-        ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
-        inputs: accepted.inputs,
-        machineId: accepted.machineId,
-        executionTarget: accepted.executionTarget,
-        workspaceTarget: accepted.workspaceTarget,
-        ...(accepted.roleOverrides === undefined ? {} : { roleOverrides: accepted.roleOverrides }),
-        materializedLeaves: accepted.materializedLeaves,
-        frozenChildren: accepted.frozenChildren,
-      });
+function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwnerAccountId: string) {
+  const subject = 'subject' in accepted ? accepted.subject : undefined;
+  const origin = 'origin' in accepted ? accepted.origin : undefined;
+  const requester = (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester;
+  // Personal Task references belong to the Account under which they were admitted.
+  const personalTask = subject?.collisionScope === 'personal'
+    ? internalTaskAddressFromRefV1(subject, requester?.accountId ?? runOwnerAccountId) : null;
+  const projectedSubject = personalTask
+    ? { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(personalTask.taskId, personalTask.ownerAccountId) } : subject;
+  return WorkflowRunAcceptedContextV1Schema.parse({
+    startedBy: accepted.startedBy,
+    source: accepted.source,
+    ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
+    inputs: accepted.inputs,
+    machineId: accepted.machineId,
+    executionTarget: accepted.executionTarget,
+    workspaceTarget: accepted.workspaceTarget,
+    ...(accepted.roleOverrides === undefined ? {} : { roleOverrides: accepted.roleOverrides }),
+    materializedLeaves: accepted.materializedLeaves,
+    frozenChildren: accepted.frozenChildren,
+    ...(projectedSubject === undefined ? {} : { subject: projectedSubject }),
+    ...('origin' in accepted ? { origin: projectAcceptedOrigin(accepted.origin) } : {}),
+  });
 }
 
 function assertRunResourceRestriction(
@@ -4655,7 +4650,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         callerAccess: projectRunCallerAccess(snapshot.keyCensus),
         definition: accepted.definition,
         authoredDefinition: accepted.authoredDefinition,
-        acceptedContext: projectAcceptedContext(accepted),
+        acceptedContext: projectAcceptedContext(accepted, accountId),
         ...(args.input.includeTriggerEventValues && accepted.triggerEventValues?.length
           ? { triggerEventValues: accepted.triggerEventValues } : {}),
         checkpoint,

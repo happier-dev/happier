@@ -37,6 +37,7 @@ import type {
     WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { createWorkflowRunUsageAccumulatorV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -49,6 +50,7 @@ import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
 
+import { useDiscussionTaskSources } from '@/components/discussions/useDiscussionTaskSources';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -1204,6 +1206,18 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary, activelyViewed);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
+    const subject = visibleAcceptedContext && 'subject' in visibleAcceptedContext ? visibleAcceptedContext.subject : undefined;
+    const task = subject && isInternalTaskReferenceV1(subject) ? subject : undefined;
+    const taskEntries = React.useMemo(() => task === undefined ? [] : [task], [task]);
+    const taskSources = useDiscussionTaskSources(activeAccountScope, taskEntries, activelyViewed);
+    const taskSource = task === undefined ? null : taskSources.resolve(task);
+    const taskTitle = taskSource?.title;
+    const taskHref = taskSource?.href;
+    const taskLink = React.useMemo(() => taskTitle !== undefined && taskHref
+        ? { title: taskTitle, onPress: () => {
+            if (accountLifetime?.isCurrent() && isContentIdentityCurrent(contentIdentity)) router.push(taskHref as never);
+        } } : undefined,
+    [accountLifetime, contentIdentity, isContentIdentityCurrent, router, taskHref, taskTitle]);
     const failureToAcknowledge = props.acknowledgeFailure && activelyViewed && contentBelongsToActiveScope && detail && visibleAcceptedContext
         && loadState === 'ready' ? readWorkflowRunFailureSeenInput(summary, activeAccountScope?.accountId) : null;
     const seenRunId = failureToAcknowledge?.runId;
@@ -2813,6 +2827,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 frozenChildren={visibleAcceptedContext?.frozenChildren}
                 materializedLeaves={visibleAcceptedContext?.materializedLeaves}
                 rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}
+                taskLink={taskLink}
                 inputs={visibleAcceptedContext?.inputs}
                 sessionDisplayLabelsById={sessionDisplayLabelsById}
                 hasSource={hasSource}
