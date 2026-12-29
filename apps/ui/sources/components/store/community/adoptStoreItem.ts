@@ -10,7 +10,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, StoreAdoptResultV1Schema, materializ
 
 import { preparePortableCrewDraft } from '@/components/settings/crews/preparePortableCrewDraft';
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
-import { randomUUID } from '@/platform/randomUUID';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { recordCommunityIndexUse, type StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -126,12 +126,13 @@ export async function prepareStoreCrewDraft(
     { surface: 'ui', authority: 'present_user' });
   requireActionSuccess(result, id);
   const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[id].parse(result.result);
-  const artifactId = randomUUID();
+  const account = await captureLazyActionAccountContext(recipient.scope.serverId, undefined, undefined, recipient.scope);
+  const artifactId = await account.allocateLibraryArtifactId().finally(() => account.dispose());
   const prepared = materializeStoreItemCopyV1({ kind: 'crew', source }, item, artifactId, recipient.scope);
   if (!prepared) throw new HappyError('The pinned Store item is unavailable.', false, { code: 'listing_unavailable' });
   const copy = readPortableCrewV1('body' in prepared ? JSON.parse(prepared.body) : null);
   if (!copy) throw new Error('invalid_payload');
-  const draft = preparePortableCrewDraft(copy, recipient.scope, { artifactId, storeCopy: {
+  const draft = await preparePortableCrewDraft(copy, recipient.scope, { artifactId, storeCopy: {
     ...CrewStoreCopyV1Schema.parse(prepared.header.storeCopy), title: item.summary.title,
     ...(item.summary.publisher ? { publisherName: item.summary.publisher.name } : {}),
   } });

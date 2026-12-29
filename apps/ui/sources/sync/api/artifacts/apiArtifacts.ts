@@ -10,7 +10,7 @@ import type { ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/ap
 import { ArtifactRestoreHttpSuccessV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { MemoryDecisionSourceErrorCodeV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import { admitOwnItemPlainMode } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { admitOwnItemPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { isHostedDeploymentArtifactKindV1, readPlainDeploymentArtifactHeaderKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { readTokenAccountId } from '@/utils/auth/parseToken';
 import { backoff } from '@/utils/timing/time';
@@ -142,12 +142,12 @@ function hasOneArtifactOwner({ owner, ownerAccountId }: Pick<Artifact, 'owner' |
 }
 
 /** The header is read only for an item that would be refused, so an ordinary list read never parses it here. */
-export function admitAppArtifactPlainMode(credentials: AuthCredentials, ownerAccountId: string | undefined, readHeaderKind: () => unknown): void {
+export function admitAppArtifactPlainMode(input: Readonly<{ own: boolean; custody: AccountE2eeCustody }>,
+    readHostedHeaderKind?: () => unknown): void {
     try {
-        admitOwnItemPlainMode({ own: ownerAccountId !== undefined && ownerAccountId === readTokenAccountId(credentials),
-            custody: readAccountE2eeCustody(credentials) });
+        admitOwnItemPlainMode(input);
     } catch (error) {
-        if (!isHostedDeploymentArtifactKindV1(readHeaderKind())) throw error;
+        if (!readHostedHeaderKind || !isHostedDeploymentArtifactKindV1(readHostedHeaderKind())) throw error;
     }
 }
 
@@ -167,7 +167,8 @@ function readArtifactResponse(value: unknown, credentials: AuthCredentials): Art
     }
     if (projection.data.encryptionMode === 'plain') {
         const header = Reflect.get(value, 'header');
-        admitAppArtifactPlainMode(credentials, projection.data.ownerAccountId,
+        admitAppArtifactPlainMode({ own: projection.data.ownerAccountId !== undefined
+            && projection.data.ownerAccountId === readTokenAccountId(credentials), custody: readAccountE2eeCustody(credentials) },
             () => typeof header === 'string' ? readPlainDeploymentArtifactHeaderKindV1(header) : undefined);
     }
     return { ...value as Artifact, ...projection.data,

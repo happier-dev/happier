@@ -15,11 +15,5 @@ export const SkillRuleV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject
 })));
 export type SkillRuleV1 = z.infer<typeof SkillRuleV1Schema>;
 
-export const StoredSkillRuleV1Schema = lazyZodSchema(() => z.strictObject({
-  ...SkillRuleV1Schema.shape, own: z.optional(z.literal(true)),
-}));
-export type StoredSkillRuleV1 = z.infer<typeof StoredSkillRuleV1Schema>;
-
-export function projectSkillRuleV1({ own: _own, ...rule }: StoredSkillRuleV1): SkillRuleV1 {
-  return rule;
-}
+export const StoredSkillRuleV1Schema = lazyZodSchema(() => z.object(SkillRuleV1Schema.shape));
+export type StoredSkillRuleV1 = SkillRuleV1;

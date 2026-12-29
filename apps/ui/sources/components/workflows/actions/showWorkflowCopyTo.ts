@@ -7,9 +7,8 @@ import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { Modal } from '@/modal';
-import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { allocateWorkflowDefinitionId, createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { t } from '@/text';
 
 export function showWorkflowCopyTo({ lifetime, readSaved, sourceIsCurrent, onCopied, anchor }: Readonly<{
@@ -39,7 +38,7 @@ export function showWorkflowCopyTo({ lifetime, readSaved, sourceIsCurrent, onCop
                     }, isCurrent, signal: action.getSignal(),
                 });
                 if (!definition) return false;
-                create = { definitionId: randomUUID(), definition,
+                create = { definitionId: await allocateWorkflowDefinitionId(lifetime, owner, action.getSignal()), definition,
                     metadata: { ...saved.metadata, title: t('workflows.copyName', { name: saved.metadata.title }) } };
                 creates.set(key, create);
             }

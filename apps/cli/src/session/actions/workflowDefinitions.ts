@@ -8,6 +8,7 @@ import type { createWorkflowMaterializationHostV1 } from './workflowMaterializat
 /** CLI crypto/transport adapts the shared atomic definition and admission owners. */
 export function createWorkflowDefinitionActions(params: Readonly<{
   artifactStore: WorkflowDefinitionArtifactOperations;
+  allocateDefinitionId?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['allocateDefinitionId'];
   referenceServerId?: string;
   saveWorkflowSchedule?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['saveWorkflowSchedule'];
   removeWorkflowTriggers?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['removeWorkflowTriggers'];
@@ -18,6 +19,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
 }>) {
   return createSharedWorkflowDefinitionActions({
     artifactStore: params.artifactStore,
+    allocateDefinitionId: params.allocateDefinitionId,
     referenceServerId: params.referenceServerId,
     encodeListCursor: encodeAccountArtifactListCursor,
     readPluginWorkflows: params.readPluginWorkflows ?? (async (workflow) => {

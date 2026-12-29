@@ -567,9 +567,9 @@ export class Encryption {
     }
 
     /** Borrow authenticated predecessor custody only if current material cannot open the stored record. */
-    createAccountContentHistoryReader(signal?: AbortSignal) {
+    createAccountContentHistoryReader(signal?: AbortSignal, read?: SessionRecoveryHistoryRead) {
         const fingerprint = this.rotatedContentKeyFingerprint;
-        return fingerprint ? () => this.readAdmittedAccountResealHistory(fingerprint, signal) : undefined;
+        return fingerprint ? () => this.readAdmittedAccountResealHistory(fingerprint, signal, read) : undefined;
     }
 
     openStoredAccountSettingsSecret(input: SecretStringV1): string | null {

@@ -280,7 +280,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                     throw new HappyError(t(STORE_WORKFLOW_SETUP_MESSAGE.unavailable), false);
                 }
                 if (workflowSetup === 'draft') {
-                    const draft = openStoreWorkflowDraft(item, source, lifetime, destination);
+                    const draft = await openStoreWorkflowDraft(item, source, lifetime, destination);
                     if (!draft) throw new HappyError(t(STORE_WORKFLOW_SETUP_MESSAGE.unavailable), false);
                     openRoute(draft);
                     return null;

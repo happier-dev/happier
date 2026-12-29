@@ -32,7 +32,9 @@ const executor = createActionExecutor({
   randomUUID,
   registryActionExecute: async ({ actionId, input }) => (await mockExecute(actionId, input)).result,
   artifactAction: async ({ input }) => {
-    const { artifactId } = await mockCreateArtifactDocument(input);
+    // The Account's own writer names an item that came without an id.
+    const { artifactId = randomUUID(), ...item } = input as Readonly<{ artifactId?: string }>;
+    await mockCreateArtifactDocument({ artifactId, ...item });
     return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
   },
 });

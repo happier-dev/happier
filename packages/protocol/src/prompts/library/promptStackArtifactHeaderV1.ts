@@ -24,7 +24,7 @@ type PromptStackAdmittedEntryIdentityV1 = Readonly<{
   ref: PromptArtifactRefV1;
 }>;
 export type PromptStackAdmittedEntryV1 = PromptStackAdmittedEntryIdentityV1 & (
-  | Readonly<{ outcome: 'ready' | 'valid-empty'; revision: PromptLibraryStoredArtifact['revision']; own?: true; memory?: PromptStackMemoryPreparationV1 }>
+  | Readonly<{ outcome: 'ready' | 'valid-empty'; revision: PromptLibraryStoredArtifact['revision']; memory?: PromptStackMemoryPreparationV1 }>
   | Readonly<{ outcome: 'unavailable'; reason: PromptStackPreparationReason; revision: PromptLibraryStoredArtifact['revision'] | null }>
 );
 

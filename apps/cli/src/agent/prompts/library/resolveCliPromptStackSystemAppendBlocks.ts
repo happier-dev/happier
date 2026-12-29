@@ -210,35 +210,35 @@ export async function withCliPromptLibraryArtifactReader<T>(
     })));
   };
   const readArtifacts: CliPromptLibraryArtifactReader['readArtifacts'] = async refs => {
-    const byHome = new Map<string, { serverId: string; own?: true; ids: Set<string> }>();
-    const artifactKey = (serverId: string, id: string, own?: true) => JSON.stringify([serverId, id, own === true]);
+    const byHome = new Map<string, { serverId: string; ids: Set<string> }>();
+    const artifactKey = (serverId: string, id: string) => JSON.stringify([serverId, id]);
     const addressed = refs.map(ref => ({ ref, serverId: ref.serverId?.trim() || defaultServerId }));
     for (const { ref, serverId } of addressed) {
-      if (artifacts.has(artifactKey(serverId, ref.artifactId, ref.own))) continue;
-      const key = JSON.stringify([serverId, ref.own === true]);
-      const group = byHome.get(key) ?? { serverId, own: ref.own, ids: new Set<string>() };
+      if (artifacts.has(artifactKey(serverId, ref.artifactId))) continue;
+      const key = serverId;
+      const group = byHome.get(key) ?? { serverId, ids: new Set<string>() };
       group.ids.add(ref.artifactId);
       byHome.set(key, group);
     }
-    for (const { serverId, own, ids } of byHome.values()) {
+    for (const { serverId, ids } of byHome.values()) {
       const artifactIds = [...ids];
       const batch = (async () => {
         await assertOperationCurrent();
         const { serverUrl, store } = await storeForHome(serverId).pending;
         if (!store) throw new ArtifactEncryptionMaterialUnavailableError();
         return runWithServerHttpBaseUrl(serverUrl, () => store.readMany(artifactIds, {
-          signal: options?.signal, ...(own ? { ownLibraryItemIds: ids } : {}),
+          signal: options?.signal,
         }));
       })();
       for (const [index, id] of artifactIds.entries()) {
-        artifacts.set(artifactKey(serverId, id, own), batch.then<ArtifactResult, ArtifactResult>(
+        artifacts.set(artifactKey(serverId, id), batch.then<ArtifactResult, ArtifactResult>(
           rows => rows[index] ?? { status: 'rejected', reason: Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' }) },
           reason => ({ status: 'rejected', reason }),
         ));
       }
     }
     return Promise.allSettled(addressed.map(({ ref, serverId }) => read('artifact', ref, async () => {
-      const result = await artifacts.get(artifactKey(serverId, ref.artifactId, ref.own))!;
+      const result = await artifacts.get(artifactKey(serverId, ref.artifactId))!;
       if (result.status === 'rejected') throw result.reason;
       const artifact = result.value;
       return artifact

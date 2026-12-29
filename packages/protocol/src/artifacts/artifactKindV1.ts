@@ -238,13 +238,16 @@ export function artifactDataKeyOpeningBindingV1(purpose: ArtifactDataKeyOpeningP
   return purpose === 'library-item' ? { purpose, artifactId } : { purpose };
 }
 
-/** Prompt documents, skill bundles and memory documents share an own-copy purpose. */
+/** Account library items share an ID-bound own-copy purpose. */
 export const ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 = 'library-item' satisfies ArtifactDataKeyPurposeV1;
 
 export function resolveArtifactLibraryItemOwnKeyPurposeV1(
   header: Readonly<{ kind?: unknown; bundleSchemaId?: unknown }>,
 ): typeof ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 | undefined {
   if (header.kind === PROMPT_DOC_ARTIFACT_KIND_V2 || header.kind === MEMORY_DOC_ARTIFACT_KIND_V1
+    || header.kind === ROLE_ARTIFACT_KIND_V1 || header.kind === CREW_ARTIFACT_KIND_V1
+    || header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1
+    || header.kind === APPROVAL_PROFILE_ARTIFACT_KIND_V1 || header.kind === LAUNCH_PROFILE_ARTIFACT_KIND_V1
     || (header.kind === PROMPT_BUNDLE_ARTIFACT_KIND_V2 && deriveArtifactCoarseKindV1(header) === 'skill')) {
     return ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1;
   }
@@ -252,9 +255,8 @@ export function resolveArtifactLibraryItemOwnKeyPurposeV1(
 
 /**
  * What an item's data key is sealed for. Account Notices, Reviews and plugin archives have a purpose of their own; every
- * other kind shares one. An ordinary own copy for a Workflow, Environment, target link, or plugin archive uses the
- * purpose alone. Documents and Designs share a purpose with Workflows and use recipient copies. Prompt and skill
- * own copies have a separate purpose bound to the item ID.
+ * other kind shares one. An ordinary own copy for an Environment or target link uses the purpose alone.
+ * Library item own copies use a separate purpose bound to the item ID.
  */
 export function resolveArtifactDataKeyPurposeV1(kind: unknown): Exclude<ArtifactDataKeyPurposeV1, 'library-item'> {
   if (kind === REVIEW_ARTIFACT_KIND_V1) return 'review';
@@ -267,7 +269,6 @@ export function resolveArtifactDataKeyPurposeV1(kind: unknown): Exclude<Artifact
 /** Which ordinary Artifact kinds receive the Account's own copy when its root is available. */
 export function shouldSealArtifactOwnDataKeyCopyV1(header: Readonly<{ kind?: unknown; bundleSchemaId?: unknown }>): boolean {
   return resolveArtifactLibraryItemOwnKeyPurposeV1(header) !== undefined
-    || header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1
     || header.kind === REVIEW_ARTIFACT_KIND_V1
     || header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
     || header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1
@@ -286,15 +287,15 @@ export function artifactDataKeyOpeningPurposesV1(kindHint: string | null | undef
   const purpose = resolveArtifactDataKeyPurposeV1(kindHint);
   if (purpose === 'account-notice') return [purpose];
   if (purpose !== 'artifact') return [purpose, 'artifact'];
-  if (kindHint === PROMPT_DOC_ARTIFACT_KIND_V2 || kindHint === PROMPT_BUNDLE_ARTIFACT_KIND_V2
-    || kindHint === MEMORY_DOC_ARTIFACT_KIND_V1) return ['library-item', 'artifact'];
+  if (resolveArtifactLibraryItemOwnKeyPurposeV1({ kind: kindHint }) || kindHint === PROMPT_BUNDLE_ARTIFACT_KIND_V2) return ['library-item', 'artifact'];
   return kindHint == null ? ['artifact', 'library-item', 'review'] : ['artifact', 'library-item'];
 }
 
 /** Whether the Account's own copy of the key, opened with this purpose, proves that the Account saved an item with this header. */
 export function isArtifactAuthoredByOwnKeyCopyV1(ownCopyPurpose: string | undefined,
   header: Readonly<{ kind?: unknown; bundleSchemaId?: unknown }>): boolean {
-  return ownCopyPurpose === (resolveArtifactLibraryItemOwnKeyPurposeV1(header) ?? resolveArtifactDataKeyPurposeV1(header.kind));
+  return ownCopyPurpose === (resolveArtifactLibraryItemOwnKeyPurposeV1(header) ?? resolveArtifactDataKeyPurposeV1(header.kind))
+    || (header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 && ownCopyPurpose === 'artifact');
 }
 
 export function doesArtifactIndexedKindMatchV1(selection: string, indexedKind: string): boolean {

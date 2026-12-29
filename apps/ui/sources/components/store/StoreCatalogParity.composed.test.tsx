@@ -1439,7 +1439,7 @@ it('describes an exact Prompt from a configured catalog without claiming it is p
     } finally { await screen.unmount(); }
 });
 
-it('opens an encrypted Prompt copy before and after each Store update and with an empty Artifact cache', async () => {
+it.each(['prompt', 'projectSetup', 'role'] as const)('opens a new encrypted %s through the Account Artifact store', async kind => {
     const { randomBytes } = await import('node:crypto');
     const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
     const { createServedHomeAccountToken, installRealActionExecutorModuleLoader, serveActionHomes } =
@@ -1458,7 +1458,8 @@ it('opens an encrypted Prompt copy before and after each Store update and with a
     const listingPath = `/v1/community-index/listings/${itemId}`;
     const versions = ['Review the release.', 'Review the release notes.', 'Review everything.'];
     let latest = 1;
-    const summary = (version: string) => ({ sourceId, kind: 'prompt', itemId, version, title: 'Release review' });
+    const listingKind = kind === 'projectSetup' ? kind : 'prompt';
+    const summary = (version: string) => ({ sourceId, kind: listingKind, itemId, version, title: 'Release review' });
     const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
     const { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } =
         await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
@@ -1474,7 +1475,7 @@ it('opens an encrypted Prompt copy before and after each Store update and with a
         key, revision: 1,
         content: sealPromptLibraryContentV1({ ...sealing, record: key === 'registry-sources'
             ? { key, value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
-                format: 'happier-catalog', kinds: ['prompt'], enabled: true, addedAt: 1 }] } }
+                format: 'happier-catalog', kinds: [listingKind], enabled: true, addedAt: 1 }] } }
             : emptyPromptLibraryRecordV1(key) }),
     }));
     const features = createRootLayoutFeaturesResponse();
@@ -1501,6 +1502,10 @@ it('opens an encrypted Prompt copy before and after each Store update and with a
                 versions: versions.slice(0, latest).map((_, index) => ({ version: String(index + 1), changelog: null, createdAt: 1 })) });
             if (path.startsWith(`${listingPath}/versions/`)) {
                 const version = path.slice(listingPath.length + '/versions/'.length);
+                if (kind === 'projectSetup') return Response.json({ fetchedAt: 1, summary: summary(version), payload: {
+                    kind, version, artifactKind: 'project_setup.v1', header: { kind: 'project_setup.v1' },
+                    body: JSON.stringify({ kind: 'project_setup.v1', manifest: { version: 1 } }),
+                } });
                 return Response.json({ fetchedAt: 1, summary: summary(version),
                     payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Release review' },
                         body: JSON.stringify({ v: 1, markdown: versions[Number(version) - 1], createdAtMs: 1, updatedAtMs: 1 }) } });
@@ -1514,6 +1519,29 @@ it('opens an encrypted Prompt copy before and after each Store update and with a
     onTestFinished(async () => { router.setParams({ id: undefined, serverId: undefined }); await served.dispose(); await standardCleanup(); });
     const serverId = served.homes.home!.id;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    if (kind !== 'prompt') {
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const { STORE_ADOPT_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { ARTIFACT_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const { BUILT_IN_ROLES_V1 } = await import('@happier-dev/protocol/prompts/roles/builtInRolesV1');
+        const execute = scopedHomeActionExecutor({ serverId, accountId });
+        const context = { surface: 'ui', authority: 'present_user' } as const;
+        const created = kind === 'projectSetup'
+            ? await execute(STORE_ADOPT_ACTION_ID_V1, { kind, source: { sourceId, itemId, version: '1' } }, context)
+            : await execute('roles.create', { role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release reviewer' } }, context);
+        expect(created).toMatchObject({ ok: true });
+        if (!created.ok) throw new Error(created.errorCode);
+        const artifactId = (created.result as { artifactId?: string; roleId?: string }).artifactId
+            ?? (created.result as { roleId?: string }).roleId;
+        if (!artifactId) throw new Error('Expected the saved Artifact ID');
+        const { recognizesOwnedLibraryArtifactIdV1 } = await import('@happier-dev/protocol/artifacts/idScope');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        expect(await execute(ARTIFACT_GET_ACTION_ID_V1, { artifactId }, context)).toMatchObject({
+            ok: true, result: { artifact: { header: { kind: kind === 'role' ? 'role.v1' : 'project_setup.v1' } } },
+        });
+        expect(recognizesOwnedLibraryArtifactIdV1(deriveAccountContentRootV2(secret), artifactId)).toBe(kind === 'role');
+        return;
+    }
     // The test Home has no live socket. Read its inventory through the production Account reader.
     const refreshInventory = async () => {
         const account = await captureLazyActionAccountContext(serverId);

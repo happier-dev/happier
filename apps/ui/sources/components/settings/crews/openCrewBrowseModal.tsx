@@ -114,7 +114,7 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
     const makeOwn = React.useCallback(async (row: Row) => {
         const draft = row.kind === 'listing'
             ? await prepareListing(row.pointer)
-            : preparePortableCrewDraft(row.copy, binding.scope);
+            : await preparePortableCrewDraft(row.copy, binding.scope);
         async function prepareListing(pointer: Listing['pointer']) {
             const source = registry.sources.find(entry => entry.id === pointer.sourceId);
             return (await import('@/components/store/community/adoptStoreItem'))

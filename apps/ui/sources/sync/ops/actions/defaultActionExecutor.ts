@@ -3299,6 +3299,8 @@ function deferActionPort<T>(create: () => T): () => T {
           accountLifetime: accountContext.accountLifetime, shouldContinue: () => !context.signal?.aborted,
         }) };
     } : undefined,
+    allocateLibraryArtifactId: accountContext
+      ? (context, source) => accountContext.allocateLibraryArtifactId(source, context.signal) : undefined,
     get artifactAction() { return readArtifactAction(); },
     get cloudSocialPostAction() { return readCloudSocialPostAction(); },
     get botTemplateAction() { return readBotTemplateAction?.(); },

@@ -78,12 +78,12 @@ async function readUiMemoryAccountContext(account: LazyActionAccountContext,
     });
     const record = read.record;
     return { entries: record.value.entries, safety: 'safe',
-      attachMemory: async (ref, own) => {
+      attachMemory: async (ref) => {
         account.assertCurrent(); context.signal?.throwIfAborted();
         if (record.value.entries.some(entry => entry.id === 'account.memory')) return false;
         const result = await writePromptLibraryRecordAndPublishInContext(account, { record: { ...record,
           value: { ...record.value, entries: [...record.value.entries,
-            { id: 'account.memory', ref, enabled: true, placement: 'system_append', ...(own ? { own } : {}) }] } }, expectedRevision: read.revision,
+            { id: 'account.memory', ref, enabled: true, placement: 'system_append' }] } }, expectedRevision: read.revision,
           ...(read.authority === 'inactive' ? { sourceSettingsVersion: projection.sourceSettingsVersion } : {}) }, context.signal);
         if (result.status === 'conflict' || result.status === 'settings-conflict') return false;
         if (result.status !== 'updated') throw Object.assign(new Error(result.status), { code: result.status });

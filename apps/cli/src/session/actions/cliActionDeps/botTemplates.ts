@@ -140,6 +140,10 @@ export function createCliBotTemplateActionDeps(
       },
       isSameServerId: (left, right) => host.isSameActionHomeId(left) && host.isSameActionHomeId(right),
       recipient: { content: host.content,
+        allocateLibraryArtifactId: (caller, source) => {
+          const { store, authorizationHeaders } = requireArtifactAccess(caller);
+          return store.allocateLibraryArtifactId(source, { signal: caller.signal, authorizationHeaders });
+        },
         reportAcceptedVersion: async (input, reportContext) => {
           const { store, authorizationHeaders } = requireArtifactAccess(reportContext);
           await store.reportTemplateAcceptedVersion(input, reportContext.signal, { authorizationHeaders });

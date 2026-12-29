@@ -26,6 +26,8 @@ export type WorkflowRetainedEventDraftRef = Readonly<{
 /** Unsaved authoring copy only: no Artifact identity or grants. Source selection is not placement. */
 export type WorkflowDefinitionDraftSeed = Readonly<{
     name: string;
+    /** Retains the allocated Workflow ID when a Store setup draft is reopened. */
+    draftId?: string;
     description?: string;
     definition?: WorkflowDefinitionV1;
     /** A mounted authoring draft can be incomplete; only Save parses a stored definition. */

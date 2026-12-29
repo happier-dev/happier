@@ -17,6 +17,7 @@ function roleArtifactBoundary() {
   const artifactStore: Pick<RoleArtifactStoreV1, 'read' | 'create'> = {
     read: async id => roles.get(id) ?? null,
     create: async ({ artifactId, header, body, includeAcknowledgedContent }) => {
+      if (!artifactId) throw new Error('Expected the retained Role ID');
       const revision = { headerVersion: 1, bodyVersion: 1 };
       const acknowledged = { artifactId, header, body, revision, ownerAccountId: 'account', access: 'owner' as const };
       roles.set(artifactId, acknowledged);

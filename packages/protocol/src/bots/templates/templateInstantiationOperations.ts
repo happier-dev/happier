@@ -38,6 +38,7 @@ export type BotTemplateRecipientPortV1 = BotTemplateAcceptedVersionReporterV1 & 
     metadata: Readonly<Record<string, unknown>>; revision: number;
     executionTarget?: Readonly<{ machineId: string; agentId: string }>;
   }>>;
+  allocateLibraryArtifactId?: NonNullable<ActionExecutorDeps['allocateLibraryArtifactId']>;
   /** Throws the start's own refusal when the computer will not take it, so nothing is saved for a Bot that can't start. */
   requireStartTarget?(target: Readonly<{ serverId: string; machineId: string }>, context: ActionExecutorContext): Promise<void>;
   /** The registered private field writer preserves concurrent Session fields and expects an absent instance. */
@@ -97,9 +98,13 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     const accountId = origin?.accountId ?? caller.expectedAccountId ?? caller.runtimeAccountId ?? fail('not_authenticated');
     const actor = origin?.caller ?? caller.actionCaller;
     const copyIdentity = [caller.serverIdentityId ?? serverId, accountId, actor, creation.creationKey];
-    // These are public, Account-scoped occurrence identities. No content or key material enters them.
-    const roleId = input.savedSetup?.roleId ?? derivePrivateArtifactSourceIdV1(JSON.stringify(['bot-copy-role', ...copyIdentity]), null);
-    const newPresetId = derivePrivateArtifactSourceIdV1(JSON.stringify(['bot-copy-preset', ...copyIdentity]), null);
+    const allocateCopy = (kind: 'bot-copy-role' | 'bot-copy-preset') => {
+      const source = JSON.stringify([kind, ...copyIdentity]);
+      return port.recipient?.allocateLibraryArtifactId?.(caller, source) ?? derivePrivateArtifactSourceIdV1(source, null);
+    };
+    const [roleId, newPresetId] = await Promise.all([
+      input.savedSetup?.roleId ?? allocateCopy('bot-copy-role'), allocateCopy('bot-copy-preset'),
+    ]);
     let presetId = input.savedSetup?.presetId ?? newPresetId;
     if (input.savedSetup && presetId !== newPresetId && !origin) {
       const invoke = request.invokeChild ?? fail('admission_unavailable');

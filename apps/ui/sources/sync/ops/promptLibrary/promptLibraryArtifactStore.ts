@@ -1,10 +1,8 @@
-import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type {
   PromptLibraryArtifactStore,
   PromptLibraryStoredArtifact,
 } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
-import { deriveAccountPrivateArtifactCreateIdentityV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
@@ -16,7 +14,6 @@ import type { ArtifactFolderActionPortV1 } from '@happier-dev/protocol/prompts/l
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { randomUUID } from '@/platform/randomUUID';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
@@ -85,7 +82,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
   run: (
     reader: Readonly<{
       readArtifact(
-        ref: Omit<PromptArtifactRefV1, 'kind'> & Readonly<{ kind?: string; own?: true }>,
+        ref: Omit<PromptArtifactRefV1, 'kind'> & Readonly<{ kind?: string }>,
       ): Promise<PromptLibraryStoredArtifact | null>;
       readArtifactHeader(
         ref: PromptArtifactRefV1,
@@ -170,7 +167,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
         const account = await pending;
         return createUiPromptLibraryArtifactStore(
           account.workflowArtifacts, account,
-        ).read(ref.artifactId, { signal: options?.signal, ...(ref.own ? { ownLibraryItemIds: new Set([ref.artifactId]) } : {}) });
+        ).read(ref.artifactId, { signal: options?.signal });
       },
       readArtifactHeader: async (ref) => {
         const [result] = await readArtifactHeaders([ref]);
@@ -273,40 +270,17 @@ export function createUiPromptLibraryArtifactStore(
       const artifact = await (account ? account.readArtifactContent(id, options) : artifacts.read(id, options));
       return storedArtifact(artifact);
     },
-    create: async ({ creationSource, ...input }) => {
+    create: async input => {
       throwIfAborted(input.signal);
-      if (creationSource !== undefined) {
-        if (!account) throw artifactContentUnavailable();
-        const identity = await withActionAccountRequestSignal(account, input.signal, async signal => {
-          const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
-          if (accountMode === 'plain') return deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource, null);
-          if (!encryption) throw artifactContentUnavailable();
-          const readHistory = encryption.createAccountContentHistoryReader(signal);
-          if (!readHistory) {
-            return deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource, encryption.getContentPrivateKey());
-          }
-          // Copy IDs keep their original key across recovery-key replacement. The current Artifact codec still owns writes.
-          const history = await readHistory();
-          try {
-            account.assertCurrent();
-            throwIfAborted(signal);
-            if (!history) throw artifactContentUnavailable();
-            return deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource, history.legacyContentKey);
-          } finally {
-            clearRecoverySelectedResealHistory(history);
-          }
-        });
-        const created = await account.createArtifactDocument({ ...input, ...identity });
-        return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.artifact.body,
-          ...(created.own ? { own: created.own } : {}) };
-      }
-      const artifactId = randomUUID();
       if (account) {
-        const created = await account.createArtifactDocument({ ...input, artifactId });
-        return { artifactId: created.artifactId, revision: created.revision, ...(created.own ? { own: created.own } : {}) };
+        const created = await account.createArtifactDocument(input);
+        return { artifactId: created.artifactId, revision: created.revision,
+          ...(input.creationSource === undefined ? {} : { acknowledgedBody: created.artifact.body }) };
       }
-      await artifacts.create({ ...input, artifactId });
-      return artifactId;
+      if (input.creationSource !== undefined) throw artifactContentUnavailable();
+      const receipt = await artifacts.create({ ...input, includeAcknowledgedContent: true });
+      if (!receipt) throw artifactContentUnavailable();
+      return receipt.artifactId;
     },
     update: async (input) => {
       throwIfAborted(input.signal);

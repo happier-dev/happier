@@ -85,7 +85,8 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain', paired = false) 
     return revoked ? reply.code(401).send({ error: 'unauthorized' }) : { mode, updatedAt: 1 };
   });
   app.get('/v1/artifacts', async () => []);
-  app.get('/v1/artifacts/document', async () => stored);
+  app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) =>
+    request.params.id === stored.id ? stored : reply.code(404).send({ error: 'missing' }));
   app.get('/v1/artifacts/document/revisions/1', async () => {
     afterHistory();
     return { bodyVersion: 1, body: stored.body, createdAt: 1, sizeBytes: stored.body.length };
@@ -381,17 +382,14 @@ it('reopens a saved memory document using its own key copy and keeps recipient c
   const { id } = f.stored;
   const header = { v: 1, kind: MEMORY_DOC_ARTIFACT_KIND_V1, title: 'Working memory' };
   const body = JSON.stringify({ v: 1, index: [], topics: [] });
-  const readOptions = { prepareRecipients: false, ownLibraryItemIds: new Set([id]) };
+  const readOptions = { prepareRecipients: false };
   await f.run(async () => {
     for (const sealAsOwner of [false, undefined] as const) {
-      await f.store.create({ artifactId: id, header, body, sealAsOwner });
+      const { artifactId } = await f.store.create({ artifactId: id, header, body, sealAsOwner });
       Object.assign(f.stored, f.created(), { kindHint: header.kind });
-      expect(await f.store.read(id, { prepareRecipients: false })).toMatchObject({ body, header });
-      if (sealAsOwner === false) {
-        await expect(f.store.readMany([id], readOptions)).resolves.toMatchObject([{ status: 'rejected' }]);
-      } else {
-        expect(await f.store.read(id, readOptions)).toMatchObject({ body, header, authoredBy: 'account' });
-      }
+      const opened = await f.store.read(artifactId, readOptions);
+      expect(opened).toMatchObject({ body, header });
+      expect(opened?.authoredBy).toBe(sealAsOwner === false ? undefined : 'account');
     }
   });
 });

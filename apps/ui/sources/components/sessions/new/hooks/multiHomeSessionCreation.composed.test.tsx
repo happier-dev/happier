@@ -3968,7 +3968,7 @@ describe('multi-Home Session creation composition', () => {
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         sealing = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: homeA.serverIdentityId!, accountId: scope.accountId });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'e2ee' });
-        const artifactId = crypto.randomUUID();
+        let artifactId: string;
         const releaseHeader = createDeferred<void>();
         let headerRequested = false;
         artifactHttpBoundary = (url, init) => {
@@ -3987,9 +3987,9 @@ describe('multi-Home Session creation composition', () => {
         };
         const { withUiPromptLibraryArtifactStore } = await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');
         await withUiPromptLibraryArtifactStore(async (_, account) => {
-            const created = await account.createArtifactDocument({ artifactId,
+            const created = await account.createArtifactDocument({
                 header: { v: 1, kind: 'prompt_doc.v2', title: 'Picked instructions' }, body: JSON.stringify({ v: 1, markdown: 'Record which checks ran.' }) });
-            expect(created.own).toBe(true);
+            artifactId = created.artifactId;
         }, { serverId: scope.serverId, expectedAccountId: scope.accountId });
         const { seedNewSessionDraftV1 } = await import('../newSessionDraftSeed');
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
@@ -4016,8 +4016,6 @@ describe('multi-Home Session creation composition', () => {
             }
             await act(async () => { releaseHeader.resolve(); await selecting; });
             expect(readEntry()).toMatchObject({ ref: outcome === 'superseded' ? newerRef : ref });
-            if (outcome === 'confirmed') expect(readEntry()).toHaveProperty('own', true);
-            else expect(readEntry()).not.toHaveProperty('own');
             expect(modalBoundary.alert).not.toHaveBeenCalled();
         } finally {
             await act(async () => { releaseHeader.resolve(); await selecting; });

@@ -287,7 +287,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
           ...(authorizationHeaders ? { authorizationHeaders } : {}) });
         if (creationSource === undefined) return created;
         if (!created.acknowledged) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-        return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.acknowledged.body, ...(created.own ? { own: created.own } : {}) };
+        return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.acknowledged.body };
       },
       update: async ({ artifactId, expectedRevision, header, body, savedBy, memoryDecisionSource, signal }) => {
         const updated = await accountArtifactStore.update({ artifactId,

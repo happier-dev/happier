@@ -30,6 +30,7 @@ function harness(raw: Readonly<Record<string, unknown>>) {
   const artifactStore = {
     read: async (id: string) => roles.get(id) ?? null,
     create: async ({ artifactId, header, body }: Parameters<RoleArtifactStoreV1['create']>[0]) => {
+      if (!artifactId) throw new Error('Expected the retained Role ID');
       if (roles.has(artifactId)) throw Object.assign(new Error('Artifact conflict'), { code: 'conflict' });
       const revision = { headerVersion: 2, bodyVersion: 7 };
       const acknowledged = { artifactId, header, body, revision, ownerAccountId: 'account', access: 'owner' as const };

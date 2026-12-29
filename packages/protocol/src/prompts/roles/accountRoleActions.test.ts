@@ -548,7 +548,7 @@ describe('Account Role artifact attribution', () => {
     } });
     const execute = createAccountRoleActionExecutorV1({ accountId: 'account', generateId: () => 'new-role',
       artifactStore: { read: async () => null, list: async () => ({ items: [] }),
-        create: async input => ({ artifactId: input.artifactId, revision }),
+        create: async () => { throw new Error('Unexpected Role Artifact create'); },
         update: async () => ({ ok: true, revision }), delete: async () => ({ ok: true }) },
       mutateAccountRoleOverrides: async mutation => { catalog = applyRoleOverrideMutationV1(catalog, mutation); },
     });
@@ -571,8 +571,9 @@ describe('Account Role artifact attribution', () => {
       read: async id => rows.get(id) ?? null,
       list: async () => ({ items: [] }),
       create: async input => {
-        const row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: 'account', access: 'owner' as const };
-        rows.set(input.artifactId, row);
+        const row = { ...input, artifactId: input.artifactId ?? 'role',
+          revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: 'account', access: 'owner' as const };
+        rows.set(row.artifactId, row);
         writes.push(input);
         return { artifactId: row.artifactId, revision: row.revision,
           ...(input.includeAcknowledgedContent ? { acknowledged: row } : {}) };
@@ -588,7 +589,8 @@ describe('Account Role artifact attribution', () => {
     await execute({ actionId: 'roles.create', input: { role }, context });
     expect(writes).toHaveLength(2);
     expect(writes).toEqual([expect.objectContaining({ savedBy, header: expect.objectContaining({ migratedFromV0_2: true }) }),
-      expect.objectContaining({ artifactId: 'role', savedBy })]);
+      expect.objectContaining({ savedBy })]);
+    expect(writes[1]).not.toHaveProperty('artifactId');
     await execute({ actionId: 'roles.update', input: { roleId: 'role', expectedRevision: { headerVersion: 1, bodyVersion: 1 }, role: { ...role, name: 'Edited' } }, context });
     expect(writes[2]).toMatchObject({ savedBy });
     for (const row of rows.values()) {
@@ -605,7 +607,7 @@ describe('Account Role artifact attribution', () => {
       read: async () => null, list: async () => ({ items: [] }),
       create: async input => {
         if (refusal) throw refusal;
-        created.push(input.owner); return { artifactId: input.artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+        created.push(input.owner); return { artifactId: input.artifactId ?? 'role', revision: { headerVersion: 1, bodyVersion: 1 } };
       },
       update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }), delete: async () => ({ ok: true }),
     };
@@ -639,7 +641,7 @@ describe('an Agent changing a Role after the person turned off the Ask for that 
         artifactStore: {
           read: async artifactId => ({ artifactId, header: { kind: 'role.v1' }, body: JSON.stringify(role), revision, ownerAccountId: 'account', access: 'owner' }),
           list: async () => ({ items: [] }),
-          create: async input => { saved.push(JSON.parse(String(input.body))); return { artifactId: input.artifactId, revision }; },
+          create: async input => { saved.push(JSON.parse(String(input.body))); return { artifactId: input.artifactId ?? 'role', revision }; },
           update: async input => { saved.push(JSON.parse(String(input.body))); return { ok: true, revision: { headerVersion: 2, bodyVersion: 2 } }; },
           delete: async () => ({ ok: true }),
         } }) });

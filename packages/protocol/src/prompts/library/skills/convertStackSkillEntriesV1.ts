@@ -118,7 +118,7 @@ export function migrateStackSkillRulesV1(value: SkillRulesRecordV1, entries: rea
     consumed.add(converted.ruleIdFor(entry.id)!);
     if (next.some(rule => rule.skillId === entry.ref.artifactId && reachRuleKeyV1(rule) === targetKey)) continue;
     next.push({ id: converted.ruleIdFor(entry.id)!, skillId: entry.ref.artifactId, target, enabled: true,
-      createdAt: options.nowMs, updatedAt: options.nowMs, ...(entry.own ? { own: entry.own } : {}) });
+      createdAt: options.nowMs, updatedAt: options.nowMs });
   }
   if (next.length === value.rules.length && consumed.size === (value.consumedLegacyEntryIds?.length ?? 0)) return value;
   return { ...value, rules: next, consumedLegacyEntryIds: [...consumed] };

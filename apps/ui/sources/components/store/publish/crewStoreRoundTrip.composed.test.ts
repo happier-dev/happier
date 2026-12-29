@@ -343,7 +343,7 @@ it('opens a bundled plugin starter as a draft and saves it through the recipient
     try {
         const starter = STARTERS_MANIFEST.contributes?.crews?.find(entry => entry.id === 'release-review');
         if (!starter) throw new Error('The bundled starter is missing from its plugin contribution');
-        const draft = preparePortableCrewDraft(starter.copy, scope);
+        const draft = await preparePortableCrewDraft(starter.copy, scope);
         expect(draft.roles.find(entry => entry.roleId === draft.crew.lead?.roleId)?.role.name).toBe('Release lead');
         expect(artifactStores.get(publisher)?.list()).toEqual([]);
         const crewId = crewIdFromResult(await draft.save({ ...draft.crew, name: 'Our release reviews' }));
@@ -363,7 +363,7 @@ it('writes independent Team Preset copies together and reuses successes after a 
     const owner = { kind: 'team', teamId: 'release-team' } as const;
     const presets = ['Release review', 'Release notes'].map((name, at) =>
         LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: `preset-${at + 1}`, name, createdAt: 1, updatedAt: 1 }));
-    const draft = preparePortableCrewDraft({ v: 1, roles: [], presets, crew: { name: 'Release',
+    const draft = await preparePortableCrewDraft({ v: 1, roles: [], presets, crew: { name: 'Release',
         members: presets.map((preset, at) => ({ rowId: `row-${at + 1}`, as: 'session' as const, label: preset.name, job: 'Help',
             setup: { kind: 'preset' as const, presetId: preset.id, presetName: preset.name } })),
     } }, scope);
@@ -389,10 +389,13 @@ it('writes independent Team Preset copies together and reuses successes after a 
 
     fixture.onRecipientArtifactWrite(undefined);
     fixture.recipientArtifactWrites.length = 0;
-    expect(await draft.save(draft.crew)).toMatchObject({ ok: true, result: { crewId: draft.crewId } });
+    const result = await draft.save(draft.crew);
+    expect(result).toMatchObject({ ok: true, result: { crewId: expect.any(String) } });
     expect(fixture.recipientArtifactWrites).toEqual(['POST', 'POST']);
     const rows = fixture.artifactStores.get(recipient)?.list();
     expect(rows?.map(row => row.owner)).toEqual([owner, owner, owner]);
+    expect(rows?.map(row => row.id)).toContain(issued[0]);
+    expect(result).toMatchObject({ result: { crewId: rows?.at(-1)?.id } });
 });
 
 it('publishes the Crew branches, private Role and Preset for another Account (Presets and Crews U3, U5, U12, F15)', async () => {

@@ -10,7 +10,7 @@ import type { FeatureId } from '../features/catalog.js';
 export type CapabilityItemStateV1 = Readonly<{ kind: 'mcp_server' | 'skill'; id: string; name: string; title?: string;
   selected: boolean; reachEnabled: boolean; selectable: boolean; reason: CapabilitySelectionReasonV1; decidedBy: ReachDecisionV1['decidedBy']; sessionOverride: 'added' | 'removed' | null }>;
 export type CapabilityMcpItemStateV1 = CapabilityItemStateV1 & Readonly<{ source: 'catalog' | 'plugin'; effectiveConfig: McpServerCatalogEntryV1 }>;
-export type CapabilitySkillItemStateV1 = CapabilityItemStateV1 & Readonly<{ own?: true }>;
+export type CapabilitySkillItemStateV1 = CapabilityItemStateV1;
 export type ResolveSessionCapabilitiesV1Result = Readonly<{ mcp: Readonly<{ strictMode: boolean; items: readonly CapabilityMcpItemStateV1[] }>;
   skills: Readonly<{ items: readonly CapabilitySkillItemStateV1[]; excludeNativeSkillNames: readonly string[] }> }>;
 
@@ -42,10 +42,8 @@ export function resolveSessionCapabilitiesV1(input: Readonly<{ context: ReachCon
     const rules = input.skills!.rules.filter(rule => rule.skillId === item.skillId);
     const reach = resolveSkillReachV1(item.skillId, rules, input.context, input.isFeatureEnabled);
     const forceIncluded = skillIncludes.has(item.skillId), forceExcluded = skillExcludes.has(item.skillId);
-    const own = !forceIncluded && reach.enabled && rules.find(rule => rule.id === reach.decidedBy?.ruleId)?.own;
     return { kind: 'skill', id: item.skillId, name: item.name, ...applySessionSelectionV1({ reach, selectable: reach.available,
       unselectableReason: 'managed_off', forceIncluded, forceExcluded, managedEnabled: true }),
-      ...(own ? { own } : {}),
       reachEnabled: reach.enabled, selectable: reach.available, decidedBy: reach.decidedBy, sessionOverride: forceExcluded ? 'removed' : forceIncluded ? 'added' : null };
   }), excludeNativeSkillNames: skillSelection.excludeNativeSkillNames } };
 }

@@ -14660,6 +14660,8 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+Update computers that open or run saved Workflows before updating the App that makes them. Older daemons refuse newly saved encrypted Workflows that carry an Account copy of the key bound to the Workflow ID.
+
 In unreleased 0.3, the mounted Current UI Agent edit publication can include
 `observedSessionId` when Studio receives a save with attributed Session
 metadata. The App scopes the existing Undo offer to that Session. Publications

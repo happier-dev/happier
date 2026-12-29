@@ -219,6 +219,7 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
                 : registry.readStoreBotTemplate(source.registryItem);
         },
         recipient: {
+            allocateLibraryArtifactId: (context, source) => account.allocateLibraryArtifactId(source, context.signal),
             content: {
                 get skillActionExecute() { return getContent?.().skillActionExecute; },
                 get skillsRead() { return getContent?.().skillsRead; },

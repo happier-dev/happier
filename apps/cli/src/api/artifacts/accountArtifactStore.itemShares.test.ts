@@ -109,11 +109,11 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
     expect(await f.sealed(id)).toMatchObject({ sealedFor: { artifactId: id } });
   });
 
-  it('treats a header that belongs to another item as unreadable', async () => {
+  it('refuses an own item served with the key and header of another item', async () => {
     const f = await fixture();
     const id = await f.create('Plan'), other = await f.create('Other');
     f.home.rows.set(id, { ...f.home.rows.get(other)!, id });
-    await expect(f.store.read(id)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+    await expect(f.store.read(id)).rejects.toMatchObject({ code: 'saved_content_authorship_required' });
     expect(await f.store.read(other)).toMatchObject({ body: 'Other' });
   });
 

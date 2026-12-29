@@ -1,4 +1,3 @@
-import { randomUUID } from '@/platform/randomUUID';
 import { WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowActionOutputSchemasV1, WorkflowDefinitionCreateResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
@@ -11,7 +10,7 @@ import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { callWorkflowAction, type WorkflowActionCallerContext, type WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
-import { createWorkflowDefinition, getWorkflowDefinition, updateWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { allocateWorkflowDefinitionId, createWorkflowDefinition, getWorkflowDefinition, updateWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
@@ -81,7 +80,9 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
     let baseline = params.baseline;
     if (params.copying || saved === null || params.pendingCreate !== null) {
         const storeBundle = saved === null ? (params.pendingCreate?.draft ?? draft).storeBundle : undefined;
-        const retained = params.pendingCreate ?? { input: { definitionId: storeBundle && !params.copying ? draft.draftId : randomUUID(), definition,
+        const retained = params.pendingCreate ?? { input: {
+            definitionId: storeBundle && !params.copying ? draft.draftId : await allocateWorkflowDefinitionId(accountLifetime, params.owner, options.signal),
+            definition,
             metadata: { ...metadata, ...(draft.storeCopy === undefined || saved !== null ? {} : { storeCopy: draft.storeCopy }) }, ...intended, ...(params.owner ? { owner: params.owner } : {}) }, draft, description };
         params.retainCreate(retained);
         let result;

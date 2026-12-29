@@ -1,5 +1,5 @@
 import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
@@ -57,7 +57,7 @@ export function createCliArtifactsActionDeps(
     isWidgetScopeCurrent: CliWidgetActionDeps['isWidgetScopeCurrent'];
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
   }>,
-): Pick<ActionExecutorDeps, 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> {
+): Pick<ActionExecutorDeps, 'allocateLibraryArtifactId' | 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> {
   const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId']) => {
     const authorization = caller.externalActionExecutionAuthorization;
     const expectedHomeServerId = caller.artifactBinaryTransfer?.expectedHomeServerId;
@@ -100,6 +100,18 @@ export function createCliArtifactsActionDeps(
     return { ok: true as const, store, requesterStore, context, signedPluginArtifact, authorization, foreignRequester };
   };
   return {
+    allocateLibraryArtifactId: async (context, source) => {
+      const admitted = await resolveArtifactCaller(context, ARTIFACT_CREATE_ACTION_ID_V1);
+      if (!admitted.ok) throw createActionExecuteFailureError(admitted);
+      const authorizationHeaders: ArtifactRequestAuthorizationHeaders | undefined =
+        context.externalActionCredential || context.externalActionExecutionAuthorization ? async request => {
+          const headers = resolveServerRequestHeaders(admitted.context, ARTIFACT_CREATE_ACTION_ID_V1, request);
+          if (!headers) throw Object.assign(new Error('execution_not_authorized'), { code: 'execution_not_authorized' });
+          return { ...headers };
+        } : undefined;
+      const allocate = () => admitted.store.allocateLibraryArtifactId(source, { signal: context.signal, authorizationHeaders });
+      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, allocate) : allocate();
+    },
     artifactAction: async (args) => {
       const admitted = await resolveArtifactCaller(args.context, args.actionId);
       if (!admitted.ok) return admitted;

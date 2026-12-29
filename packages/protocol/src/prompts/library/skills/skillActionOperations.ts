@@ -11,7 +11,7 @@ import { createPromptBundleInLibrary, updatePromptBundleInLibrary, type PromptLi
 import { readSkillBundleContentV1, readSkillBundleMarkdownV1, readReadOnlySkillContentV1, validatePromptBundleBodyV1AgainstSchemaId, projectPromptBundleActionEntriesV1 } from '../promptBundleSchemas.js';
 import { mutateSkillRulesV1, removeSkillRulesV1, type SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
 import { isMigratedReachRuleIdV1, reachRulesToDraftsV1, resolveCreateReachV1 } from '../../../reach/reachRulesChangeV1.js';
-import { projectSkillRuleV1, type ReachRuleV1 } from '../../../reach/reachRuleV1.js';
+import { type ReachRuleV1 } from '../../../reach/reachRuleV1.js';
 import type { RegistryItemPointerV1, RegistryItemV1, RegistrySkillContentRefV1 } from '../../../registries/registryItemsV1.js';
 import { RegistrySkillMachineFallbackV1 } from '../../../registries/registryListV1.js';
 import type { RegistryFormatV1, RegistrySourceDescriptorV1 } from '../../../registries/registrySourcesV1.js';
@@ -229,7 +229,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     const projection = await port.skillRules.readCatalog(signal, 'skill-rules');
     const result = readPromptLibraryCatalogRecordV1({ ...projection, key: 'skill-rules' });
     if (result.status !== 'ready' || result.record.key !== 'skill-rules') return fail('catalog_unavailable');
-    return { rules: result.record.value.rules.map(projectSkillRuleV1), revision: result.revision };
+    return { rules: result.record.value.rules, revision: result.revision };
   }
   async function read(skillId: string, signal?: AbortSignal, pluginSkills?: readonly ReadOnlySkillV1[],
     observation?: PromiseSettledResult<PromptLibraryStoredArtifact | null>): Promise<Readonly<{
@@ -328,7 +328,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
         ...(provenance.kind === 'written' && port.savedBy ? { creator: port.savedBy } : {}) } };
     if (reach.rules.length) {
       try { const result = await mutateSkillRulesV1(port.skillRules, { items: [{ skillId: base.skillId }], change: { kind: 'replace', rules: reachRulesToDraftsV1(reach.rules) } }, signal,
-        { id: base.skillId, name, ...(created.own ? { own: created.own } : {}) });
+        { id: base.skillId, name });
         if (!result.ok) throw Object.assign(new Error(result.code), { code: result.code }); }
       catch (cause) {
         const code = readActionErrorCodeV1(cause) ?? 'internal_error';

@@ -546,6 +546,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         return source ? [source] : [];
     };
     const definitions = createWorkflowDefinitionActions({
+        allocateDefinitionId: async (owner, signal) => owner?.kind === 'team' ? randomUUID()
+            : account.allocateLibraryArtifactId(undefined, signal),
         referenceServerId: account.serverId,
         artifactStore: {
             ...workflowArtifactStore,

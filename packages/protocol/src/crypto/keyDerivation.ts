@@ -1,7 +1,8 @@
+import tweetnacl from 'tweetnacl';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256, sha512 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
 
 import type { AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
 import { computeCanonicalDomainSeparatedHexDigest } from './canonicalDigest.js';
@@ -120,6 +121,10 @@ export function deriveDataKeySelfWrappingKeyV1(
   return deriveContentRootChild(contentRoot, `happier:dek-self:v1:${purpose}`);
 }
 
+export function deriveResourceOwnerKeyV1(contentRoot: Uint8Array, purpose: string): Uint8Array {
+  return deriveContentRootChild(contentRoot, `happier:${purpose}-owner:v1`);
+}
+
 const repositoryWorkflowLookupDomainV1 = 'happier:repository-workflow-lookup:v1';
 
 /** Equality tag over the repository source accepted for a Run. */
@@ -142,7 +147,7 @@ export function deriveRepositoryWorkflowLookupKeyV1(
 }
 
 export function deriveSavedSecretOwnerKeyV1(contentRoot: Uint8Array): Uint8Array {
-  return deriveContentRootChild(contentRoot, 'happier:saved-secret-owner:v1');
+  return deriveResourceOwnerKeyV1(contentRoot, 'saved-secret');
 }
 
 export function deriveAccountXWingSeedV1(contentRoot: Uint8Array): Uint8Array {
@@ -287,4 +292,29 @@ export function deriveAccountScopedCipherKeyV2(
   kind: AccountScopedCipherKindV2,
 ): Uint8Array {
   return deriveContentRootChild(contentRoot, `happier:account_scoped_v2:${kind}`);
+}
+
+function ownedResourceIdTag(purpose: string, key: Uint8Array, random: Uint8Array): Uint8Array {
+  const domain = encodeUtf8(`happier:${purpose}:id:v1\0`);
+  const tag = hmac.create(sha256, key).update(domain).update(random).digest().subarray(0, 8);
+  tag[0] = (tag[0]! & 0x3f) | 0x80;
+  return tag;
+}
+
+export function makeOwnedResourceIdV1(purpose: string, key: Uint8Array, randomBytes: (length: number) => Uint8Array): string {
+  const random = randomBytes(8).slice();
+  if (random.length !== 8) throw new RangeError('Expected eight random bytes');
+  random[6] = (random[6]! & 0x0f) | 0x40;
+  const bytes = bytesToHex(random) + bytesToHex(ownedResourceIdTag(purpose, key, random));
+  return `${bytes.slice(0, 8)}-${bytes.slice(8, 12)}-${bytes.slice(12, 16)}-${bytes.slice(16, 20)}-${bytes.slice(20)}`;
+}
+
+export function mayRecognizeOwnedResourceIdV1(resourceId: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(resourceId);
+}
+
+export function recognizesOwnedResourceIdV1(purpose: string, key: Uint8Array, resourceId: string): boolean {
+  if (!mayRecognizeOwnedResourceIdV1(resourceId)) return false;
+  const bytes = hexToBytes(resourceId.replaceAll('-', ''));
+  return tweetnacl.verify(bytes.subarray(8), ownedResourceIdTag(purpose, key, bytes.subarray(0, 8)));
 }

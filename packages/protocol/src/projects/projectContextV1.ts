@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, applyPromptStackIntentV1, readLibraryItemOwnMarkV1, type PromptStackEntryV1, type PromptStackMutationV1 } from '../prompts/library/promptStacksV1.js';
+import { PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, applyPromptStackIntentV1, type PromptStackEntryV1, type PromptStackMutationV1 } from '../prompts/library/promptStacksV1.js';
 import { ProjectAccountOrganizationActionViewV1Schema, ProjectAccountOrganizationKeyV1Schema, ProjectAccountOrganizationV1Schema, ProjectAccountRowExpectedRevisionV1Schema, ProjectKeywordListIdsV1Schema, projectProjectAccountOrganizationActionViewV1, type ProjectAccountOrganizationV1 } from './projectAccountRowsV1.js';
 import type { PromptLibraryStoredArtifact } from '../prompts/library/promptLibraryActionOperations.js';
 import { PromptArtifactRefV1Schema, type PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
@@ -93,7 +93,6 @@ export async function updatePersonalProjectContextV1(
       throw Object.assign(new Error('Project context Account scope changed'), { code: 'project_context_access_denied' });
     }
   };
-  let own: true | undefined;
   if (request.intent.kind === 'attach') {
     let artifact: PromptLibraryStoredArtifact | null;
     try { artifact = await deps.readArtifact(request.intent.entry.ref, options); }
@@ -107,10 +106,6 @@ export async function updatePersonalProjectContextV1(
     // The real store already admitted the read. Public sharing policy is neither
     // read authority nor permission to reference this content in a private stack.
     if (!accepts) return { ok: false, errorCode: 'artifact_wrong_kind' };
-    const normalize = deps.normalizeServerId ?? ((id: string) => id);
-    if (!request.intent.entry.ref.serverId || normalize(scope.serverId) === normalize(request.intent.entry.ref.serverId)) {
-      own = readLibraryItemOwnMarkV1(artifact);
-    }
   }
   try {
     assertCurrent();
@@ -126,7 +121,7 @@ export async function updatePersonalProjectContextV1(
       ...(options?.signal ? { signal: options.signal } : {}),
       mutate(value) {
         assertCurrent();
-        const applied = applyProjectContextIntentV1(value, intent, own);
+        const applied = applyProjectContextIntentV1(value, intent);
         if (!applied.ok) throw Object.assign(new Error(applied.errorCode), { code: applied.errorCode });
         return ProjectAccountOrganizationV1Schema.parse(applied.row);
       },
@@ -154,9 +149,8 @@ export function applyProjectContextIntentV1<Row extends Readonly<{
 }>>(
   row: Row,
   intent: ProjectContextIntentV1,
-  own?: true,
 ): ProjectContextMutationV1<Row> {
-  return applyPromptStackIntentV1(row, intent, own);
+  return applyPromptStackIntentV1(row, intent);
 }
 
 type ProjectContextReadDepsV1 = Readonly<{

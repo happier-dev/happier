@@ -4750,6 +4750,7 @@ export type ActionExecutorDeps = Readonly<{
       | ActionExecuteFailure>;
 
   /** Ordinary Account content; authenticated storage and workspace copying remain host-owned. */
+  allocateLibraryArtifactId?: (context: ActionExecutorContext, source?: string) => Promise<string>;
   artifactAction?: (args: ArtifactHostActionInvocationV1 & Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;

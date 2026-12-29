@@ -51,21 +51,6 @@ describe('resolvePromptStackSystemAppendBlocksV1', () => {
     revision: { headerVersion: 1, bodyVersion: 1 },
   });
 
-  it.each(['locked', 'not_found'])('refuses a required marked prompt that is %s', async reason => {
-    const marked = { ...entry('marked', 'same-prompt'), own: true as const, required: true };
-    const older = entry('older', 'same-prompt');
-    await expect(resolvePromptStackSystemAppendBlocksV1({ surface: 'coding',
-      accountEntries: [older], projectEntries: [marked],
-      readArtifact: async ref => {
-        if (!ref.own) return artifact(ref.artifactId);
-        if (reason === 'not_found') return null;
-        throw Object.assign(new Error('Content unavailable'), { code: 'artifact_encryption_material_unavailable' });
-      },
-    })).rejects.toMatchObject({ reason, admittedEntries: [
-      { entryId: 'older', outcome: 'ready' }, { entryId: 'marked', outcome: 'unavailable', reason },
-    ] });
-  });
-
   it('uses current placement, inherited exclusions and Memory-off policy for required Account entries', async () => {
     const scope = { serverId: 'home', accountId: 'account' };
     let kind = 'memory_doc.v1';

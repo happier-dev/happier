@@ -367,7 +367,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     { request: homeRequest, projection: 'headers', signal: params.signal }).catch(() => []);
                 const opened = await decryptArtifactListItems({
                     artifacts: rows.flatMap(row => row.ok ? [row.artifact] : []),
-                    encryption: sourceEncryption, accountMode: currentness.mode, artifactDataKeys: new Map(),
+                    credentials, encryption: sourceEncryption, accountMode: currentness.mode, artifactDataKeys: new Map(),
                     includeProvenance: false,
                 });
                 requireCurrentScope();

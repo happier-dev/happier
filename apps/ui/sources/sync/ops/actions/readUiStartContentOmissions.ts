@@ -43,8 +43,8 @@ export function createUiRunStartContentPorts(account: LazyActionAccountContext,
         toolServers: createUiStartToolServerReader(account, machineId, true, signal),
         readSavedSecretRevisions: (ids: readonly string[]) => readSelectedSavedSecretRevisionsInContext(account, ids, signal),
         readSavedSecretValues: (refs: readonly string[]) => readSavedSecretValuesInContext(account, refs, computer, signal),
-        readSkillArtifact: (skillId: string, own?: true) => account.workflowArtifacts.read(skillId, {
-            signal, prepareRecipientKeys: false, ...(own ? { ownLibraryItemIds: new Set([skillId]) } : {}),
+        readSkillArtifact: (skillId: string) => account.workflowArtifacts.read(skillId, {
+            signal, prepareRecipientKeys: false,
         }),
     };
 }

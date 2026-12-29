@@ -76,7 +76,9 @@ export function CrewSettingsHome() {
         testID: item => item.crewId,
     };
     // A starter opens as an unsaved crew of your own; nothing is written until Create.
-    const makeOwn = (starter: Starter) => { if (binding) openDraft(preparePortableCrewDraft(starter.copy, binding.scope), binding.scope); };
+    const makeOwn = async (starter: Starter) => {
+        if (binding) openDraft(await preparePortableCrewDraft(starter.copy, binding.scope), binding.scope);
+    };
     const failure = catalog.failure ? presentActionExecutionFailure(catalog.failure, t('crews.loadFailed'), { transportTarget: 'home' }) : null;
     const empty = !catalog.pending && !failure && catalog.items.length === 0 && !catalog.lockedArtifactIds?.length;
     // The card's own action target (never the relationship preview slot): Start session on a crew you can start.

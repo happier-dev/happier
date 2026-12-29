@@ -1,3 +1,8 @@
+import { SAVED_CONTENT_AUTHORSHIP_REQUIRED, createActionExecuteFailureError, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { deriveAccountPrivateArtifactCreateIdentityV1, derivePrivateArtifactSourceIdV1, makeOwnedLibraryArtifactIdV1, recognizesOwnedLibraryArtifactIdV1, selectOriginalArtifactContentRootV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1, type OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -8,7 +13,8 @@ import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/
 import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readKeylessArtifactReason, type KeylessArtifactReader } from './readKeylessArtifactReason';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { AccountEncryptionModeResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -95,7 +101,6 @@ import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadat
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { REVIEW_ARTIFACT_KIND_V1, artifactDataKeyOpeningPurposesV1, type ArtifactDataKeyOpeningPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
 import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -195,10 +200,12 @@ type ArtifactKeyUnavailable = (error: unknown, artifactId: string) => void | boo
 
 /** An App linked without the current Account key refuses only the items that need it; any other failure fails the read. */
 export function collectArtifactRelinkRefusals() {
-    const refused = new Map<string, PairingContentRelinkRequiredError>();
+    const refused = new Map<string, unknown>();
     return {
         onUnavailable: (error: unknown, artifactId: string): boolean => {
-            if (!(error instanceof PairingContentRelinkRequiredError)) return false;
+            const code = readActionErrorCodeV1(error);
+            if (!(error instanceof PairingContentRelinkRequiredError) && code !== SAVED_CONTENT_AUTHORSHIP_REQUIRED
+                && !isAccountModeDowngradeUnverifiedError(error)) return false;
             refused.set(artifactId, error);
             return true;
         },
@@ -225,6 +232,7 @@ async function resolveArtifactDataKeys(params: {
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     provenanceKeys?: Map<string, Uint8Array | null>;
+    credentials?: AuthCredentials;
     workClass?: CryptoWorkerWorkClass;
     onUnavailable?: ArtifactKeyUnavailable;
 }): Promise<Map<string, Uint8Array | null>> {
@@ -238,12 +246,41 @@ async function resolveArtifactDataKeys(params: {
     };
     let pending: KeyOpening[] = [];
     const publishProvenance: Array<() => void> = [];
+    const recoveryRead = encryption?.beginSessionRecoveryHistoryRead();
+    let currentRoot: ReturnType<Encryption['copyCurrentAccountContentRoot']> | undefined;
+    let history: ReturnType<NonNullable<ReturnType<Encryption['createAccountContentHistoryReader']>>> | undefined;
+    const recognizesOwnId = async (id: string, selfCopy: boolean) => {
+        if (!encryption || !mayRecognizeOwnedResourceIdV1(id)) return false;
+        const root = await (currentRoot ??= encryption.copyCurrentAccountContentRoot().catch(() => undefined));
+        if (!root) return false;
+        const recognizes = (candidate: Uint8Array) => recognizesOwnedLibraryArtifactIdV1(candidate, id);
+        if (recognizes(root)) return true;
+        if (selfCopy) return false;
+        const previous = await (history ??= encryption.createAccountContentHistoryReader(undefined, recoveryRead)?.().catch(() => null)
+            ?? Promise.resolve(null));
+        return previous?.predecessorContentRoots.some(recognizes) ?? false;
+    };
+    const refuse = (id: string, error: unknown) => {
+        if (!params.onUnavailable || params.onUnavailable(error, id) === false) throw error;
+        return false;
+    };
+    const admitUnproven = async (id: string, selfCopy: boolean) =>
+        !await recognizesOwnId(id, selfCopy) || refuse(id, createActionExecuteFailureError({
+            ok: false, errorCode: SAVED_CONTENT_AUTHORSHIP_REQUIRED, error: SAVED_CONTENT_AUTHORSHIP_REQUIRED, effectAttempted: false,
+        }));
+    const custody = params.credentials ? readAccountE2eeCustody(params.credentials) : encryption ? 'active' : 'absent';
     let historyUnavailable = false;
 
+    try {
     for (const artifact of artifacts) {
         const { id, dataEncryptionKey: envelope, provenanceDataEncryptionKey: provenanceEnvelope } = artifact;
         if (typeof envelope !== 'string' || envelope.length === 0 || isPlainArtifactDataKeyMarker(envelope)) {
             artifactDataKeys.delete(id);
+            if (custody === 'active' && isPlainArtifactDataKeyMarker(envelope)) {
+                const own = await recognizesOwnId(id, false);
+                try { admitAppArtifactPlainMode({ own, custody }); }
+                catch (error) { refuse(id, error); continue; }
+            }
             resolved.set(id, null);
             continue;
         }
@@ -252,6 +289,11 @@ async function resolveArtifactDataKeys(params: {
         if (sameContentKey) {
             resolved.set(id, cached.dataKey);
         } else {
+            if (readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) !== ENCRYPTED_DATA_KEY_SELF_TAG && !await admitUnproven(id, false)) {
+                artifactDataKeys.delete(id);
+                resolved.set(id, null);
+                continue;
+            }
             pending.push({ artifactId: id, envelope, purposes: artifactDataKeyOpeningPurposesV1(artifact.kindHint), publish: (dataKey, purpose) => {
                 if (dataKey) artifactDataKeys.set(id, { envelope, dataKey, purpose });
                 else artifactDataKeys.delete(id);
@@ -286,7 +328,7 @@ async function resolveArtifactDataKeys(params: {
                     ? { dataKeyPurpose: purpose, artifactIds: batch.map(entry => entry.artifactId) }
                     : { dataKeyPurpose: purpose }),
                 workClass: purpose === 'account-notice' ? 'interactive' : params.workClass,
-                currentDataKeyOnly: historyUnavailable,
+                currentDataKeyOnly: historyUnavailable, recoveryHistory: recoveryRead,
                 onUnavailable: params.onUnavailable && ((index, error) => {
                     if (params.onUnavailable?.(error, batch[index]!.artifactId) === false) return false;
                     // An App to link again lacks its current key; that says nothing about the earlier ones.
@@ -294,19 +336,30 @@ async function resolveArtifactDataKeys(params: {
                     return true;
                 }),
             }) : [];
-            batch.forEach((entry, index) => {
+            for (const [index, entry] of batch.entries()) {
                 const key = keys[index] ?? null;
                 if (!key && attempt + 1 < entry.purposes.length) pending.push(entry);
-                else entry.publish(key, purpose === 'artifact-provenance' ? 'artifact' : purpose);
-            });
+                else {
+                    const admitted = purpose === 'artifact-provenance' || purpose === 'library-item' && key
+                        || readEncryptedDataKeyEnvelopeV1Base64Tag(entry.envelope) !== ENCRYPTED_DATA_KEY_SELF_TAG
+                        || await admitUnproven(entry.artifactId, true);
+                    entry.publish(admitted ? key : null, purpose === 'artifact-provenance' ? 'artifact' : purpose);
+                }
+            }
         }
     }
     publishProvenance.forEach(publish => publish());
     return resolved;
+    } finally {
+        (await currentRoot?.catch(() => undefined))?.fill(0);
+        clearRecoverySelectedResealHistory(await history);
+        recoveryRead?.dispose();
+    }
 }
 
 export async function resolveArtifactDataKey(params: {
     artifact: Pick<Artifact, 'id' | 'dataEncryptionKey' | 'kindHint'>;
+    credentials?: AuthCredentials;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     workClass?: CryptoWorkerWorkClass;
@@ -314,6 +367,7 @@ export async function resolveArtifactDataKey(params: {
     const resolved = await resolveArtifactDataKeys({
         artifacts: [params.artifact],
         encryption: params.encryption,
+        credentials: params.credentials,
         artifactDataKeys: params.artifactDataKeys,
         workClass: params.workClass,
     });
@@ -588,10 +642,15 @@ export async function decryptArtifactListItems(params: {
     const provenanceKeys = params.includeProvenance === false && !params.includeBody
         ? undefined : new Map<string, Uint8Array | null>();
     const keys = await resolveArtifactDataKeys({ ...params, provenanceKeys,
+        onUnavailable: (error, id) => params.onUnavailable
+            ? params.onUnavailable(error, id) : readActionErrorCodeV1(error) === SAVED_CONTENT_AUTHORSHIP_REQUIRED,
         artifacts: params.artifacts.filter((artifact): artifact is Artifact => !('availability' in artifact)) });
     return await Promise.all(params.artifacts.map(async (artifact) => {
         // Home holds no key for this Account, so there is nothing to open.
         if ('availability' in artifact) return createLockedArtifactView({ artifact, reason: keylessReason(artifact), storageMode: artifact.encryptionMode });
+        if (isPlainArtifactDataKeyMarker(artifact.dataEncryptionKey) && !keys.has(artifact.id)) {
+            return createLockedArtifactView({ artifact, reason: 'invalid_stored_content', storageMode: 'plain' });
+        }
         const dataKey = keys.get(artifact.id) ?? null;
         const resolvedProvenanceDataKey = provenanceKeys?.get(artifact.id) ?? null;
         if (params.includeBody) {
@@ -743,6 +802,7 @@ async function buildDecryptedArtifactListItem(params: {
 
 export async function decryptArtifactWithBody(params: {
     artifact: Artifact;
+    credentials?: AuthCredentials;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     workClass?: CryptoWorkerWorkClass;
@@ -755,6 +815,7 @@ export async function decryptArtifactWithBody(params: {
     const previous = params.previousArtifacts?.[artifact.id];
 
     if (isPlainArtifactDataKeyMarker(artifact.dataEncryptionKey)) {
+        if (params.resolvedDataKey === undefined) await resolveArtifactDataKey(params);
         try {
             const retainedHeader = readReusableArtifactHeader({ ...params, previous, dataKey: null, storageMode: 'plain' });
             return normalizePlainArtifactRow(artifact, { previous, retainedHeader, includeBody: true });
@@ -968,6 +1029,7 @@ export async function fetchAndApplyArtifactsList(params: {
         let historyError: unknown;
         // Rows that may open later stay out of the checkpoint, and a passing failure runs the owner's retry.
         const onUnavailable = (error: unknown) => {
+            if (readActionErrorCodeV1(error) === SAVED_CONTENT_AUTHORSHIP_REQUIRED) return;
             skippedRows = true;
             if (!(error instanceof PairingContentRelinkRequiredError)) historyError = error;
         };
@@ -1441,7 +1503,7 @@ async function openArtifactReadBatchFromApi(params: Omit<ArtifactBodyBatchReadPa
     const workClass = params.workClass ?? 'interactive';
     const provenanceKeys = new Map<string, Uint8Array | null>();
     const relink = collectArtifactRelinkRefusals();
-    const contentKeys = await resolveArtifactDataKeys({ artifacts, encryption, artifactDataKeys, provenanceKeys, workClass,
+    const contentKeys = await resolveArtifactDataKeys({ artifacts, encryption, credentials: params.credentials, artifactDataKeys, provenanceKeys, workClass,
         onUnavailable: relink.onUnavailable });
     throwIfAborted(params.signal);
     if (!shouldContinue()) return [];
@@ -1661,7 +1723,11 @@ export async function prepareOwedArtifactRecipientKeys(params: Readonly<{
             if (!dataEncryptionKey) return null;
             const artifact = { id: census.artifactId, dataEncryptionKey,
                 provenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey ?? null };
-            const dataKey = await resolveArtifactDataKey({ artifact, encryption, artifactDataKeys, workClass: 'bulk' });
+            // An own item under somebody else's key has no key to hand on; asking again wouldn't change that.
+            const dataKey = await resolveArtifactDataKey({ artifact, encryption, artifactDataKeys, workClass: 'bulk' }).catch(error => {
+                if (readActionErrorCodeV1(error) === SAVED_CONTENT_AUTHORSHIP_REQUIRED) return null;
+                throw error;
+            });
             if (!dataKey) return null;
             return { dataKey, provenanceDataKey: await resolveArtifactProvenanceDataKey({ artifact, encryption, artifactDataKeys, workClass: 'bulk' }) };
         },
@@ -2005,6 +2071,7 @@ export async function createArtifactViaApi(params: {
 }
 
 export type CreateArtifactWithHeaderParams = {
+    creationSource?: string;
     reviewMetadata?: import('@happier-dev/protocol/reviews/reviewArtifactV1').ReviewMetadataWriteV1;
     idScope?: ArtifactIdScopeV1;
     memoryDecisionSource?: CoordinationMessageRefV1;
@@ -2029,7 +2096,33 @@ export type CreateArtifactWithHeaderParams = {
     artifactDataKeys: ArtifactDataKeyCache;
     addArtifact: (artifact: DecryptedArtifact) => void;
 };
-export type ArtifactCreationResult = Readonly<{ artifact: DecryptedArtifact; created: boolean | undefined; own?: true }>;
+export type ArtifactCreationResult = Readonly<{ artifact: DecryptedArtifact; created: boolean | undefined }>;
+
+async function withArtifactCreationHistory<T>(encryption: Encryption | undefined, signal: AbortSignal | undefined,
+    use: (history: Awaited<ReturnType<NonNullable<ReturnType<Encryption['createAccountContentHistoryReader']>>>> | undefined) => T,
+): Promise<T> {
+    const readHistory = encryption?.createAccountContentHistoryReader(signal);
+    const history = await readHistory?.();
+    try {
+        throwIfAborted(signal);
+        if (readHistory && !history) throw new HappyError('Artifact content is unavailable', false, { code: 'content_unavailable' });
+        return use(history ?? undefined);
+    } finally { clearRecoverySelectedResealHistory(history); }
+}
+
+export async function allocateLibraryArtifactId(params: Readonly<{
+    accountMode: 'plain' | 'e2ee'; accountId: string; encryption?: Encryption | null; source?: string; signal?: AbortSignal;
+}>): Promise<string> {
+    const { accountMode, accountId, encryption, source, signal } = params;
+    throwIfAborted(signal);
+    const root = accountMode === 'e2ee' ? await encryption?.copyCurrentAccountContentRoot() : undefined;
+    if (!root) return source === undefined ? randomUUID() : derivePrivateArtifactSourceIdV1(source, null);
+    try {
+        if (source === undefined) return makeOwnedLibraryArtifactIdV1(root, getRandomBytes);
+        return await withArtifactCreationHistory(encryption ?? undefined, signal,
+            history => makeOwnedLibraryArtifactIdV1(selectOriginalArtifactContentRootV1(root, history), [accountId, source]));
+    } finally { root.fill(0); }
+}
 
 export async function createArtifactWithHeaderViaApi(params: CreateArtifactWithHeaderParams): Promise<string> {
     return (await createArtifactWithHeaderResultViaApi(params)).artifact.id;
@@ -2054,8 +2147,6 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         provenance: artifactRevisionProvenance(credentials, params.savedBy, undefined, params.source) });
     const envelope = createArtifactBodyEnvelopeV1(body, params.owner, provenance?.savedBy);
 
-    // Generate unique artifact ID
-    const artifactId = params.artifactId ?? randomUUID();
     const active = params.request ? undefined : getActiveServerSnapshot();
     const sourceServerId = params.serverId ?? active?.serverId;
     const capturedTransport = params.request ?? createServerFetchForActiveServer(active);
@@ -2064,11 +2155,38 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
     const accountMode = params.accountMode
         ?? (await fetchAccountEncryptionMode(credentials, { request: params.request, usage: 'identity' })).mode;
 
+    const accountId = params.accountId ?? readTokenAccountId(credentials);
+    const libraryPurpose = resolveArtifactLibraryItemOwnKeyPurposeV1(rawHeader);
+    const personal = !params.owner || params.owner.kind === 'account' && params.owner.accountId === accountId;
+    const accountRecipient = accountMode === 'e2ee'
+        ? await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId }) : undefined;
+    const root = params.artifactId === undefined && accountRecipient?.kind === 'other' && personal && libraryPurpose
+        ? await encryption?.copyCurrentAccountContentRoot() : undefined;
+    const needsOwnCopy = !!root && params.artifactId === undefined && (params.creationSource !== undefined || !params.idScope && rawHeader.migratedFromV0_2 !== true);
+    let idScope = params.idScope;
+    let artifactId: string;
+    try {
+        if (params.artifactId !== undefined) {
+            artifactId = params.artifactId;
+        } else if (params.creationSource !== undefined) {
+            if (!accountId) throw new HappyError('Artifact content is unavailable', false, { code: 'content_unavailable' });
+            const { creationSource } = params;
+            ({ artifactId, idScope } = await withArtifactCreationHistory(accountMode === 'e2ee' ? encryption ?? undefined : undefined,
+                params.signal, history => {
+                    const key = accountMode === 'plain' ? null : history?.legacyContentKey ?? encryption?.getContentPrivateKey() ?? null;
+                    return root
+                        ? { artifactId: makeOwnedLibraryArtifactIdV1(selectOriginalArtifactContentRootV1(root, history), [accountId, creationSource]), idScope: undefined }
+                        : deriveAccountPrivateArtifactCreateIdentityV1(accountId, creationSource, key);
+                }));
+        } else if (root && !idScope && rawHeader.migratedFromV0_2 !== true) {
+            artifactId = makeOwnedLibraryArtifactIdV1(root, getRandomBytes);
+        } else artifactId = randomUUID();
+    } finally { root?.fill(0); }
+
     let storedDataEncryptionKey: string;
     let storedHeader: string;
     let storedBody: string;
     let artifactEncryption: ArtifactEncryption | null = null;
-    let accountRecipient: Awaited<ReturnType<typeof readArtifactOwnerSealRecipient>> | undefined;
     let ownerFingerprint: string | undefined;
 
     if (accountMode === 'plain') {
@@ -2077,19 +2195,17 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         storedBody = encodePlainArtifactStoredContent(envelope);
     } else {
         const dataEncryptionKey = ArtifactEncryption.generateDataEncryptionKey();
-        accountRecipient = await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId });
         const purpose = resolveArtifactDataKeyPurposeV1(rawHeader.kind);
-        const libraryPurpose = resolveArtifactLibraryItemOwnKeyPurposeV1(rawHeader);
         let ownerEnvelope: string | undefined;
-        if (accountRecipient?.kind === 'other' && shouldSealArtifactOwnDataKeyCopyV1(rawHeader)
-            && (!params.owner || (params.owner.kind === 'account' && params.owner.accountId === accountRecipient.recipient.recipientAccountId))) {
+        if (needsOwnCopy || (accountRecipient?.kind === 'other' && shouldSealArtifactOwnDataKeyCopyV1(rawHeader)
+            && (!params.owner || (params.owner.kind === 'account' && params.owner.accountId === accountRecipient.recipient.recipientAccountId)))) {
             try {
                 ownerEnvelope = encodeBase64(await requireArtifactEncryption(encryption).sealOwnResourceDataKey(
                     dataEncryptionKey, { custody: 'content-root', ...(libraryPurpose ? { purpose: libraryPurpose, artifactId } : { purpose }) },
                 ), 'base64');
-                ownerFingerprint = accountRecipient.recipient.bindingFingerprint;
+                if (accountRecipient?.kind === 'other') ownerFingerprint = accountRecipient.recipient.bindingFingerprint;
             } catch (error) {
-                if (!(error instanceof PairingContentRelinkRequiredError)) throw error;
+                if (needsOwnCopy || !(error instanceof PairingContentRelinkRequiredError)) throw error;
             }
         }
         const seal = ownerEnvelope === undefined && accountRecipient ? await sealAccountRecipientDataKey({
@@ -2139,7 +2255,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         ...(kind === undefined ? {} : { kind }),
         ...deriveApprovalArtifactQueryHintsV1(rawHeader),
         id: artifactId,
-        ...(params.idScope === undefined ? {} : { idScope: params.idScope }),
+        ...(idScope === undefined ? {} : { idScope }),
         header: storedHeader,
         body: storedBody,
         dataEncryptionKey: storedDataEncryptionKey,
@@ -2178,17 +2294,13 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
 
     // Exact-id create can return a pre-existing row after a same-id race. Its
     // content and key are authoritative, not the plaintext we attempted to save.
-    if (params.artifactId !== undefined || artifact.created === false) {
-        const returnedArtifact = await decryptArtifactWithBody({ artifact, encryption, artifactDataKeys });
+    if (params.artifactId !== undefined || params.creationSource !== undefined || artifact.created === false) {
+        const returnedArtifact = await decryptArtifactWithBody({ artifact, credentials, encryption, artifactDataKeys });
         if (!returnedArtifact?.isDecrypted) {
             throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
         }
         addArtifact(returnedArtifact);
-        const key = artifactDataKeys.get(artifactId);
-        const purpose = returnedArtifact.rawHeader && resolveArtifactLibraryItemOwnKeyPurposeV1(returnedArtifact.rawHeader);
-        const own = purpose && returnedArtifact.access === 'owner' && key?.envelope === artifact.dataEncryptionKey
-            && key.purpose === purpose && isResourceDataKeyAuthoredByAccount(key.envelope);
-        return { artifact: returnedArtifact, created: artifact.created, ...(own ? { own: true as const } : {}) };
+        return { artifact: returnedArtifact, created: artifact.created };
     }
 
     // Add to local storage
@@ -2303,6 +2415,10 @@ export async function updateArtifactWithHeaderViaApi(params: {
         }
         storageMode = isPlainArtifactDataKeyMarker(fullArtifact.dataEncryptionKey) ? 'plain' : 'e2ee';
 
+        if (storageMode === 'plain') {
+            await resolveArtifactDataKey({ artifact: fullArtifact, credentials, encryption, artifactDataKeys,
+                workClass: 'interactive' });
+        }
         // Decrypt and store the data encryption key if we don't have it
         if (storageMode === 'e2ee' && !dataEncryptionKey) {
             const decryptedKey = await resolveArtifactDataKey({
@@ -2329,7 +2445,8 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const envelope = createArtifactBodyEnvelopeV1(body, currentArtifact.owner, provenance?.savedBy);
     const currentStorageMode = storageMode;
     if (currentStorageMode === 'plain' && !recoveredArtifact) {
-        admitAppArtifactPlainMode(credentials, currentArtifact.ownerAccountId,
+        admitAppArtifactPlainMode({ own: currentArtifact.ownerAccountId !== undefined
+            && currentArtifact.ownerAccountId === readTokenAccountId(credentials), custody: readAccountE2eeCustody(credentials) },
             () => currentArtifact.rawHeader?.kind ?? currentArtifact.header?.kind);
     }
     await requireArtifactHtmlWriteContent({ ...params, body: params.body === undefined ? body : params.body,

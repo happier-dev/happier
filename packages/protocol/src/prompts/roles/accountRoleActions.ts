@@ -49,7 +49,7 @@ export async function prepareSessionCrewRowMetadataEditV1(input: SessionCrewRowE
 }
 
 export type RoleArtifactStoreV1 = Omit<WorkflowDefinitionArtifactOperations, 'create'> & Readonly<{
-  create: (input: Parameters<WorkflowDefinitionArtifactOperations['create']>[0]) => Promise<Readonly<{
+  create: (input: Omit<Parameters<WorkflowDefinitionArtifactOperations['create']>[0], 'artifactId'> & Readonly<{ artifactId?: string }>) => Promise<Readonly<{
     artifactId: string; revision: WorkflowArtifactRevisionV1;
     acknowledged?: NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>>;
   }>>;
@@ -363,10 +363,10 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     if (actionId !== 'roles.delete') await retainLegacy(context);
     if (actionId === 'roles.create') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
-      const roleId = request.roleId ?? params.generateId();
-      if (Object.hasOwn(BUILT_IN_ROLES_V1, roleId) || roleId.startsWith('plugin:')) refuse('role_read_only');
+      const roleId = request.roleId;
+      if (roleId !== undefined && (Object.hasOwn(BUILT_IN_ROLES_V1, roleId) || roleId.startsWith('plugin:'))) refuse('role_read_only');
       try {
-        const created = await params.artifactStore.create({ artifactId: roleId, ...(request.owner ? { owner: request.owner } : {}),
+        const created = await params.artifactStore.create({ ...(roleId === undefined ? {} : { artifactId: roleId }), ...(request.owner ? { owner: request.owner } : {}),
           header: buildRoleArtifactHeaderV1(request.role), body: JSON.stringify(request.role), savedBy: artifactSavedByFromActionContextV1(context), ...(context.signal ? { signal: context.signal } : {}) });
         return { roleId: created.artifactId, revision: created.revision };
       } catch (error) {

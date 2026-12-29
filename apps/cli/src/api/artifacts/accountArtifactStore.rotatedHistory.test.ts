@@ -14,6 +14,9 @@ import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artif
 import { decryptWithDataKey, decodeBase64, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { randomBytes } from 'node:crypto';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
 import { sealArtifactHeaderForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, CanvasEditAcceptTransportInputV1Schema,
   DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -125,10 +128,10 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
     const artifacts = createKeepingArtifactHome(accountId, { carol });
     f.boundary.artifacts = artifacts;
     f.boundary.currentness = f.account.originalCurrentness;
-    const create = async (artifactId: string, title: string) =>
-      (await f.originalStore.create({ artifactId, header: { ...ownHeader, title }, body: title, savedBy })).artifactId;
-    const artifactId = await create('before', 'Before');
-    const otherId = await create('other', 'Other');
+    const create = async (title: string) =>
+      (await f.originalStore.create({ header: { ...ownHeader, title }, body: title, savedBy })).artifactId;
+    const artifactId = await create('Before');
+    const otherId = await create('Other');
     f.boundary.currentness = f.account.currentness;
     artifacts.writes.length = 0;
     const openAs = async (credentials: Parameters<typeof import('@/api/encryption/resourceDataKey').openResourceDataKeyEnvelope>[0]['credentials'], envelope: unknown,
@@ -140,10 +143,52 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
     return { ...f, artifacts, artifactId, otherId, carol, openAs, original: { encryption: { type: 'legacy' as const, secret: f.account.original } } };
   }
 
+  it('opens freshly saved Roles and Approval Profiles through their own ID-bound copies', async () => {
+    await withTempDir('artifact-owned-library-types-', async home => {
+      const fixture = await pairedHome(home);
+      fixture.boundary.artifacts = createKeepingArtifactHome(accountId, {});
+      const { ROLE_ARTIFACT_KIND_V1, APPROVAL_PROFILE_ARTIFACT_KIND_V1 } =
+        await import('@happier-dev/protocol/artifacts/artifactKindV1');
+      const reader = fixture.store(fixture.withoutOriginal);
+      for (const kind of [ROLE_ARTIFACT_KIND_V1, APPROVAL_PROFILE_ARTIFACT_KIND_V1]) {
+        const saved = await reader.create({ header: { kind, title: 'Saved' }, body: 'Saved content' });
+        await expect.soft(reader.read(saved.artifactId, { prepareRecipients: false }))
+          .resolves.toMatchObject({ authoredBy: 'account', body: 'Saved content' });
+      }
+      expect(fixture.boundary.historyReads).toBe(0);
+    });
+  });
+
+  it.each(['rotatedContent', 'legacy'] as const)('uses the same version-four ID for a source-addressed memory retry with %s credentials', async (type) => {
+    await withTempDir('artifact-owned-memory-retry-', async home => {
+      const fixture = await pairedHome(home);
+      const artifacts = createKeepingArtifactHome(accountId, {});
+      fixture.boundary.artifacts = artifacts;
+      const { withResourceContentRoot } = await import('@/api/encryption/resourceDataKey');
+      const { recognizesOwnedLibraryArtifactIdV1 } = await import('@happier-dev/protocol/artifacts/idScope');
+      const original = { type: 'legacy' as const, secret: fixture.account.original };
+      const input = { creationSource: 'memory-save-1', header: { kind: 'memory_doc.v1', title: 'Memory' },
+        body: JSON.stringify({ v: 1, index: [], topics: [] }) };
+      fixture.boundary.currentness = fixture.account.originalCurrentness;
+      const first = await fixture.originalStore.create(input);
+      expect.soft(withResourceContentRoot(original, root => recognizesOwnedLibraryArtifactIdV1(root, first.artifactId))).toBe(true);
+      fixture.boundary.currentness = fixture.account.currentness;
+      const credentials = type === 'rotatedContent' ? fixture.withoutOriginal : {
+        ...fixture.withoutOriginal,
+        encryption: { type, secret: fixture.account.current, recoveryLocator: fixture.account.locator },
+      };
+      const retry = await fixture.store(credentials).create(input);
+      expect.soft(withResourceContentRoot(original, root => recognizesOwnedLibraryArtifactIdV1(root, retry.artifactId))).toBe(true);
+      expect(first.artifactId).toBe(retry.artifactId);
+      expect(artifacts.rows.size).toBe(1);
+      expect(first.artifactId.split('-')[2]?.[0]).toBe('4');
+    });
+  });
+
   it('requires the named prompt’s own key copy with current and retained Account roots', async () => {
     await withTempDir('artifact-own-copy-identity-', async home => {
       const f = await retained(home);
-      const options = { ownLibraryItemIds: new Set([f.artifactId]), prepareRecipients: false };
+      const options = { prepareRecipients: false };
       const readers = [f.originalStore, f.store(f.withoutOriginal)];
       for (const reader of readers) {
         await expect(reader.read(f.artifactId, options)).resolves.toMatchObject({ body: 'Before', authoredBy: 'account' });
@@ -157,9 +202,29 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       f.artifacts.rows.set(f.artifactId, { ...first, dataEncryptionKey: second.dataEncryptionKey,
         header: underSecondKey(String(first.header)), body: underSecondKey(String(first.body)) });
 
-      for (const reader of readers) {
-        await expect.soft(reader.read(f.artifactId, options)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
-      }
+      await expect(f.originalStore.read(f.artifactId, options)).rejects.toMatchObject({ code: 'saved_content_authorship_required' });
+      await expect(f.store(f.withoutOriginal).read(f.artifactId, options))
+        .rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+    });
+  });
+
+  it('seals nothing under a replaced key of a prompt named by an earlier Account root', async () => {
+    await withTempDir('artifact-replaced-key-write-', async home => {
+      const f = await retained(home);
+      const row = f.artifacts.rows.get(f.artifactId)!;
+      const ownKey = (await f.openAs(f.original, row.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1))!;
+      const otherKey = new Uint8Array(32).fill(77);
+      const underOtherKey = (value: unknown) => encodeBase64(encryptWithDataKey(decryptWithDataKey(decodeBase64(String(value)), ownKey), otherKey));
+      f.artifacts.rows.set(f.artifactId, { ...row, header: underOtherKey(row.header), body: underOtherKey(row.body),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'other', dataKey: otherKey,
+          kem: xWingDraft11Kem, recipientPublicKey: await deriveAccountXWingDraft11PublicKey(f.account.contentRoot), randomBytes })) });
+
+      const refused = { code: 'saved_content_authorship_required' };
+      const reader = f.store(f.withoutOriginal);
+      await expect(reader.update({ artifactId: f.artifactId, expectedRevision: { headerVersion: Number(row.headerVersion), bodyVersion: Number(row.bodyVersion) },
+        header, body: 'After', savedBy })).rejects.toMatchObject(refused);
+      await expect(reader.readKeyholdingContent(f.artifactId)).rejects.toMatchObject(refused);
+      expect(f.artifacts.writes).toEqual([]);
     });
   });
 
@@ -302,7 +367,7 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
         expect(key).toEqual(await f.openAs(f.original, before[field], purpose));
       }
       if (header.kind === 'prompt_doc.v2') {
-        expect(await f.pairedStore.read(f.artifactId, { ownLibraryItemIds: new Set([f.artifactId]) }))
+        expect(await f.pairedStore.read(f.artifactId))
           .toMatchObject({ body: 'After', authoredBy: 'account' });
       }
       expect(f.artifacts.keyCommits.map(commit => commit.map(envelope => envelope.recipientAccountId))).toEqual([[accountId]]);
@@ -317,22 +382,28 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
   it('keeps an ordinary prompt copy ordinary after a recovery-key replacement', async () => {
     await withTempDir('rotated-ordinary-prompt-', async home => {
       const f = await retained(home);
-      const row = f.artifacts.rows.get(f.artifactId)!;
-      const key = await f.openAs(f.original, row.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1);
-      const recipient = await resolveVerifiedResourceRecipientV1({ ...f.account.originalCurrentness, homeId, accountId });
-      if (!key || !recipient) throw new Error('Expected the predecessor Artifact and recipient');
-      const { encryptedDataKey } = await sealAccountRecipientDataKey({
-        recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: key, randomBytes,
-      });
-      f.artifacts.rows.set(f.artifactId, { ...row, dataEncryptionKey: encryptedDataKey });
-      const before = (await f.pairedStore.read(f.artifactId))!;
+      f.boundary.currentness = f.account.originalCurrentness;
+      const { artifactId } = await f.originalStore.create({ header, body: 'Before', sealAsOwner: false });
+      const key = await f.openAs(f.original, f.artifacts.rows.get(artifactId)!.dataEncryptionKey);
+      expect(key).not.toBeNull();
+      const second = await f.originalStore.create({ header, body: 'Another retained copy', sealAsOwner: false });
+      f.boundary.currentness = f.account.currentness;
+      const own = await f.pairedStore.create({ header, body: 'Current own prompt', sealAsOwner: true });
+      f.boundary.historyReads = 0;
+      const [first, current, other] = await f.pairedStore.readMany([artifactId, own.artifactId, second.artifactId], { prepareRecipients: false });
+      expect(f.boundary.historyReads).toBe(1);
+      expect(current).toMatchObject({ status: 'fulfilled', value: { body: 'Current own prompt' } });
+      expect(other).toMatchObject({ status: 'fulfilled', value: { body: 'Another retained copy' } });
+      expect(first.status).toBe('fulfilled');
+      const before = first.status === 'fulfilled' && first.value;
+      if (!before) throw new Error('Expected the retained prompt');
       expect(before).not.toHaveProperty('authoredBy');
-      expect(await f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: before.revision, header, body: 'After', savedBy }))
+      expect(await f.pairedStore.update({ artifactId, expectedRevision: before.revision, header, body: 'After', savedBy }))
         .toMatchObject({ ok: true });
-      const after = await f.pairedStore.read(f.artifactId);
+      const after = await f.pairedStore.read(artifactId);
       expect(after).toMatchObject({ body: 'After' });
       expect(after).not.toHaveProperty('authoredBy');
-      expect(await f.openAs(f.restored, f.artifacts.rows.get(f.artifactId)!.dataEncryptionKey)).toEqual(key);
+      expect(await f.openAs(f.restored, f.artifacts.rows.get(artifactId)!.dataEncryptionKey)).toEqual(key);
     });
   });
 

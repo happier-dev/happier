@@ -3,7 +3,7 @@ import { AccountScopedContentRootRequiredError, createAccountScopedStoredContent
 import type { AccountSettingsHistoryLegacyRoleArtifactTransferV1 } from '../../account/settings/accountSettingsApiV2.js';
 import { LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1 } from '../../account/settings/rolesV1Migration.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { PromptStackEntryV1StoredSchema, PromptLibraryStackUpdateInputV1Schema, PromptLibraryStackUpdateResultV1Schema, applyPromptStackIntentV1, readLibraryItemOwnMarkV1, type PromptStackEntryV1 } from './promptStacksV1.js';
+import { PromptStackEntryV1StoredSchema, PromptLibraryStackUpdateInputV1Schema, PromptLibraryStackUpdateResultV1Schema, applyPromptStackIntentV1, type PromptStackEntryV1 } from './promptStacksV1.js';
 import type { ArtifactFolderActionPortV1 } from './promptFolderActionsV1.js';
 import { isRegistrySourceAtV1 } from '../../registries/registrySourcesV1.js';
 import type { RegistrySourcesMutationV1, RegistrySourcesMutationResultV1 } from '../../registries/registrySourcesMutationV1.js';
@@ -484,21 +484,7 @@ export async function updatePromptLibraryStackV1(port: PromptLibraryStackActionP
   if (read.authority === 'inactive' && projection.sourceSettingsVersion === undefined) {
     return { status: 'unavailable', reason: 'source-currentness-unavailable' };
   }
-  let own: true | undefined;
-  if (input.intent.kind === 'attach' && port.readLibraryItem) {
-    const ref = input.intent.entry.ref;
-    if (!ref.serverId || (port.matchesServerId?.(ref.serverId) ?? ref.serverId === port.serverId)) {
-      try {
-        own = readLibraryItemOwnMarkV1(await port.readLibraryItem(ref.artifactId, signal));
-      } catch (error) {
-        const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-        if (code !== 'artifact_encryption_material_unavailable' && code !== 'content_unavailable'
-          && code !== 'artifact_content_unavailable' && code !== 'recipient_key_unavailable') throw error;
-      }
-      assertCurrent();
-    }
-  }
-  const applied = applyPromptStackIntentV1({ promptStack: read.record.value.entries }, input.intent, own);
+  const applied = applyPromptStackIntentV1({ promptStack: read.record.value.entries }, input.intent);
   if (!applied.ok) return { status: 'invalid', reason: applied.errorCode };
   assertCurrent();
   const result = await port.writeRecord({ record: { key: input.surface, value: { ...read.record.value, entries: [...applied.row.promptStack] } },

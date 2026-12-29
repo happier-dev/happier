@@ -141,10 +141,10 @@ function createCliStartCapabilityReads(input: StartCapabilityContext, readOperat
           return catalog.status === 'ready' ? { ...catalog.catalog, strictMode: false } : null;
         } };
     },
-    readSkillArtifact: async (skillId, own) => {
+    readSkillArtifact: async (skillId) => {
       const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
       return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, {
-        signal, ...(own ? { ownLibraryItemIds: new Set([skillId]) } : {}),
+        signal,
       }));
     },
     readSkillRules: async () => {

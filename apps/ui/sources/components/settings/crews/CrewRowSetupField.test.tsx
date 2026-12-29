@@ -518,7 +518,7 @@ it('saves the Roles a copied crew brings side by side, and after a refusal sends
     const recipient = readCurrentServerCredentialAccountScopeLifetime(f.serverId)!;
     const role = (name: string) => RoleArtifactV1Schema.parse({ name, instructions: roleInstructionsFromTextV1(name), runsAs: { kind: 'session' },
         workspaceWrites: 'allow', secondOpinion: 'off', enabled: true });
-    const draft = preparePortableCrewDraft({ v: 1, presets: [], roles: ['One', 'Two', 'Three'].map(role), crew: { name: 'Release', members: [1, 2, 3].map(at => (
+    const draft = await preparePortableCrewDraft({ v: 1, presets: [], roles: ['One', 'Two', 'Three'].map(role), crew: { name: 'Release', members: [1, 2, 3].map(at => (
         { rowId: `row-${at}`, as: 'session' as const, roleId: `role-${at}`, job: 'Help' })) } }, recipient.scope);
     const [one, two, three] = draft.roles.map(entry => entry.roleId);
     const sent: unknown[] = [];
@@ -543,7 +543,7 @@ it('lets a row take the preset a copied crew brings, and names its engine before
     const f = await openCrew();
     const recipient = readCurrentServerCredentialAccountScopeLifetime(f.serverId)!;
     const targetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' });
-    const draft = preparePortableCrewDraft({ v: 1, roles: [], presets: [LaunchProfileV2Schema.parse({
+    const draft = await preparePortableCrewDraft({ v: 1, roles: [], presets: [LaunchProfileV2Schema.parse({
         v: 3, id: 'preset-1', name: 'Careful release', placement: 'automatic', createdAt: 0, updatedAt: 0,
         preferredAgentTargetKey: targetKey,
         preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: 'copied-engine' } },

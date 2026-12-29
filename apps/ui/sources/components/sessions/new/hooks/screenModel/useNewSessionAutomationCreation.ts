@@ -66,7 +66,7 @@ type SavedRevision = Readonly<{ definitionId: string; revision: WorkflowDefiniti
  * nobody else has edited it.
  */
 async function createOrContinueWorkflow(
-    input: Parameters<typeof createWorkflowDefinition>[0],
+    input: Parameters<typeof createWorkflowDefinition>[0] & Readonly<{ definitionId: string }>,
     ownUpdate: React.MutableRefObject<SavedRevision | null>,
 ): Promise<WorkflowDefinitionCreateResultV1> {
     try {

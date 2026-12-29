@@ -5,6 +5,7 @@ import { WorkflowDefinitionArtifactHeaderV1ReadSchema, type WorkflowArtifactRevi
 
 import { publishWorkflowPostWriteFailure, publishWorkflowScheduleOlderVersionNotice } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { HappyError } from '@/utils/errors/errors';
+import { randomUUID } from '@/platform/randomUUID';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { callWorkflowAction, type WorkflowActionCallerContext, type WorkflowActionOperation } from './callWorkflowAction';
@@ -159,8 +160,19 @@ export async function readWorkflowDefinitionRevision(params: Readonly<{
  * canonical ingress dialect; the request schema and the Action owner normalize
  * it, so the caller never invents a second serialization.
  */
+/** Reserve the identity when the caller must keep it through a save retry. */
+export async function allocateWorkflowDefinitionId(
+    lifetime: ServerAccountScopeLifetime, owner?: WorkflowDefinitionCreateRequestV1['owner'], signal?: AbortSignal,
+): Promise<string> {
+    if (owner?.kind === 'team') return randomUUID();
+    const { scope } = lifetime;
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    return account.allocateLibraryArtifactId(undefined, signal).finally(() => account.dispose());
+}
+
 export async function createWorkflowDefinition(params: Readonly<{
-    definitionId: string;
+    definitionId?: string;
     definition: unknown;
     metadata: WorkflowDefinitionMetadataV1;
     intendedTriggers?: readonly WorkflowIntendedTriggerV1[];
@@ -170,7 +182,7 @@ export async function createWorkflowDefinition(params: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
 }> & WorkflowActionOperation): Promise<WorkflowDefinitionCreateResultV1> {
     const input = WorkflowDefinitionCreateRequestV1Schema.parse({
-        definitionId: params.definitionId,
+        ...(params.definitionId === undefined ? {} : { definitionId: params.definitionId }),
         definition: params.definition,
         metadata: params.metadata,
         ...(params.intendedTriggers === undefined ? {} : { intendedTriggers: params.intendedTriggers }),

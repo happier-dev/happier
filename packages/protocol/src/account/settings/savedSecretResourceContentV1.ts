@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import tweetnacl from 'tweetnacl';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+import { makeOwnedResourceIdV1, mayRecognizeOwnedResourceIdV1, recognizesOwnedResourceIdV1 } from '../../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -131,30 +131,14 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
   return prepared;
 }
 
-const savedSecretOwnerIdDomain = new TextEncoder().encode('happier:saved-secret:id:v1\0');
-
-function savedSecretOwnerIdTag(ownKey: Uint8Array, random: Uint8Array): Uint8Array {
-  const tag = hmac.create(sha256, ownKey).update(savedSecretOwnerIdDomain).update(random).digest().subarray(0, 8);
-  tag[0] = (tag[0]! & 0x3f) | 0x80;
-  return tag;
-}
-
 export function makeOwnedSavedSecretIdV1(ownKey: Uint8Array, randomBytes: (length: number) => Uint8Array): string {
-  const random = randomBytes(8).slice();
-  if (random.length !== 8) throw new RangeError('Expected eight random bytes');
-  random[6] = (random[6]! & 0x0f) | 0x40;
-  const bytes = bytesToHex(random) + bytesToHex(savedSecretOwnerIdTag(ownKey, random));
-  return `${bytes.slice(0, 8)}-${bytes.slice(8, 12)}-${bytes.slice(12, 16)}-${bytes.slice(16, 20)}-${bytes.slice(20)}`;
+  return makeOwnedResourceIdV1('saved-secret', ownKey, randomBytes);
 }
 
-export function mayRecognizeOwnedSavedSecretIdV1(resourceId: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(resourceId);
-}
+export const mayRecognizeOwnedSavedSecretIdV1 = mayRecognizeOwnedResourceIdV1;
 
 export function recognizesOwnedSavedSecretIdV1(ownKey: Uint8Array, resourceId: string): boolean {
-  if (!mayRecognizeOwnedSavedSecretIdV1(resourceId)) return false;
-  const bytes = hexToBytes(resourceId.replaceAll('-', ''));
-  return tweetnacl.verify(bytes.subarray(8), savedSecretOwnerIdTag(ownKey, bytes.subarray(0, 8)));
+  return recognizesOwnedResourceIdV1('saved-secret', ownKey, resourceId);
 }
 
 function savedSecretOwnerProofInput(resourceId: string, content: unknown): Uint8Array {

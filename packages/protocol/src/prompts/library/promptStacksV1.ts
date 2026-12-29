@@ -4,7 +4,6 @@ import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import { PromptArtifactRefV1Schema, type PromptArtifactRefV1 } from './promptArtifactRefsV1.js';
 import { PromptPlacementV1Schema, PromptPlacementV1StoredSchema } from './promptPlacementV1.js';
-import { resolveArtifactLibraryItemOwnKeyPurposeV1 } from '../../artifacts/artifactKindV1.js';
 
 export const PromptStackRefV1Schema = PromptArtifactRefV1Schema;
 export type PromptStackRefV1 = PromptArtifactRefV1;
@@ -17,8 +16,6 @@ export const PromptStackEntryV1Schema = lazyZodSchema(() => z.strictObject({
   placement: z._default(PromptPlacementV1StoredSchema, 'system_append'),
   maxChars: z.optional(z.number().check(z.int(), z.minimum(1))),
   required: z.optional(z.boolean()),
-  /** The selected Artifact's Account-made copy was observed by the stack writer. */
-  own: z.optional(z.literal(true)),
   /** IR-101: consumed positive projection; retained ref/id still resolve exclusions. */
   skillMigrationV1: z.optional(z.literal(true)),
 }));
@@ -26,16 +23,9 @@ export const PromptStackEntryV1Schema = lazyZodSchema(() => z.strictObject({
 export type PromptStackEntryV1 = z.infer<typeof PromptStackEntryV1Schema>;
 export const PromptStackEntryV1StoredSchema = createStoredReadSchema(PromptStackEntryV1Schema);
 /** Only new attach operands use this narrower current authoring contract. */
-export const PromptStackEntryAuthoringV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PromptStackEntryV1Schema, { skillMigrationV1: true, own: true }), {
+export const PromptStackEntryAuthoringV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PromptStackEntryV1Schema, { skillMigrationV1: true }), {
   placement: z._default(PromptPlacementV1Schema, 'system_append'),
 })));
-
-export function readLibraryItemOwnMarkV1(artifact: Readonly<{
-  access?: string; authoredBy?: 'account'; header: Readonly<Record<string, unknown>> | null;
-}> | null): true | undefined {
-  if (artifact?.access === 'owner' && artifact.authoredBy === 'account' && artifact.header
-    && resolveArtifactLibraryItemOwnKeyPurposeV1(artifact.header)) return true;
-}
 
 /** Semantic list edits shared by Account, Profile, Project, Source and Session Context owners. */
 export const PromptStackSetEnabledIntentV1Schema = lazyZodSchema(() => z.strictObject({
@@ -65,21 +55,17 @@ export type PromptStackMutationV1<Row> =
   | Readonly<{ ok: false; errorCode: 'entry_conflict' | 'entry_not_found' | 'invalid_parameters' }>;
 
 export function applyPromptStackIntentV1<Row extends Readonly<{ promptStack?: readonly PromptStackEntryV1[] }>>(
-  row: Row, intent: PromptStackIntentV1, own?: true,
+  row: Row, intent: PromptStackIntentV1,
 ): PromptStackMutationV1<Row> {
   const entries = row.promptStack ?? [];
   const entryId = intent.kind === 'attach' ? intent.entry.id : intent.entryId;
   const index = entries.findIndex(entry => entry.id === entryId);
   let next: readonly PromptStackEntryV1[];
   if (intent.kind === 'attach') {
-    const candidate: PromptStackEntryV1 = { ...PromptStackEntryAuthoringV1Schema.parse(intent.entry), ...(own ? { own } : {}) };
+    const candidate = PromptStackEntryAuthoringV1Schema.parse(intent.entry);
     if (index >= 0) {
-      const { own: retainedOwn, ...stored } = PromptStackEntryV1Schema.parse(entries[index]!);
-      const { own: _addedMark, ...authoring } = candidate;
-      const same = JSON.stringify(stored) === JSON.stringify(authoring);
-      if (same && own && !retainedOwn) {
-        return { ok: true, row: { ...row, promptStack: entries.map((entry, entryIndex) => entryIndex === index ? candidate : entry) }, changed: true };
-      }
+      const stored = PromptStackEntryV1Schema.parse(entries[index]!);
+      const same = JSON.stringify(stored) === JSON.stringify(candidate);
       return same ? { ok: true, row, changed: false } : { ok: false, errorCode: 'entry_conflict' };
     }
     next = [...entries, candidate];

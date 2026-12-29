@@ -591,7 +591,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             : definitionDraftSeed !== null
                 ? definitionDraftSeed.draft ?? (definitionDraftSeed.definition === undefined
                     ? createWorkflowEditorDraft({ draftId: randomUUID(), name: definitionDraftSeed.name, blocks: [] })
-                    : buildWorkflowEditorDraftFromDefinition({ draftId: randomUUID(), ...definitionDraftSeed, definition: definitionDraftSeed.definition }))
+                    : buildWorkflowEditorDraftFromDefinition({ ...definitionDraftSeed, draftId: definitionDraftSeed.draftId ?? randomUUID(),
+                        definition: definitionDraftSeed.definition }))
             : newSessionSeed !== null
                 ? newSessionSeed.draft
                 : triggerSeed !== null

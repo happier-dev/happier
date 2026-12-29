@@ -1,3 +1,4 @@
+import { deriveResourceOwnerKeyV1, makeOwnedResourceIdV1, recognizesOwnedResourceIdV1 } from '../crypto/keyDerivation.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha1 } from '@noble/hashes/legacy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -31,6 +32,33 @@ export function derivePrivateArtifactSourceIdV1(occurrence: string, accountConte
 export function deriveAccountPrivateArtifactCreateIdentityV1(accountId: string, occurrence: string, accountContentKey: Uint8Array | null) {
     const sourceId = derivePrivateArtifactSourceIdV1(JSON.stringify([accountId, occurrence]), accountContentKey);
     return { artifactId: deriveAccountScopedArtifactIdV1(accountId, sourceId), idScope: { v: 1, sourceId } satisfies ArtifactIdScopeV1 };
+}
+
+const artifactIdPurpose = 'library-item';
+
+export function makeOwnedLibraryArtifactIdV1(contentRoot: Uint8Array, input: ((length: number) => Uint8Array)
+    | readonly [accountId: string, source: string]): string {
+    const key = deriveResourceOwnerKeyV1(contentRoot, artifactIdPurpose);
+    try {
+        if (typeof input === 'function') return makeOwnedResourceIdV1(artifactIdPurpose, key, input);
+        const [accountId, source] = input;
+        const digest = hmac(sha256, key, utf8ToBytes(`happier:library-item:source:v1\0${JSON.stringify([accountId, source])}`));
+        try { return makeOwnedResourceIdV1(artifactIdPurpose, key, length => digest.subarray(0, length)); }
+        finally { digest.fill(0); }
+    } finally { key.fill(0); }
+}
+
+/** Source-addressed items keep their original ID across recovery-key replacements. */
+export function selectOriginalArtifactContentRootV1(
+    currentRoot: Uint8Array, history: Readonly<{ predecessorContentRoots: readonly Uint8Array[] }> | undefined,
+): Uint8Array {
+    return history?.predecessorContentRoots[0] ?? currentRoot;
+}
+
+export function recognizesOwnedLibraryArtifactIdV1(contentRoot: Uint8Array, artifactId: string): boolean {
+    const key = deriveResourceOwnerKeyV1(contentRoot, artifactIdPurpose);
+    try { return recognizesOwnedResourceIdV1(artifactIdPurpose, key, artifactId); }
+    finally { key.fill(0); }
 }
 
 /** Check every new Artifact, regardless of its claimed or encrypted kind. */

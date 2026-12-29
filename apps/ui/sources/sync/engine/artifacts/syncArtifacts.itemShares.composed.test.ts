@@ -37,7 +37,8 @@ async function fixture() {
     const shared = { credentials, serverId, encryption: await Encryption.create(secret), artifactDataKeys, request };
     const read = async (id: string) => {
         const [result] = await fetchArtifactsWithBodiesFromApi({ ...shared, artifactIds: [id] });
-        if (result?.status !== 'fulfilled' || !result.value) throw new Error('Expected the Artifact');
+        if (result?.status === 'rejected') throw result.reason;
+        if (!result?.value) throw new Error('Expected the Artifact');
         return result.value;
     };
     return { ...shared, shared, rows, grants, paths, record, read,
@@ -66,7 +67,7 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         expect(f.rows.get(id)).toMatchObject({ headerVersion: 3 });
     });
 
-    it('opens and saves a header an earlier version wrote, and treats one of another item as unreadable', async () => {
+    it('opens and saves a header an earlier version wrote, and refuses the key and header of another item', async () => {
         const f = await fixture();
         const id = await f.create('Plan'), other = await f.create('Other');
         const earlier = await new ArtifactEncryption(f.artifactDataKeys.get(id)!.dataKey).encryptHeader(header);
@@ -77,7 +78,7 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         expect(await f.sealed(id)).toMatchObject({ sealedFor: { artifactId: id } });
 
         f.rows.set(id, { ...f.rows.get(other)!, id });
-        expect(await f.read(id)).toMatchObject({ isDecrypted: false, availability: { kind: 'locked', reason: 'decryption_failed' } });
+        await expect(f.read(id)).rejects.toMatchObject({ code: 'saved_content_authorship_required' });
         expect(await f.read(other)).toMatchObject({ title: 'Other', isDecrypted: true });
     });
 
@@ -152,7 +153,7 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         const own = f.rows.get(recorded)!;
         f.rows.set(recorded, { ...f.rows.get(other)!, id: recorded });
         await prepareOwedArtifactRecipientKeys(f.shared);
-        await f.read(recorded);
+        await expect(f.read(recorded)).rejects.toMatchObject({ code: 'saved_content_authorship_required' });
         expect(f.holders(recorded)).toEqual([]);
 
         // With its own content back, but the other item's private save details, only the content key goes out.

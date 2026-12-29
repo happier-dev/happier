@@ -2798,50 +2798,6 @@ describe('createAccountArtifactStore', () => {
     expect(await store.list({ sort: 'title_asc' })).toMatchObject({ coverage: 'partial', items: [{ artifactId: 'doc' }] });
   });
 
-  it('requires an Account-made library key only for marked prompt references', async () => {
-    const secret = randomBytes(32);
-    const credentials = ownerCredentials('e2ee', secret);
-    const dataKey = randomBytes(32);
-    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-      purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: credentials.encryption!.publicKey, randomBytes,
-    }));
-    const makeRow = (id: string, access: 'owner' | 'view') => ({
-      id, access, ownerAccountId: access === 'owner' ? 'owner' : 'another-account', encryptionMode: 'e2ee',
-      header: encodeBase64(encryptWithDataKey({ kind: 'prompt_doc.v2', title: 'Prompt' }, dataKey)),
-      body: encodeBase64(encryptWithDataKey({ body: 'Saved prompt' }, dataKey)), dataEncryptionKey,
-      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-    });
-    const rows = new Map([['own', makeRow('own', 'owner')], ['shared', makeRow('shared', 'view')]]);
-    mockPost.mockImplementation(async (url: string, input: unknown) => {
-      if (new URL(url).pathname === '/v1/artifacts') {
-        const { id, header, body, dataEncryptionKey } = input as Pick<ReturnType<typeof makeRow>, 'id' | 'header' | 'body' | 'dataEncryptionKey'>;
-        const row = { ...makeRow('own', 'owner'), id, header, body, dataEncryptionKey };
-        rows.set(row.id, row);
-        return { status: 201, data: row };
-      }
-      return artifactReadResponse(input, id => rows.get(id) ?? null);
-    });
-    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
-    const ownLibraryItemIds = new Set(['own']);
-
-    expect(await store.readMany(['own', 'shared'], { ownLibraryItemIds })).toMatchObject([
-      { status: 'rejected', reason: { code: 'artifact_encryption_material_unavailable' } },
-      { status: 'fulfilled', value: { artifactId: 'shared', body: 'Saved prompt' } },
-    ]);
-    expect(await store.readMany(['own'])).toMatchObject([
-      { status: 'fulfilled', value: { artifactId: 'own', body: 'Saved prompt' } },
-    ]);
-    expect(await store.readMany(['shared'], { ownLibraryItemIds: new Set(['shared']) })).toMatchObject([
-      { status: 'rejected', reason: { code: 'artifact_encryption_material_unavailable' } },
-    ]);
-
-    const saved = await store.create({ artifactId: 'own', header: { v: 1, kind: 'prompt_doc.v2', title: 'Prompt' }, body: 'New prompt' });
-    expect(saved).toMatchObject({ artifactId: 'own', own: true });
-    const [opened] = await store.readMany(['own'], { ownLibraryItemIds });
-    if (opened?.status === 'rejected') throw opened.reason;
-    expect(opened?.value).toMatchObject({ artifactId: 'own', body: 'New prompt', authoredBy: 'account' });
-  });
-
   it('reads a selected body batch with one Account mode request and observes retirement on the next batch', async () => {
     const store = createCredentialedAccountArtifactStore({ token: 'selected-body-batch-token', encryption: null });
     // Match the populated Inbox selection observed in READY228; HTTP is the only mocked boundary.
@@ -2872,7 +2828,7 @@ describe('createAccountArtifactStore', () => {
     ]);
   });
 
-  it.each(['plain', 'e2ee'] as const)('opens opt-in batched list bodies with the existing %s Artifact codec', async (mode) => {
+  it.each(['plain', 'e2ee'] as const)('opens opt-in batched list bodies with the %s Workflow key', async (mode) => {
     const secret = randomBytes(32);
     const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     const workflowBody = JSON.stringify({ kind: 'workflow-definition.v1', definition: {
@@ -2882,17 +2838,31 @@ describe('createAccountArtifactStore', () => {
     } });
     let stored: Record<string, unknown> = {};
     mockPost.mockImplementation(async (_url: string, input: Record<string, unknown>) => {
-      stored = { ...input, id: 'workflow-list', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+      stored = { ...input, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
       return { status: 200, data: stored };
     });
     await store.create({ artifactId: 'workflow-list', header: { kind: 'workflow-definition.v1', definitionId: 'workflow-list',
       revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Authored workflow' } }, body: workflowBody });
-    const contentKey = mode === 'plain' ? null : await openEnvelopeAs(deviceCustody(secret), stored.dataEncryptionKey);
-    const other = contentKey ? { ...stored, header: encodeBase64(encryptWithDataKey({ kind: 'workflow-definition.v1' }, contentKey)) } : stored;
-    mockGet.mockResolvedValue({ status: 200, data: [stored,
-      { ...other, id: 'missing-body', body: undefined, bodyVersion: undefined },
-      { ...other, id: 'bad-body', body: 'not encoded content' },
+    const saved = stored;
+    if (mode === 'e2ee') {
+      const contentKey = await openResourceDataKeyEnvelope({
+        credentials: { encryption: deviceCustody(secret) }, dataEncryptionKey: String(saved.dataEncryptionKey),
+        purpose: 'library-item', artifactId: 'workflow-list',
+      });
+      expect(contentKey).toBeInstanceOf(Uint8Array);
+    }
+    const saveAnother = async (id: string) => {
+      await store.create({ artifactId: id, header: { kind: 'workflow-definition.v1', definitionId: id,
+        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: id } }, body: workflowBody });
+      return stored;
+    };
+    const missing = await saveAnother('missing-body');
+    const bad = await saveAnother('bad-body');
+    stored = saved;
+    mockGet.mockResolvedValue({ status: 200, data: [saved,
+      { ...missing, body: undefined, bodyVersion: undefined },
+      { ...bad, body: 'not encoded content' },
     ] });
     const result = await store.list({ ...{ includeBody: true }, limit: 4 });
     expect(result.items[0]).toMatchObject({ body: workflowBody, bodyVersion: 1 });
@@ -3000,7 +2970,7 @@ describe('createAccountArtifactStore', () => {
   });
 
   it.each(['set', 'remove'] as const)('reports a committed %s when this device cannot open the key it has to pass on', async operation => {
-    const credentials = { token: OWNER_TOKEN, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    const credentials = sealAtHome({ token: OWNER_TOKEN, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } });
     // The stored key copy belongs to another recovery key, so nobody can be given the item from here.
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', mode: 'e2ee',
       credentials: { encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) } } });

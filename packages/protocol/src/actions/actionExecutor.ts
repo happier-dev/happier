@@ -7674,7 +7674,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return readActionFailureEnvelope(updated) ?? { ok: true, result: { artifactId: replaceArtifactId } };
         }
         const registerPreset = kind === 'launchProfile' ? deps.profileActionExecute : undefined;
-        const copy = materializeStoreItemCopyV1(input, listing.data.item, deps.randomUUID(), { serverId, accountId });
+        const artifactId = kind === 'launchProfile'
+          ? await deps.allocateLibraryArtifactId?.(ctx) ?? deps.randomUUID()
+          : kind === 'widget' || kind === 'board' ? deps.randomUUID() : undefined;
+        const copy = materializeStoreItemCopyV1(input, listing.data.item, artifactId, { serverId, accountId });
         if (!copy) return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
         ctx.signal?.throwIfAborted();
         const created = await deps.artifactAction({ actionId: ARTIFACT_CREATE_ACTION_ID_V1, input: copy, context: ctx,
@@ -7682,7 +7685,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const refusal = readActionFailureEnvelope(created);
         if (refusal) return refusal;
         const receipt = ArtifactActionOutputSchemasV1[ARTIFACT_CREATE_ACTION_ID_V1].safeParse(created);
-        if (!receipt.success || receipt.data.artifactId !== copy.artifactId) {
+        if (!receipt.success || (copy.artifactId !== undefined && receipt.data.artifactId !== copy.artifactId)) {
           return invalidActionOutputFailure(receipt.success ? undefined : receipt.error);
         }
         if (registerPreset) {
@@ -7727,8 +7730,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 if (failure) throw createActionExecuteFailureError(failure);
                 return value;
               };
+              const allocateLibraryArtifactId = deps.allocateLibraryArtifactId;
               const ports: WorkflowStorePorts = {
                 newId: deps.randomUUID,
+                allocateLibraryArtifactId: allocateLibraryArtifactId ? () => allocateLibraryArtifactId(ctx) : undefined,
                 getArtifact: async artifactId => {
                   const artifactAction = deps.artifactAction;
                   if (!artifactAction) throw createActionExecuteFailureError({

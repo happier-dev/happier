@@ -88,7 +88,7 @@ type RegistryReadItem = z.infer<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)['regi
 export function materializeStoreItemCopyV1(
   { kind, source, copyTitle }: Readonly<{ kind: 'asset' | Wave2CommunityArtifactKindV1; source: RegistryItemPointerV1; copyTitle?: string }>,
   item: RegistryReadItem,
-  artifactId: string,
+  artifactId: string | undefined,
   scope: Readonly<{ serverId: string; accountId: string }>,
 ) {
   const publication = item.payload;
@@ -114,6 +114,7 @@ export function materializeStoreItemCopyV1(
   };
   let nextBody = publication.body;
   if (kind === 'widget') {
+    if (!artifactId) return null;
     let parsedJson: unknown;
     try { parsedJson = JSON.parse(publication.body); } catch { throw new Error('invalid_payload'); }
     const parsedWidget = WidgetDefinitionV1StoredSchema.safeParse(parsedJson);
@@ -124,6 +125,7 @@ export function materializeStoreItemCopyV1(
     };
     nextBody = JSON.stringify(remapped);
   } else if (kind === 'launchProfile') {
+    if (!artifactId) return null;
     const preset = readLaunchProfileArtifactV1({ artifactId, header: nextHeader, body: nextBody });
     if (!preset) throw new Error('invalid_payload');
     const remapped = { ...preset, profile: { ...preset.profile, id: artifactId, name: copyTitle ?? preset.profile.name } };
@@ -142,6 +144,7 @@ export function materializeStoreItemCopyV1(
       nextBody = JSON.stringify(renamed);
     }
   } else if (kind === 'board') {
+    if (!artifactId) return null;
     let body: unknown;
     try { body = JSON.parse(publication.body); } catch { throw new Error('invalid_payload'); }
     if (!body || typeof body !== 'object' || !('id' in body) || typeof body.id !== 'string') throw new Error('invalid_payload');

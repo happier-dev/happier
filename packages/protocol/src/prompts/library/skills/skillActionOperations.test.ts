@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
 import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '../promptLibraryActionOperations.js';
-import { mutateSkillRulesV1, readSkillRulesForItemV1, type SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
+import { mutateSkillRulesV1, type SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
 import type { SkillRuleV1, StoredSkillRuleV1 } from '../../../reach/reachRuleV1.js';
 import { createSkillActionExecuteV1, readSkillRegistryMembershipV1 } from './skillActionOperations.js';
 import { SKILL_ACTION_INPUT_SCHEMAS_V1, SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillInstallAcknowledgedEffectsV1Schema } from './skillActionSchemasV1.js';
@@ -101,19 +101,6 @@ function harness(registry?: RegistryPorts, foundReader?: (machineId: string, pat
     failRules: (value: boolean, error?: Error) => { failRules = value; rulesError = error; }, failSession: (value: boolean) => { failSession = value; } };
 }
 describe('skill library Actions', () => {
-  it('keeps the automatic-use mark in the catalog and projects the public rules', async () => {
-    const h = harness();
-    const caller = { surface: 'ui' } as const;
-    const created = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(
-      await h.execute('skills.create', { name: 'sample', files }, caller));
-    const rule = { id: 'auto', skillId: created.skillId, target: { t: 'allMachines' as const },
-      enabled: true, createdAt: 1, updatedAt: 1 };
-    h.setRules([{ ...rule, own: true }]);
-    const listing = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, caller));
-    expect(listing.items.find(item => item.skillId === created.skillId)?.rules).toEqual([rule]);
-    expect(await readSkillRulesForItemV1(h.skillRules, created.skillId)).toEqual([rule]);
-    expect(h.rules()).toEqual([{ ...rule, own: true }]);
-  });
   it('creates and copies a Skill for a Team with every file intact', async () => {
     const h = harness();
     const owner = { kind: 'team', teamId: 'release-team' } as const;
@@ -240,29 +227,6 @@ describe('skill library Actions', () => {
       write: { place: { t: 'allMachines' }, state: 'on' } } })).toMatchObject({ ok: true });
     expect(h.creates()).toBe(1);
     expect(h.rules()).toMatchObject([{ skillId: 'skill-1', enabled: true }]);
-  });
-  it('turns on several known skills using header proofs, including one whose proof is unavailable', async () => {
-    const h = harness();
-    for (const id of ['own', 'unavailable']) h.artifacts.set(id, {
-      id, owned: true, access: 'owner', authoredBy: 'account', revision: { headerVersion: 1, bodyVersion: 1 },
-      header: { kind: 'prompt_bundle.v2', bundleSchemaId: 'skills.skill_md_v1' }, body: null,
-    });
-    const port = {
-      ...h.skillRules,
-      readLibraryItem: async () => { throw Object.assign(new Error('Content unavailable'), { code: 'artifact_content_unavailable' }); },
-      readHeadersByIds: async (ids: readonly string[]) => Promise.allSettled(ids.map(async id => {
-        if (id === 'unavailable') throw Object.assign(new Error('Header unavailable'), { code: 'artifact_content_unavailable' });
-        return h.artifacts.get(id) ?? null;
-      })),
-    };
-    expect(await mutateSkillRulesV1(port, {
-      items: [{ skillId: 'own' }, { skillId: 'unavailable' }],
-      change: { kind: 'write', write: { place: { t: 'allMachines' }, state: 'on' } },
-    })).toMatchObject({ ok: true });
-    expect(h.rules()).toMatchObject([
-      { skillId: 'own', enabled: true, own: true }, { skillId: 'unavailable', enabled: true },
-    ]);
-    expect(h.rules()[1]).not.toHaveProperty('own');
   });
   it('continues selected materialisation after a rules failure and retains every incomplete identity', async () => {
     const h = harness(); h.failRules(true);

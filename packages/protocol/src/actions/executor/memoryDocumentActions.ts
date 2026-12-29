@@ -25,7 +25,7 @@ export type MemorySessionSnapshotV1 = Readonly<{
 export type MemoryAccountContextV1 = Readonly<{
   accountEntries: readonly PromptStackEntryV1[];
   /** Captured coding-row CAS at the existing Account context writer. */
-  attachAccountMemory: (ref: PromptDocArtifactRefV1, own?: true) => Promise<boolean>;
+  attachAccountMemory: (ref: PromptDocArtifactRefV1) => Promise<boolean>;
 }>;
 export type MemoryInheritedContextV1 = Readonly<{
   projectEntries: readonly PromptStackEntryV1[];
@@ -33,7 +33,7 @@ export type MemoryInheritedContextV1 = Readonly<{
 }>;
 export type MemoryScopeContextV1 = Readonly<{
   entries: readonly PromptStackEntryV1[];
-  attachMemory: (ref: PromptDocArtifactRefV1, own?: true) => Promise<boolean>;
+  attachMemory: (ref: PromptDocArtifactRefV1) => Promise<boolean>;
   safety: 'safe' | 'danger';
 }>;
 /** Real host boundaries only: Artifact storage/exposure and the exact Session owner view. */
@@ -139,7 +139,6 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
   };
   let target: MemoryDocMutationTargetV1;
   let currentRead: MemoryDocMutationReadV1 | undefined;
-  let own: true | undefined;
   let scopeSafety: 'safe' | 'danger' = 'safe';
   let sessionRef: MemoryWriteAdmissionV1['sessionRef'];
   if ('scope' in request) {
@@ -156,14 +155,13 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
         createScope: request.scope, attachMemory: scope.attachMemory };
     }
     if (attached.ref.kind !== 'doc') refuse('memory_doc_invalid');
-    own = attached.own;
     await admitTarget(attached.ref.artifactId);
     if (request.reviewedTarget !== undefined) {
       if (request.reviewedTarget === null || request.reviewedTarget.ref.artifactId !== attached.ref.artifactId) refuse('approval_stale');
       assertMemoryHomeV1(port, request.reviewedTarget.ref.serverId);
       target = request.reviewedTarget;
     } else {
-      currentRead = await readMemoryDocVersionInLibrary({ store, artifactId: attached.ref.artifactId, own, signal: context.signal });
+      currentRead = await readMemoryDocVersionInLibrary({ store, artifactId: attached.ref.artifactId, signal: context.signal });
       target = { ref: { ...attached.ref, kind: 'doc' }, expectedRevision: currentRead.artifact.revision };
     }
   } else if (!('ref' in request) && context.invocationServices?.templateCopySource !== undefined) {
@@ -187,7 +185,6 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
       const stack = createStoredReadSchema(SessionPromptStackV1Schema).parse(work && typeof work === 'object' && 'promptStack' in work ? work.promptStack : []);
       const attached = stack.find(entry => entry.id === 'session.memory');
       if (attached && attached.ref.kind !== 'doc') refuse('memory_doc_invalid');
-      own = attached?.own;
       selectedRef = selectMemoryTargetV1({ isBot: true, botRef: attached ? { ...attached.ref, kind: 'doc' } : null }).ref;
       if (!selectedRef) {
         if (request.reviewedTarget != null) refuse('approval_stale');
@@ -197,13 +194,11 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
       if (!port.readInheritedContext || !port.readArtifactHeaders) refuse('memory_target_unavailable');
       const inherited = await port.readInheritedContext(snapshot, context);
       const projectEntry = await findScopeMemory(port, inherited.projectEntries, context);
-      own = projectEntry?.own;
       const project = { status: 'ready' as const, ref: projectEntry ? { ...projectEntry.ref, kind: 'doc' as const } : null };
       let selection = selectMemoryTargetV1({ isBot: false, botRef: null, project });
       if (selection.resolving) {
         const account = await inherited.readAccountContext();
         const accountEntry = await findScopeMemory(port, account.accountEntries, context);
-        own = accountEntry?.own;
         selection = selectMemoryTargetV1({ isBot: false, botRef: null, project,
           account: { status: 'ready', ref: accountEntry ? { ...accountEntry.ref, kind: 'doc' } : null } });
         if (!selection.ref) {
@@ -223,7 +218,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
       assertMemoryHomeV1(port, request.reviewedTarget.ref.serverId);
       target = request.reviewedTarget;
     } else {
-      currentRead = await readMemoryDocVersionInLibrary({ store, artifactId: selectedRef.artifactId, own, signal: context.signal });
+      currentRead = await readMemoryDocVersionInLibrary({ store, artifactId: selectedRef.artifactId, signal: context.signal });
       target = { ref: selectedRef, expectedRevision: currentRead.artifact.revision };
     }
   } else {
@@ -233,7 +228,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
   }
   // The revision and candidates of a newly resolved target belong to the same admitted read.
   // Deferred replays acquire their own read; this invocation carries its admitted body to CAS.
-  const read = currentRead ?? await readReviewedMemoryDocInLibrary({ store, request: target, own, signal: context.signal });
+  const read = currentRead ?? await readReviewedMemoryDocInLibrary({ store, request: target, signal: context.signal });
   const { shared, ...audience } = await readAudience(port, target.ref.artifactId, context);
   // Only the owner can read the public links. An editor's approval stands on the grants it named.
   if (approvalReplay && (actionId === 'memory.decision.save' || actionId === 'memory.remember')
@@ -294,7 +289,7 @@ export async function executeMemoryWriteV1(args: Readonly<{
           'projectRef' in request ? request.projectRef.projectKey
             : admission.createScope === 'bot' ? admission.sessionRef?.sessionId : null])
         : undefined;
-      const { own, ...created } = await createMemoryDocInLibrary({ store, creationSource, request: {
+      const created = await createMemoryDocInLibrary({ store, creationSource, request: {
         title: admission.createScope === 'bot' ? 'Bot memory' : admission.createScope === 'project' ? 'Project memory' : 'Account memory', text: request.text,
         ...(request.topic === undefined ? {} : { topic: request.topic }),
         ...(request.expiresAtMs === undefined ? {} : { expiresAtMs: request.expiresAtMs }),
@@ -306,9 +301,9 @@ export async function executeMemoryWriteV1(args: Readonly<{
       let attachmentFailure: MemoryAttachmentFailureV1 | undefined;
       try {
         if (admission.attachMemory) {
-          if (await admission.attachMemory(ref, own)) attachment = 'attached';
+          if (await admission.attachMemory(ref)) attachment = 'attached';
         } else if (admission.createScope === 'account') {
-          if (await admission.attachAccountMemory!(ref, own)) attachment = 'attached';
+          if (await admission.attachAccountMemory!(ref)) attachment = 'attached';
         } else {
           if (!admission.sessionRef) refuse('memory_target_unavailable');
           const result = await args.sessionStateFieldSet!({ actionId: 'session.context.update', context,

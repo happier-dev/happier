@@ -37,6 +37,7 @@ export type WorkflowStorePorts = Readonly<{
   updateWorkflowDefinition: (input: Omit<WorkflowDefinitionUpdateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionUpdateResultV1>;
   deleteWorkflowDefinition: (input: { definitionId: string }) => Promise<void>;
   newId: () => string;
+  allocateLibraryArtifactId?: () => Promise<string>;
 }>;
 type StoreCopyUpdateCheckResult = WorkflowStoreUpdateCheckResultV1;
 
@@ -287,10 +288,11 @@ export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionIn
   const localResult = await local;
   if (!localResult.ok) throw localResult.error;
   const { members: localMembers, prompts: localPrompts } = localResult.bundle;
-  const idsByMember = new Map((publication.members ?? []).map(member => [member.key,
-    localMembers.get(member.key)?.definitionId ?? input.ports.newId()]));
+  const idsByMember = new Map(await Promise.all((publication.members ?? []).map(async member => [member.key,
+    localMembers.get(member.key)?.definitionId ?? await newLibraryId(input.ports)] as const)));
   const currentPrompts = new Map((publication.prompts ?? []).map(({ key, title, markdown }) => [key, { title, markdown }]));
-  const idsByPrompt = new Map([...currentPrompts.keys()].map(key => [key, localPrompts.get(key)?.artifactId ?? input.ports.newId()]));
+  const idsByPrompt = new Map(await Promise.all([...currentPrompts.keys()].map(async key =>
+    [key, localPrompts.get(key)?.artifactId ?? await newLibraryId(input.ports)] as const)));
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember, idsByPrompt);
   if (!bundle) throw new Error('invalid_payload');
   const currentMembers = new Map(bundle.members.map(member => [member.key, member]));
@@ -385,8 +387,10 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
 
   const read = await readStoreCopyWorkflowPublication({ ...input, source: nextSource });
   const publication = read.publication;
-  const idsByMember = new Map((publication.members ?? []).map(member => [member.key, input.ports.newId()]));
-  const idsByPrompt = new Map(publication.prompts?.map(prompt => [prompt.key, input.ports.newId()]));
+  const idsByMember = new Map(await Promise.all((publication.members ?? []).map(async member =>
+    [member.key, await newLibraryId(input.ports)] as const)));
+  const idsByPrompt = new Map(await Promise.all((publication.prompts ?? []).map(async prompt =>
+    [prompt.key, await newLibraryId(input.ports)] as const)));
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember, idsByPrompt);
   if (!bundle) throw new Error('invalid_payload');
   const definition = keepRecipientAgent(bundle.definition, saved.definition);
@@ -427,6 +431,10 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   });
 }
 
+async function newLibraryId(ports: WorkflowStorePorts): Promise<string> {
+  return ports.allocateLibraryArtifactId?.() ?? ports.newId();
+}
+
 export async function adoptStoreWorkflow(
   source: RegistryItemPointerV1,
   ports: WorkflowStorePorts,
@@ -439,9 +447,11 @@ export async function adoptStoreWorkflow(
 
   const members = publication.members ?? [];
   const prompts = publication.prompts ?? [];
-  const idsByMember = setup ? new Map(Object.entries(setup.memberIds)) : new Map(members.map(member => [member.key, ports.newId()]));
-  const idsByPrompt = setup ? new Map(Object.entries(setup.promptIds)) : new Map(prompts.map(prompt => [prompt.key, ports.newId()]));
-  const definitionId = setup?.definitionId ?? ports.newId();
+  const idsByMember = setup ? new Map(Object.entries(setup.memberIds)) : new Map(await Promise.all(members.map(async member =>
+    [member.key, await newLibraryId(ports)] as const)));
+  const idsByPrompt = setup ? new Map(Object.entries(setup.promptIds)) : new Map(await Promise.all(prompts.map(async prompt =>
+    [prompt.key, await newLibraryId(ports)] as const)));
+  const definitionId = setup?.definitionId ?? await newLibraryId(ports);
   if (setup && (idsByMember.size !== members.length || idsByPrompt.size !== prompts.length
       || members.some(member => !idsByMember.has(member.key)) || prompts.some(prompt => !idsByPrompt.has(prompt.key))
       || new Set([definitionId, ...idsByMember.values(), ...idsByPrompt.values()]).size !== 1 + members.length + prompts.length)) {
@@ -475,8 +485,7 @@ export async function adoptStoreWorkflow(
   };
 
   if (!setup) return withStoreWorkflowCopyCleanup(ports, source, copy);
-  // A retried setup can receive existing rows as successes after a lost reply.
-  // Keep the fixed IDs intact so another Save can finish the same bundle.
+  // The editor retains the supplied setup IDs until it receives a receipt.
   return copy(ports.createWorkflowDefinition, async write => {
     try {
       return await write();

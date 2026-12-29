@@ -2397,6 +2397,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       }),
       isCurrent: async () => !await projectHomeAdmission() && (!params.isCredentialCurrent || await params.isCredentialCurrent()),
     }) } : {}),
+    allocateLibraryArtifactId: artifactsDeps.allocateLibraryArtifactId,
     artifactAction: args => {
       const context = args.context;
       const root = context.externalActionExecutionAuthorization;

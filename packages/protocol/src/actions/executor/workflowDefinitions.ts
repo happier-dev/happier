@@ -87,9 +87,9 @@ export type WorkflowDefinitionArtifactReadResult = Readonly<{
 export type WorkflowDefinitionArtifactOperations = Readonly<{
   /** Scope of the Artifact transport, used only for exact-selection continuations. */
   readListScope?: () => Readonly<{ accountId: string; homeId: string }> | null;
-  read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean; requireAccountAuthorship?: true; ownLibraryItemIds?: ReadonlySet<string> }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
+  read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean; requireAccountAuthorship?: true }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
   readPublicLinkResource?: (artifactId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
-  readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean; ownLibraryItemIds?: ReadonlySet<string> }>) => Promise<readonly PromiseSettledResult<WorkflowDefinitionArtifactReadResult | null>[]>;
+  readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<readonly PromiseSettledResult<WorkflowDefinitionArtifactReadResult | null>[]>;
   list: (options: ArtifactListSelectionOptionsV1) => Promise<Readonly<{
     items: readonly WorkflowDefinitionArtifactHeaderRow[]; nextCursor?: string;
     coverage?: 'complete' | 'partial';
@@ -166,6 +166,7 @@ function openDefinitionBody(body: ArtifactBodyV1 | null | undefined): WorkflowDe
 
 export function createWorkflowDefinitionActions(params: Readonly<{
   artifactStore: Store;
+  allocateDefinitionId?: (owner?: ArtifactOwnerV1, signal?: AbortSignal) => Promise<string>;
   referenceServerId?: string;
   encodeListCursor: (row: WorkflowDefinitionArtifactHeaderRow) => string;
   /** Host-specific Account admission, in addition to the canonical Agent policy below. */
@@ -611,15 +612,17 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       if (input.schedule && !saveWorkflowSchedule) {
         throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
       }
-      const definition = await normalizeForSave(input, context);
+      const definitionId = input.definitionId ?? await params.allocateDefinitionId?.(input.owner, caller?.signal);
+      if (definitionId === undefined) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+      const definition = await normalizeForSave({ ...input, definitionId }, context);
       await assertWriteAllowed(definition, context, caller);
       const initialRevision = { headerVersion: 1, bodyVersion: 1 };
       const conflict = () => Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
       let failure: { error: unknown } | undefined;
       let committed: WorkflowDefinitionArtifactReadResult | null | undefined;
       try {
-        committed = (await params.artifactStore.create({ artifactId: input.definitionId, ...(input.owner ? { owner: input.owner } : {}),
-          header: header(input.definitionId, initialRevision, input.metadata, definition),
+        committed = (await params.artifactStore.create({ artifactId: definitionId, ...(input.owner ? { owner: input.owner } : {}),
+          header: header(definitionId, initialRevision, input.metadata, definition),
           body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: savedBy(caller),
           includeAcknowledgedContent: true }))?.acknowledged;
       } catch (error) {
@@ -629,7 +632,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       // Home answers a used id with the row it already holds, and a lost answer or
       // same-id race may have committed one. Only exactly this Workflow counts as saved;
       // an absent row leaves the original transport failure intact.
-      committed ??= await params.artifactStore.read(input.definitionId);
+      committed ??= await params.artifactStore.read(definitionId);
       if (!committed) {
         if (failure && !(failure.error && typeof failure.error === 'object' && (failure.error as { code?: unknown }).code === 'conflict')) throw failure.error;
         throw conflict();
@@ -637,13 +640,13 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       // The same content under another owner is not what was asked for.
       const teamId = (owner: ArtifactOwnerV1 | undefined) => owner?.kind === 'team' ? owner.teamId : null;
       if (teamId(committed.owner) !== teamId(input.owner)) throw failure ? failure.error : conflict();
-      const existing = parseReadArtifact(input.definitionId, committed);
+      const existing = parseReadArtifact(definitionId, committed);
       if (!sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition)
         || !sameStrictJsonValue(existing.metadata, input.metadata)) throw conflict();
       const accepted = receipt(existing);
       if (input.schedule) {
         try {
-          await saveWorkflowSchedule?.({ ...input.schedule, definitionId: input.definitionId,
+          await saveWorkflowSchedule?.({ ...input.schedule, definitionId,
             definition: accepted.definition, metadata: accepted.metadata, owner: input.owner }, caller);
         } catch (error) {
           if (!isConfirmedActionWriteRefusal(error)

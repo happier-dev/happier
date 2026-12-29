@@ -1,7 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, readLibraryItemOwnMarkV1, type PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
+import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, type PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
 import { PromptDocArtifactRefV1Schema, PromptArtifactRefV1Schema, type PromptArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
 import { readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { assertPromptStackArtifactHeaderV1, PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
@@ -17,6 +17,13 @@ export const SessionPromptStackV1Schema = lazyZodSchema(() => z.array(SessionPro
   z.refine((entries) => entries.filter(entry => entry.plan === true).length <= 1, { message: 'Multiple Plan entries' }),
 ));
 export const SessionPromptStackV1StoredSchema = createStoredReadSchema(SessionPromptStackV1Schema);
+/** Ingress can replay drafts that still carry the retired library-item mark. */
+export const SessionPromptStackV1IngressSchema = lazyZodSchema(() => z.pipe(z.transform((raw: unknown) =>
+  Array.isArray(raw) ? raw.map(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !Object.hasOwn(entry, 'own')) return entry;
+    const { own: _retired, ...rest } = entry;
+    return rest;
+  }) : raw), SessionPromptStackV1Schema));
 export type SessionPromptStackV1 = Readonly<z.infer<typeof SessionPromptStackV1Schema>>;
 export const SessionDisabledInheritedEntryIdsV1Schema = lazyZodSchema(() => z.array(z.string().check(z.minLength(1))).check(z.refine((ids) => new Set(ids).size === ids.length, { message: 'Duplicate inherited entry id' })));
 const NewEntrySchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PromptStackEntryAuthoringV1Schema, {
@@ -34,8 +41,7 @@ const sessionContextIntentSchema = <Entry extends z.ZodMiniType>(entry: Entry) =
 ]);
 export const SessionContextIntentV1Schema = lazyZodSchema(() => sessionContextIntentSchema(NewEntrySchema));
 export type SessionContextIntentV1 = z.infer<typeof SessionContextIntentV1Schema>;
-export const AdmittedSessionContextIntentV1Schema = lazyZodSchema(() =>
-  sessionContextIntentSchema(z.extend(NewEntrySchema, { own: PromptStackEntryV1Schema.shape.own })));
+export const AdmittedSessionContextIntentV1Schema = SessionContextIntentV1Schema;
 export type AdmittedSessionContextIntentV1 = z.infer<typeof AdmittedSessionContextIntentV1Schema>;
 
 /** The semantic writer admits new references against the same header authority as preparation. */
@@ -47,8 +53,6 @@ export async function admitSessionContextIntentV1(input: unknown,
     const artifact = await readArtifactHeader(intent.entry.ref);
     if (!artifact) throw new PromptStackPreparationError('not_found', intent.entry.ref);
     assertPromptStackArtifactHeaderV1(intent.entry.ref, artifact.header, { layer: 'session', entryId: intent.entry.id });
-    const own = readLibraryItemOwnMarkV1(artifact);
-    if (own) return { ...intent, entry: { ...intent.entry, own } };
   }
   return intent;
 }
@@ -162,11 +166,7 @@ export function writeSessionContextIntentV1ToMetadata<T extends Record<string, u
     });
   } else if (intent.kind === 'attach' || intent.kind === 'set') {
     if (intent.kind === 'attach' && index !== -1) refuse('entry_conflict');
-    const prior = entries[index];
-    const retainOwn = prior?.own && prior.ref.artifactId === intent.entry.ref.artifactId
-      && prior.ref.serverId === intent.entry.ref.serverId && prior.ref.kind === intent.entry.ref.kind;
-    const replacement = retainOwn ? { ...intent.entry, own: retainOwn } : intent.entry;
-    promptStack = index === -1 ? [...entries, replacement] : entries.map((entry, i) => i === index ? replacement : entry);
+    promptStack = index === -1 ? [...entries, intent.entry] : entries.map((entry, i) => i === index ? intent.entry : entry);
   } else {
     // Retained Session self-moves are a no-op; ordinary list edits belong to the shared owner.
     if (intent.kind === 'reorder' && intent.entryId === intent.siblingId) {

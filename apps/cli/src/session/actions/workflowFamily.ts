@@ -245,7 +245,10 @@ export function createCliWorkflowFamily(
 
   const actorAccountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
   const createDefinitions = (pressedAuthorization?: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>) => params.credentials
-    ? createWorkflowDefinitionActions({ referenceServerId: params.serverId ?? projectHomeId, artifactStore: {
+    ? createWorkflowDefinitionActions({ referenceServerId: params.serverId ?? projectHomeId,
+      allocateDefinitionId: async (owner, signal) => owner?.kind === 'team' ? randomUUID()
+        : roleArtifactStore!.allocateLibraryArtifactId(undefined, { signal }),
+      artifactStore: {
       ...roleArtifactStore!,
       read: async (artifactId, options) => {
         // An encrypted guest's sign-in can't open its saved Workflows here; its own device sent the ones this start uses.

@@ -28,6 +28,7 @@ function createEncryptionHarness(dataKeyByEnvelope: ReadonlyMap<string, Uint8Arr
         dataKeyByEnvelope.get(value) ?? null);
     return {
         encryption: { decryptEncryptionKeys, decryptEncryptionKey,
+            beginSessionRecoveryHistoryRead: Encryption.prototype.beginSessionRecoveryHistoryRead,
             confirmsWorkflowQuestion: Encryption.prototype.confirmsWorkflowQuestion } as never,
         decryptEncryptionKeys, decryptEncryptionKey,
     };
@@ -120,8 +121,9 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         const opened = await decryptArtifactListItems({ artifacts, encryption, artifactDataKeys });
         expect(opened.map(item => item.isDecrypted)).toEqual([true, true, true, true]);
         expect(decryptEncryptionKeys.mock.calls.map(([values, scope]) => [scope?.dataKeyPurpose, values])).toEqual([
-            ['review', ['envelope-new-review', 'envelope-older-review']], ['artifact', ['envelope-named', 'envelope-unlisted-review']],
-            ['artifact', ['envelope-older-review']], ['library-item', ['envelope-unlisted-review']], ['review', ['envelope-unlisted-review']]]);
+            ['review', ['envelope-new-review', 'envelope-older-review']], ['library-item', ['envelope-named']],
+            ['artifact', ['envelope-unlisted-review']], ['artifact', ['envelope-older-review', 'envelope-named']],
+            ['library-item', ['envelope-unlisted-review']], ['review', ['envelope-unlisted-review']]]);
         expect(Object.fromEntries([...artifactDataKeys].map(([id, entry]) => [id, entry.purpose]))).toEqual({
             'new-review': 'review', 'older-review': 'artifact', named: 'artifact', 'unlisted-review': 'review' });
     });

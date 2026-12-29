@@ -69,7 +69,9 @@ export function useBundledCrewRows(query: string, enabled: boolean, mark: 'stack
   const openDraft = useOpenCrewDraft();
   const scope = useAccountSettingsScope();
   return React.useMemo(() => !enabled ? NO_ROWS : inOrder(starters, CREW_ORDER).map((starter): DirectoryRow => {
-    const makeOwn = () => { if (scope) openDraft(preparePortableCrewDraft(starter.copy, scope), scope); };
+    const makeOwn = async () => {
+      if (scope) openDraft(await preparePortableCrewDraft(starter.copy, scope), scope);
+    };
     return { key: starter.id, title: starter.title, description: starter.description, group: 'bundled', addable: false,
       mark: <CrewCopyMark copy={starter.copy} size={CARD_MARK_PX} presentation={mark} />,
       facts: { extra: [crewCopyRosterNames(starter.copy)] },

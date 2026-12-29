@@ -75,19 +75,6 @@ describe('Session context field owner', () => {
     } }))).resolves.toEqual(intent);
   });
 
-  it('persists an admitted own mark without accepting it in the Session action input', async () => {
-    const intent = SessionContextIntentV1Schema.parse({ kind: 'attach', entry: {
-      id: 'selection', ref: { kind: 'doc', artifactId: 'prompt' },
-    } });
-    const header = { v: 1, kind: 'prompt_doc.v2', title: 'Instructions' };
-    const admitted = await admitSessionContextIntentV1(intent, async () => ({ header, access: 'owner', authoredBy: 'account' }));
-    expect(SessionContextIntentV1Schema.safeParse(admitted).success).toBe(false);
-    expect(writeSessionContextIntentV1ToMetadata({ work: { promptStack: [] } }, admitted).work.promptStack)
-      .toMatchObject([{ id: 'selection', own: true }]);
-    await expect(admitSessionContextIntentV1(intent, async () => ({ header, access: 'shared', authoredBy: 'account' })))
-      .resolves.toEqual(intent);
-  });
-
   it('admits attachments from the current qualified header and rejects a dashboard before mutation', async () => {
     const intent = SessionContextIntentV1Schema.parse({ kind: 'attach', entry: {
       id: 'context', ref: { kind: 'bundle', artifactId: 'dashboard', serverId: 'home-2' },

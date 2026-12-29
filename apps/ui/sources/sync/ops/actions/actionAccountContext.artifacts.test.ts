@@ -2611,25 +2611,24 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(await port.delete(artifactId, undefined)).toEqual({ ok: true });
             expect(await port.read(artifactId)).toBeNull();
             const promptHeader = { v: 1, kind: 'prompt_doc.v2', title: 'Saved prompt' };
-            const prompt = await context.createArtifactDocument({ artifactId, header: promptHeader, body: 'Saved prompt' });
-            expect(prompt.own).toBe(mode === 'e2ee' ? true : undefined);
-            const marked = { ownLibraryItemIds: new Set([artifactId]) };
-            expect(await context.readArtifactContent(artifactId, marked)).toMatchObject({ body: 'Saved prompt', storageMode: mode });
+            const prompt = await context.createArtifactDocument({ header: promptHeader, body: 'Saved prompt' });
+            const promptId = prompt.artifactId;
+            expect(await context.readArtifactContent(promptId)).toMatchObject({ body: 'Saved prompt', storageMode: mode });
             if (mode === 'e2ee') {
                 const markdown = await context.updateArtifactDocument({
-                    artifactId, expectedRevision: prompt.revision, header: { ...promptHeader, kind: 'markdown' }, body: 'Saved prompt',
+                    artifactId: promptId, expectedRevision: prompt.revision, header: { ...promptHeader, kind: 'markdown' }, body: 'Saved prompt',
                 });
                 expect(markdown).toMatchObject({ ok: true });
                 const coldContext = await captureLazyActionAccountContext(home.id);
                 try {
-                    const opened = await coldContext.readArtifactContent(artifactId, { fresh: true });
+                    const opened = await coldContext.readArtifactContent(promptId, { fresh: true });
                     expect(opened).toMatchObject({ header: { kind: 'markdown' }, body: 'Saved prompt' });
                     expect(opened).not.toHaveProperty('authoredBy');
                     await expect(coldContext.updateArtifactDocument({
-                        artifactId, expectedRevision: opened!.revision, header: promptHeader, body: 'Saved prompt',
+                        artifactId: promptId, expectedRevision: opened!.revision, header: promptHeader, body: 'Saved prompt',
                     })).resolves.toMatchObject({ ok: true });
                 } finally { coldContext.dispose(); }
-                await expect(context.readArtifactContent(artifactId, { ...marked, fresh: true })).resolves.toMatchObject({
+                await expect(context.readArtifactContent(promptId, { fresh: true })).resolves.toMatchObject({
                     header: { kind: 'prompt_doc.v2' }, body: 'Saved prompt', authoredBy: 'account',
                 });
                 const dataKey = new Uint8Array(32).fill(34);
@@ -2640,22 +2639,16 @@ describe('scoped Account workflow Artifact operations', () => {
                 }), 'base64');
                 const base = stored!;
                 stored = { ...base,
-                    header: await cipher.encryptHeader({ ...promptHeader, sealedFor: { artifactId, ownerAccountId: 'artifact-account' } }),
+                    header: await cipher.encryptHeader({ ...promptHeader, sealedFor: { artifactId: promptId, ownerAccountId: 'artifact-account' } }),
                     body: await cipher.encryptBody({ body: 'Saved prompt' }), provenance: null, provenanceDataEncryptionKey: null,
                     dataEncryptionKey: otherEnvelope };
                 const keys = await encryption!.decryptEncryptionKeys([otherEnvelope, otherEnvelope], {
-                    dataKeyPurpose: 'library-item', artifactIds: [otherArtifactId, artifactId],
+                    dataKeyPurpose: 'library-item', artifactIds: [otherArtifactId, promptId],
                 });
                 expect(keys).toEqual([dataKey, null]);
-                await expect(context.readArtifactContent(artifactId, { ...marked, fresh: true }))
-                    .rejects.toMatchObject({ code: 'content_unavailable' });
+                await expect(context.readArtifactContent(promptId, { fresh: true }))
+                    .rejects.toMatchObject({ code: 'saved_content_authorship_required' });
                 stored = base;
-                // A previously supported own copy uses the same purpose as a recipient's copy.
-                stored = { ...stored!, header: await cipher.encryptHeader({ ...promptHeader, sealedFor: { artifactId, ownerAccountId: 'artifact-account' } }),
-                    body: await cipher.encryptBody({ body: 'Older prompt' }), provenance: null, provenanceDataEncryptionKey: null,
-                    dataEncryptionKey: Buffer.from(await encryption!.sealOwnResourceDataKey(dataKey, { custody: 'predecessor', purpose: 'artifact' })).toString('base64') };
-                expect(await context.readArtifactContent(artifactId)).toMatchObject({ body: 'Older prompt' });
-                await expect(context.readArtifactContent(artifactId, marked)).rejects.toMatchObject({ code: 'content_unavailable' });
             }
         } finally { context.dispose(); }
     });
@@ -2773,13 +2766,13 @@ describe('scoped Account workflow Artifact operations', () => {
         });
         const context = await captureLazyActionAccountContext(home.id);
         try {
-            const ids = [1, 2, 3, 4, 5].map(index => `2222222${index}-2222-4222-8222-222222222222`);
-            for (const artifactId of ids) {
-                await context.workflowArtifacts.create({
-                    artifactId,
-                    header: { kind: 'launch-profile.v1', title: `Profile ${artifactId}` },
-                    body: JSON.stringify({ id: artifactId, name: `Profile ${artifactId}` }),
+            const ids: string[] = [];
+            for (const index of [1, 2, 3, 4, 5]) {
+                const created = await context.workflowArtifacts.create({
+                    header: { kind: 'launch-profile.v1', title: `Profile ${index}` },
+                    body: JSON.stringify({ id: `profile-${index}`, name: `Profile ${index}` }),
                 });
+                ids.push(created!.artifactId);
             }
             const { loadAiLaunchProfileArtifacts } = await import('@happier-dev/protocol/profiles/read');
             const rawProfiles = ids.map((artifactId, index) => ({

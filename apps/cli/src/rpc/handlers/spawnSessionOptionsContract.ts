@@ -22,7 +22,7 @@ import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/m
 import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionManagerV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import { SessionPromptStackV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { SessionPromptStackV1IngressSchema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
@@ -218,7 +218,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   memoryEnabled: z.optional(z.boolean()),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
-  promptStack: z.optional(asHostProtocolZod(SessionPromptStackV1Schema)),
+  promptStack: z.optional(asHostProtocolZod(SessionPromptStackV1IngressSchema)),
   initialAccess: z.optional(SessionInitialAccessDraftV1Schema),
   initialTriggers: z.optional(z.array(asHostProtocolZod(SessionInitialTriggerAdmissionV1Schema))),
   preparedFinalSessionId: z.optional(asHostProtocolZod(SessionIdSchema)),
