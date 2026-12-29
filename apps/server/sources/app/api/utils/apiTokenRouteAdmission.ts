@@ -602,7 +602,7 @@ async function resolvePressedMachineRunAdmission(
         const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
             accountId: request.userId, request, machineId, path, captureVerifiedMachine });
         if (scope && publisher?.machineInstallationId !== scope.installationId) return undefined;
-        return publisher;
+        return publisher ?? undefined;
     };
     if (route === "claim") {
         if (!scope || body.scope !== "workflow" || body.machineId !== scope.machineId || body.restrictedRunGrant !== undefined) return undefined;
