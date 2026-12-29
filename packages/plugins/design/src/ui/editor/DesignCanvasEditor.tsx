@@ -55,7 +55,7 @@ import {
 import { DesignAutoLayoutPad, type DesignArrange } from './designArrangeControls.js';
 import { useDesignLayerDrag, type LayerDragHandlers } from './useDesignLayerDrag.js';
 import {
-  DesignLayerBrandLock, DesignLayerFramingSections, DesignLayerLockPill, DesignMultiSelectionArrange, DesignMultiSelectionStyle, designInspectorLock, designSelectionLock,
+  DesignLayerBrandLock, DesignLayerFramingSections, DesignLayerLockPill, DesignMultiSelectionArrange, DesignMultiSelectionStyle, DesignTextAlignment, designInspectorLock, designSelectionLock, isDesignTypographyLayer, supportsDesignTextAlignment,
 } from './designInspectorLayout.js';
 import type { DesignImageBackgroundRemoval } from './designImageSection.js';
 import { DESIGN_LAYOUT_CSS } from './designLayoutCss.js';
@@ -4540,10 +4540,7 @@ function InspectorBody(props: InspectorProps) {
           <DesignMultiSelectionStyle
             frame={frame}
             layerIds={selected}
-            stylesOf={(id) => {
-              const node = frame.layerTree.nodes[id];
-              return node?.kind === 'element' ? props.stylesOf(frameId)(id, node) : {};
-            }}
+            stylesOf={props.stylesOf(frameId)}
             onEdit={props.onEdit}
           />
         ) : !element ? (
@@ -4854,8 +4851,8 @@ function StyleSections({
       ),
     },
   ]);
-  const textTag = layer.namespace === 'html'
-    && ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'a', 'b', 'strong', 'em', 'small', 'label', 'li', 'blockquote'].includes(layer.tag.toLowerCase());
+  const textTag = isDesignTypographyLayer(layer);
+  const textAlignment = supportsDesignTextAlignment(layer);
   const typeRows: readonly Row[] = [
     // A text layer always names its font, inherited or set, as the first Typography row.
     { property: 'font-family', always: textTag, node: (value) => <DesignFontFamilyField key="font-family" value={value} {...(patch ? { onPick: (family: string) => patch({ 'font-family': family }) } : {})} /> },
@@ -4874,12 +4871,13 @@ function StyleSections({
   const isTextLead = textTag && (type.shown.length > 0 || type.canAdd);
   // Other styles lists only what no control above shows: on a text layer Typography shows its own properties.
   const other = designOtherStyles(frame, layerId, stylesOf, (values) => isTextLead
-    ? new Set([...designEffectStyleProperties(values), ...typeRows.map((row) => row.property)])
+    ? new Set([...designEffectStyleProperties(values), ...typeRows.map((row) => row.property), ...(textAlignment ? ['text-align'] : [])])
     : designEffectStyleProperties(values));
   const typographySection = type.shown.length || type.canAdd ? (
     <section className="dce-sec">
       <StyleSectionHead title={say('plugins.design.ui.typography', 'Typography')} name="typography" open={open.has('type')} onOpen={() => toggle('type')} canAdd={type.canAdd} />
       {render(type.shown.filter((row) => row.property === 'font-family' || row.property === 'color'))}
+      {textAlignment ? <DesignTextAlignment frame={frame} layerIds={[layerId]} stylesOf={stylesOf} onEdit={styleEdit} /> : null}
       {pairs(render(typePairs))}
       {render(type.shown.filter((row) => row.property === 'font-variation-settings' || row.property === 'font-feature-settings'))}
     </section>

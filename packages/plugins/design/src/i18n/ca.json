@@ -592,6 +592,7 @@
   "plugins.design.ui.rows": "Files",
   "plugins.design.ui.align": "Alinea",
   "plugins.design.ui.justify": "Justifica",
+  "plugins.design.ui.textJustify": "Justifica",
   "plugins.design.ui.opacity": "Opacitat",
   "plugins.design.ui.border": "Vora",
   "plugins.design.ui.radius": "Radi",

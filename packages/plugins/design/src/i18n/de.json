@@ -592,6 +592,7 @@
   "plugins.design.ui.rows": "Zeilen",
   "plugins.design.ui.align": "Ausrichten",
   "plugins.design.ui.justify": "Verteilen",
+  "plugins.design.ui.textJustify": "Blocksatz",
   "plugins.design.ui.opacity": "Deckkraft",
   "plugins.design.ui.border": "Rahmen",
   "plugins.design.ui.radius": "Radius",

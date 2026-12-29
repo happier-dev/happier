@@ -592,6 +592,7 @@
   "plugins.design.ui.rows": "行",
   "plugins.design.ui.align": "对齐",
   "plugins.design.ui.justify": "分布",
+  "plugins.design.ui.textJustify": "两端对齐",
   "plugins.design.ui.opacity": "不透明度",
   "plugins.design.ui.border": "边框",
   "plugins.design.ui.radius": "圆角",

@@ -12,6 +12,8 @@ import {
 } from '../../testkit/designResults.js';
 import { insertChoice, openInsertPanel } from '../../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../../testkit/pricingWork.js';
+import german from '../../i18n/de.json';
+import { setDesignTranslations } from '../designText.js';
 import {
   DesignCanvasEditor,
   type DesignCanvasEditorProps,
@@ -3496,6 +3498,68 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       const tree = view.work().frames[frameId]!.layerTree;
       expect(tree.roots).toEqual(ungroup ? ['child'] : ['child', 'box']);
       expect(tree.nodes.child).toMatchObject({ styles: { left: '180px', top: '150px', rotate: '105deg' } });
+    } finally { await view.unmount(); }
+  });
+
+  it('reads the nearest inherited text alignment without writing it into the selected layer', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = importDesignHtml(
+      '<div style="text-align:right"><div style="text-align:center"><div><p data-name="Paragraph">A heading</p></div></div></div>',
+    );
+    const paragraph = name(work, 'Paragraph');
+    const view = await studio({ work, initialSelection: { frameId, layerId: paragraph } });
+    try {
+      expect(view.button('Center').getAttribute('aria-pressed')).toBe('true');
+      expect(view.button('Right').getAttribute('aria-pressed')).toBe('false');
+      expect(view.onEdit).not.toHaveBeenCalled();
+      await act(async () => view.button('Right').click());
+      expect(view.onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [
+        { op: 'set_styles', nodeId: paragraph, styles: { 'text-align': 'right' } },
+      ]);
+    } finally { await view.unmount(); }
+  });
+
+  it('keeps inline text alignment in Other styles without a Typography alignment group', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = importDesignHtml('<p><span data-name="Inline text" style="text-align:justify">Hello</span></p>');
+    const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Inline text') } });
+    try {
+      expect(view.element.querySelector('[role="group"][aria-label="Align"]')).toBeNull();
+      const other = [...view.element.querySelectorAll('.dce-sec')].find(section => section.textContent?.startsWith('Other styles'));
+      expect(other?.querySelector('.dce-css')?.textContent).toContain('text-alignjustify');
+    } finally { await view.unmount(); }
+  });
+
+  it('distinguishes justified text from flex distribution in German', async () => {
+    setDesignTranslations({ locale: 'de', translations: german });
+    try {
+      const work = createPricingWork();
+      const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Headline') } });
+      try {
+        expect(view.button('Blocksatz')).toBeDefined();
+        await act(async () => view.button('Blocksatz').click());
+        expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: name(work, 'Headline'), styles: { 'text-align': 'justify' } }]);
+      } finally { await view.unmount(); }
+    } finally { setDesignTranslations({ locale: 'en', translations: {} }); }
+  });
+
+  it('aligns the selected text from Typography in one undoable edit', async () => {
+    const work = createPricingWork();
+    const headline = name(work, 'Headline');
+    const subhead = name(work, 'Subhead');
+    const view = await studio({ work, initialSelection: { frameId, layerId: headline } });
+    try {
+      const align = () => view.element.querySelector('[role="group"][aria-label="Align"]');
+      expect(align()).not.toBeNull();
+      await view.shiftClick('Subhead');
+      const control = align()?.querySelector<HTMLButtonElement>('button[aria-label="Justify"]');
+      expect(control).toBeTruthy();
+      await act(async () => control!.click());
+      for (const id of [headline, subhead]) expect(view.layerNode(id).style.textAlign).toBe('justify');
+      expect(view.onEdit).toHaveBeenCalledTimes(1);
+      const result = editDesignWorkLayers(work, frameId, view.lastOps(), work.frames[frameId]!.frameRevision + 1);
+      const undone = editDesignWorkLayers(result.work, frameId, result.inverse, result.work.frames[frameId]!.frameRevision + 1).work;
+      expect(undone.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
     } finally { await view.unmount(); }
   });
 

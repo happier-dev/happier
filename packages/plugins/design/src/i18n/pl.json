@@ -592,6 +592,7 @@
   "plugins.design.ui.rows": "Wiersze",
   "plugins.design.ui.align": "Wyrównanie",
   "plugins.design.ui.justify": "Rozmieszczenie",
+  "plugins.design.ui.textJustify": "Wyjustuj",
   "plugins.design.ui.opacity": "Krycie",
   "plugins.design.ui.border": "Obramowanie",
   "plugins.design.ui.radius": "Promień",

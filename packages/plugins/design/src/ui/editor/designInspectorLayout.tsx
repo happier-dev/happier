@@ -10,6 +10,7 @@ import {
   isDesignLayerEditLocked,
   type DesignFrameV1,
   type DesignLayerEditV1,
+  type DesignLayerV1,
 } from '../../artifacts/designWorkV1.js';
 import { DesignAlignBar, type DesignArrange } from './designArrangeControls.js';
 import {
@@ -25,7 +26,7 @@ import {
   type DesignMeasuredLayer,
 } from './designLayerCommands.js';
 import { DesignVectorSections } from './designVectorSection.js';
-import { designLayerPath } from './designWorkProjection.js';
+import { designLayerPath, type DesignStylesOf } from './designWorkProjection.js';
 import { say } from '../designText.js';
 
 type Edit = (
@@ -82,6 +83,62 @@ export function DesignMultiSelectionArrange({
 const asPx = (value: string) =>
   /^-?\d+(?:\.\d+)?$/u.test(value.trim()) ? `${value.trim()}px` : value.trim();
 
+export function isDesignTypographyLayer(layer: DesignLayerV1 | undefined): boolean {
+  return layer?.kind === 'element' && layer.namespace === 'html'
+    && ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'a', 'b', 'strong', 'em', 'small', 'label', 'li', 'blockquote'].includes(layer.tag.toLowerCase());
+}
+
+export function supportsDesignTextAlignment(layer: DesignLayerV1 | undefined): boolean {
+  return isDesignTypographyLayer(layer) && layer?.kind === 'element'
+    && !['span', 'a', 'b', 'strong', 'em', 'small', 'label'].includes(layer.tag.toLowerCase());
+}
+
+const TEXT_ALIGNMENT = [
+  ['left', 'plugins.design.ui.left', 'Left'],
+  ['center', 'plugins.design.ui.center', 'Center'],
+  ['right', 'plugins.design.ui.right', 'Right'],
+  ['justify', 'plugins.design.ui.textJustify', 'Justify'],
+] as const;
+
+function displayedTextAlignment(frame: DesignFrameV1, layerId: string, stylesOf: DesignStylesOf): string | undefined {
+  const path = designLayerPath(frame, layerId);
+  for (let index = path.length - 1; index >= 0; index--) {
+    const id = path[index]!;
+    const layer = frame.layerTree.nodes[id];
+    if (layer?.kind !== 'element') continue;
+    const value = stylesOf(id, layer)['text-align'];
+    if (value && value !== 'inherit' && value !== 'unset') return value;
+  }
+  return frame.styles['text-align'];
+}
+
+export function DesignTextAlignment({ frame, layerIds, stylesOf, onEdit }: {
+  frame: DesignFrameV1;
+  layerIds: readonly string[];
+  stylesOf: DesignStylesOf;
+  onEdit: Edit | null;
+}) {
+  const values = new Set(layerIds.map(id => displayedTextAlignment(frame, id, stylesOf)));
+  const disabled = !onEdit || layerIds.some(id => designInspectorLock(frame, id).styleLocked);
+  return (
+    <div className="dce-seg" role="group" aria-label={say('plugins.design.ui.align', 'Align')}>
+      {TEXT_ALIGNMENT.map(([value, key, english]) => {
+        const label = say(key, english);
+        const selected = values.size === 1 && values.has(value);
+        return (
+          <button key={value} type="button" className={selected ? 'on' : ''} aria-label={label}
+            aria-pressed={selected} disabled={disabled}
+            onClick={() => onEdit?.(frame.frameId, layerIds.map(nodeId => ({
+              op: 'set_styles', nodeId, styles: { 'text-align': value },
+            })))}>
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** A multi-selection's Style tab: each size reads Mixed when the layers differ, and a typed value sets all of them. */
 export function DesignMultiSelectionStyle({
   frame,
@@ -91,14 +148,15 @@ export function DesignMultiSelectionStyle({
 }: {
   frame: DesignFrameV1;
   layerIds: readonly string[];
-  stylesOf: (layerId: string) => Styles;
+  stylesOf: DesignStylesOf;
   onEdit: Edit | null;
 }) {
-  const ids = layerIds.filter(
-    (id) => frame.layerTree.nodes[id]?.kind === 'element',
-  );
+  const layers = layerIds.flatMap(id => {
+    const layer = frame.layerTree.nodes[id];
+    return layer?.kind === 'element' ? [{ id, layer }] : [];
+  });
   const value = (property: string) => {
-    const values = new Set(ids.map((id) => stylesOf(id)[property] ?? ''));
+    const values = new Set(layers.map(({ id, layer }) => stylesOf(id, layer)[property] ?? ''));
     return values.size === 1 ? [...values][0]!.replace(/px$/u, '') : say('plugins.design.ui.mixed', 'Mixed');
   };
   const commit = (property: string) =>
@@ -107,7 +165,7 @@ export function DesignMultiSelectionStyle({
           if (typed.trim() && typed !== say('plugins.design.ui.mixed', 'Mixed'))
             onEdit(
               frame.frameId,
-              ids.map((nodeId) => ({
+              layers.map(({ id: nodeId }) => ({
                 op: 'set_styles',
                 nodeId,
                 styles: { [property]: asPx(typed) },
@@ -116,25 +174,33 @@ export function DesignMultiSelectionStyle({
         }
       : undefined;
   return (
-    <section className="dce-sec">
-      <div className="dce-sh">
-        <span>{say('plugins.design.ui.layout', 'Layout')}</span>
-      </div>
-      <div className="dce-mixed">
-        <Field
-          lead="W"
-          label={say('plugins.design.ui.width', 'Width')}
-          value={value('width')}
-          {...(commit('width') ? { onCommit: commit('width')! } : {})}
-        />
-        <Field
-          lead="H"
-          label={say('plugins.design.ui.height', 'Height')}
-          value={value('height')}
-          {...(commit('height') ? { onCommit: commit('height')! } : {})}
-        />
-      </div>
-    </section>
+    <>
+      <section className="dce-sec">
+        <div className="dce-sh">
+          <span>{say('plugins.design.ui.layout', 'Layout')}</span>
+        </div>
+        <div className="dce-mixed">
+          <Field
+            lead="W"
+            label={say('plugins.design.ui.width', 'Width')}
+            value={value('width')}
+            {...(commit('width') ? { onCommit: commit('width')! } : {})}
+          />
+          <Field
+            lead="H"
+            label={say('plugins.design.ui.height', 'Height')}
+            value={value('height')}
+            {...(commit('height') ? { onCommit: commit('height')! } : {})}
+          />
+        </div>
+      </section>
+      {layers.length > 0 && layers.every(({ layer }) => supportsDesignTextAlignment(layer)) ? (
+        <section className="dce-sec">
+          <div className="dce-sh"><span>{say('plugins.design.ui.typography', 'Typography')}</span></div>
+          <DesignTextAlignment frame={frame} layerIds={layers.map(({ id }) => id)} stylesOf={stylesOf} onEdit={onEdit} />
+        </section>
+      ) : null}
+    </>
   );
 }
 

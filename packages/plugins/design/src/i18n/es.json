@@ -592,6 +592,7 @@
   "plugins.design.ui.rows": "Filas",
   "plugins.design.ui.align": "Alinear",
   "plugins.design.ui.justify": "Justificar",
+  "plugins.design.ui.textJustify": "Justificar",
   "plugins.design.ui.opacity": "Opacidad",
   "plugins.design.ui.border": "Borde",
   "plugins.design.ui.radius": "Radio",

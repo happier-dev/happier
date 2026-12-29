@@ -592,6 +592,7 @@
   "plugins.design.ui.rows": "Righe",
   "plugins.design.ui.align": "Allinea",
   "plugins.design.ui.justify": "Giustifica",
+  "plugins.design.ui.textJustify": "Giustifica",
   "plugins.design.ui.opacity": "Opacità",
   "plugins.design.ui.border": "Bordo",
   "plugins.design.ui.radius": "Raggio",

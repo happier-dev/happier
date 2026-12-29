@@ -592,6 +592,7 @@
   "plugins.design.ui.rows": "行",
   "plugins.design.ui.align": "整列",
   "plugins.design.ui.justify": "均等配置",
+  "plugins.design.ui.textJustify": "両端揃え",
   "plugins.design.ui.opacity": "不透明度",
   "plugins.design.ui.border": "枠線",
   "plugins.design.ui.radius": "角丸",

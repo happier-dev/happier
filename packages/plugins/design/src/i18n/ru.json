@@ -592,6 +592,7 @@
   "plugins.design.ui.rows": "Строки",
   "plugins.design.ui.align": "Выравнивание",
   "plugins.design.ui.justify": "Распределение",
+  "plugins.design.ui.textJustify": "По ширине",
   "plugins.design.ui.opacity": "Непрозрачность",
   "plugins.design.ui.border": "Граница",
   "plugins.design.ui.radius": "Радиус",
