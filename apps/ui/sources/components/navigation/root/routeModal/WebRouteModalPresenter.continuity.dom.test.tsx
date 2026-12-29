@@ -120,6 +120,40 @@ describe('web route-modal continuity', () => {
         vi.unstubAllGlobals();
     });
 
+    it('returns keyboard focus to the opener when Back closes each nested route dialog', async () => {
+        const context = getMockContext({
+            _layout: () => <WebRouteModalStack initialRouteName="home">
+                <Stack.Screen name="home" options={{ headerShown: false }} />
+                <Stack.Screen name="new" options={{ presentation: 'transparentModal', title: 'New Session' }} />
+                <Stack.Screen name="picker" options={{ presentation: 'modal', title: 'Select machine' }} />
+            </WebRouteModalStack>,
+            home: () => <button onClick={() => router.push('/new' as Href)}>Start New Session</button>,
+            new: () => <button onClick={() => router.push('/picker' as Href)}>Select machine</button>,
+            picker: () => <button>Choose this machine</button>,
+        });
+        await act(async () => {
+            root.render(<ExpoRoot context={context} location={new URL(window.location.href)} />);
+        });
+        const start = container.querySelector('button')!;
+        await act(async () => { start.focus(); start.click(); });
+        const newSession = document.querySelector('.happier-route-modal-transparent')!;
+        const select = newSession.querySelector('button')!;
+        await act(async () => { select.focus(); select.click(); });
+        expect(window.location.pathname).toBe('/picker');
+        expect(document.querySelector('.happier-route-modal-content')?.contains(document.activeElement)).toBe(true);
+
+        await act(async () => { router.back(); });
+        await vi.waitFor(() => {
+            expect(window.location.pathname).toBe('/new');
+            expect(document.activeElement).toBe(select);
+        });
+        await act(async () => { router.back(); });
+        await vi.waitFor(() => {
+            expect(window.location.pathname).toBe('/home');
+            expect(document.activeElement).toBe(start);
+        });
+    });
+
     it('keeps the same route screen and local selection across desktop/sheet changes, but resets for a new route', async () => {
         const renderScreen = () => <StatefulRouteScreen />;
         const onDismiss = vi.fn();
