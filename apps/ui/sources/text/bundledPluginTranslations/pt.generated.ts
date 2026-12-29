@@ -2793,6 +2793,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.page.noTarget": "Abra um banco de dados em Servidores de desenvolvimento",
   "plugins.database.page.title": "Banco de dados",
   "plugins.database.picker.label": "Escolha um banco de dados",
+  "plugins.database.query.unshareAll": "Parar de compartilhar com todas as equipes",
   "plugins.database.rail.chooseTable": "Escolha uma tabela",
   "plugins.database.rail.console": "Console",
   "plugins.database.rail.find": "Buscar tabela",

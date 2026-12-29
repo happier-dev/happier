@@ -83,8 +83,8 @@ export type ProvidersActionInputById = {
         action: 'createCustom';
         template: ActionDtoShape_606eac3cdd2b56d4;
         savedSecretId: null | string;
-        manualModels?: undefined | ActionDtoShape_971b63ef35e394f2[];
         enable: boolean;
+        manualModels?: undefined | ActionDtoShape_971b63ef35e394f2[];
         machineId?: string | undefined;
     };
     readonly "providers.connections.enable_detected": {
@@ -159,10 +159,10 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
-        agentTargetKey: string;
         application?: ActionDtoShape_60aff03e69a6ecab;
-        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
+        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;

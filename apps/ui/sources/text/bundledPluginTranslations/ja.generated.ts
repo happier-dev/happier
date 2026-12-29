@@ -2793,6 +2793,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.page.noTarget": "「開発サーバー」からデータベースを開いてください",
   "plugins.database.page.title": "データベース",
   "plugins.database.picker.label": "データベースを選択",
+  "plugins.database.query.unshareAll": "すべてのチームとの共有を停止",
   "plugins.database.rail.chooseTable": "テーブルを選択",
   "plugins.database.rail.console": "コンソール",
   "plugins.database.rail.find": "テーブルを検索",

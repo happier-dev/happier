@@ -50,9 +50,9 @@ export type MachinePresetsActionInputById = {
         owner: ActionDtoShape_563e03b00554c37e;
         contentEncryptionMode: 'e2ee' | 'plain';
         recipients: ActionDtoShape_a8ee82c47d6ac76f[];
+        controller?: ActionDtoShape_b1514a53343d4182;
         retention?: ActionDtoShape_356f021077171815;
         wakeOnAcceptedMessage?: boolean | undefined;
-        controller?: ActionDtoShape_b1514a53343d4182;
         lastUsedAt?: number | undefined;
         setupRevision?: number | undefined;
         configurationRevision?: number | undefined;

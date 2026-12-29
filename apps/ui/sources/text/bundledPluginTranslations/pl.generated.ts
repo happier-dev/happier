@@ -2793,6 +2793,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.page.noTarget": "Otwórz bazę danych w sekcji „Serwery deweloperskie”",
   "plugins.database.page.title": "Baza danych",
   "plugins.database.picker.label": "Wybierz bazę danych",
+  "plugins.database.query.unshareAll": "Przestań udostępniać wszystkim zespołom",
   "plugins.database.rail.chooseTable": "Wybierz tabelę",
   "plugins.database.rail.console": "Konsola",
   "plugins.database.rail.find": "Znajdź tabelę",

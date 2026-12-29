@@ -2793,6 +2793,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.page.noTarget": "Откройте базу данных из раздела «Серверы разработки»",
   "plugins.database.page.title": "База данных",
   "plugins.database.picker.label": "Выберите базу данных",
+  "plugins.database.query.unshareAll": "Прекратить доступ для всех Команд",
   "plugins.database.rail.chooseTable": "Выберите таблицу",
   "plugins.database.rail.console": "Консоль",
   "plugins.database.rail.find": "Найти таблицу",
