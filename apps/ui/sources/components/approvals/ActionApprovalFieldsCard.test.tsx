@@ -2,7 +2,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { applyTranscriptObservationMetadata } from '@happier-dev/session-core/messages';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storage';
@@ -1776,3 +1779,82 @@ it('leads a folded card that cannot be approved with only the reason why (VC p34
     expect(lead).not.toContain(machineTitle!);
     await screen.unmount();
 });
+
+it.each(['loaded', 'unloaded', 'changed', 'deleted', 'no access'] as const)(
+    'reads the exact Message for an approval and its receipt (%s)',
+    async (scenario) => {
+        const home = await upsertServerProfile({ name: 'Approval Home', serverUrl: 'https://message-approval.test' });
+        profiles.push(home.id);
+        const accountId = 'message-approval-account';
+        const scope = { serverId: home.id, accountId };
+        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, {
+            token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        });
+        const sessionId = 'approval-message-session-key';
+        const messageId = 'approval-message-row-key';
+        const original = 'Check the checkout copy';
+        const reference = { v: 1 as const, sessionId, messageId, observedRevision: 'asked-revision' };
+        const row = { id: messageId, localId: null, seq: 2, createdAt: 2, messageRole: 'user' as const,
+            messageActionReference: scenario === 'changed' ? { ...reference, observedRevision: 'edited-revision' } : reference };
+        const raw = { role: 'user', content: { type: 'text', text: 'Opaque model input' },
+            meta: { displayText: scenario === 'changed' ? 'Replacement after approval was requested' : `**${original}**\nA second line` } };
+        const fetchMessage = vi.fn(async (_input: RequestInfo | URL) => scenario === 'deleted' ? new Response(null, { status: 404 })
+            : Response.json({ messages: [{ ...row, content: { t: 'plain', v: raw } }] }));
+        vi.stubGlobal('fetch', fetchMessage);
+        try {
+            await act(async () => {
+                storage.setState({ settingsScope: scope, sessionLocalStateScope: scope,
+                    concurrentSessionListCacheByServerId: { [home.id]: { serverName: null, listObservation: { phase: 'ready', lastSuccessAt: 1 } } } });
+                storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: home.id,
+                    access: createSessionAccessFixture('owner', { readTranscript: scenario !== 'no access' }),
+                    metadata: { ...createSessionFixture().metadata!, name: 'Storefront feature work' } })]);
+                if (scenario === 'loaded' || scenario === 'changed' || scenario === 'no access') {
+                    const normalized = normalizeRawMessage(messageId, null, row.createdAt, raw, row);
+                    if (!normalized) throw new Error('Expected a transcript message');
+                    applyTranscriptObservationMetadata(normalized, row);
+                    storage.getState().applyMessages(sessionId, [normalized]);
+                }
+            });
+            for (const status of ['open', 'executed'] as const) {
+                fetchMessage.mockClear();
+                const request = TargetActionApprovalRequestV1Schema.parse({
+                    v: 1, kind: 'plugin_target_action', status, createdAtMs: 1, updatedAtMs: status === 'open' ? 1 : 2,
+                    createdBy: { surface: 'cli' }, requestedSurface: 'agent', qualifiedActionId: 'publisher.plugin/actions/check-message',
+                    input: status === 'open' ? {} : null, approvalInputCustody: 'live_only', secretInputPaths: [],
+                    sourceCustody: { kind: 'development', registeredRootId: 'message-action-root' },
+                    policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Check the selected message',
+                    answeringApp: { id: 'answering-app', deviceLabel: 'Studio' }, messageActionReference: reference,
+                    ...(status === 'executed' ? { decision: { kind: 'approve', decidedAtMs: 2 },
+                        execution: { ok: true, executedAtMs: 2, result: null } } : {}),
+                });
+                const screen = await renderScreen(<ActionApprovalFieldsCard presentation={describeApprovalRequestFields(request)}
+                    messageActionReference={request.messageActionReference} serverId={home.id} anatomy="page" />);
+                expect(screen.getTextContent()).not.toContain(messageId);
+                const canRead = scenario === 'loaded' || scenario === 'unloaded';
+                const requests = scenario === 'unloaded' || scenario === 'deleted' ? 1 : 0;
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent()).toContain('Storefront feature work');
+                    expect(screen.getTextContent()).toContain(canRead ? original : t('common.unavailable'));
+                    expect(fetchMessage).toHaveBeenCalledTimes(requests);
+                });
+                const text = screen.getTextContent();
+                for (const hidden of [sessionId, messageId, 'Opaque model input', 'Replacement after approval was requested']) {
+                    expect(text).not.toContain(hidden);
+                }
+                if (!canRead) expect(text).not.toContain(original);
+                if (requests) {
+                    const url = new URL(String(fetchMessage.mock.calls[0]?.[0]));
+                    expect(url.pathname).toBe(`/v1/sessions/${sessionId}/messages`);
+                    expect(url.searchParams.get('messageId')).toBe(messageId);
+                }
+                await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+                expect(screen.getTextContent()).toContain(sessionId);
+                expect(screen.getTextContent()).toContain(messageId);
+                await screen.unmount();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+            await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id });
+        }
+    },
+);

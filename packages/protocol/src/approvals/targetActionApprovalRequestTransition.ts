@@ -80,6 +80,7 @@ function subject(request: TargetActionApprovalRequestV1): unknown {
     accountId: request.accountId,
     resourceId: request.resourceId,
     answeringApp: request.answeringApp,
+    messageActionReference: request.messageActionReference,
     sourceCustody: request.sourceCustody,
     policyFingerprint: request.policyFingerprint,
     subjectFingerprint: request.subjectFingerprint,

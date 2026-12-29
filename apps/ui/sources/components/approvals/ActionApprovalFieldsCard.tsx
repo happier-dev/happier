@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { ApprovalPostThreads } from './ApprovalPostThreads';
+import { MessageActionApprovalFields } from './MessageActionApprovalFields';
+import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { View, type LayoutChangeEvent, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -135,6 +137,7 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     request?: ApprovalFieldsRequest;
     /** The database a retained plugin request changes; a reviewed invocation supplies its own through `request`. */
     databaseTarget?: DatabaseTargetV1 | null;
+    messageActionReference?: MessageActionReferenceV1;
     anatomy?: 'card' | 'page';
     /** The approval's Home: a value that is one of its sessions (or a Home) reads by its name. */
     serverId?: string | null;
@@ -177,6 +180,13 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     // Which database changes is what the person decides, so it also leads a folded card.
     const databaseTarget = React.useMemo(() => props.databaseTarget ?? (props.request ? readDatabaseChangeApprovalTarget(props.request) : null),
         [props.databaseTarget, props.request]);
+    if (props.messageActionReference) return (
+        <MessageActionApprovalFields presentation={presentation} reference={props.messageActionReference} serverId={props.serverId ?? null}>
+            {presentation => databaseTarget
+                ? <DatabaseChangeApprovalFields {...reading} presentation={presentation} target={databaseTarget} />
+                : <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </MessageActionApprovalFields>
+    );
     if (databaseTarget) return <DatabaseChangeApprovalFields {...reading} target={databaseTarget} />;
     const deploymentEnvironmentId = props.request ? readDeploymentRequestEnvironmentId(props.request) : null;
     if (deploymentEnvironmentId && props.serverId) return (

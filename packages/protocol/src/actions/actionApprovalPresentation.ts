@@ -168,8 +168,9 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
   if (target.success) {
     const projectInput = (input: unknown) => target.data.secretInputPaths === undefined ? null
       : projectTargetActionApprovalInput(input, target.data.secretInputPaths)?.input ?? null;
-    // Readers check this answer against a closed schema, and older ones don't know the App or why it asks. The review reads the stored request.
-    const { answeringApp: _answeringApp, askedForSavedData: _askedForSavedData, ...disclosed } = target.data;
+    // Public readers check a closed schema. The approval review reads the stored request.
+    const { answeringApp: _answeringApp, messageActionReference: _message, askedForSavedData: _askedForSavedData,
+      ...disclosed } = target.data;
     return {
       ...disclosed,
       input: projectInput(target.data.input),
@@ -2157,16 +2158,23 @@ export function projectTargetActionApprovalOperandRows(
 
 /** The row that names the App an approved Action runs in; outside `input.`, so no operand can take its place. */
 export const TARGET_ACTION_ANSWERING_APP_FIELD_PATH = 'answeringApp';
+export const TARGET_ACTION_MESSAGE_SESSION_FIELD_PATH = 'messageActionReference.sessionId';
+export const TARGET_ACTION_MESSAGE_FIELD_PATH = 'messageActionReference.messageId';
 
 function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsRequest, context?: ApprovalPresentationContext): ApprovalActionFieldsPresentation {
   const unavailable = (): ApprovalActionFieldsPresentation => {
     const details = { path: 'input', reason: 'missing_required_context' as const };
-    return { rows: [{ kind: 'unrepresentable', ...details, title: 'Arguments' }], unrepresentable: details };
+    return { rows: [...messageRows, { kind: 'unrepresentable', ...details, title: 'Arguments' }], unrepresentable: details };
   };
+  const messageRows: ApprovalActionFieldRow[] = request.messageActionReference ? [
+    { kind: 'value', path: TARGET_ACTION_MESSAGE_SESSION_FIELD_PATH, title: 'Session', value: request.messageActionReference.sessionId, technical: true },
+    { kind: 'value', path: TARGET_ACTION_MESSAGE_FIELD_PATH, title: 'Message', value: request.messageActionReference.messageId, technical: true },
+  ] : [];
   // The settled receipt of a live question deliberately keeps no operands.
   if (request.input === null && request.status !== undefined
     && readSettledApprovalInputCustodyV1({ approvalInputCustody: request.approvalInputCustody, status: request.status }) === 'live_only') {
-    return { rows: [{ kind: 'value', path: 'input', title: 'Arguments', value: '', valueFormat: 'unavailable' }], unrepresentable: null };
+    return { rows: [...messageRows, { kind: 'value', path: 'input', title: 'Arguments', value: '', valueFormat: 'unavailable' }],
+      unrepresentable: null };
   }
   const projection = projectTargetActionApprovalInput(request.input, request.secretInputPaths);
   if (!projection) return unavailable();
@@ -2259,6 +2267,7 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
     }
     if (request.answeringApp) rows.push({ kind: 'value', path: TARGET_ACTION_ANSWERING_APP_FIELD_PATH, title: 'App',
       value: request.answeringApp.deviceLabel ?? '' });
+    rows.push(...messageRows);
     // Two plugins can give their Actions the same name: the exact Action stays readable.
     if (request.qualifiedActionId) rows.push({ kind: 'value', path: 'action', title: 'Action id', value: request.qualifiedActionId, technical: true });
     // Only the original admitted invocation can supply the hidden operands.
@@ -2277,6 +2286,7 @@ type TargetActionApprovalFieldsRequest = Readonly<{
   inputFields?: Readonly<NonNullable<TargetActionApprovalRequestV1['inputFields']>>;
   approvalInputCustody?: 'live_only';
   answeringApp?: TargetActionApprovalRequestV1['answeringApp'];
+  messageActionReference?: TargetActionApprovalRequestV1['messageActionReference'];
 }>;
 
 function isTargetActionApprovalFieldsRequest(request: object): request is TargetActionApprovalFieldsRequest {

@@ -126,6 +126,7 @@ export type TargetActionCurrentIntentRequest = Readonly<{
   action: ResolvedTargetAction;
   /** The person's App this effect runs in, chosen before they are asked. */
   answeringApp?: TargetActionApprovalRequestV1['answeringApp'];
+  messageActionReference?: TargetActionApprovalRequestV1['messageActionReference'];
   fingerprint: string;
   /** Declared target capability surface. */
   surface: string;

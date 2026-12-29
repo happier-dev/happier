@@ -71,6 +71,7 @@ function createTargetActionApprovalRequestCandidate(
     ...(action.accountId ? { accountId: action.accountId } : {}),
     ...(action.resourceId ? { resourceId: action.resourceId } : {}),
     ...(currentIntent.answeringApp ? { answeringApp: currentIntent.answeringApp } : {}),
+    ...(currentIntent.messageActionReference ? { messageActionReference: currentIntent.messageActionReference } : {}),
     sourceCustody: action.sourceCustody,
     policyFingerprint: action.policyFingerprint,
     subjectFingerprint: fingerprint,
@@ -203,6 +204,7 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
       || decidedRequest.data.qualifiedActionId !== request.qualifiedActionId
       || !sameStrictJsonValue(decidedRequest.data.environmentApprovalScope, request.environmentApprovalScope)
       || !sameStrictJsonValue(decidedRequest.data.artifactApprovalScope, request.artifactApprovalScope)
+      || !sameStrictJsonValue(decidedRequest.data.messageActionReference, request.messageActionReference)
       || decidedRequest.data.accountId !== request.accountId
       || decidedRequest.data.executionOriginV1?.accountId !== request.executionOriginV1?.accountId
       || !sameStrictJsonValue(settleTargetActionApprovalReplayInputs(decidedRequest.data).input,

@@ -997,6 +997,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
             failureTechnicalDetails: failureCodeInDetails ? failureTechnicalDetails : undefined } : null}
         /> : shownActionFields && !statedByPrivateEntry ? <ActionApprovalFieldsCard presentation={shownActionFields} databaseTarget={databaseTarget} anatomy="page"
           serverId={approvalServerId} homeIdentity={approvalHomeKnown ? undefined : approvalOriginHomeId || undefined}
+          messageActionReference={parsed.kind === 'target' ? parsed.request.messageActionReference : undefined}
           failureTechnicalDetails={failureCodeInDetails ? failureTechnicalDetails : undefined} /> : null}
 
     </>

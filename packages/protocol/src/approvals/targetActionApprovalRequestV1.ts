@@ -23,6 +23,7 @@ import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { PluginActionConfirmationInputFieldV2Schema } from '../plugins/actions/v2.js';
 import { ApprovalAutomaticChecksV1Schema, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
 import { ActionArtifactApprovalScopeV1Schema, AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
+import { MessageActionReferenceV1Schema } from '../sessions/messages/messageActionReferenceV1.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 
 export const TARGET_ACTION_APPROVAL_LIMITS_V1 = Object.freeze({
@@ -57,6 +58,8 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   input: AgentRuntimeJsonValueV1Schema, accountId: z.optional(boundedId), resourceId: z.optional(boundedId),
   /** The App this effect runs in: its live connection and the device name it gave Home. Absent when the Action runs in no App. */
   answeringApp: z.optional(z.strictObject({ id: boundedId, deviceLabel: DeviceLabelSchema })),
+  /** The exact committed Message selected for an App Action. */
+  messageActionReference: z.optional(MessageActionReferenceV1Schema),
   /** Absent on older development requests, which remain readable but cannot disclose their input safely. */
   secretInputPaths: z.optional(z.array(InputPathSchema)),
   secretInputLabels: z.optional(z.record(InputPathSchema, z.string())),

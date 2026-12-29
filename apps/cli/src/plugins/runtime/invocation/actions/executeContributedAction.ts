@@ -1078,7 +1078,11 @@ export async function executeContributedAction(params: Readonly<{
               const { createPluginInvocationServiceBinding } = await import('@/plugins/runtime/invocation/services/unavailable');
               return { action: resolved, serviceBinding: createPluginInvocationServiceBinding(contributorOccurrenceId, contributorOccurrenceId) };
             },
-            requestCurrentIntent: request => requestCurrentIntent({ ...request, answeringApp: chosen.app }),
+            requestCurrentIntent: intent => requestCurrentIntent({
+              ...intent,
+              answeringApp: chosen.app,
+              ...(request.data.messageActionReference ? { messageActionReference: request.data.messageActionReference } : {}),
+            }),
             invoke: async () => {
               settled = await dispatch(chosen.app);
               // What the App answers is the person's own data (a draft's SQL, a value in an error). It goes to the

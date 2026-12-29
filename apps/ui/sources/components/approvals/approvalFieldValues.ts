@@ -10,7 +10,11 @@ import {
     type ApprovalRequestApproveAdmission,
     type ApprovalActionFieldsPresentation,
 } from '@happier-dev/protocol/actions';
-import { TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import {
+    TARGET_ACTION_ANSWERING_APP_FIELD_PATH,
+    TARGET_ACTION_MESSAGE_FIELD_PATH,
+    TARGET_ACTION_MESSAGE_SESSION_FIELD_PATH,
+} from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { findActionSpec, type ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPolicyActionIds';
 import {
@@ -337,11 +341,21 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
 }
 
-/** A contributed Action's App row: the host's own word, and a device that gave no name is said to be unknown. */
-function localizeAnsweringApp(presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
-    return presentation.rows.some(row => row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH) ? { ...presentation,
-        rows: presentation.rows.map(row => row.kind === 'value' && row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH
-            ? { ...row, title: t('settingsKeyboard.groupApp'), value: row.value || t('common.unknown') } : row) } : presentation;
+function localizeTargetActionFields(presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
+    const rows = presentation.rows.map(row => {
+        if (row.kind !== 'value') return row;
+        switch (row.path) {
+            case TARGET_ACTION_ANSWERING_APP_FIELD_PATH:
+                return { ...row, title: t('settingsKeyboard.groupApp'), value: row.value || t('common.unknown') };
+            case TARGET_ACTION_MESSAGE_SESSION_FIELD_PATH:
+                return { ...row, title: t('settings.session') };
+            case TARGET_ACTION_MESSAGE_FIELD_PATH:
+                return { ...row, title: t('common.message') };
+            default:
+                return row;
+        }
+    });
+    return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
 }
 
 /** All UI readings use the program's quantity formatter; Protocol still owns the fields. */
@@ -368,7 +382,7 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
     });
     const localized = typeof actionId === 'string'
         ? localizeHostApprovalFieldTitles(actionId, presentation)
-        : localizeAnsweringApp(presentation);
+        : localizeTargetActionFields(presentation);
     return presentTriggerUpdateAutomationName(localized, automationName);
 }
 
@@ -384,7 +398,7 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
         phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
-    if (!('actionId' in request)) return { ...admission, presentation: localizeAnsweringApp(admission.presentation) };
+    if (!('actionId' in request)) return { ...admission, presentation: localizeTargetActionFields(admission.presentation) };
     const presentation = localizeHostApprovalFieldTitles(request.actionId, admission.presentation);
     return presentation === admission.presentation ? admission : { ...admission, presentation };
 }
