@@ -285,7 +285,7 @@ export default {
         {
           id: 'transcripts',
           title: 'Said on Monday.<br>Still there on Friday.',
-          text: 'Every spoken turn is saved as a normal transcript. Choose Continue my last conversation to keep one running Voice assistant all week, or Start a new conversation each time. Reopen any past Voice conversation from Voice History as an ordinary Session, and if an input ever stalls, recovery keeps it from blocking your next call.',
+          text: 'Every spoken turn is saved as a normal transcript. In Local Voice, choose Continue my last conversation to pick up where you left off, or Start a new conversation each time, and open earlier ones from Voice History as ordinary Sessions. Happier Voice and the live voice services start each call fresh and keep what was said to read later. If an input ever stalls, recovery keeps it from blocking your next call.',
           points: [
             '<strong>Real Actions, not guesswork.</strong> Voice sends, asks, answers and approves through the same Actions as the app and CLI, so the transcript shows exactly what it did.',
             '<strong>Search, export &amp; clear History.</strong> Search past Voice conversations, export transcripts as JSON, or clear owned Voice History cleanly.',
@@ -522,11 +522,11 @@ export default {
         ],
         [
           'Can I continue a previous Voice conversation or open it like a normal Session?',
-          'Yes. Choose "Continue my last conversation" (default) or "Start a new conversation each time", and reopen any past Voice conversation from Voice History as an ordinary Session.',
+          'In Local Voice, yes. "Continue my last conversation" (default) picks up where you left off, "Start a new conversation each time" begins again, and earlier conversations open from Voice History as ordinary Sessions. Happier Voice and the live voice services start each call fresh. What you said there stays readable, in the session you called from or in one shared Voice transcript.',
         ],
         [
           'How does desktop-to-phone handoff work?',
-          'With Happier Voice on a Home that allows one call at a time, your phone shows In use elsewhere while your laptop is on a call on the same Account and Home. Choose Move here to end the call there and start it on your phone. You can also open a synced Voice conversation on another device and continue it there.',
+          'With Happier Voice on a Home that allows one call at a time, your phone shows In use elsewhere while your laptop is on a call on the same Account and Home. Choose Move here to end the call there and start it on your phone. In Local Voice, you can also open a synced conversation on another device and continue it there.',
         ],
         [
           'Does Voice show controls outside the app on my phone?',
