@@ -144,6 +144,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let ttlSql: string[];
     let insightsReads: string[][];
     let onInsert: (() => Promise<void>) | undefined;
+    let onInsertStored: (() => Promise<void>) | undefined;
     let onAnalyticsRead: ((signal: AbortSignal) => Promise<Response>) | undefined;
 
     beforeAll(async () => {
@@ -169,6 +170,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         ttlSql = [];
         insightsReads = [];
         onInsert = undefined;
+        onInsertStored = undefined;
         onAnalyticsRead = undefined;
         function parseClickHouseStringArrayParam(raw: string | null): string[] {
             const text = (raw ?? '[]').trim();
@@ -237,6 +239,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     const key = JSON.stringify([row.partition, row.id]);
                     if (!rows.has(key)) rows.set(key, row);
                 }
+                await onInsertStored?.();
                 if (loseInsertResponse) throw new Error('connection lost after ClickHouse stored the batch');
                 if (rejectInsertAfter !== undefined) {
                     // ClickHouse 25.8 may report written_rows even for a rejected block.
@@ -1695,11 +1698,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: expectedIds.length });
     });
 
-    it('stores the distinct event when a duplicate refund fails', async () => {
+    it('preserves the distinct write and releases duplicate usage when the first refund fails', async () => {
         await start();
         const f = await fixture();
         const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
         let failRefund = false;
+        let next: { status: number; accepted?: number } | undefined;
+        let settledBeforeNext: number | undefined;
+        let reservedBeforeNext: number | undefined;
         const stop = observeSqliteRequests({ before: request => {
             if (failRefund && request.model === 'SimpleCache' && request.action === 'deleteMany' && request.transactionId) {
                 failRefund = false;
@@ -1713,14 +1719,30 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 onReadExisting = async () => {
                     onReadExisting = undefined;
                     failRefund = true;
+                    onInsertStored = async () => {
+                        onInsertStored = undefined;
+                        terminalInsertIds.add(lastInsertId);
+                        const bucket = await usage(f);
+                        settledBeforeNext = bucket?.settled;
+                        reservedBeforeNext = bucket?.reserved;
+                        const response = await send('distinct-next');
+                        next = { status: response.statusCode, accepted: response.json().accepted };
+                    };
                 };
             };
             const response = await send('same', 'unique');
             expect(failRefund).toBe(false);
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ accepted: 1 });
-            expect(writes.map(batch => batch.map(row => row.id))).toEqual([['same'], ['unique']]);
-            expect(rows.size).toBe(2);
+            expect(next).toEqual({ status: 200, accepted: 1 });
+            expect({ reservedBeforeNext, settledBeforeNext }).toEqual({ reservedBeforeNext: 0, settledBeforeNext: 2 });
+            expect(writes.map(batch => batch.map(row => row.id))).toEqual([['same'], ['unique'], ['distinct-next']]);
+            const replay = await send('same');
+            expect(replay.statusCode).toBe(200);
+            expect(replay.json()).toMatchObject({ accepted: 0 });
+            expect((await send('over-cap')).statusCode).toBe(429);
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+            expect([...rows.values()].map(row => row.id)).toEqual(['same', 'unique', 'distinct-next']);
         } finally {
             stop();
         }

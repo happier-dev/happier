@@ -728,10 +728,17 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 confirmed = recovered.length;
             }
             if (!unwritten.length) cleanupSubmissionKeys.push(batchKey);
+            const refundKeys = settledClaims.filter(claim => !prepaidClaims.has(claim.key)).map(claim => claim.key);
             try {
-                await refund(settledClaims.filter(claim => !prepaidClaims.has(claim.key)).map(claim => claim.key));
+                await refund(refundKeys);
             } catch {
                 log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+                if (stored) {
+                    // Settle proven duplicates before the distinct insert can make these claims appear written.
+                    await refund(refundKeys).catch(() => {
+                        log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+                    });
+                }
             }
             if (!stored) return storeUnavailable;
             if (!unwritten.length) return { status: 200, body: { ok: true, accepted: 0 } };
