@@ -23326,9 +23326,9 @@ settingsSession: {
                 unavailable: "Die Voraussetzungen für die Einrichtung konnten nicht geprüft werden.",
               },
               rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `Führt die gewählte Version auf ${machine} aus und behält deine aktuellen Daten.` : "Deine aktuellen Daten bleiben erhalten.",
+          ? `Führt die gewählte Version auf ${machine} mit deinen aktuellen Variablen aus und behält deine aktuellen Daten.` : "Deine aktuellen Daten bleiben erhalten.",
               rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `Führt die gewählte Version auf ${machine} aus und ersetzt deine aktuellen Daten durch die gewählte Sicherung.` : "Die gewählte Sicherung ersetzt deine aktuellen Daten.",
+          ? `Führt die gewählte Version auf ${machine} mit deinen aktuellen Variablen aus und ersetzt deine aktuellen Daten durch die gewählte Sicherung.` : "Die gewählte Sicherung ersetzt deine aktuellen Daten.",
               telemetryCollector: "Telemetrie-Collector",
               telemetryCollectorAtLaunch: "Die private Route wird beim Start des Deployments aufgelöst.",
             },

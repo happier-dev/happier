@@ -22833,9 +22833,9 @@ settingsSession: {
             unavailable: "无法检查设置要求。",
           },
           rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `在 ${machine} 上运行所选版本，并保留你当前的数据。` : "你当前的数据保持不变。",
+          ? `在 ${machine} 上使用你当前的变量运行所选版本，并保留你当前的数据。` : "你当前的数据保持不变。",
           rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `在 ${machine} 上运行所选版本，并用所选备份替换你当前的数据。` : "所选备份将替换你当前的数据。",
+          ? `在 ${machine} 上使用你当前的变量运行所选版本，并用所选备份替换你当前的数据。` : "所选备份将替换你当前的数据。",
           telemetryCollector: "遥测收集器",
           telemetryCollectorAtLaunch: "私有路由会在部署开始时解析。",
         },

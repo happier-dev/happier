@@ -22080,9 +22080,9 @@ La meva pregunta: `,
                 unavailable: "No s’han pogut comprovar els requisits de configuració.",
               },
               rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `Executa la versió triada a ${machine} i conserva les dades actuals.` : "Les dades actuals es mantenen.",
+          ? `Executa la versió triada a ${machine} amb les variables actuals i conserva les dades actuals.` : "Les dades actuals es mantenen.",
               rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `Executa la versió triada a ${machine} i substitueix les dades actuals per la còpia triada.` : "La còpia triada substitueix les dades actuals.",
+          ? `Executa la versió triada a ${machine} amb les variables actuals i substitueix les dades actuals per la còpia triada.` : "La còpia triada substitueix les dades actuals.",
               telemetryCollector: "Col·lector de telemetria",
               telemetryCollectorAtLaunch: "La ruta privada es resol quan comença el desplegament.",
             },

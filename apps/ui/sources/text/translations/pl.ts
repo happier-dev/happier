@@ -23022,9 +23022,9 @@ settingsSession: {
             unavailable: "Nie udało się sprawdzić wymagań konfiguracji.",
           },
           rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `Uruchamia wybraną wersję na ${machine} i zachowuje bieżące dane.` : "Bieżące dane pozostają na miejscu.",
+          ? `Uruchamia wybraną wersję na ${machine} z bieżącymi zmiennymi i zachowuje bieżące dane.` : "Bieżące dane pozostają na miejscu.",
           rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `Uruchamia wybraną wersję na ${machine} i zastępuje bieżące dane wybraną kopią.` : "Wybrana kopia zastępuje bieżące dane.",
+          ? `Uruchamia wybraną wersję na ${machine} z bieżącymi zmiennymi i zastępuje bieżące dane wybraną kopią.` : "Wybrana kopia zastępuje bieżące dane.",
           telemetryCollector: "Kolektor telemetrii",
           telemetryCollectorAtLaunch: "Prywatna trasa jest ustalana przy starcie wdrożenia.",
         },

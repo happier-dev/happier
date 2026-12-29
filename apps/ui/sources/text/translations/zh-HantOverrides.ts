@@ -16974,9 +16974,9 @@ settingsSession: {
                   unavailable: "無法檢查設定需求。",
                 },
                 rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `在 ${machine} 上執行所選版本，並保留你目前的資料。` : "你目前的資料會保持不變。",
+          ? `在 ${machine} 上以你目前的變數執行所選版本，並保留你目前的資料。` : "你目前的資料會保持不變。",
                 rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `在 ${machine} 上執行所選版本，並以所選備份取代你目前的資料。` : "所選備份會取代你目前的資料。",
+          ? `在 ${machine} 上以你目前的變數執行所選版本，並以所選備份取代你目前的資料。` : "所選備份會取代你目前的資料。",
                 telemetryCollector: "遙測收集器",
                 telemetryCollectorAtLaunch: "私人路由會在部署開始時解析。",
             },

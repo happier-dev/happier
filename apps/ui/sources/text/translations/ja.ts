@@ -23122,9 +23122,9 @@ settingsSession: {
             unavailable: "設定の要件を確認できませんでした。",
           },
           rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `選択したバージョンを ${machine} で実行し、現在のデータを保持します。` : "現在のデータはそのまま残ります。",
+          ? `選択したバージョンを ${machine} で現在の変数を使って実行し、現在のデータを保持します。` : "現在のデータはそのまま残ります。",
           rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `選択したバージョンを ${machine} で実行し、現在のデータを選択したバックアップで置き換えます。` : "選択したバックアップで現在のデータを置き換えます。",
+          ? `選択したバージョンを ${machine} で現在の変数を使って実行し、現在のデータを選択したバックアップで置き換えます。` : "選択したバックアップで現在のデータを置き換えます。",
           telemetryCollector: "テレメトリーコレクター",
           telemetryCollectorAtLaunch: "プライベートルートはデプロイの開始時に解決されます。",
         },

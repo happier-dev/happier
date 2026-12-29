@@ -23208,9 +23208,9 @@ settingsSession: {
             unavailable: "Non è stato possibile verificare i requisiti di configurazione.",
           },
           rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `Esegue la versione scelta su ${machine} e mantiene i dati attuali.` : "I dati attuali restano dove sono.",
+          ? `Esegue la versione scelta su ${machine} con le variabili attuali e mantiene i dati attuali.` : "I dati attuali restano dove sono.",
           rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `Esegue la versione scelta su ${machine} e sostituisce i dati attuali con il backup scelto.` : "Il backup scelto sostituisce i dati attuali.",
+          ? `Esegue la versione scelta su ${machine} con le variabili attuali e sostituisce i dati attuali con il backup scelto.` : "Il backup scelto sostituisce i dati attuali.",
           telemetryCollector: "Collettore di telemetria",
           telemetryCollectorAtLaunch: "Il percorso privato viene risolto all’avvio del deployment.",
         },

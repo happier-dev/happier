@@ -23203,9 +23203,9 @@ settingsSession: {
             unavailable: "No se pudieron comprobar los requisitos de configuración.",
           },
           rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `Ejecuta la versión elegida en ${machine} y conserva tus datos actuales.` : "Tus datos actuales se mantienen.",
+          ? `Ejecuta la versión elegida en ${machine} con tus variables actuales y conserva tus datos actuales.` : "Tus datos actuales se mantienen.",
           rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `Ejecuta la versión elegida en ${machine} y reemplaza tus datos actuales por la copia elegida.` : "La copia elegida reemplaza tus datos actuales.",
+          ? `Ejecuta la versión elegida en ${machine} con tus variables actuales y reemplaza tus datos actuales por la copia elegida.` : "La copia elegida reemplaza tus datos actuales.",
           telemetryCollector: "Recolector de telemetría",
           telemetryCollectorAtLaunch: "La ruta privada se resuelve cuando empieza el despliegue.",
         },

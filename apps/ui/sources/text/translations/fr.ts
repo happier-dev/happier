@@ -23085,9 +23085,9 @@ settingsSession: {
             unavailable: "Les prérequis de configuration n’ont pas pu être vérifiés.",
           },
           rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `Exécute la version choisie sur ${machine} et garde vos données actuelles.` : "Vos données actuelles restent en place.",
+          ? `Exécute la version choisie sur ${machine} avec vos variables actuelles et garde vos données actuelles.` : "Vos données actuelles restent en place.",
           rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `Exécute la version choisie sur ${machine} et remplace vos données actuelles par la sauvegarde choisie.` : "La sauvegarde choisie remplace vos données actuelles.",
+          ? `Exécute la version choisie sur ${machine} avec vos variables actuelles et remplace vos données actuelles par la sauvegarde choisie.` : "La sauvegarde choisie remplace vos données actuelles.",
           telemetryCollector: "Collecteur de télémétrie",
           telemetryCollectorAtLaunch: "La route privée est résolue au démarrage du déploiement.",
         },
