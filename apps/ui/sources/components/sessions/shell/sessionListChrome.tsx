@@ -282,6 +282,9 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
             showSessionRowLayoutEditor();
             return;
         }
+        // The choice shows at once, so the menu closes now: a slow save must not close it after it was reopened.
+        // A Lines segment keeps the menu open, so the change shows behind it.
+        if (!itemId.startsWith('preset:')) setMenuOpen(false);
         // The rows glide to the chosen layout (P5 §6), as they did from the title row's segment; reduced motion switches in place.
         const layoutChoice = itemId.startsWith('layout:') ? itemId.slice('layout:'.length) as SessionListLayoutChoice : null;
         const glide = layoutChoice !== null && layoutChoice !== effectiveLayout && Platform.OS === 'web' && !readReducedMotionPreference();
@@ -290,12 +293,9 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
             if (glide) cancelSessionListLayoutFlight();
             return;
         }
-        // A Lines segment keeps the menu open, so the change shows behind it.
-        if (itemId.startsWith('preset:')) return;
         // An explicit layout choice retires the host's opening intent, so the
         // choice applies here and now instead of only after leaving the route.
         if (itemId.startsWith('layout:')) yieldLayoutIntent();
-        setMenuOpen(false);
     }, [applyViewOption, effectiveLayout, openNewSection, organize, props, router, yieldLayoutIntent]);
     const headerControl = useHeaderControlMetrics(SESSION_LIST_HEADER_CONTROL);
 
