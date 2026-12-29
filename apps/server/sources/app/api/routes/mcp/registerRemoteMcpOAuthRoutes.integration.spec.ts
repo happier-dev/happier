@@ -221,7 +221,8 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(project).not.toHaveBeenCalled();
             const opened = await app.inject({ method: "GET", url, headers: { authorization: `Bearer ${person}` } });
             expect(opened.statusCode, opened.body).toBe(200);
-            expect(project).toHaveBeenCalled();
+            // The page answers without waiting for the list.
+            await vi.waitFor(() => expect(project).toHaveBeenCalled(), { timeout: 10_000 });
         } finally {
             await app.close();
         }
