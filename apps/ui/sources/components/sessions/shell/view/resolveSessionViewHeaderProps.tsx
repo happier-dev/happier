@@ -100,7 +100,12 @@ export type SessionViewHeaderLiveStatusSource = Readonly<{
 export function resolveSessionViewHeaderLiveStatus(
     session: Session,
     managedWakeProjection: ResolveSessionViewHeaderPropsInput['managedWakeProjection'],
-): Readonly<{ botFace: SessionBotFaceFacts | null; botActivity: BotActivity | undefined; isConnected: boolean }> {
+): Readonly<{
+    botFace: SessionBotFaceFacts | null;
+    botActivity: BotActivity | undefined;
+    isConnected: boolean;
+    turnRetry: ReturnType<typeof getSessionStatus>['turnRetry'];
+}> {
     const nowMs = Date.now();
     const botFace = readSessionBotFaceFacts(session, session.serverId ?? null);
     const status = getSessionStatus(session, nowMs, { managedWakeProjection });
@@ -108,6 +113,7 @@ export function resolveSessionViewHeaderLiveStatus(
         botFace,
         botActivity: botFace ? readBotActivity(session, nowMs, status) : undefined,
         isConnected: status.isConnected,
+        turnRetry: status.turnRetry,
     };
 }
 
@@ -309,9 +315,12 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         controllerName ?? (machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined),
     ].filter((part): part is string => typeof part === 'string' && part.length > 0);
     const avatarId = getSessionAvatarId(session);
-    const { botFace, botActivity, isConnected } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
+    const { botFace, botActivity, isConnected, turnRetry } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
     const externalRuntime = input.externalSessionRuntime;
-    const cloudOffline = (externalRuntime ? externalRuntime.controlConnectivity === 'offline' : !isConnected);
+    // A Home-hosted turn can read its vendor independently of the Session's control connection.
+    const cloudOffline = session.runtimePlacement?.kind === 'home'
+        ? turnRetry?.reason === 'server_error' || turnRetry?.reason === 'connection_failed'
+        : externalRuntime ? externalRuntime.controlConnectivity === 'offline' : !isConnected;
     const cloudAcceptsInputInVendor = externalRuntime?.externalAgent.state === 'waiting'
         || (session.lastRuntimeIssue?.agentTurnId === session.latestTurnId
             && session.lastRuntimeIssue?.failureCause?.providerErrorCode === 'approval_context_unavailable');
