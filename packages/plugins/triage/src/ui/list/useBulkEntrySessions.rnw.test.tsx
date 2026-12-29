@@ -11,6 +11,8 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import type { SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import type { TriageEntryRepositoryRefV1 } from '@happier-dev/triage-protocol/v1';
 import {
+    REVIEW_TRIAGE_SOURCE_V1,
+    reviewTriageLocalRefV1,
     TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
@@ -636,8 +638,49 @@ describe('bulk placement ownership', () => {
                 directory: '/workspaces/repository-2',
             }),
         ]);
+        // The Agent chosen for the first entry is offered for the next; its place stays the next entry's own.
+        expect(draftSeeds[0]).not.toHaveProperty('existingDraft');
+        expect(draftSeeds[1]).toMatchObject({ existingDraft: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } } } });
         expect(startInputs).toHaveLength(2);
         expect(controller?.phase.kind).toBe('settled');
+    });
+
+    it('offers the first choice again only where it cannot carry one repository\'s folder into another', async () => {
+        const seedsFor = async (entries: Parameters<NonNullable<typeof controller>['run']>[0]['entries']) => {
+            const seeds: unknown[] = [];
+            await mount({
+                executeAction: async (id: string) => id === 'projects.list' ? { items: [], truncated: false }
+                    : { v: 1, type: 'linked', sessionId: 'session-a', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' },
+                selectActionInput: async (request: Readonly<{ draft?: unknown }>) => {
+                    seeds.push(request.draft);
+                    return { kind: 'serverStartDraft', draft: {
+                        executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+                        directory: { kind: 'path', path: '/workspaces/chosen' },
+                        organizationPlacement: { folderId: 'chosen-folder', tagIds: [] },
+                    } };
+                },
+            } as unknown as BoundaryHost);
+            await act(async () => { controller?.run({ action: { ...action(null), appliesTo: ['pullRequest', 'issue'] },
+                destination: 'oneSessionPerEntry', entries }); });
+            await flush();
+            await act(async () => { await fixture?.dispose(); });
+            return seeds;
+        };
+        const task = (entryId: string) => ({ ...ENTRY, key: `entry-${entryId}`, entryRef: { ...ENTRY.entryRef, entryId } });
+        const [, second] = await seedsFor([task('17'), task('18')]);
+        expect(second).toMatchObject({ existingDraft: { directory: { kind: 'path', path: '/workspaces/chosen' } } });
+        // The Session folder belongs to the first choice's workspace, so each row places its own.
+        expect(second).not.toHaveProperty('existingDraft.organizationPlacement');
+        const [, other] = await seedsFor([repositoryEntry('17', REPOSITORY_A), repositoryEntry('18', REPOSITORY_B)]);
+        expect(other ?? {}).not.toHaveProperty('existingDraft');
+        // A Review names no repository, but its code has a folder: where that isn't known, another Review's is no answer.
+        const review = (reviewId: string) => ({ ...ENTRY, key: `review-${reviewId}`, workflowSubject: 'issue' as const,
+            entryRef: { source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1(reviewId) } });
+        const reviews = await seedsFor([review('first'), review('second')]);
+        expect(reviews).toHaveLength(2);
+        expect(reviews[1] ?? {}).not.toHaveProperty('existingDraft');
     });
 
     it.each(['differentRepositories', 'mixedErrorAndRepository'] as const)('asks for an explicit shared project without inferring one from mismatched identities: %s', async (selection) => {

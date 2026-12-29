@@ -2,6 +2,7 @@ import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlem
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiActionControlController, PluginUiHostApi, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
+import { isReviewTriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { isHostCancellation } from '../hostCancellation.js';
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
@@ -905,6 +906,7 @@ export function createTriageBulkEntrySessionsController(
                 // before the first side effect; cancellation therefore still
                 // has an honest "nothing started" outcome.
                 const inputs: Array<TriageBulkRetryContextV1['inputs'][number]> = [];
+                let previousChoice: unknown;
                 for (const { unit, explicitSettlement } of units) {
                     const placement = placementFor(unit.entries);
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
@@ -923,6 +925,13 @@ export function createTriageBulkEntrySessionsController(
                             },
                             projectQuery: placementCandidates.length > 0 && (placement.kind !== 'exact' || placementCandidates.length > 1)
                                 ? projectQuery : undefined,
+                            ...(previousChoice === undefined ? {} : { previousChoice: {
+                                settlement: previousChoice,
+                                // A folder is offered again only to entries no code belongs to: another repository's, or
+                                // another Review's whose own place isn't known, is never offered as this one's.
+                                keepsFolder: placement.kind === 'none' && unit.entries.every((entry) =>
+                                    entry.repository === undefined && !isReviewTriageEntryRefV1(entry.entryRef)),
+                            } }),
                         },
                         { signal: controller.signal },
                     ) : { status: 'settled' as const, settlement: explicitSettlement };
@@ -937,6 +946,7 @@ export function createTriageBulkEntrySessionsController(
                             : 'newSessionUnavailable', (draft.status === 'unavailable' ? draft.failure : undefined) ?? placementFailure));
                         return;
                     }
+                    previousChoice = draft.settlement;
                     const admitted = projectTriageNewSessionDestinationV1({
                         workspaceMode: action.workspaceMode,
                         creationKey: unit.creationKey,

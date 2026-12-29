@@ -156,6 +156,18 @@ export function triageNewSessionDraftSeedV1(
     return Object.keys(seed).length === 0 ? null : Object.freeze(seed);
 }
 
+/**
+ * What one settled choice offers the next start of the same press: exactly the
+ * choices a start carries, except the Session folder, which belongs to the
+ * place the first choice ran in.
+ */
+export function projectTriageNextChoiceV1(settlement: unknown): Readonly<Record<string, JsonValue>> | null {
+    const draft = TriageStartEntrySessionSettledDraftV1Schema.safeParse(settlement);
+    if (!draft.success) return null;
+    const { organizationPlacement: _organizationPlacement, ...choices } = draft.data;
+    return choices as Readonly<Record<string, JsonValue>>;
+}
+
 export type TriageNewSessionDestinationRefusalV1 =
     /**
      * The action declares `pull_request`, but the mounted source did not supply

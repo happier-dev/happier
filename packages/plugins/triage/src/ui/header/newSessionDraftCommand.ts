@@ -2,7 +2,7 @@ import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageActionExecutionPlacementV1 } from '../../sessions/actionLaunch.js';
 import { selectTriageSessionPlacementV1 } from '../../sessions/newSessionAuthoring.js';
-import { triageNewSessionDraftSeedV1, type TriageNewSessionDraftActionContextV1, type TriageNewSessionPreferenceV1 } from './newSessionDestination.js';
+import { projectTriageNextChoiceV1, triageNewSessionDraftSeedV1, type TriageNewSessionDraftActionContextV1, type TriageNewSessionPreferenceV1 } from './newSessionDestination.js';
 import { isHostCancellation } from '../../hostCancellation.js';
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
 
@@ -62,6 +62,11 @@ export async function requestTriageNewSessionDraft(
         placement?: TriageActionExecutionPlacementV1;
         actionContext?: TriageNewSessionDraftActionContextV1;
         projectQuery?: Parameters<typeof selectTriageSessionPlacementV1>[1];
+        /**
+         * What the person settled for the entry before this one. It is offered again, except its folder: that is
+         * only offered where this entry names its own, or `keepsFolder` says it belongs to no repository.
+         */
+        previousChoice?: Readonly<{ settlement: unknown; keepsFolder: boolean }>;
     }>,
     options?: PluginCancellationOptions,
 ): Promise<TriageNewSessionDraftResultV1> {
@@ -93,9 +98,13 @@ export async function requestTriageNewSessionDraft(
             }
         }
         const seed = triageNewSessionDraftSeedV1(preference, placement, input.actionContext);
+        const placed = placement?.directory !== undefined || placement?.directoryIntent !== undefined;
+        const previous = input.previousChoice;
+        const existingDraft = previous !== undefined && (placed || (placement === undefined && previous.keepsFolder))
+            ? projectTriageNextChoiceV1(previous.settlement) : null;
         const selected = await host.selectActionInput({
             hostAction: NEW_SESSION_DRAFT_REQUEST,
-            ...(seed ? { draft: seed } : {}),
+            ...(seed || existingDraft ? { draft: { ...seed, ...(existingDraft ? { existingDraft } : {}) } } : {}),
         }, options);
         if (selected.kind === 'cancelled') return { status: 'cancelled' };
         if (selected.kind !== 'serverStartDraft') return { status: 'unavailable' };
