@@ -179,6 +179,7 @@ describe('PhoneDestinationsMenu', () => {
             navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { bots: 'pinned', 'plugin:acme.notes:notes': 'pinned' } } } });
         const bot = createSessionListRenderableSessionFixture({ id: 'needs-person',
             metadata: { path: '/repo', bot: { kind: 'bot' } },
+            hasPendingPermissionRequests: true, pendingRequestObservedAt: Date.now(),
             viewer: createSessionViewerFixture({ attention: { needsAttention: true,
                 reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
         });
@@ -584,7 +585,8 @@ describe('PhoneDestinationsMenu', () => {
         const needsYou = createSessionViewerFixture({ attention: { needsAttention: true,
             reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } });
         const rows = [
-            createSessionListRenderableSessionFixture({ id: 'gardener', metadata: { path: '/repo', name: 'Gardener', bot: { kind: 'bot' } }, viewer: needsYou }),
+            createSessionListRenderableSessionFixture({ id: 'gardener', metadata: { path: '/repo', name: 'Gardener', bot: { kind: 'bot' } },
+                hasPendingPermissionRequests: true, pendingRequestObservedAt: Date.now(), viewer: needsYou }),
             createSessionListRenderableSessionFixture({ id: 'reviewer', metadata: { path: '/repo', name: 'Reviewer', bot: { kind: 'bot' } } }),
             createSessionListRenderableSessionFixture({ id: 'triage', metadata: { path: '/repo', name: 'Triage', bot: { kind: 'bot' } } }),
         ];
