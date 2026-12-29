@@ -80,6 +80,12 @@ export function presentSharedFolderFailure(
         message: t('shareSheet.folders.errors.forbidden'),
         retryable: false,
       };
+    case 'artifact_folder_item_sharing_restricted':
+      return {
+        code,
+        message: t('shareSheet.folders.errors.itemSharingRestricted'),
+        retryable: false,
+      };
     case 'artifact_folder_not_found':
       return {
         code,

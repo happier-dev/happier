@@ -100,7 +100,7 @@ export type ShareSheetTranslations = Readonly<{
         inside: string;
         topLevel: string;
         preparingKeys: (progress: { completed: number; total: number }) => string;
-        errors: Readonly<{ cycle: string; forbidden: string; notFound: string; subjectUnavailable: string; failed: string; keysPending: string; keysWaiting: string;
+        errors: Readonly<{ cycle: string; forbidden: string; itemSharingRestricted: string; notFound: string; subjectUnavailable: string; failed: string; keysPending: string; keysWaiting: string;
             /** Names the people the Home lists for a folder although its owner hasn't shared it with them. */
             keysWaitingFor: (params: Readonly<{ people: string }>) => string }>;
     }>;
@@ -269,7 +269,7 @@ export const shareSheetTranslationsEnglish = { en: {
             inside: "Inside",
             topLevel: "Top level",
             preparingKeys: ({ completed, total }) => `Preparing keys · ${completed} of ${total}`,
-            errors: { cycle: "A folder can’t move into one of its own folders.", forbidden: "Only the folder’s owner or an admin can change this.", notFound: "This folder is no longer available.", subjectUnavailable: "This person, group, or Team can’t receive access.", failed: "Couldn’t update the folder. Try again.", keysPending: "Some items are still being sealed for new people. Try again to finish.", keysWaiting: "Some items stay locked for new people until their owner shares each item itself with them.", keysWaitingFor: ({ people }) => `Can’t open it yet: ${people}. Somebody else shared the folder with them, or it was shared through a token. Share the item itself with them to give them access now. If you change their role on the folder, they get access when you next open each item.` },
+            errors: { cycle: "A folder can’t move into one of its own folders.", forbidden: "Only the folder’s owner or an admin can change this.", itemSharingRestricted: "An item’s sharing rules don’t allow this change.", notFound: "This folder is no longer available.", subjectUnavailable: "This person, group, or Team can’t receive access.", failed: "Couldn’t update the folder. Try again.", keysPending: "Some items are still being sealed for new people. Try again to finish.", keysWaiting: "Some items stay locked for new people until their owner shares each item itself with them.", keysWaitingFor: ({ people }) => `Can’t open it yet: ${people}. Somebody else shared the folder with them, or it was shared through a token. Share the item itself with them to give them access now. If you change their role on the folder, they get access when you next open each item.` },
         },
         documents: {
             title: 'Sharing',

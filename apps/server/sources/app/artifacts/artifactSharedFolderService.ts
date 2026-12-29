@@ -384,7 +384,7 @@ async function admitArtifactSharedFolderMoveInTx(tx: Tx, input: FolderMove): Pro
     const principals = widenedFolderMovePrincipals(artifactSharedFolderGrantFacts(source), destination ?? []);
     const items = principals.length > 0 ? await readFolderItemsInTx(tx, input.folderId) : undefined;
     if (items && !await mayChangeFolderItemGrantsInTx(tx, { ...input, items, principals })) {
-        return { ok: false, error: 'artifact_folder_access_forbidden' };
+        return { ok: false, error: 'artifact_folder_item_sharing_restricted' };
     }
     return { ok: true, value: { source: openSource, next, access, destination, fullSource: source, items } };
 }
@@ -534,7 +534,7 @@ export async function mutateArtifactSharedFolderGrantInTx(tx: Tx, input: FolderA
     const before = await readFolderItemAccessInTx(tx, input.folderId);
     const widening = input.accessLevel !== undefined && (!previous || !hasResourceAccessLevelV1(previous.accessLevel, input.accessLevel));
     if (!await mayChangeFolderItemGrantsInTx(tx, { ...input, items: before, principals: widening ? [principal] : [] })) {
-        return { ok: false, error: 'artifact_folder_access_forbidden' };
+        return { ok: false, error: 'artifact_folder_item_sharing_restricted' };
     }
     if (input.accessLevel === undefined) {
         if (previous) await tx.artifactSharedFolderGrant.delete({ where: { id: previous.id } });
@@ -626,7 +626,7 @@ async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<
     if (row.sharedFolderId !== input.folderId && folderPath && artifactKindAllowsFolderInheritance(row.kind)) {
         const principals = widenedFolderMovePrincipals(artifactGrantFacts({ ...before, sourceReaderAccounts: [] }), folderPath);
         if (!await mayChangeFolderItemGrantsInTx(tx, { ...input, items: [row], principals })) {
-            return { ok: false, error: 'artifact_folder_access_forbidden' };
+            return { ok: false, error: 'artifact_folder_item_sharing_restricted' };
         }
     }
     return { ok: true, value: { access, before, after: { ...before, sharedFolderId: input.folderId, folderPath,

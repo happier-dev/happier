@@ -453,7 +453,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                                 payload: { parentId: destination.id },
                             }));
                         expect.soft(response.statusCode).toBe(403);
-                        expect.soft(response.json()).toEqual({ error: 'artifact_folder_access_forbidden' });
+                        expect.soft(response.json()).toEqual({ error: 'artifact_folder_item_sharing_restricted' });
                         return { orm, sql: summary?.sqlCount, descendantReads };
                     } finally { stop(); }
                 };
@@ -543,12 +543,19 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
 
             const url = test.move === 'folder' ? `/v1/artifact-folders/${moved.id}/parent` : placement;
             const payload = test.move === 'folder' ? { parentId: destination.id } : { folderId: destination.id };
-            const preview = await request('POST', test.move === 'folder' ? url : url + '/preview?includeAccessDowngrade=1', payload);
+            const previewPath = test.move === 'folder' ? url : url + '/preview?includeAccessDowngrade=1';
+            const preview = await request('POST', previewPath, payload);
             const applied = await request('PUT', url, payload);
             if (test.outcome === 'refused') {
                 for (const response of [preview, applied]) {
                     expect.soft(response.statusCode).toBe(403);
-                    expect.soft(response.json()).toEqual({ error: 'artifact_folder_access_forbidden' });
+                    expect.soft(response.json()).toEqual({ error: 'artifact_folder_item_sharing_restricted' });
+                }
+                if (test.move === 'folder' && test.from === 'view' && test.group === undefined) {
+                    for (const response of [await request('POST', previewPath, payload, reader.id), await request('PUT', url, payload, reader.id)]) {
+                        expect.soft(response.statusCode).toBe(403);
+                        expect.soft(response.json()).toEqual({ error: 'artifact_folder_access_forbidden' });
+                    }
                 }
                 expect(await readLevel()).toBe(from);
                 const storedFolder = test.move === 'folder'

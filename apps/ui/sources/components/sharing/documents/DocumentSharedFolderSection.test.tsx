@@ -191,7 +191,10 @@ describe('DocumentSharedFolderSection', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('preserves the folder owner refusal and presents its reason before any placement write', async () => {
+  it.each([
+    ['artifact_folder_access_forbidden', 'forbidden'],
+    ['artifact_folder_item_sharing_restricted', 'itemSharingRestricted'],
+  ] as const)('shows %s before any document placement write', async (error, messageKey) => {
     let writes = 0;
     const folder = { id: 'destination', name: 'Designs', parentId: null, projectKey: null,
       ownerAccountId: accountId, access: 'owner' };
@@ -201,7 +204,7 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'GET') return Response.json({ folder: null });
         if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [folder] });
         if (request.path.startsWith('/v1/artifacts/art-1/folder/preview')) {
-          return Response.json({ error: 'artifact_folder_access_forbidden' }, { status: 403 });
+          return Response.json({ error }, { status: 403 });
         }
         if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'PUT') {
           writes += 1;
@@ -213,14 +216,14 @@ describe('DocumentSharedFolderSection', () => {
     const scope = { serverId: served.homes.home!.id, accountId };
     const { previewArtifactSharedFolderPlacement } = await import('@/sync/api/artifacts/apiArtifactSharedFolders');
     expect(await previewArtifactSharedFolderPlacement(scope, 'art-1', folder.id)).toMatchObject({
-      ok: false, code: 'artifact_folder_access_forbidden',
+      ok: false, code: error,
     });
     const screen = await renderScreen(<DocumentSharedFolderSection scope={scope} artifactId="art-1" editable />);
     try {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.option.destination')).not.toBeNull());
       await screen.pressByTestIdAsync('document-shared-folder.option.destination');
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
-      expect(screen.getTextContent()).toContain(t('shareSheet.folders.errors.forbidden'));
+      expect(screen.getTextContent()).toContain(t(`shareSheet.folders.errors.${messageKey}`));
       expect(writes).toBe(0);
       expect(screen.findByTestId('current-session-presentation-notice-undo')).toBeNull();
     } finally {
@@ -373,6 +376,43 @@ describe('DocumentSharedFolderSection', () => {
     } finally {
       await screen.unmount();
     }
+  });
+
+  it.each([
+    ['POST', 'artifact_folder_item_sharing_restricted', 'An item’s sharing rules don’t allow this change.'],
+    ['PUT', 'artifact_folder_item_sharing_restricted', 'An item’s sharing rules don’t allow this change.'],
+    ['POST', 'artifact_folder_access_forbidden', 'Only the folder’s owner or an admin can change this.'],
+    ['POST', 'future_folder_refusal', 'Couldn’t update the folder. Try again.'],
+  ] as const)('shows the folder owner the %s refusal %s in the share sheet', async (refusedMethod, error, message) => {
+    const folder = { id: 'folder-1', name: 'Drafts', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
+    const parent = { ...folder, id: 'folder-2', name: 'Team files' };
+    const attempts: string[] = [];
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder });
+        if (request.path === '/v1/artifact-folders') return Response.json({ folders: [folder, parent] });
+        if (request.path === '/v1/artifact-folders/folder-1/access/grants') return Response.json({ folder, grants: [] });
+        if (request.path !== '/v1/artifact-folders/folder-1/parent') return undefined;
+        attempts.push(request.method);
+        if (request.method === refusedMethod) return Response.json({ error }, { status: 403 });
+        return Response.json({ currentFolderId: folder.parentId, losesAccess: false, accessLost: [] });
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const screen = await renderScreen(<ModalProvider><DocumentSharedFolderSection scope={scope} artifactId="art-1" editable /></ModalProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
+      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+      const target = 'shared-folder-share.parent.folder-2';
+      await vi.waitFor(() => expect(screen.findHostByTestId(target)).not.toBeNull());
+      await screen.pressByTestIdAsync(target);
+      const issue = 'shared-folder-share.parent.error';
+      await vi.waitFor(() => expect(screen.findByTestId(issue)).not.toBeNull());
+      expect(screen.getTextContent(screen.findByTestId(issue)!)).toContain(message);
+      expect(attempts).toEqual(refusedMethod === 'POST' ? ['POST'] : ['POST', 'PUT']);
+      expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).not.toBeNull();
+    } finally { await screen.unmount(); }
   });
 
   it.each([null, false, true])('previews a folder move when Undo confirmation is %s', async (undoConfirmation) => {

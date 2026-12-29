@@ -19923,7 +19923,7 @@ const shareSheetTranslations = { 'zh-Hans': {
             inside: "位于",
             topLevel: "顶层",
             preparingKeys: ({ completed, total }) => `正在准备密钥 · ${completed}/${total}`,
-            errors: { cycle: "文件夹不能移入其自身的子文件夹。", forbidden: "只有文件夹所有者或管理员可以更改此项。", notFound: "此文件夹已不可用。", subjectUnavailable: "此人员、群组或团队无法获得访问权限。", failed: "无法更新文件夹。请重试。", keysPending: "部分项目仍在为新成员封存。请重试以完成。", keysWaiting: "部分项目对新成员仍处于锁定状态，直到其所有者直接与他们共享该项目本身。", keysWaitingFor: ({ people }) => `暂时无法打开：${people}。文件夹是由其他人与他们共享的，或是通过令牌共享的。请与他们共享该项目本身，以立即授予访问权限。如果更改他们在文件夹中的角色，则在您下次打开各个项目时，他们才会获得访问权限。` },
+            errors: { cycle: "文件夹不能移入其自身的子文件夹。", forbidden: "只有文件夹所有者或管理员可以更改此项。", itemSharingRestricted: "有一项内容的共享规则不允许此更改。", notFound: "此文件夹已不可用。", subjectUnavailable: "此人员、群组或团队无法获得访问权限。", failed: "无法更新文件夹。请重试。", keysPending: "部分项目仍在为新成员封存。请重试以完成。", keysWaiting: "部分项目对新成员仍处于锁定状态，直到其所有者直接与他们共享该项目本身。", keysWaitingFor: ({ people }) => `暂时无法打开：${people}。文件夹是由其他人与他们共享的，或是通过令牌共享的。请与他们共享该项目本身，以立即授予访问权限。如果更改他们在文件夹中的角色，则在您下次打开各个项目时，他们才会获得访问权限。` },
         },
         documents: {
             title: '共享',

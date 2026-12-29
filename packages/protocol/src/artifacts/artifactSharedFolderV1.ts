@@ -116,7 +116,7 @@ export const ArtifactSharedFolderReparentPreviewV1Schema = lazyZodSchema(() => z
 }));
 
 export const ArtifactSharedFolderFailureV1Schema = lazyZodSchema(() => z.strictObject({ error: z.enum([
-  'artifact_folder_not_found', 'artifact_folder_access_forbidden', 'artifact_folder_cycle',
+  'artifact_folder_not_found', 'artifact_folder_access_forbidden', 'artifact_folder_item_sharing_restricted', 'artifact_folder_cycle',
   'artifact_folder_owner_grant_invalid', 'artifact_folder_subject_not_found', 'artifact_folder_subject_ineligible',
 ]) }));
 export type ArtifactSharedFolderFailureV1 = z.infer<typeof ArtifactSharedFolderFailureV1Schema>;

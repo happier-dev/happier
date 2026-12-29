@@ -2387,7 +2387,12 @@ export function createAccountArtifactStore(params: Readonly<{
         : await axios.delete<unknown>(url, { ...config, data: body });
       if (response.status < 200 || response.status >= 300) {
         const refusal = ArtifactSharedFolderFailureV1Schema.safeParse(response.data);
-        if (refusal.success) return { ok: false, errorCode: refusal.data.error, error: refusal.data.error };
+        if (refusal.success) {
+          const errorCode = refusal.data.error;
+          const error = errorCode === 'artifact_folder_item_sharing_restricted'
+            ? 'An item’s sharing rules don’t allow this change.' : errorCode;
+          return { ok: false, errorCode, error };
+        }
         return projectConfirmedActionHttpRefusal<ActionExecuteFailure>(
           { ok: false, errorCode: 'action_failed', error: 'action_failed' }, response.status, response.data);
       }

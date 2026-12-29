@@ -21378,6 +21378,11 @@ item's audience, otherwise people of folders the caller can open. The same reque
 adds `losesAccess`, which is also true when nobody is named. Older strict 0.3
 readers reject that field, so upgrade the Home and Protocol readers together.
 
+When a folder change would widen access in violation of an item's sharing
+rules, Home returns HTTP 403 with `artifact_folder_item_sharing_restricted`.
+The existing folder authorization refusal keeps its own code. Earlier Apps
+fall back to the generic folder update error for the new code.
+
 An item's placement read and move replies can carry `inheritedAudience`, the
 people of each folder the caller can open, with their role through that folder.
 It is absent when there is nobody to name, and current clients accept its

@@ -19944,7 +19944,7 @@ const shareSheetTranslations = { 'zh-Hant': {
             inside: "位於",
             topLevel: "最上層",
             preparingKeys: ({ completed, total }) => `正在準備金鑰 · ${completed}/${total}`,
-            errors: { cycle: "資料夾不能移入其自身的子資料夾。", forbidden: "只有資料夾擁有者或管理員可以變更此項。", notFound: "此資料夾已無法使用。", subjectUnavailable: "此人員、群組或團隊無法取得存取權。", failed: "無法更新資料夾。請再試一次。", keysPending: "部分項目仍在為新成員封存。請再試一次以完成。", keysWaiting: "部分項目對新成員仍處於鎖定狀態，直到其擁有者直接與他們分享該項目本身。", keysWaitingFor: ({ people }) => `暫時無法開啟：${people}。資料夾是由其他人與他們分享的，或是透過權杖分享的。請與他們分享該項目本身，以立即授予存取權。如果變更他們在資料夾中的角色，則在您下次開啟各個項目時，他們才會取得存取權。` },
+            errors: { cycle: "資料夾不能移入其自身的子資料夾。", forbidden: "只有資料夾擁有者或管理員可以變更此項。", itemSharingRestricted: "有一項內容的共用規則不允許此變更。", notFound: "此資料夾已無法使用。", subjectUnavailable: "此人員、群組或團隊無法取得存取權。", failed: "無法更新資料夾。請再試一次。", keysPending: "部分項目仍在為新成員封存。請再試一次以完成。", keysWaiting: "部分項目對新成員仍處於鎖定狀態，直到其擁有者直接與他們分享該項目本身。", keysWaitingFor: ({ people }) => `暫時無法開啟：${people}。資料夾是由其他人與他們分享的，或是透過權杖分享的。請與他們分享該項目本身，以立即授予存取權。如果變更他們在資料夾中的角色，則在您下次開啟各個項目時，他們才會取得存取權。` },
         },
         documents: {
             title: '共享',
