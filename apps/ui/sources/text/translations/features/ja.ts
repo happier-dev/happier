@@ -23813,6 +23813,7 @@ const ja: WorkflowBuiltinTranslations = {
             first: "1 つ目のモデル",
             second: "2 つ目のモデル",
             third: "3 つ目のモデル",
+            modelHelp: "モデルを選んでください。選んだモデルは専用の作業ツリーで作業します。",
         },
     },
     freshOpinions: { title: '独立した意見', description: '同じ質問にそれぞれ独立して回答します。必要に応じて要約も作成します。' },

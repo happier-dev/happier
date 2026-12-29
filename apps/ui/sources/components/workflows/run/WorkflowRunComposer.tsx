@@ -1665,9 +1665,12 @@ export function WorkflowRunInputs(
                     ? hint.description
                     : t('workflows.start.defaultValue', { value: formatWorkflowInputValue(definition.default) })
                 : hint.description;
+            const choiceSupportingText = repair && hint.description
+              ? `${repair} · ${hint.description}`
+              : repair ?? state;
             if (participantLifetime && definition === unanswered) {
               return (
-                <FieldItem key={definition.name} label={title} supportingText={repair ?? state}>
+                <FieldItem key={definition.name} label={title} supportingText={choiceSupportingText}>
                   <ExecutableParticipantPickerBody
                     inPlace
                     accountLifetime={participantLifetime}
@@ -1700,7 +1703,7 @@ export function WorkflowRunInputs(
                 <FieldItem
                   key={definition.name}
                   label={title}
-                  supportingText={repair ?? state}
+                  supportingText={choiceSupportingText}
                 >
                   <WithParticipantLabel
                     participant={isParticipantInput(definition)}

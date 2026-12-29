@@ -23905,6 +23905,7 @@ const pl: WorkflowBuiltinTranslations = {
             first: "Pierwszy model",
             second: "Drugi model",
             third: "Trzeci model",
+            modelHelp: "Wybierz model. Będzie pracować we własnym drzewie roboczym.",
         },
     },
     freshOpinions: { title: 'Niezależne opinie', description: 'Niezależne odpowiedzi na to samo pytanie, z opcjonalnym podsumowaniem.' },

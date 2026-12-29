@@ -11,8 +11,13 @@ const implementationParticipants = [
 export const PARALLEL_IMPLEMENTATIONS_WORKFLOW_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: {}, inputs: [
     { name: 'request', presentation: { title: { key: 'workflows.builtins.planWithAPanel.inputs.request', fallback: 'Request' } }, valueType: 'string', required: true },
-    ...implementationParticipants.map(({ name, title }) => ({ name, presentation: { title }, valueType: 'json' as const, required: true,
-      description: 'Choose a model to start in a new worktree.', inputType: { hostType: 'agentParticipant' as const } })),
+    ...implementationParticipants.map(({ name, title }) => ({
+      name, valueType: 'json' as const, required: true, inputType: { hostType: 'agentParticipant' as const },
+      presentation: { title, description: {
+        key: 'workflows.builtins.parallelImplementations.inputs.modelHelp',
+        fallback: 'Choose a model. It works in its own worktree.',
+      } },
+    })),
   ], blocks: [
     { kind: 'parallel', id: 'implementations', name: 'Implement independently', failurePolicy: 'collect_outcomes',
       branches: implementationParticipants.map(({ name }) => ({ id: name, name, blocks: [

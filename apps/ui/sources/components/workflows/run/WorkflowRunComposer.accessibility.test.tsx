@@ -110,6 +110,33 @@ describe('workflow composer accessibility', () => {
         expect(onChange).not.toHaveBeenCalled();
         expect(onRun).not.toHaveBeenCalled();
     });
+    it('says in German that each model will work in its own worktree while choosing it', async () => {
+        await preloadTranslations('de');
+        const priorLanguage = getPreferredLanguage();
+        setPreferredLanguageFromSettings('de');
+        try {
+            const builtin = getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:parallel-implementations')!;
+            const { definition } = readWorkflowCatalogEntry(builtin);
+            const screen = await renderScreen(<WorkflowRunComposer inputs={definition.inputs} values={{}}
+                onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+            try {
+                const help = 'Wähle ein Modell. Es arbeitet in einem eigenen Worktree.';
+                for (const model of ['first', 'second', 'third']) {
+                    const chip = `workflow-run-inputs-${model}-chip`;
+                    await screen.pressByTestIdAsync(chip);
+                    expect(screen.getTextContent()).toContain('Zum Starten erforderlich');
+                    expect(screen.getTextContent()).toContain(help);
+                    await screen.pressByTestIdAsync(chip);
+                    expect(screen.getTextContent()).not.toContain(help);
+                }
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            setPreferredLanguageFromSettings(priorLanguage);
+        }
+    });
+
     it('preserves runner, model and Account when composing a repository Hunt through the shared picker', async () => {
         const { definition } = resolveBuiltinWorkflowDefinitionV1('repository-review')!;
         const input = ReviewStartInputSchema.parse({ target: { kind: 'detached' }, scope: 'repository', cwd: '/tmp/u9-adapters-eval-pmjign5d/fixture',

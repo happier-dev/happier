@@ -23774,6 +23774,7 @@ const zhHant: WorkflowBuiltinTranslations = {
             first: "第一個模型",
             second: "第二個模型",
             third: "第三個模型",
+            modelHelp: "選擇一個模型。它會在自己的工作樹中作業。",
         },
     },
     freshOpinions: { title: '獨立意見', description: '針對同一問題獨立作答，也可彙整各方回答。' },

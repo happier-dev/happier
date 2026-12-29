@@ -23753,6 +23753,7 @@ const zhHans: WorkflowBuiltinTranslations = {
             first: "第一个模型",
             second: "第二个模型",
             third: "第三个模型",
+            modelHelp: "选择一个模型。它会在自己的工作树中工作。",
         },
     },
     freshOpinions: { title: '独立意见', description: '针对同一问题独立作答，也可汇总各方回答。' },

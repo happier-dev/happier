@@ -72,9 +72,15 @@ describe('built-in workflow catalog', () => {
     expect(definition).toBeDefined();
     if (!definition) throw new Error('missing_parallel_implementations');
     expect(validateWorkflowDefinition(definition).issues).toEqual([]);
-    expect(definition.inputs.filter(input => input.inputType && 'hostType' in input.inputType
-      && input.inputType.hostType === 'agentParticipant'))
-      .toHaveLength(3);
+    const models = definition.inputs.filter(input => input.inputType && 'hostType' in input.inputType
+      && input.inputType.hostType === 'agentParticipant');
+    expect(models).toHaveLength(3);
+    for (const model of models) {
+      expect(model.presentation?.description).toEqual({
+        key: 'workflows.builtins.parallelImplementations.inputs.modelHelp',
+        fallback: 'Choose a model. It works in its own worktree.',
+      });
+    }
     const implementations = definition.blocks[0];
     expect(implementations?.kind).toBe('parallel');
     if (implementations?.kind !== 'parallel') throw new Error('missing_parallel_branches');

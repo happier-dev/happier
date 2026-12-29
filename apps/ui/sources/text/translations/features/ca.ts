@@ -23892,6 +23892,7 @@ const ca: WorkflowBuiltinTranslations = {
             first: "Primer model",
             second: "Segon model",
             third: "Tercer model",
+            modelHelp: "Tria un model. Treballarà en el seu propi arbre de treball.",
         },
     },
     freshOpinions: { title: 'Opinions independents', description: 'Respostes independents a la mateixa pregunta, amb un resum opcional.' },
