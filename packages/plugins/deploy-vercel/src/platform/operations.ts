@@ -919,9 +919,15 @@ async function deployVercelRelease(input: UploadSelection, source: Readonly<Reco
       if ('code' in response) return { ...result, state: response.code === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
         failureCause: projectActionFailureCauseV1(response, 'deployment.vercel.traffic') };
     }
-    return await confirmVercelProductionTraffic(identity, result, context);
   } catch (error) {
     return { ...result, state: 'outcome_unknown', failureCause: projectActionFailureCauseV1(error, 'deployment.vercel.traffic') };
+  }
+  try {
+    return await confirmVercelProductionTraffic(identity, result, context);
+  } catch {
+    // The accepted build is known; only its address isn't. The next observation confirms it.
+    const { urls: _urls, builtInUrls: _builtInUrls, ...pending } = result;
+    return { ...pending, state: 'running' };
   }
 }
 

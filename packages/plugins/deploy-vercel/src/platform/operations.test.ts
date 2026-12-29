@@ -170,6 +170,21 @@ describe('Vercel internal platform producer', () => {
     expect(h.requests.map(r => r.method)).toEqual(['GET']);
   });
 
+  it('keeps an accepted finished build pending when its address cannot be read yet', async () => {
+    const h = boundary([{ body: project },
+      { body: { id: 'dpl_exact', projectId: project.id, readyState: 'READY', target: 'production', url: 'app-exact.vercel.app' } },
+      { status: 502, body: {} },
+      { body: { id: 'dpl_exact', projectId: project.id, readyState: 'READY', target: 'production', aliasAssigned: true, alias: ['app.vercel.app'] } },
+      { body: serving }]);
+    const input = { ...preparation, sourceIntent: source };
+    const accepted = await provider.deployVercelCommit(input, h.context);
+    expect(DeploymentTargetRoleResultV1Schema.parse(accepted)).toMatchObject({ state: 'running', providerDeploymentId: 'dpl_exact' });
+    expect(accepted).not.toHaveProperty('urls');
+    expect(await provider.observeVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context))
+      .toMatchObject({ state: 'succeeded', providerDeploymentId: 'dpl_exact' });
+    expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+  });
+
   it('settles a structured create 503 by exact observation once the deployment id is known', async () => {
     const h = boundary([
       { body: project },
