@@ -1747,6 +1747,12 @@ without matching evidence leaves custody unknown. A Run's steer that fails befor
 it is handed to the Agent is refused too; unless it was sent for this very turn,
 it then waits for its own.
 
+In 0.3 development, the working Run turn can finish after a steer reports
+uncertain custody. Its answer or failure follows the turn's own accepted input,
+and the added message keeps its own Pending status until custody is resolved.
+A refused message restores the preceding input anchor, so a resting Run can
+still report work the Agent starts on its own.
+
 The new conversation operation also enforces each input's resolved public
 `permissionIntent` before native input effects. The host derives it through the
 same Run authority owner from the Run mode, original causal ceiling and current

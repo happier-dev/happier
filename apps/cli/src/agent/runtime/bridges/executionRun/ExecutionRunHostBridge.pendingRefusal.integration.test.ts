@@ -390,21 +390,17 @@ describe('retained Run provider-effect refusal', () => {
           expect(harness.manager.getPublic(started.runId)).toMatchObject({ status: 'running' });
           emit!({ kind: 'message-delta', sessionId: nativeSessionId, sequence: 4, emittedAtMs: 4, turnId: request.delivery.turnId,
             channel: 'assistant', text: answer });
-          if (phase === 'active_unknown') {
-            // The actual native dispatch installed an unresolved custody fence.
-            const uncertain = controller.pendingInputAcceptance!;
-            let settled = false;
-            void uncertain.then(() => { settled = true; });
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(settled).toBe(false);
-            expect(controller.buffer).toBe('');
-            const steered = sent.mock.calls[1]![0];
-            emit!({ kind: 'input-accepted', sessionId: nativeSessionId, sequence: 5, emittedAtMs: 5,
-              inputIds: steered.inputIds, delivery: steered.delivery });
-          }
-          emit!({ kind: 'turn-complete', sessionId: nativeSessionId, sequence: 6, emittedAtMs: 6, turnId: request.delivery.turnId });
+          emit!({ kind: 'turn-complete', sessionId: nativeSessionId, sequence: 5, emittedAtMs: 5, turnId: request.delivery.turnId });
           await vi.waitFor(async () => expect(await readSavedResult(), phase).toMatchObject({ success: true,
             result: { output: { outputs: { commitPlan: { state: 'complete', value: priorPlan } } } } }));
+          if (phase === 'active_unknown') {
+            expect(harness.settlements.filter(outcome => outcome.localId === 'active-steer')).toEqual([]);
+            const steered = sent.mock.calls[1]![0];
+            emit!({ kind: 'input-accepted', sessionId: nativeSessionId, sequence: 6, emittedAtMs: 6,
+              inputIds: steered.inputIds, delivery: steered.delivery });
+            await vi.waitFor(() => expect(harness.settlements).toContainEqual(expect.objectContaining({
+              kind: 'accepted', localId: 'active-steer' })));
+          }
           await harness.manager.dispose();
           return;
         }

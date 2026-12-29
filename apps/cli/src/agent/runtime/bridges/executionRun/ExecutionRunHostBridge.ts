@@ -1559,15 +1559,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         },
       }),
       beforeNativeInputDispatch: (localId, steer) => {
-        const incumbentAcceptance = (steer || controller.turnInFlight)
-          ? controller.pendingInputAcceptance ?? (bounded ? Promise.resolve('accepted' as const) : undefined) : undefined;
+        const incumbentAcceptance = controller.pendingInputAcceptance ?? 'accepted';
         const anchor = consumer.awaitAcceptedUserAnchor(localId);
-        // Native dispatch may have effects even without a reply, so replace the
-        // fence before dispatch. Only positive durable refusal can retain the
-        // still-active incumbent turn's accepted anchor; unknown custody cannot.
-        controller.pendingInputAcceptance = incumbentAcceptance
-          ? anchor.then(result => result === 'not_accepted' ? incumbentAcceptance : result)
-          : anchor;
+        // A refusal restores the preceding anchor. An unconfirmed steer belongs
+        // to an already working turn, whose own anchor still governs its output.
+        controller.pendingInputAcceptance = anchor.then(result =>
+          result === 'not_accepted' || (steer && result === 'unknown') ? incumbentAcceptance : result);
       },
       beforeProviderInput: async (localId) => {
         // Settle prior output before a new turn can reset its buffer or capture an obsolete saved revision.

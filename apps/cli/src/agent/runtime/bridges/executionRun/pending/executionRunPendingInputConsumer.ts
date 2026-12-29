@@ -244,18 +244,19 @@ export function createExecutionRunPendingInputConsumer(
 
     const settleAcceptance = async (
         localId: string,
-        outcome: SessionProviderInputOutcome | null,
+        outcome: SessionProviderInputOutcome | 'outcome_unknown' | null,
         concernsRun = true,
     ): Promise<void> => {
+        const providerOutcome = outcome === 'outcome_unknown' ? null : outcome;
         // Custody observed by the provider isn't a delivery outcome. Once delivery
         // ends, the durable read only settles the user anchor and local custody.
-        if (outcome?.kind !== 'custody_observed') finishHandover(localId);
+        if (providerOutcome?.kind !== 'custody_observed') finishHandover(localId);
         const entry = admitted.get(localId);
         const pendingAdmission = entry?.admission ?? pendingAdmissions.get(localId);
         try {
-            if (outcome) {
-                await port.observeProviderInputSettlement(outcome);
-                if (outcome.kind === 'rejected_before_effect' && !outcome.retryable) options.onInputRefused?.(outcome);
+            if (providerOutcome) {
+                await port.observeProviderInputSettlement(providerOutcome);
+                if (providerOutcome.kind === 'rejected_before_effect' && !providerOutcome.retryable) options.onInputRefused?.(providerOutcome);
             }
             // The durable reader — not the settlement promise or transcript presence —
             // proves the native-accepted user anchor. An unavailable or unclassified row stays `unknown` so no
@@ -269,11 +270,16 @@ export function createExecutionRunPendingInputConsumer(
                 for (const wake of wakeWaiters) wake();
             }
         } finally {
+            // Release the working turn's waiter. Keep the claim for late custody evidence.
+            if (entry?.input.pendingProviderAction === 'steer'
+                && (outcome === 'outcome_unknown' || providerOutcome?.kind === 'effect_may_have_occurred')) {
+                entry.admission.resolve('unknown');
+            }
             // Pending publication can be unavailable, but a positively observed
             // pre-effect refusal still belongs to this exact Run's lifecycle.
             // A refused steer never decides about the Run: that turn was not its own.
-            if (concernsRun && entry?.input.pendingProviderAction !== 'steer' && outcome?.kind === 'rejected_before_effect' && !disposed && options.isCurrent()) {
-                await options.onInputRejectedBeforeEffect?.(outcome);
+            if (concernsRun && entry?.input.pendingProviderAction !== 'steer' && providerOutcome?.kind === 'rejected_before_effect' && !disposed && options.isCurrent()) {
+                await options.onInputRejectedBeforeEffect?.(providerOutcome);
             }
         }
     };
@@ -328,7 +334,7 @@ export function createExecutionRunPendingInputConsumer(
                 localId,
                 error: error instanceof Error ? error.message : String(error),
             });
-            await settleAcceptance(localId, null);
+            await settleAcceptance(localId, 'outcome_unknown');
             return;
         }
         // A proven refusal can outlive the controller. The Session port can
@@ -357,7 +363,7 @@ export function createExecutionRunPendingInputConsumer(
             if (outcome.reason === 'conditional_steer_unavailable') returned += 1;
             return;
         }
-        await settleAcceptance(localId, null);
+        await settleAcceptance(localId, 'outcome_unknown');
     };
 
     /** Hands over in order. Once the Agent has a message, a late answer to its command holds nothing that comes after it. */
@@ -367,7 +373,9 @@ export function createExecutionRunPendingInputConsumer(
             handingOver = localId;
             try {
                 await Promise.race([deliverOne(input, localId), new Promise<void>((resolve) => {
-                    void admission.promise.then((acceptance) => { if (acceptance === 'accepted') resolve(); });
+                    void admission.promise.then((acceptance) => {
+                        if (acceptance === 'accepted' || (acceptance === 'unknown' && input.pendingProviderAction === 'steer')) resolve();
+                    });
                 })]);
             } finally {
                 finishHandover(localId);

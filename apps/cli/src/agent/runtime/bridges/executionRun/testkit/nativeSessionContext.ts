@@ -24,7 +24,7 @@ type InputRejection = Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected'
 export function createNativeSessionBoundary(
     providerSessionId: (request: AgentSessionOpenRequest) => string = () => 'registry-native-session',
     scheduleAcceptance: (input: AgentSessionSendRequest, accept: () => void,
-        reject: (diagnostic: InputRejection) => void) => void = (_input, accept) => accept(),
+        reject: (diagnostic: InputRejection) => void, uncertain: (issue: InputRejection) => void) => void = (_input, accept) => accept(),
     /** Claude and Codex report only that their turn was cancelled, whoever asked. */
     reportedCancelCause?: 'providerCancelled',
 ) {
@@ -48,6 +48,7 @@ export function createNativeSessionBoundary(
     let failCurrent: ((diagnostic: TurnFailure) => void) | undefined;
     type RuntimeEnd = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'cause' | 'retryable' | 'diagnostic'>;
     let endCurrent: ((outcome: RuntimeEnd) => void) | undefined;
+    let reportCurrent: ((text: string) => void) | undefined;
     return {
         opens,
         inputs,
@@ -103,6 +104,12 @@ export function createNativeSessionBoundary(
                 currentInput = null;
             };
             endCurrent = outcome => listener?.({ ...base(), kind: 'runtime-ended', ...outcome });
+            reportCurrent = text => {
+                const turnId = 'provider-report';
+                listener?.({ ...base(), kind: 'turn-start', turnId, startedBy: 'provider' });
+                listener?.({ ...base(), kind: 'message-delta', turnId, channel: 'assistant', text });
+                listener?.({ ...base(), kind: 'turn-complete', turnId });
+            };
             return {
                 functionToolsDelivered: Boolean(request.functionTools),
                 watch(next) {
@@ -121,7 +128,7 @@ export function createNativeSessionBoundary(
                         }
                     }, diagnostic => listener?.({
                         ...base(), kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: true,
-                    }));
+                    }), issue => listener?.({ ...base(), kind: 'input-custody-unknown', inputIds: input.inputIds, issue }));
                     for (const waiter of inputWaiters) if (inputs.length >= waiter.count) waiter.resolve();
                     return { status: 'admitted' };
                 },
@@ -154,6 +161,10 @@ export function createNativeSessionBoundary(
         end(outcome: RuntimeEnd) {
             if (!endCurrent) throw new Error('The external Agent has not opened');
             endCurrent(outcome);
+        },
+        report(text: string) {
+            if (!reportCurrent) throw new Error('The external Agent has not opened');
+            reportCurrent(text);
         },
     };
 }
