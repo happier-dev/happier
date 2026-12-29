@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import type { DeploymentEnvironmentHeaderWithContentV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
+import type { DeploymentTargetLinkHeaderWithContentV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkHeaderV1';
 import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -172,9 +174,9 @@ type Answers = Readonly<{
 /** A Postgres Environment opened on its Database page; the receipt keeps a pre-migration backup when asked. */
 async function answerConnectDestination(account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>, serverId: string,
   destination: Readonly<{
-    environment: ReturnType<typeof createDeploymentEnvironmentDetailV1>['environment'];
-    content: ReturnType<typeof createDeploymentEnvironmentDetailV1>['content'];
-    targetLinks: readonly ReturnType<typeof createDeploymentTargetLinkHeaderV1>[];
+    environment: DeploymentEnvironmentHeaderWithContentV1;
+    content: NonNullable<DeploymentEnvironmentReadDetailV1['content']>;
+    targetLinks: readonly DeploymentTargetLinkHeaderWithContentV1[];
   }>, defer?: Promise<void>) {
   const { environment, content, targetLinks } = destination;
   await account.createArtifactDocument({ artifactId: environment.contentArtifactId,

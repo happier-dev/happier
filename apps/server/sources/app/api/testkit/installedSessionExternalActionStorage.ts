@@ -42,7 +42,7 @@ export function createInstalledSessionExternalActionStorage() {
         deploymentRead: {
             enabled: false, sourceReadable: true,
             candidate: { id: 'candidate', headerVersion: 1, bodyVersion: 1, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 },
-            source: { id: 'source', revision: 1, deletedAt: null as Date | null, name: 'App', repository: null, defaultRef: null, subdir: null,
+            source: { id: 'source', revision: 1, deletedAt: null as Date | null, name: 'App', repository: null, repositorySetByAccountId: null, defaultRef: null, subdir: null,
                 audience: [], owner: ProjectSourceOwnerV1Schema.parse({ kind: 'account', accountId: 'account' }), createdByAccountId: 'account', attachments: [],
                 createdAt: new Date(1), updatedAt: new Date(1) },
             environment: { id: 'staging', projectSourceId: 'source', revision: 1, runtimeTargetLinkId: 'runtime',

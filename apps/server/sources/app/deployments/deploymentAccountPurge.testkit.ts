@@ -396,7 +396,7 @@ export function deploymentAccountPurgeCases() {
             await db.deploymentEnvironment.update({ where: { id: fixture.environmentId }, data: { contentBodyVersion: 2 } });
         }
         const checked = await inTx(tx => purgeRetiredAccountDeploymentGraphInTx(tx, {
-            accountId: fixture.author.id, preflight: true, previewSharedEnvironments: true, previewTeamContentLoss: true, previewTeamComputerLoss: true,
+            accountId: fixture.author.id, preflight: true, previewSharedEnvironments: 'counts', previewTeamContentLoss: true, previewTeamComputerLoss: true,
         }));
         expect(checked).toMatchObject({ status: 'ok', teamEnvironmentsLosingOwnComputer: [], teamEnvironmentsLosingContent: placement === 'referenced'
             ? [expect.objectContaining({ environmentId: fixture.environmentId })] : [] });
