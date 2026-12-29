@@ -31,7 +31,7 @@ type Change = Readonly<{
   key: string; expectedVersion: number | 'absent'; value: IssueCheckpoint;
   transition?: TriageIssueTransitionV1; occurrenceId?: string; entryRef: TriageEntryRefV1; present: Present;
 }>;
-type Candidate = Readonly<{ changes: readonly Change[] }>;
+type Candidate = Readonly<{ changes: readonly Change[]; sourceLabel: string | undefined }>;
 
 function isCheckpointedPresent(present: Present): present is CheckpointedPresent {
   return (present.snapshot.state.presentation === 'active' || present.snapshot.state.presentation === 'resolved')
@@ -225,7 +225,9 @@ export function createTriageIssueEventSourceAdapterV1(provider: TriageIssueObser
       const pendingRevisions = await writeIssueCheckpoints(collection, pendingWrites, context.signal);
       const checkpointChanges = changes.map(change => pendingRevisions.has(change.key)
         ? { ...change, expectedVersion: pendingRevisions.get(change.key)! } : change);
-      return { observations, ...(checkpointChanges.length === 0 ? {} : { checkpoint: { changes: checkpointChanges } }), complete: true, nextEligibleAt: next() };
+      return { observations, ...(checkpointChanges.length === 0 ? {} : { checkpoint: {
+        changes: checkpointChanges, sourceLabel: current.instance.locator?.displayLabel,
+      } }), complete: true, nextEligibleAt: next() };
     },
     async save(input) {
       // Configured-source admission ran once at observe() for this cycle; save()
@@ -240,7 +242,7 @@ export function createTriageIssueEventSourceAdapterV1(provider: TriageIssueObser
           transitionPublishes.push(publishTriageIssueTransitionV1(input.context, {
             providerDisplayName: provider.displayName, sourceInstanceId: input.definition.sourceInstanceId,
             transition: change.transition, occurrenceId: change.occurrenceId, entryRef: change.entryRef,
-            title: change.present.snapshot.title,
+            title: change.present.snapshot.title, sourceLabel: input.checkpoint.sourceLabel,
             ...(change.present.locator.webUrl === undefined ? {} : { webUrl: change.present.locator.webUrl }),
           }));
         }

@@ -35,6 +35,7 @@ export async function publishTriageIssueTransitionV1(
     occurrenceId: string;
     entryRef: TriageEntryRefV1;
     title: string;
+    sourceLabel: string | undefined;
     webUrl?: string;
   }>,
 ): Promise<void> {
@@ -57,6 +58,7 @@ export async function publishTriageIssueTransitionV1(
     ].join('\n'),
     healthPhase: input.transition.phase === 'resolved' ? 'recovered' : 'open',
     investigation: { kind: 'alertEntry', entry },
+    ...(input.sourceLabel === undefined ? {} : { noticeActivity: { kind: 'triage', sourceLabel: input.sourceLabel } }),
     data: projectNativeJsonValueForTransport({
       transition: input.transition,
       evidence: { kind: 'alertEntry', entry },

@@ -20,7 +20,7 @@ import { runSentryIssueObserver } from '../../../../../../packages/plugins/sentr
 import { scanSentrySource } from '../../../../../../packages/plugins/sentry/src/source/operations';
 import { encodeSentryInstanceConfiguration } from '../../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration';
 import { SENTRY_ACTION_IDS, SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_SCOPE_SEPARATOR } from '../../../../../../packages/plugins/sentry/src/sentryContracts';
-import { readAccountNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { projectAccountNoticeInboxItemV1, readAccountNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -297,7 +297,10 @@ describe('issue observer through real Account storage', () => {
     });
 });
 
-it('keeps separate notices for the same issue on two watched sources with overlapping intervals', async () => {
+it.each([
+    { firstLabel: 'Checkout alerts', otherLabel: 'Payments alerts' },
+    { firstLabel: undefined, otherLabel: undefined },
+])('keeps separate Inbox notices for two watched sources ($firstLabel, $otherLabel)', async ({ firstLabel, otherLabel }) => {
     const otherInstance = { ...instance,
         instance: { ...instance.instance, sourceInstanceId: '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e06' },
         binding: { ...instance.binding, account: { ...instance.binding.account, accountId: 'account-2' } },
@@ -311,7 +314,11 @@ it('keeps separate notices for the same issue on two watched sources with overla
             sourceSelectorId: '00000000-0000-4000-8000-000000000003',
             sourceInstanceId: otherInstance.instance.sourceInstanceId, sourceConfig: { ...source, instance: otherInstance } },
     ];
-    const configuredInstances = [instance, otherInstance];
+    // The catalog's saved definition can predate a display-only source edit.
+    const configuredInstances = [
+        { ...instance, ...(firstLabel && { locator: { v: 1 as const, displayLabel: firstLabel } }) },
+        { ...otherInstance, ...(otherLabel && { locator: { v: 1 as const, displayLabel: otherLabel } }) },
+    ];
     const controller = new AbortController();
     const signal = controller.signal;
     const home = createPlainAccountArtifactHttpBoundary();
@@ -384,6 +391,9 @@ it('keeps separate notices for the same issue on two watched sources with overla
         const artifact = await store.read(id, { includeSharedAudience: false });
         return { id, notice: artifact && readAccountNoticeArtifactV1(artifact) };
     }));
+    const projectInboxRow = ({ id, notice }: Awaited<ReturnType<typeof readNotices>>[number]) => notice
+        && projectAccountNoticeInboxItemV1({ artifactId: id, serverId: 'watch-home', createdAt: 0,
+            header: notice, pageRoute: '/inbox', pluginDisplayName: 'Sentry' });
     vi.useFakeTimers();
     const running = runSentryIssueObserver(context);
     try {
@@ -397,6 +407,12 @@ it('keeps separate notices for the same issue on two watched sources with overla
         expect(other?.notice).toMatchObject({ healthPhase: 'open', status: 'open', resolved: false,
             investigation: { entry: { entryRef: first?.notice?.investigation?.entry.entryRef } } });
 
+        if (!first || !other) throw new Error('Expected both watched issue notices');
+        const readByline = (row: ReturnType<typeof projectInboxRow>) =>
+            row && ('sourceLabel' in row ? row.sourceLabel : row.source.displayName);
+        expect([readByline(projectInboxRow(first)), readByline(projectInboxRow(other))])
+            .toEqual([firstLabel ?? 'Sentry', otherLabel ?? 'Sentry']);
+
         firstSourceResolved = true;
         await vi.advanceTimersByTimeAsync(60_000);
         expect(scans.filter(credential => credential === 'Bearer fixture-account-1')).toHaveLength(2);
@@ -407,6 +423,8 @@ it('keeps separate notices for the same issue on two watched sources with overla
             { id: first?.id, notice: expect.objectContaining({ healthPhase: 'recovered', status: 'open', resolved: false }) },
             other,
         ]));
+
+        expect(recovered.map(projectInboxRow)).toContainEqual(projectInboxRow(other));
 
         await vi.advanceTimersByTimeAsync(60_000);
         expect(scans.filter(credential => credential === 'Bearer fixture-account-1')).toHaveLength(3);

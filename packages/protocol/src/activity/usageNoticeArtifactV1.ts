@@ -319,6 +319,8 @@ export function projectAccountNoticeInboxItemV1(input: Readonly<{
   return { key: `notice:${serverId}:${artifactId}`, producer: 'notice' as const, type: header.type,
     view: scheduled ? 'updates' as const : inboxItemViewV1(header.type), title: header.title, context: header.body ?? null,
     ...(scheduled ? { remindAt: reminder.remindAt } : {}),
+    ...(header.investigation?.kind === 'alertEntry' && header.noticeActivity?.kind === 'triage'
+      ? { sourceLabel: header.noticeActivity.sourceLabel } : {}),
     createdAt: header.phaseAtMs ?? input.createdAt, read: header.readAt !== undefined,
     focus: { kind: 'notice' as const, id: artifactId, serverId }, pageRoute: input.pageRoute,
     // The generic Artifact excerpt contains the serialized notice envelope.
