@@ -81,7 +81,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'controllerRequired'; controller: string }>
   | Readonly<{ kind: 'stoppedCharges'; charges: string }>
   | Readonly<{ kind: 'resumeUnsupported' }>
-  | Readonly<{ kind: 'mayExist'; name: string }>;
+  | Readonly<{ kind: 'mayExist'; name: string; deletable?: boolean }>;
 
 export function describeManagedNativePower(power: NonNullable<ProviderObservationV1['power']>): string {
   return power === 'unknown' ? t('status.unknown') : t(`managedMachines.detail.power.${power}`);
@@ -475,7 +475,7 @@ export function describeManagedLifecycleState(
           }),
           detail: t('managedMachines.creation.unknownDetail'),
         },
-        ['checkNow', 'openProvider'],
+        state.deletable ? ['checkNow', 'openProvider', 'deleteNow'] : ['checkNow', 'openProvider'],
       ), word: t('managedMachines.creation.mayExistShort') };
   }
 }

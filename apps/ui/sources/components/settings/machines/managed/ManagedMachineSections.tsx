@@ -1068,12 +1068,12 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ...(wakeAvailability?.kind === 'unavailable' ? { waitsFor: controllerRequired(controllerName) }
                 : stillCreating ? { waitsFor: t('machineSignIn.fullAccessAfterCreation') } : {}) }} /> : null;
     const offersDeleteNow = canDelete && (currentControllerAvailable || creatorScoped);
+    const offersRecoveryDelete = offersDeleteNow && lifecycleState.kind === 'mayExist' && lifecycleState.deletable === true;
     const canCancelCreation = !attached && !machine.enrolledMachineId && machine.creationState === 'active' && machine.allocation !== 'confirmed-absent';
     const cancelCreation = () => fireAndForget(runConfirmed('machines.managed.cancel', { ...target, expectedIntentRevision: machine.intentRevision }),
         { tag: 'ManagedMachineSections.cancel' });
-    // One destructive action, decided by the lifecycle owner: once a bound resource can be deleted, Delete is it and
-    // the closing Cancel creation row would end the same resource a second way (TH MB-6).
-    const canCancelCreationRow = (canManage || creatorScoped) && canCancelCreation
+    // Delete's review ends a bound resource or a recovered acquisition; Cancel would end it a second way.
+    const canCancelCreationRow = (canManage || creatorScoped) && canCancelCreation && !offersRecoveryDelete
         && resolveManagedDestructiveAction({ allocation: machine.allocation, deleteSupported: supportedIntents.includes('delete') }) === 'cancelCreation'
         && !describeManagedCreation(machine, creationContext).actions.includes('cancel');
     // Changed here means it differs from the default it would reset to; otherwise say what the rule governs.
@@ -1291,7 +1291,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         </> : null}
         {/* Remove forgets a resource Delete can no longer end (lab m-life: an ended resource's quiet Remove); a live one keeps Delete.
             A failed Delete stays pressable, so a computer whose connection was removed offers both. */}
-        {canRemove && !(deletesEnded && offersDeleteNow) && removeReviewKey !== reviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
+        {canRemove && !(deletesEnded && offersDeleteNow) && (!offersRecoveryDelete || connectionRemoved !== undefined)
+            && removeReviewKey !== reviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
             && (connectionRemoved !== undefined || !receiptActions.some(action => action.testID === 'managed-machine.delete'))
             ? <ItemGroup surface="none"><SectionButtonRow testID="managed-machine.remove-row"
                 trailing={<RoundButton title={t('managedMachines.actions.remove')} display="secondary" size="small"

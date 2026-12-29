@@ -333,7 +333,8 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         const acquire = operation?.observation === 'available' && !operation.isUnavailableProjection
             ? operation.snapshot : undefined;
         return classifyManagedMachineAllocationV1(machine, acquire) === 'creating'
-            ? { kind: 'creating', name } : { kind: 'mayExist', name };
+            ? { kind: 'creating', name }
+            : { kind: 'mayExist', name, ...(machine.nativeOperationRef && !machine.recovery ? { deletable: true } : {}) };
     }
     const operation = currentManagedCreationOperation(machine, context.operation, context);
     const observedOperation = operation?.observation === 'available' && !operation.isUnavailableProjection ? operation.snapshot : null;

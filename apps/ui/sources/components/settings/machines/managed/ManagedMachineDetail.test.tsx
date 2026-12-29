@@ -2284,6 +2284,59 @@ describe('managed Machine detail', () => {
         }
     });
 
+    it('offers Delete after an uncertain creation gains a cleanup handle', async () => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-late-container.test', scope: 'tab' });
+        const homeId = 'srv_managed_late_container';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id },
+            { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const controller = { machineId: 'late-controller', installationId: 'late-installation' };
+        const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: controller.machineId,
+            installationId: controller.installationId, active: true, activeAt: Date.now(), updatedAt: Date.now(),
+            access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })]);
+        const provider = { pluginId: 'happier.devcontainer', localId: 'devcontainer' };
+        let machine = ManagedMachineFullV1Schema.parse({ id: 'late-container', homeId, custodianAccountId: 'owner', controller,
+            launch: { provider, schemaVersion: 1, name: 'Late container', choices: {} }, allocation: 'may-exist', creationState: 'active',
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            recovery: { reference: 'late-container', reason: 'native_realization_unknown' },
+            observation: { availability: 'unavailable', observedAt: 1, reason: 'native_realization_unknown' } });
+        setRuntimeFetch(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
+            if (path === '/v1/actions/machines.managed.inspect') {
+                const request = readNativeControllerRequest(init);
+                machine = { ...machine, recovery: undefined,
+                    nativeOperationRef: { contributionRef: provider, schemaVersion: 1, value: {
+                        managedMachineId: machine.id, cleanupOnly: true, nativeResourceId: 'a'.repeat(64),
+                    } },
+                    observation: { availability: 'unavailable', observedAt: 2, reason: 'native_acquisition_pending' } };
+                return Response.json({ v: 1, requestId: request.requestId, actionId: 'machines.managed.inspect',
+                    execution: { ok: true, result: { machine } } });
+            }
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.findByTestId('managed-machine.progress:checkNow')).not.toBeNull();
+            });
+            expect(screen.findByTestId('managed-machine.progress:deleteNow')).toBeNull();
+            await screen.pressByTestIdAsync('managed-machine.progress:checkNow');
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(machine.nativeOperationRef).toBeDefined();
+                expect(screen.findByTestId('managed-machine.progress:deleteNow')).not.toBeNull();
+            });
+            expect(screen.findByTestId('managed-machine.cancel')).toBeNull();
+            expect(screen.findByTestId('managed-machine.remove')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('shows a refused workspace check beside Check now, before the managing computer', async () => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-workspace-check.test', scope: 'tab' });
         const homeId = 'srv_managed_workspace_check';
