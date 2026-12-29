@@ -36,7 +36,15 @@ import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/proje
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from './agentRuntimeRunnerEnvironment';
 import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority } from './agentRuntimeDaemonServiceAuthority.testkit';
 
-import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { hashProcessCommand, readSessionMarker } from '@/daemon/sessionRegistry';
+import { adoptSessionsFromMarkers } from '@/daemon/reattach';
+import { persistAcceptedSpawnMarker } from '@/daemon/spawn/persistAcceptedSpawnMarker';
+import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
+import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
+import { readConnectedServiceRuntimeAuthFailureSourceBinding } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { authorizeConnectedServiceRuntimeAuthFailureSource, handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { configuration } from '@/configuration';
 import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
 import { TeamCredentialDirectMaterialOperationError } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
@@ -1291,8 +1299,10 @@ describe('current Agent runtime daemon service authority client', () => {
     { lostDaemons: 3, stop: false },
     { lostDaemons: 2, stop: true },
     { lostDaemons: 1, stop: false, precautionaryMove: true },
-  ])('retains the refused turn ($lostDaemons lost daemons, Stop: $stop, competing move: $precautionaryMove)', async scenario => {
+    { lostDaemons: 1, stop: false, reattachedPool: true },
+  ])('retains the refused turn ($lostDaemons lost daemons, Stop: $stop, competing move: $precautionaryMove, reattached pool: $reattachedPool)', async scenario => {
     const { lostDaemons, stop } = scenario;
+    const reattachedPool = 'reattachedPool' in scenario && scenario.reattachedPool;
     const precautionaryMove = 'precautionaryMove' in scenario && scenario.precautionaryMove;
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-refusal-'));
     roots.push(happyHomeDir);
@@ -1320,11 +1330,15 @@ describe('current Agent runtime daemon service authority client', () => {
     Object.assign(base.session, { getProjectKey: () => null });
     const queue = base.permissionModeState.messageQueue;
     const mode = { permissionMode: 'default' as const };
-    const serviceId = 'happier.agent.antigravity/antigravity-account';
+    const serviceId = reattachedPool ? 'happier.agent.codex/openai-codex' : 'happier.agent.antigravity/antigravity-account';
     const classification = { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, quotaScope: 'account',
       groupId: 'pool', profileId: 'a', resetsAtMs: null, retryAfterMs: null, rateLimits: null,
       groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv', source: 'stable_provider_message' };
     const vendorInputs: string[] = [];
+    const vendorProfiles: string[] = [];
+    let installedProfile = 'a';
+    const turnStarted = Promise.withResolvers<void>();
+    const deliverRefusal = Promise.withResolvers<void>();
     let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let sequence = 0;
     const provider: AgentSessionRuntime = {
@@ -1336,7 +1350,10 @@ describe('current Agent runtime daemon service authority client', () => {
         const turnId = request.delivery.turnId;
         emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
         emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+        vendorProfiles.push(installedProfile);
         if (request.inputIds.includes('message-2')) {
+          turnStarted.resolve();
+          if (reattachedPool) await deliverRefusal.promise;
           emit({ kind: 'turn-failed', turnId, diagnostic: {
             code: 'provider_usage_limit', severity: 'error', message: 'Usage limit reached',
             details: { v: 1, source: 'usage_limit', runtimeAuthClassification: classification },
@@ -1370,15 +1387,55 @@ describe('current Agent runtime daemon service authority client', () => {
       },
     });
     const restartForSoftThreshold = vi.fn();
-    type RecoverInput = Pick<Parameters<NonNullable<
+    const tracked = new Map<ReturnType<typeof legacyPidSessionTrackingKey>, TrackedSession>();
+    const replacementRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
+    const sourceResolvers = {
+      getChildren: () => [...tracked.values()],
+      resolveRegisteredRuntimeAuthFailureSource: async () => {
+        const target = replacementRuntimeRegistry.getBySessionId(authority.sessionId);
+        return target ? readConnectedServiceRuntimeAuthFailureSourceBinding(target, serviceId) : null;
+      },
+    };
+    let pool: ConnectedServiceAuthGroupSwitchState = {
+      serviceId, groupId: 'pool', activeProfileId: 'a', generation: 7,
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
+      members: ['a', 'b'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+      memberStatesByProfileId: new Map([['b', {
+        quotaSnapshot: { capturedAtMs: Date.now(), staleAfterMs: 60_000, effectiveRemainingPercent: 60 },
+      }]]),
+    };
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: Date.now,
+      loadState: async () => pool,
+      commitSwitch: async ({ toProfileId }) => {
+        pool = { ...pool, activeProfileId: toProfileId, generation: pool.generation + 1 };
+        return pool;
+      },
+      applyGeneration: async ({ activeProfileId }) => {
+        if (!activeProfileId) throw new Error('Expected the pool account to apply');
+        installedProfile = activeProfileId;
+        return { ok: true, mode: 'hot_apply' };
+      },
+    });
+    type ControlRecoveryInput = Parameters<NonNullable<
       Parameters<typeof createDaemonControlApp>[0]['handleConnectedServiceRuntimeAuthFailure']
-    >>[0], 'sessionId' | 'interruptedOriginId'>;
+    >>[0];
+    type RecoverInput = Omit<ControlRecoveryInput, 'switchesThisTurn'> & { switchesThisTurn?: number };
     const recover = vi.fn(async (input: RecoverInput) => {
       if (precautionaryMove && (await predictiveGuard(switchRequest)).status === 'allow') restartForSoftThreshold();
-      await dispatcher.enqueueInterruptedOriginContinuation({
-        sessionId: input.sessionId, attemptId: input.interruptedOriginId!, interruptedOriginId: input.interruptedOriginId!,
-        interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'standard',
-      });
+      const continueInterruptedInput = async (attemptId: string) => {
+        await dispatcher.enqueueInterruptedOriginContinuation({
+          sessionId: input.sessionId, attemptId, interruptedOriginId: input.interruptedOriginId!,
+          interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'standard',
+        });
+      };
+      if (reattachedPool) {
+        return await handleConnectedServiceRuntimeAuthFailureForSession({
+          ...input, ...sourceResolvers, recoveryInvocationSource: 'daemon_report', switchCoordinator: coordinator,
+          continueAfterRuntimeAuthSwitch: async ({ attemptId }) => await continueInterruptedInput(attemptId),
+        });
+      }
+      await continueInterruptedInput(input.interruptedOriginId!);
       return { status: 'noop' };
     });
     const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: Date.now, recover });
@@ -1386,10 +1443,15 @@ describe('current Agent runtime daemon service authority client', () => {
     const switchRequest = { sessionId: authority.sessionId, serviceId, groupId: 'pool',
       activeProfileId: 'a', reason: 'soft_threshold' } as const;
     const successor = createDaemonControlApp({
-      getChildren: () => [], machineId: 'machine', controlToken: 'replacement-token',
+      getChildren: sourceResolvers.getChildren, machineId: 'machine', controlToken: 'replacement-token',
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      ...(reattachedPool ? {
+        authorizeConnectedServiceRuntimeAuthFailure: input => authorizeConnectedServiceRuntimeAuthFailureSource({
+          ...input, ...sourceResolvers, recoveryInvocationSource: 'daemon_report',
+        }),
+      } : {}),
       handleConnectedServiceRuntimeAuthFailure: recover, runtimeAuthRecoveryScheduler: scheduler,
     });
     const broken = Array.from({ length: lostDaemons }, () => {
@@ -1411,6 +1473,7 @@ describe('current Agent runtime daemon service authority client', () => {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
       await publishReadyDaemon(address.port, index + 1, 'incumbent-token');
+      return `http://127.0.0.1:${address.port}`;
     };
     const selection = serializeConnectedServiceChildSelectionValues([{
       kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'a', fallbackProfileId: 'a',
@@ -1424,7 +1487,26 @@ describe('current Agent runtime daemon service authority client', () => {
       resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry(), pluginIds: [] }),
     });
     try {
-      await connect(0);
+      const incumbentOrigin = await connect(0);
+      const trackingKey = legacyPidSessionTrackingKey(runner.pid);
+      const processFact = { pid: runner.pid, command, processStartTimeMs: runner.processStartTimeMs };
+      const deviceStorage = reattachedPool
+        ? await readOrCreateDeviceLocalSecretStorage({ path: join(happyHomeDir, 'device-key.json') })
+        : undefined;
+      if (deviceStorage) {
+        const launchSelection = serializeConnectedServiceChildSelectionValues([{
+          kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'b', fallbackProfileId: 'b',
+          generation: 6, credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb', policy: null,
+        }]);
+        if (!launchSelection) throw new Error('Expected a serialized launch selection');
+        await persistAcceptedSpawnMarker({
+          trackedSession: {
+            trackingKey, pid: runner.pid, happySessionId: authority.sessionId, startedBy: 'daemon',
+            spawnOptions: { directory: happyHomeDir, environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: launchSelection } },
+          },
+          deviceLocalSecretStorage: deviceStorage, readProcessIdentityByPidFn: async () => processFact,
+        });
+      }
       queue.pushIsolate({ text: 'Question 2', localId: 'message-2' }, mode);
       run = runInHostedSessionScope({ environment: {
         [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: authority.path,
@@ -1439,6 +1521,27 @@ describe('current Agent runtime daemon service authority client', () => {
           return termination;
         } },
       }));
+      if (reattachedPool) {
+        await turnStarted.promise;
+        const connectionRefused = Promise.withResolvers<void>();
+        const diagnostics = channel('undici:request:error');
+        const onError = (message: unknown) => {
+          const event = message as { request?: { origin?: string; path?: string }; error?: { code?: string } };
+          if (event.request?.origin === incumbentOrigin && event.request.path === '/connected-service-runtime-auth/failure'
+            && event.error?.code === 'ECONNREFUSED') connectionRefused.resolve();
+        };
+        diagnostics.subscribe(onError);
+        try {
+          await new Promise<void>(resolve => broken[0]!.server.close(() => resolve()));
+          deliverRefusal.resolve();
+          await Promise.race([
+            connectionRefused.promise,
+            run.then(() => { throw new Error('Session ended before reporting the refusal'); }),
+          ]);
+        } finally {
+          diagnostics.unsubscribe(onError);
+        }
+      }
       const failureAccepted = vi.mocked(base.session.enqueueSessionTurnMutation!);
       await vi.waitFor(() => {
         expect(vendorInputs).toEqual(['message-2']);
@@ -1446,12 +1549,14 @@ describe('current Agent runtime daemon service authority client', () => {
           action: 'fail', issue: expect.objectContaining({ source: 'usage_limit' }),
         })]);
       });
-      const first = await Promise.race([
+      const first = reattachedPool ? undefined : await Promise.race([
         broken[0]!.report,
         run.then(() => { throw new Error('Session ended before delivering the refusal'); }),
       ]);
-      expect(first).toMatchObject({ reportId: expect.any(String), inputLocalId: 'message-2',
-        classification: { kind: 'usage_limit' } });
+      if (!reattachedPool) {
+        expect(first).toMatchObject({ reportId: expect.any(String), inputLocalId: 'message-2',
+          classification: { kind: 'usage_limit' } });
+      }
       queue.pushIsolate({ text: 'Question 3', localId: 'message-3' }, mode);
       queue.pushIsolate({ text: 'Question 4', localId: 'message-4' }, mode);
       if (precautionaryMove) queue.pushIsolate({ text: 'Question 5', localId: 'message-5' }, mode);
@@ -1469,8 +1574,22 @@ describe('current Agent runtime daemon service authority client', () => {
         expect(vi.mocked(base.session.settleExplicitStopTurn)).toHaveBeenCalledOnce();
         await vi.waitFor(() => expect(vendorInputs).toEqual(['message-2', 'message-3', 'message-4']));
       }
+      if (deviceStorage) {
+        const marker = await readSessionMarker(trackingKey);
+        if (!marker) throw new Error('Expected a persisted runner marker');
+        await adoptSessionsFromMarkers({
+          markers: [marker], trackedSessionsByKey: tracked, deviceLocalSecretStorage: deviceStorage,
+          happyProcesses: [{ pid: runner.pid, command, type: 'daemon-spawned-session' }],
+          processIdentityByPid: new Map([[runner.pid, processFact]]),
+        });
+        expect(tracked.get(trackingKey)?.reattachedFromDiskMarker).toBe(true);
+      }
       const successorAddress = await successor.listen({ port: 0, host: '127.0.0.1' });
       await publishReadyDaemon(Number(new URL(successorAddress).port), lostDaemons + 1, 'replacement-token');
+      if (reattachedPool) {
+        await vi.waitFor(() => expect(pool).toMatchObject({ activeProfileId: 'b', generation: 8 }));
+        expect(installedProfile).toBe('b');
+      }
       await vi.waitFor(() => {
         if (stop) {
           expect(recover).not.toHaveBeenCalled();
@@ -1483,7 +1602,9 @@ describe('current Agent runtime daemon service authority client', () => {
         }
       });
       expect(restartForSoftThreshold).not.toHaveBeenCalled();
+      if (reattachedPool) expect(vendorProfiles).toEqual(['a', 'b', 'b', 'b']);
     } finally {
+      deliverRefusal.resolve();
       termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
       await run?.catch(() => undefined);
       Object.assign(configuration, previous);

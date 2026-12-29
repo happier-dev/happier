@@ -1449,10 +1449,9 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       startsEndedSession: input.requestedSwitch === true || input.recoveryInvocationSource === 'scheduler_retry',
       quotaObserved: input.quotaObserved,
       allowUnprovenUsageLimitRetry: classification.allowUnprovenUsageLimitRetry,
-      // An unqualified inactive-profile report never restarts the runner, so it must not arm a
-      // continuation that assumes the runner moved.
+      // A predecessor that still needs a restart cannot continue on the newly selected account.
       continueAfterRuntimeAuthSwitch: unqualifiedInactiveFailure
-        && (result.result.status === 'switched' || doesRuntimeGroupSwitchRequirePredecessorRestart(result.result))
+        && doesRuntimeGroupSwitchRequirePredecessorRestart(result.result)
         ? null : input.continueAfterRuntimeAuthSwitch ?? null,
     });
   }
