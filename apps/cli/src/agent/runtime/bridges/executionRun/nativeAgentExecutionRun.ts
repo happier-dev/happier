@@ -7,6 +7,7 @@ import { createNativeAgentTurnInteraction } from '@happier-dev/agents';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { configuration } from '@/configuration';
 import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
+import { formatVoiceTurnImageAnnotation } from '@/agent/voice/agent/voiceAgentPrompts';
 import { HappierStructuredInputV1Schema, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -3085,10 +3086,12 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             const inputOrdinal = ++turnOrdinal;
             const localId = meta?.localId ?? `${runId}-input-${inputOrdinal}`;
             if (voiceTurnImages?.length) {
-                const guidance = voiceTurnImages.flatMap(image => image.annotation?.guidance ?? []).join('\n');
+                const annotations = voiceTurnImages.flatMap(({ annotation }) =>
+                    annotation ? [formatVoiceTurnImageAnnotation(annotation)] : [],
+                ).join('\n');
                 input = {
                     ...input,
-                    text: guidance ? `${input.text}\n\n${guidance}` : input.text,
+                    text: annotations ? `${input.text}\n\n${annotations}` : input.text,
                     structuredInput: { v: 1, imageInputs: voiceTurnImages.map((image, index) => ({
                         id: image.annotation?.captureId ?? `${localId}-image-${index}`,
                         kind: 'image',

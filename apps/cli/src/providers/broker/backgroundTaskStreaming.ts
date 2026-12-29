@@ -1,10 +1,9 @@
 import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution/runs/streaming';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol';
-import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
-import { NORMALIZED_IMAGE_SIZE_V1, resizeImageMark } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { TeamCredentialRequestProtocolKindV1 } from '@happier-dev/protocol/teams';
 
+import { formatVoiceTurnImageAnnotation } from '@/agent/voice/agent/voiceAgentPrompts';
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
 
 type JsonObject = Record<string, unknown>;
@@ -168,17 +167,7 @@ function projectPictureQuestion(protocol: GenerationProtocol, text: string, imag
                 : protocol === 'openai_responses' ? { type: 'input_image', image_url: url, detail: 'auto' }
                     : { type: 'image_url', image_url: { url } };
             if (!annotation) return [picture];
-            const { captureId, marks, voiceMarks, guidance } = annotation;
-            const context = [`Capture ID: ${captureId}`];
-            if (marks || voiceMarks) {
-                const normalized = (document: typeof marks) =>
-                    document?.marks.map(mark => resizeImageMark(mark, document.image, NORMALIZED_IMAGE_SIZE_V1));
-                context.push(`[Marks on preceding image]\n${JSON.stringify({
-                    coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
-                    person: normalized(marks), voice: normalized(voiceMarks),
-                })}`);
-            }
-            return [picture, { type: textType, text: [...context, guidance].join('\n') }];
+            return [picture, { type: textType, text: formatVoiceTurnImageAnnotation(annotation) }];
         }),
     ];
     return { role: 'user', content };

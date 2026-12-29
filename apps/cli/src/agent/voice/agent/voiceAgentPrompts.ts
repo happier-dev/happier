@@ -2,6 +2,9 @@ import { buildLocalVoiceAgentSystemPrompt } from '@happier-dev/agents/voice';
 import { buildPromptPlanV1, renderPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
 import { getVoiceActionFunctionTools, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import type { PromptBlockV1 } from '@happier-dev/protocol';
+import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
+import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution/runs/streaming';
+import { NORMALIZED_IMAGE_SIZE_V1, resizeImageMark } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
 import { listDisabledActionIdsForSurface } from '../../../settings/actionsSettings';
 import type { VoiceAgentTurn, VoiceAgentStartParams } from './voiceAgentTypes';
@@ -197,4 +200,19 @@ export function buildVoiceAgentCommitPrompt(params: Readonly<{
       },
     ],
   }));
+}
+
+export function formatVoiceTurnImageAnnotation(
+  { captureId, marks, voiceMarks, guidance }: NonNullable<ExecutionRunVoiceTurnImage['annotation']>,
+): string {
+  const context = [`Capture ID: ${captureId}`];
+  if (marks || voiceMarks) {
+    const normalized = (document: typeof marks) =>
+      document?.marks.map(mark => resizeImageMark(mark, document.image, NORMALIZED_IMAGE_SIZE_V1));
+    context.push(`[Marks on image]\n${JSON.stringify({
+      coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
+      person: normalized(marks), voice: normalized(voiceMarks),
+    })}`);
+  }
+  return [...context, guidance].join('\n');
 }

@@ -4,6 +4,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '..
 import { AccountSettingsV2UpdateRequestSchema, type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
 import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { createNativeVoiceActionHarness } from '../../../../../ui/sources/dev/testkit/harness/nativeVoiceActionHarness';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -118,12 +119,25 @@ describe('native Voice Actions through the canonical client owner', () => {
       expect(manager.getImageDestination(voiceAgentId)).toBe(destination);
       const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jCxoAAAAASUVORK5CYII=';
       const guidance = 'Look at the top corner.';
-      const images = [{ kind: 'image' as const, mimeType: 'image/png' as const, base64, annotation: { captureId: 'capture', guidance } }];
-      const firstText = 'What is in this picture?';
+      const picture = { kind: 'image', mimeType: 'image/png', base64 } as const;
+      const image = { width: 200, height: 100, scale: 1 };
+      const box = { id: 'my-box', kind: 'rectangle', color: 'blue', size: 'm', rect: { x: 20, y: 30, width: 40, height: 50 } } as const;
+      const arrow = { id: 'voice-arrow', kind: 'arrow', color: 'red', size: 'm', from: { x: 10, y: 20 }, to: { x: 30, y: 40 } } as const;
+      const markedPicture = { ...picture, annotation: {
+        captureId: 'capture', guidance, marks: { v: 1 as const, image, marks: [box] },
+        voiceMarks: { v: 1 as const, image, marks: [arrow] },
+      } };
+      const firstText = 'What is in my box?';
       const toolResult = formatVoiceToolResultsFollowUp({ toolResults: [] });
       const followUp = 'Summarize your answer';
-      for (const [index, userText] of [firstText, toolResult, followUp].entries()) {
-        const { streamId } = await manager.startTurnStream({ voiceAgentId, userText, ...(index < 2 ? { images } : {}) });
+      const turns = [
+        { userText: firstText, images: [markedPicture] },
+        { userText: toolResult, images: [markedPicture] },
+        { userText: followUp },
+        ...(supported ? [{ userText: 'Read this flattened picture.', images: [picture] }] : []),
+      ];
+      for (const [index, turn] of turns.entries()) {
+        const { streamId } = await manager.startTurnStream({ voiceAgentId, ...turn });
         const rejectsImage = index === 0 && !supported;
         if (!rejectsImage) {
           await native.waitForInputs(supported ? index + 1 : index);
@@ -148,15 +162,26 @@ describe('native Voice Actions through the canonical client owner', () => {
           expect(native.inputs).toHaveLength(0);
         }
       }
-      expect(pictures).toEqual(supported ? [[base64], [], []] : [[], []]);
-      const [last, tool, first] = native.inputs.map(input => input.input.text).reverse();
-      expect(last).toContain(followUp);
+      expect(pictures).toEqual(supported ? [[base64], [], [], [base64]] : [[], []]);
+      const [tool, later, flattened] = native.inputs.slice(supported ? 1 : 0).map(input => input.input.text);
+      expect(later).toContain(followUp);
       expect(tool).toContain(toolResult);
-      expect(last).not.toContain(guidance);
-      expect(tool).not.toContain(guidance);
+      for (const prompt of [tool, later, ...(supported ? [flattened] : [])]) {
+        expect(prompt).not.toContain(guidance);
+        expect(prompt).not.toContain(box.id);
+        expect(prompt).not.toContain(arrow.id);
+      }
       if (supported) {
+        const first = native.inputs[0]?.input.text;
         expect(first).toContain(firstText);
         expect(first).toContain(guidance);
+        const marks = first?.split('\n').find(line => line.startsWith('{"coordinateSpace":'));
+        expect(marks, 'separate picture marks in the Agent prompt').toBeDefined();
+        expect(JSON.parse(marks!)).toEqual({
+          coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
+          person: [{ ...box, rect: { x: 100, y: 300, width: 200, height: 500 } }],
+          voice: [{ ...arrow, from: { x: 50, y: 200 }, to: { x: 150, y: 400 } }],
+        });
       }
     } finally { await manager.dispose(); }
   });
