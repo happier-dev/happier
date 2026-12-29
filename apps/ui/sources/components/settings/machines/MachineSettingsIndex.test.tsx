@@ -456,7 +456,7 @@ it.each([
   const content = { getBoundingClientRect: () => ({ top: 0, left: 0, width, height: 900 }) };
   const screen = await renderScreen(page(false), {
     createNodeMock: element => {
-      if (element.type === 'ScrollView') return { getInnerViewRef: () => content };
+      if (String(element.type) === 'ScrollView') return { getInnerViewRef: () => content };
       const child: unknown = element.props.children;
       // The DOM boundary reports an empty, shrink-to-content metric cell at zero width before its first sample.
       const emptyCell = React.isValidElement<{ layout?: string; availability?: unknown }>(child)
@@ -2252,7 +2252,7 @@ describe('Presets in the Machines collection', () => {
     const content = { getBoundingClientRect: () => ({ top: 0, left: 0, width: 360, height: fleet.length * 48 }) };
     const screen = await renderScreen(<MachineCollectionRail />, {
       createNodeMock: element => {
-        if (element.type === 'ScrollView') return { getInnerViewRef: () => content };
+        if (String(element.type) === 'ScrollView') return { getInnerViewRef: () => content };
         const testID: unknown = element.props.testID;
         if (testID === 'settings.machines.row.srv_a.fleet-199') return { scrollIntoView: reveal };
         if (typeof testID === 'string' && testID.startsWith('settings.machines.rail.row-window.')) {

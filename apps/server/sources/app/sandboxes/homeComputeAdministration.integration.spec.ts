@@ -1092,13 +1092,13 @@ it('keeps custody of a Team provider computer across Account erasure sweeps duri
     const sawProviderSince = (index: number) => home.web.calls.slice(index).some(call => call.endsWith(`/sandboxes/${providerResourceId}`));
 
     const session = await db.session.create({ data: { accountId: member.id, tag: 'owned', metadata: '{}' } });
-    const message = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, content: {} } });
+    const message = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, content: { t: 'plain', v: {} } } });
     const foreign = await db.session.create({ data: { accountId: admin.id, tag: 'foreign', metadata: '{}' } });
     const artifact = await db.artifact.create({ data: {
         id: randomUUID(), accountId: member.id, header: Buffer.from('header'), headerVersion: 1,
         body: Buffer.from('body'), bodyVersion: 1, dataEncryptionKey: Buffer.from('key'),
     } });
-    await db.usageReport.create({ data: { accountId: member.id, key: 'test', data: {} } });
+    await db.usageReport.create({ data: { accountId: member.id, key: 'test', data: { tokens: { total: 0 }, cost: { total: 0 } } } });
     await db.uploadedFile.create({ data: { accountId: member.id, path: 'erasure-upload' } });
     const removeFile = vi.spyOn(blobFiles, 'deletePublicFile').mockResolvedValue(undefined);
     onTestFinished(() => { removeFile.mockRestore(); });

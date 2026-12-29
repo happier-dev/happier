@@ -444,7 +444,7 @@ describe("plugin Account data erasure", () => {
         await db.accountEmail.create({ data: { accountId, address: 'test@example.test', normalizedEmail: 'test@example.test' } });
         await db.accountSignIn.create({ data: { accountId, kind: 'interactive' } });
         await db.accountPushToken.create({ data: { accountId, token: 'test-push-token' } });
-        await db.usageReport.create({ data: { accountId, key: 'test', data: {} } });
+        await db.usageReport.create({ data: { accountId, key: 'test', data: { tokens: { total: 0 }, cost: { total: 0 } } } });
         const foreign = await db.session.create({ data: { accountId: viewerId, tag: 'foreign', metadata: '{}' } });
         await withAuthenticatedTestApp(app => { publicShareRoutes(app); }, async app => {
             const readAsOthers = async () => ({
