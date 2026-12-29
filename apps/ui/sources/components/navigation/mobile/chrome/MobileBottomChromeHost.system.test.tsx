@@ -168,7 +168,8 @@ afterEach(async () => {
     standardCleanup(); projectChrome = null; discussionChrome = null; sessionChrome = null; await connection?.dispose(); connection = undefined;
 });
 
-async function createHarness(workflowsPage = false) {
+async function createHarness(workflowsPage = false, gestureSettings = false) {
+    const { SessionGestureSettingsRows } = await import('@/components/settings/session/SessionGestureSettingsRows');
     const { WindowFoldMetricsProvider } = await import('@/utils/platform/useWindowFoldMetrics');
     const { MainAppTabStateProvider } = await import('./MainAppTabStateProvider');
     const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
@@ -178,6 +179,7 @@ async function createHarness(workflowsPage = false) {
             <InboxSummaryProvider><WindowFoldMetricsProvider><MainAppTabStateProvider>
                 <SessionCockpitChromeRegistryProvider><ProjectPublisher /><DiscussionPublisher /><SessionPublisher /><PresentedSessionChromeFixture />
                     {showPage && workflowsPage && route.pathname === '/workflows' ? <WorkflowsDestinationIndex /> : null}
+                    {gestureSettings && <SessionGestureSettingsRows />}
                     <MobileBottomChromeHost /></SessionCockpitChromeRegistryProvider>
             </MainAppTabStateProvider></WindowFoldMetricsProvider></InboxSummaryProvider>
         </InjectedAuthProvider>;
@@ -267,6 +269,24 @@ describe('Workflows Add through the native bar', () => {
 
 describe('system bottom chrome through the real host', () => {
     beforeEach(() => connect());
+
+    it('offers gestures for the current presenter and keeps the custom preference while it is hidden', async () => {
+        await act(async () => storage.setState({ settings: { ...storage.getState().settings, sessionSwitcherDragUpEnabled: false } }));
+        const h = await createHarness(false, true);
+        const row = (id: string) => h.screen.findByTestId(`settings-session-${id}-trigger`);
+        await h.setEdge('trailing');
+        expect(h.bars()).toHaveLength(1);
+        expect(row('swipeSideways')).toBeTruthy();
+        expect(row('pullAllTabs')).toBeTruthy();
+        expect(h.screen.findByTestId('settings-session-swipeSource:list')).toBeTruthy();
+        expect(h.screen.findByTestId('settings-session-dragUpSource:recent')).toBeNull();
+        for (const id of ['alwaysSwipe', 'dragUp', 'flick', 'holdToDock']) expect(row(id)).toBeNull();
+        await act(async () => storage.setState({ localSettings: { ...storage.getState().localSettings, systemTabBarEnabled: false } }));
+        expect(h.bars()).toHaveLength(0);
+        for (const id of ['alwaysSwipe', 'dragUp', 'flick', 'holdToDock']) expect(row(id)).toBeTruthy();
+        expect(h.screen.findByTestId('settings-session-dragUpSource:recent')).toBeTruthy();
+        expect(h.screen.findByTestId('settings-session-dragUp-switch')?.props.value).toBe(false);
+    });
 
     it('updates label visibility without replacing the native bar or losing accessible names', async () => {
         const h = await createHarness();

@@ -13,11 +13,9 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { useAuth } from '@/auth/context/AuthContext';
 import {
     useSetting,
-    useLocalSetting,
 } from '@/sync/domains/state/storage';
 import { useSurfaceRouteAnchor } from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
 import { isMobileWorkspaceCockpitEnabled } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
 import type { TabType } from '@/components/ui/navigation/tabTypes';
 import { TabBarNewSessionButton, TabBarPageCreateButton } from '@/components/ui/navigation/TabBarNewSessionButton';
@@ -39,8 +37,7 @@ import { PHONE_HOME_ROUTE } from '@/components/navigation/shell/PhoneHomeLogoBut
 import { useMainAppTabState } from './MainAppTabStateProvider';
 import { isWorkflowsTabRoutePathname, resolveMainTabPressRoute, resolveMobileBottomChromeModel } from './resolveMobileBottomChromeModel';
 import { usePageBarFoldsChrome } from './pageBarChromeFold';
-import { resolveMobileBottomChromePresenter } from './resolveMobileBottomChromePresenter';
-import { systemTabBarAvailable } from './SystemTabBar';
+import { useMobileBottomChromePresenter } from './useMobileBottomChromePresenter';
 import { SystemMobileBottomChrome, type SystemMobileBottomChromeModel } from './SystemMobileBottomChrome';
 import { usePublishPresentedBottomChrome } from './presentedBottomChrome';
 
@@ -125,12 +122,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     const params = useGlobalSearchParams<Record<string, string | string[]>>();
     const auth = useAuth();
     const deviceType = useDeviceType();
-    const foldMetrics = useWindowFoldMetrics();
-    const systemTabBarEnabled = useLocalSetting('systemTabBarEnabled');
-    const presenter = resolveMobileBottomChromePresenter({
-        platform: Platform.OS, bridgeAvailable: systemTabBarAvailable,
-        verticalBarEdge: foldMetrics?.verticalBarEdge ?? null, enabled: systemTabBarEnabled, deviceType,
-    });
+    const presenter = useMobileBottomChromePresenter(deviceType);
     const reduceMotion = useReducedMotionPreference();
     const { activeTab, setActiveTab } = useMainAppTabState();
     const mobileWorkspaceExperience = useSetting('mobileWorkspaceExperienceV1');
