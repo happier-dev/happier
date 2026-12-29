@@ -634,9 +634,11 @@ function SessionInfoContent({
     attentionStanding.policy,
     sessionSettingsKey,
   );
+  const followRowTestId = 'session-info-follow';
   const followEditor = useAccountSessionFollowEditorHost({
     serverId: sessionServerId,
     sessionId: session.id,
+    triggerTestId: followRowTestId,
   });
   // Follow opens the one shared editor (header chip, menu and People use the same host) through the
   // Session Action, so an Agent and this row reach it the same way.
@@ -1388,7 +1390,7 @@ function SessionInfoContent({
           {followEditor.enabled ? (
             <View ref={followEditor.anchorRef} collapsable={false}>
               <Item
-                testID="session-info-follow"
+                testID={followRowTestId}
                 title={t('sessionPages.info.follow')}
                 icon={<Icon name="bell" />}
                 pressableRef={followEditor.triggerRef}

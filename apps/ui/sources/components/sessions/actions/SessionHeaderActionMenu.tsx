@@ -309,6 +309,7 @@ const WEB_MENU_TRIGGER_STYLE: React.CSSProperties = {
   WebkitAppearance: 'none',
 };
 const WEB_MENU_TRIGGER_RESTING_STYLE = { width: SESSION_HEADER_ACTION_SIZE_PX, height: SESSION_HEADER_ACTION_SIZE_PX };
+const SESSION_HEADER_MENU_TRIGGER_TEST_ID = 'session-header-action-menu-trigger';
 
 /**
  * The header ⋯ on the web is a native `button` (its click opens the menu from the keyboard and the
@@ -329,7 +330,7 @@ function SessionHeaderMenuWebTrigger(props: Readonly<{
   const webTriggerProps: WebActionMenuTriggerProps = {
     type: 'button',
     ref: (node) => { props.triggerRef.current = node as unknown as View; },
-    'data-testid': 'session-header-action-menu-trigger',
+    'data-testid': SESSION_HEADER_MENU_TRIGGER_TEST_ID,
     role: 'button',
     'aria-label': props.label,
     onClick: (event) => {
@@ -1546,7 +1547,12 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
   const followAnchorRef = React.useMemo(() => ({
     get current() { return followChipAnchorRef.current ?? menuAnchorRef.current; },
   }) as React.RefObject<View | null>, []);
-  const followEditor = useAccountSessionFollowEditorHost({ serverId: sessionServerId ?? null, sessionId: props.sessionId, anchorRef: followAnchorRef });
+  const followEditor = useAccountSessionFollowEditorHost({
+    serverId: sessionServerId ?? null,
+    sessionId: props.sessionId,
+    anchorRef: followAnchorRef,
+    triggerTestId: SESSION_HEADER_MENU_TRIGGER_TEST_ID,
+  });
   // A tight header (the band's measured compact fit: a narrow pane, a session column beside the editor) folds
   // Follow into ⋯, where its row stays and the editor anchors, so the title keeps its room. A phone keeps the icon.
   const headerCompact = useDetailsTabHeaderActionsCompact();
@@ -1625,9 +1631,9 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
           compact={followChipCompact}
           anchorRef={followChipAnchorRef}
           open={followEditor.open}
-          onPress={focusReturnRef => followEditor.openEditor({
+          onPress={(focusReturnRef, openerTestId) => followEditor.openEditor({
             address: { serverId: sessionServerId, sessionId: props.sessionId }, archived: session.archivedAt != null,
-          }, focusReturnRef)}
+          }, focusReturnRef, openerTestId)}
         />
       ) : null}
       {followEditor.editor}
@@ -1660,7 +1666,7 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
           <SessionHeaderActionButton
             controlRef={(node) => { followEditor.triggerRef.current = node as unknown as View | null; }}
             onPress={toggle}
-            testID="session-header-action-menu-trigger"
+            testID={SESSION_HEADER_MENU_TRIGGER_TEST_ID}
             accessibilityLabel={label}
           >
             {icon}

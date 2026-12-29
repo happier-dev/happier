@@ -13,6 +13,8 @@ import { t } from '@/text';
 import { readSessionFollowHeaderPreset, sessionFollowPresetLabel } from './sessionFollowHeaderPreset';
 import { useSessionFollowDisplayRules } from './useSessionFollowDisplayPreset';
 
+const FOLLOW_CHIP_TEST_ID = 'session-header-follow-chip';
+
 /**
  * The session header's Follow chip (lab P2-A): how much you hear about this session, opening the one
  * shared Follow editor. Wide headers show the level ("Important ⌄"); folded phone headers keep the
@@ -25,7 +27,7 @@ export function SessionFollowHeaderChip(
     compact: boolean;
     anchorRef: React.RefObject<View | null>;
     open: boolean;
-    onPress: (focusReturnRef: React.RefObject<HappierFocusable | null>) => void;
+    onPress: (focusReturnRef: React.RefObject<HappierFocusable | null>, openerTestId: string) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -33,7 +35,7 @@ export function SessionFollowHeaderChip(
   const bindControl = React.useCallback((control: HappierFocusable | null) => {
     focusReturnRef.current = control;
   }, []);
-  const press = () => props.onPress(focusReturnRef);
+  const press = () => props.onPress(focusReturnRef, FOLLOW_CHIP_TEST_ID);
   const row = useSessionListRenderableWithServerScope(props.serverId, props.sessionId);
   const { defaults, matchedPolicy } = useSessionFollowDisplayRules(props.serverId, props.sessionId, row);
   const preset = useSessionSelector(
@@ -53,7 +55,7 @@ export function SessionFollowHeaderChip(
     <View ref={props.anchorRef} collapsable={false}>
       {props.compact ? (
         <IconButton
-          testID="session-header-follow-chip"
+          testID={FOLLOW_CHIP_TEST_ID}
           icon={glyph}
           variant="plain"
           accessibilityLabel={t('session.follow.editor.title')}
@@ -66,7 +68,7 @@ export function SessionFollowHeaderChip(
         />
       ) : (
         <ToolbarButton
-          testID="session-header-follow-chip"
+          testID={FOLLOW_CHIP_TEST_ID}
           label={label}
           icon={glyph}
           trailing={
