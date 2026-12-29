@@ -2288,6 +2288,85 @@ describe("Polar billing end to end on a real database", () => {
         }
     });
 
+    it.each(["listed", "omitted", "omitted before source readback", "independent purchase"] as const)(
+        "keeps the original Supporter number when Restore follows a refund (%s)", async readback => {
+            const independent = readback === "independent purchase";
+            const from = await db.account.create({ data: { publicKey: randomUUID() } });
+            const to = await db.account.create({ data: { publicKey: randomUUID() } });
+            const product = "supporter-once";
+            const first = { id: randomUUID(), store_transaction_id: randomUUID(), purchase_date: "2025-05-01T10:00:00Z",
+                store: "app_store", is_sandbox: false };
+            const next = { ...first, id: randomUUID(), store_transaction_id: randomUUID(), purchase_date: "2025-06-01T10:00:00Z" };
+            const snapshot = (purchases: Array<typeof first & { refunded_at?: string }>) => ({
+                entitlements: purchases.length ? { supporter: { product_identifier: product } } : {},
+                subscriptions: {}, non_subscriptions: purchases.length ? { [product]: purchases } : {},
+            });
+            const state = new Map([[from.id, snapshot([first])]]);
+            const polar = createFakePolar();
+            const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
+            const app = await buildApp(env, async (input, init) => {
+                const url = new URL(String(input));
+                if (url.hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+                const subscriber = state.get(decodeURIComponent(url.pathname.split("/").at(-1) ?? ""));
+                return subscriber ? Response.json({ subscriber }) : new Response(null, { status: 404 });
+            });
+            const webhook = async (event: Record<string, unknown>) => {
+                const response = await app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                    headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event: { environment: "PRODUCTION", ...event } } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            const event = (purchase: typeof first) => ({
+                id: randomUUID(), app_user_id: from.id, store: "APP_STORE", product_id: product,
+                transaction_id: purchase.store_transaction_id, purchased_at_ms: Date.parse(purchase.purchase_date),
+                price_in_purchased_currency: 10, currency: "USD",
+                event_timestamp_ms: Date.now(), entitlement_ids: ["supporter"], expiration_at_ms: null,
+            });
+            const record = (accountId: string) => db.supporterRecord.findUnique({ where: { accountId } });
+            try {
+                await webhook({ ...event(first), type: "NON_RENEWING_PURCHASE" });
+                const original = await record(from.id);
+                expect(original).toMatchObject({ number: expect.any(Number), revokedAt: null, grantedAt: new Date(first.purchase_date) });
+                state.set(independent ? to.id : from.id, snapshot(independent ? [next] : [first, next]));
+                await webhook({ ...event(next), app_user_id: independent ? to.id : from.id, type: "NON_RENEWING_PURCHASE" });
+                const refund = { ...event(first), price_in_purchased_currency: -10, type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT" };
+                if (readback === "omitted") {
+                    state.set(from.id, snapshot([next]));
+                    await webhook(refund);
+                    expect(await record(from.id)).toMatchObject({ number: original!.number, grantedAt: new Date(next.purchase_date) });
+                }
+
+                state.set(from.id, snapshot([]));
+                state.set(to.id, snapshot(readback === "listed" || independent
+                    ? [{ ...first, refunded_at: "2025-06-02T10:00:00Z" }, next] : [next]));
+                const headers = { "x-test-user-id": to.id };
+                const restore = async () => {
+                    const response = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json()).supporter;
+                };
+                const provisional = await restore();
+                expect(provisional).toMatchObject({ active: true, since: Date.parse(next.purchase_date) });
+                expect(provisional.number).toBeGreaterThan(original!.number!);
+                if (readback === "omitted before source readback") await webhook(refund);
+                const transfer = { type: "TRANSFER", transferred_from: [from.id], transferred_to: [to.id] };
+                for (const delivery of [transfer, transfer]) {
+                    await webhook(delivery);
+                    expect(await restore()).toMatchObject({ active: true,
+                        number: independent ? provisional.number : original!.number, since: Date.parse(next.purchase_date) });
+                    if (independent) {
+                        expect(await record(from.id)).toMatchObject({ number: original!.number, revokedAt: expect.any(Date) });
+                    } else {
+                        expect(await record(from.id)).toBeNull();
+                        expect(await db.supporterRecord.findUnique({ where: { number: provisional.number! } }))
+                            .toMatchObject({ accountId: null, revokedAt: expect.any(Date) });
+                    }
+                }
+            } finally {
+                await app.close();
+            }
+        },
+    );
+
     it("the highest live plan wins, and an unbacked manual column expires when no source is live", async () => {
         const polar = createFakePolar();
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);

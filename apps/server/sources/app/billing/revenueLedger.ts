@@ -616,6 +616,19 @@ export async function recordRevenueCatEvent(
     }, { isolationLevel: 'Serializable' });
 }
 
+/** Earlier authentic Store receipts retain their payer when purchases move between Accounts. */
+export async function hasRevenueCatPurchaseReceiptInTx(tx: Tx, purchase: Readonly<{
+    accountId: string; transactionId: string; productId: string;
+}>): Promise<boolean> {
+    return await tx.billingRevenueEntry.findFirst({
+        where: {
+            provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE, accountId: purchase.accountId,
+            providerTransactionId: purchase.transactionId, featureKey: purchase.productId,
+        },
+        select: { id: true },
+    }) !== null;
+}
+
 async function findRevenueCatPurchaseInTx(tx: Tx, transaction: Readonly<{
     provider: string; providerTransactionId: string; currency: string;
 }>, purchasedAt: Date): Promise<string | null> {

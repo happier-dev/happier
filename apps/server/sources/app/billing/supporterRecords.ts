@@ -75,7 +75,7 @@ type SupporterGrant = Readonly<{ kind: string | null; grantedAt: Date | null }>;
 /** A store restore moves the number while the destination owns the resulting record. */
 export async function transferSupporterRecordInTx(
     tx: Tx, from: string, to: string, replacement?: Readonly<{
-        matches: (source: SupporterGrant, target: SupporterGrant) => boolean;
+        matches: (source: SupporterGrant, target: SupporterGrant) => boolean | Promise<boolean>;
         now: Date;
     }>,
 ): Promise<boolean> {
@@ -90,7 +90,7 @@ export async function transferSupporterRecordInTx(
     if (!source || source.number === null || source.kind === "github_sponsor") return false;
     if (!toCode && !target && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
     if (target?.number != null) {
-        if (!replacement?.matches(source, target)) return false;
+        if (!replacement || !await replacement.matches(source, target)) return false;
         // Keep the issued number in the allocator. The reserved value is outside the public code grammar.
         await tx.supporterRecord.update({
             where: { id: target.id },
@@ -168,8 +168,8 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     /** Set when `ref` is a supporter code carried from another server. */
     code: string | null;
     facts: SupporterPurchaseFacts;
-    /** Refunded Store purchases verified at the destination of a transfer from this ref. */
-    transferredRefundPurchaseDates?: readonly number[];
+    /** Verified Store purchase refunds for this grant, including evidence from a transfer counterpart. */
+    refundedStandalonePurchaseDates?: readonly number[];
     now: Date;
 }>): Promise<Readonly<{ changed: boolean; revokedNow: boolean }>> {
     const existing = params.accountId
@@ -184,8 +184,8 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     const independentlyEarned = existing?.kind === "github_sponsor" && existing.revokedAt === null;
     // An empty provider read cannot restore a refunded purchase. Keep its revocation until
     // there is positive purchase evidence again.
-    const transferredPurchaseRevoked = !facts.earned && existing?.kind === "supporter_once" && existing.grantedAt !== null
-        && params.transferredRefundPurchaseDates?.includes(existing.grantedAt.getTime());
+    const grantStandaloneRefunded = existing?.kind === "supporter_once" && existing.grantedAt !== null
+        && params.refundedStandalonePurchaseDates?.includes(existing.grantedAt.getTime()) === true;
     // The Store reports only a subscription's latest period. A standing grant with another date than
     // the refunded periods was paid by a period that still counts; it moves with the record at a transfer.
     const grantPeriodRefunded = existing?.grantedAt != null
@@ -193,7 +193,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     const earnedByOtherPeriod = facts.revokedByPeriodsOnly === true && existing?.revokedAt === null
         && existing.grantedAt !== null && !grantPeriodRefunded;
     let revokedAt = existing?.revokedAt ?? null;
-    if (((facts.revoked && !earnedByOtherPeriod) || transferredPurchaseRevoked) && !independentlyEarned) revokedAt ??= params.now;
+    if (((facts.revoked && !earnedByOtherPeriod) || (!facts.earned && grantStandaloneRefunded)) && !independentlyEarned) revokedAt ??= params.now;
     else if (facts.earned) revokedAt = null;
     const grantedAt = facts.firstPurchaseAt ?? params.now;
     const recurringSince = facts.recurringActive ? facts.latestRecurringPurchaseAt ?? null : null;
@@ -227,7 +227,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     if (purchased && !independentlyEarned && existing.kind !== facts.kind) data.kind = facts.kind;
     // When the purchase that earned the grant was refunded, the one that earns it now dates it, under the same number.
     if (purchased && (existing.grantedAt === null || (facts.earned && !independentlyEarned
-        && (existing.revokedAt !== null || grantPeriodRefunded) && existing.grantedAt.getTime() !== grantedAt.getTime()))) data.grantedAt = grantedAt;
+        && (existing.revokedAt !== null || grantPeriodRefunded || grantStandaloneRefunded) && existing.grantedAt.getTime() !== grantedAt.getTime()))) data.grantedAt = grantedAt;
     if (existing.recurringActive !== facts.recurringActive) {
         data.recurringActive = facts.recurringActive;
         data.recurringSince = recurringSince;

@@ -172,6 +172,8 @@ function findRevenueCatSupporterRefundPurchase(
     return dateMatch;
 }
 
+type StoreSupporterPurchase = Readonly<{ purchasedAt: number; productId: string; transactionId: string | null }>;
+
 /**
  * Entitlement ids identify Happier products. Only production purchases earn a permanent number.
  * `sandboxEarnsSupporter` is the operator's exception for named test accounts, so the whole
@@ -182,7 +184,8 @@ export function deriveRevenueCatFacts(
     options: Readonly<{ sandboxEarnsSupporter?: boolean; supporterRefunds?: readonly RevenueCatSupporterRefund[] }> = {},
 ): DerivedBillingFacts & {
     planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
-    paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[]; standaloneSupporterPurchasedAt: number | null;
+    paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[];
+    standaloneSupporterPurchase: StoreSupporterPurchase | null;
     refundedStandaloneSupporterPurchaseDates: readonly number[];
     queue: Readonly<{ livePlanSubscriptionCount: number; cancelling: boolean; cancelAt: string | null }>;
 } {
@@ -205,7 +208,7 @@ export function deriveRevenueCatFacts(
     let cancelAt: Date | null = null;
     const paidPlans: PaidPlan[] = [];
     const refundedPaidPlans: PaidPlan[] = [];
-    let standaloneSupporterPurchasedAt: number | null = null;
+    let standaloneSupporterPurchase: StoreSupporterPurchase | null = null;
     const refundedStandaloneSupporterPurchaseDates: number[] = [];
     const paidEnds: (Date | null)[] = [];
     const refunds = options.supporterRefunds?.filter(notice => !notice.reversed
@@ -243,8 +246,12 @@ export function deriveRevenueCatFacts(
         const purchases = listedPurchases.filter((item, index) => !refundedIndexes.has(index) && (sandboxEarns || !item.is_sandbox));
         const activePurchases = purchases.filter(item => !item.refunded_at);
         if (kind === "supporter" && activePurchases.length === 1) {
-            const purchasedAt = Date.parse(activePurchases[0]!.purchase_date);
-            if (Number.isFinite(purchasedAt)) standaloneSupporterPurchasedAt = purchasedAt;
+            const purchase = activePurchases[0]!;
+            const purchasedAt = Date.parse(purchase.purchase_date);
+            if (Number.isFinite(purchasedAt)) standaloneSupporterPurchase = {
+                purchasedAt, productId: entitlement.product_identifier,
+                transactionId: purchase.store_transaction_id == null ? null : String(purchase.store_transaction_id),
+            };
         }
         const expiry = subscription?.expires_date ? new Date(subscription.expires_date) : null;
         const grace = subscription?.grace_period_expires_date ? new Date(subscription.grace_period_expires_date) : null;
@@ -304,7 +311,7 @@ export function deriveRevenueCatFacts(
         || candidate.endsAt?.getTime() === lastPeriodByStore.get(candidate.source));
     return {
         ...combineBillingFacts(facts, planOrder), planCandidates: currentCandidates, subscriberTerms,
-        paid: { plans: paidPlans, endedAt: latestDate(paidEnds) }, refundedPaidPlans, standaloneSupporterPurchasedAt,
+        paid: { plans: paidPlans, endedAt: latestDate(paidEnds) }, refundedPaidPlans, standaloneSupporterPurchase,
         refundedStandaloneSupporterPurchaseDates,
         queue: { livePlanSubscriptionCount: liveOwnedStores.size, cancelling, cancelAt: cancelAt?.toISOString() ?? null },
     };

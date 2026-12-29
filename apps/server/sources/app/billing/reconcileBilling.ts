@@ -26,7 +26,7 @@ import { hasCompletedPolarCheckoutSubscription, findAccountPolarCheckoutOrder, i
 import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber, RevenueCatSupporterRefund } from "./revenueCatClient";
-import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
+import { hasRevenueCatPurchaseReceiptInTx, recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import {
     earnCustomerReferralRewardInTx,
     removeRevokedPolarReferralCredits,
@@ -447,10 +447,11 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     }, { isolationLevel: "Serializable" });
     // Never call Polar while holding the Always-On capacity DB lock.
     const snapshots = await Promise.all([read(first), ...rest.map(read)]);
-    const derive = async (tx: Tx, snapshot: Awaited<ReturnType<typeof read>>) => {
+    const derive = async (tx: Tx, snapshot: Awaited<ReturnType<typeof read>>, readTransferRefunds: boolean) => {
         const { id, polar, subscriber } = snapshot;
         const supporterProduct = subscriber?.entitlements.supporter?.product_identifier;
-        const supporterRefunds = (id === first && (notice || rest.length > 0)) || (supporterProduct && subscriber?.non_subscriptions[supporterProduct]?.length)
+        const supporterRefunds = readTransferRefunds || (id === first && (notice || rest.length > 0))
+            || (supporterProduct && subscriber?.non_subscriptions[supporterProduct]?.length)
             ? await readRevenueCatSupporterRefundsInTx(tx, id) : undefined;
         const revenueCat = deriveRevenueCatFacts(subscriber, plans, now, {
             sandboxEarnsSupporter: sandboxSupporterRefs.has(id),
@@ -488,7 +489,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             for (const snapshot of snapshots) {
                 const epoch = issuedEpochByRef.get(snapshot.id) ?? 0;
                 if (!await acceptBillingReconcileEpochInTx(tx, snapshot.id, epoch)) continue;
-                freshEntries.push(await derive(tx, snapshot));
+                const restored = freshEntries[0];
+                const readTransferRefunds = rest.length === 1 && snapshot.id === rest[0] && restored?.id === first
+                    && restored.revenueCat.standaloneSupporterPurchase !== null;
+                freshEntries.push(await derive(tx, snapshot, readTransferRefunds));
             }
             const recovery: ObservedAlwaysOnAddOnChanges[] = [];
             if (freshEntries.length === 0) return { changed: false, recovery };
@@ -496,7 +500,11 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             let movedFrom: string | null = null;
             let periodTransfer: { from: string; at: Date } | null = null;
             const [destination, ...verifiedSources] = freshEntries;
-            const refundSource = destination?.id === first && rest.length === 1 ? verifiedSources[0]?.id : undefined;
+            const refundSource = destination?.id === first && rest.length === 1 ? verifiedSources[0] : undefined;
+            const transferRefundDates = refundSource && destination ? [
+                ...refundSource.revenueCat.refundedStandaloneSupporterPurchaseDates,
+                ...destination.revenueCat.refundedStandaloneSupporterPurchaseDates,
+            ] : undefined;
             if (destination?.id === first && verifiedSources.length > 0) {
                 const { revenueCat, subscriberFacts } = destination;
                 const current = subscriberFacts.paid.plan;
@@ -517,15 +525,23 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                         if (source.facts.supporter.earned) continue;
                         const moved = await transferSupporterRecordInTx(tx, source.id, destination.id, {
                             now,
-                            matches: (prior, restored) => {
+                            matches: async (prior, restored) => {
                                 // The signed transfer names the predecessor. Match both grants to its Store purchase
                                 // before replacing a number assigned by an earlier Restore.
                                 if (destination.polarSupporter.earned) return false;
                                 const grantedAt = prior.grantedAt?.getTime();
                                 if (prior.kind === "supporter_once" && restored.kind === "supporter_once") {
-                                    const standalonePurchase = revenueCat.standaloneSupporterPurchasedAt;
-                                    return rest.length === 1 && standalonePurchase !== null
-                                        && grantedAt === standalonePurchase && restored.grantedAt?.getTime() === standalonePurchase;
+                                    const standalonePurchase = revenueCat.standaloneSupporterPurchase;
+                                    if (rest.length !== 1 || !standalonePurchase
+                                        || restored.grantedAt?.getTime() !== standalonePurchase.purchasedAt) return false;
+                                    if (grantedAt === standalonePurchase.purchasedAt) return true;
+                                    // A refunded predecessor date alone says nothing about who paid for the surviving purchase.
+                                    return grantedAt !== undefined && transferRefundDates?.includes(grantedAt) === true
+                                        && standalonePurchase.transactionId !== null
+                                        && hasRevenueCatPurchaseReceiptInTx(tx, {
+                                            accountId: source.id, transactionId: standalonePurchase.transactionId,
+                                            productId: standalonePurchase.productId,
+                                        });
                                 }
                                 return source.id === from
                                     && prior.kind === "plan" && restored.kind === "plan"
@@ -545,7 +561,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             let checkoutReceipt: BillingCheckoutReceiptV1 | undefined;
             let verifiedPolarSubscriptions: readonly PolarSubscription[] | undefined;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, providerPlans, subscriberFacts, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer } of freshEntries) {
+            for (const { id, facts, revenueCat, providerPlans, subscriberFacts, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -554,8 +570,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     accountId: account?.id ?? null,
                     code: account ? null : id,
                     facts: facts.supporter,
-                    transferredRefundPurchaseDates: id === refundSource
-                        ? destination?.revenueCat.refundedStandaloneSupporterPurchaseDates : undefined,
+                    refundedStandalonePurchaseDates: id === refundSource?.id || (id === first && movedFrom === refundSource?.id)
+                        ? transferRefundDates : revenueCat.refundedStandaloneSupporterPurchaseDates,
                     now,
                 });
                 changed ||= supporter.changed;
