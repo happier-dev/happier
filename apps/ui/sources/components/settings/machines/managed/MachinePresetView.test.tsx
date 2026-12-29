@@ -991,6 +991,30 @@ describe('reachable preset detail', () => {
       expect(screen.getTextContent()).toContain(shown);
     } finally { await screen.unmount(); }
   });
+  it.each(['native_delete_blocked', 'fly_preparation_app_not_empty'])('shows retirement failure %s alongside the usable replacement', async code => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    const { replaceManagedMachinePresetPreparationV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+    const stored = createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } });
+    const artifact = { contributionRef: preset.launch.provider, schemaVersion: preset.launch.schemaVersion, value: { image: 'replacement' } };
+    const ready = replaceManagedMachinePresetPreparationV1({ presetId: preset.id, mode: 'plain', content: stored.content, expectedOperationId: null,
+      prepared: { operationId: 'replacement-build', status: 'ready', code, artifact, artifactSizeBytes: 1024,
+        previousImage: { operationId: 'original-build', artifact: { ...artifact, value: { image: 'original' } },
+          cliIdentity: 'original-cli', cliBinaryPath: '/usr/local/bin/happier' },
+        binding: { machineId: 'prepare-host', cliIdentity: 'supplier-identity', credentialConfigurations: [], configuration: {
+          launch: { provider: preset.launch.provider, schemaVersion: preset.launch.schemaVersion, choices: preset.launch.choices } } } } });
+    if (!ready) throw new Error('Expected the replacement preparation report');
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: { ...stored, content: ready.content } } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.preparation.retry')).not.toBeNull());
+      expect(screen.findByTestId('machine-preset.preparation.storage')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('The previous image couldn’t be deleted.');
+      await screen.pressByTestIdAsync('machine-preset.preparation-details-toggle');
+      expect(screen.getTextContent()).toContain(code);
+    } finally { await screen.unmount(); }
+  });
+
   it('offers the existing in-place Review when preset preparation Stop awaits approval and cancels its actual builder after confirmation', async () => {
     const serverId = await seed();
     const scopeId = await seedConfiguration(serverId);

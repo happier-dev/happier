@@ -684,6 +684,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareFailedConnection: "Die Verbindung zum Anbieter brach ab, bevor das Image gebaut war.",
         prepareFailedRefused: "Der Anbieter hat den Bau des Images abgelehnt.",
         prepareFailedCommand: "Beim Bauen des Images ist ein Befehl fehlgeschlagen.",
+        preparePreviousImageCleanupFailed: "Das vorherige Image konnte nicht gelöscht werden.",
         prepareFailedStopped: "Der Bau des Images wurde vorzeitig beendet.",
         prepareBuild: "Jetzt erstellen",
         prepareRebuild: "Neu erstellen",

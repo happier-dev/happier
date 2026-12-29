@@ -684,6 +684,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareFailedConnection: "Соединение с провайдером прервалось до завершения сборки образа.",
         prepareFailedRefused: "Провайдер отказался собирать образ.",
         prepareFailedCommand: "Во время сборки образа одна из команд завершилась с ошибкой.",
+        preparePreviousImageCleanupFailed: "Не удалось удалить предыдущий образ.",
         prepareFailedStopped: "Сборка образа остановилась до завершения.",
         prepareBuild: "Создать сейчас",
         prepareRebuild: "Пересоздать",

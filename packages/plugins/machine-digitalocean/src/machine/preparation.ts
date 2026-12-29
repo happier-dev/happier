@@ -20,6 +20,7 @@ type Artifact = ProtocolSchemaOutput<typeof DigitalOceanPreparedArtifactSchema>;
 type Operation = ProtocolSchemaOutput<typeof DigitalOceanPreparationOperationSchema>;
 type BuildResult = ReturnType<typeof PREPARATION_SCHEMAS.buildResult.parse>;
 type InspectResult = ReturnType<typeof PREPARATION_SCHEMAS.inspectResult.parse>;
+const activeBuilds = new Set<string>();
 type DestroyResult = ReturnType<typeof PREPARATION_SCHEMAS.destroyResult.parse>;
 const nativeId = z.int().check(z.gt(0));
 const dropletSchema = z.extend(nativeDropletSchema, { snapshot_ids: z.array(nativeId) });
@@ -172,12 +173,22 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
     return { kind: 'ready', artifact: reference({ operationTag: operation.operationTag, dropletId: parse(nativeId, Number(snapshot.resource_id)),
       snapshotId: snapshot.id, launch: { ...operation.launch, imageId } }) };
   }
+  async function snapshotActions(source: Source) {
+    const actions = await collection('/droplets/' + source.id + '/actions', 'actions', nativeActionSchema);
+    if (actions.some(action => action.resource_id !== source.id)) throw new PreparationError('digitalocean_preparation_identity_mismatch');
+    return actions.filter(action => action.type === 'snapshot');
+  }
   async function inspect(input: { nativeOperation: Operation } | { operationId: string; launch: DropletLaunchV1 }): Promise<InspectResult> {
     let operation = 'nativeOperation' in input ? DigitalOceanPreparationOperationSchema.parse(input.nativeOperation) : operationFor(input.operationId, input.launch);
+    if (activeBuilds.has(operation.operationTag)) return { kind: 'pending', nativeOperationRef: reference(operation) };
     try {
       const found = await locate(operation); operation = found.operation;
-      if (found.snapshot && found.source) return { kind: 'failed', code: 'digitalocean_preparation_cleanup_required', nativeOperationRef: reference(operation) };
-      if (found.source) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      if (found.source) {
+        if (!found.snapshot && (await snapshotActions(found.source)).some(action => action.status === 'in-progress')) {
+          return { kind: 'pending', nativeOperationRef: reference(operation) };
+        }
+        return { kind: 'failed', code: 'digitalocean_preparation_cleanup_required', nativeOperationRef: reference(operation) };
+      }
       return found.snapshot ? ready(found.snapshot, operation) : { kind: 'absent' };
     }
     catch (error) {
@@ -189,6 +200,9 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
     const definition = DigitalOceanPreparationInputSchema.parse(input.input);
     let operation = operationFor(input.operationId, definition.launch.choices);
     let allocated = false;
+    const buildKey = operation.operationTag;
+    if (activeBuilds.has(buildKey)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+    activeBuilds.add(buildKey);
     try {
       const cloudInit = userData(definition);
       // Official droplets_create user_data contract: plain text, at most 64 KiB.
@@ -228,7 +242,7 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
         if (result.kind === 'absent') throw new PreparationError('digitalocean_preparation_source_absent');
         await options.waitForObservation();
       }
-    } catch (error) { return failure(error, operation, !allocated); }
+    } catch (error) { return failure(error, operation, !allocated); } finally { activeBuilds.delete(buildKey); }
   }
   async function destroy(input: { artifact?: Artifact; nativeOperation?: Operation }): Promise<DestroyResult> {
     const artifact = input.artifact && DigitalOceanPreparedArtifactSchema.parse(input.artifact);
@@ -237,14 +251,12 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
     try {
       let found = await locate(operation); operation = found.operation;
       if (found.source) {
-        const source = found.source;
-        const actions = await collection('/droplets/' + source.id + '/actions', 'actions', nativeActionSchema);
-        if (actions.some(action => action.resource_id !== source.id)) throw new PreparationError('digitalocean_preparation_identity_mismatch');
+        const actions = await snapshotActions(found.source);
         // A snapshot still being produced must settle before its source is removed,
         // or a newly materialized image could escape this cleanup operation.
-        if (actions.some(action => action.type === 'snapshot' && action.status === 'in-progress')) return { kind: 'pending', nativeOperationRef: reference(operation) };
+        if (actions.some(action => action.status === 'in-progress')) return { kind: 'pending', nativeOperationRef: reference(operation) };
         // The capture may have completed after the first read of the source's snapshot IDs.
-        if (!found.snapshot && !operation.snapshotId && actions.some(action => action.type === 'snapshot' && action.status === 'completed')) {
+        if (!found.snapshot && !operation.snapshotId && actions.some(action => action.status === 'completed')) {
           found = await locate(operation);
           operation = found.operation;
         }

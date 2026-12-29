@@ -684,6 +684,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareFailedConnection: "映像建置完成前，與提供者的連線已中斷。",
         prepareFailedRefused: "提供者拒絕建置映像。",
         prepareFailedCommand: "建置映像時有指令執行失敗。",
+        preparePreviousImageCleanupFailed: "無法刪除上一版本的映像。",
         prepareFailedStopped: "映像建置在完成前停止了。",
         prepareBuild: "立即建置",
         prepareRebuild: "重新建置",

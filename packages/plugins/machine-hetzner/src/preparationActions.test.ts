@@ -195,12 +195,26 @@ describe('Hetzner credential-free preparation through public Actions', () => {
     } finally { await kit.dispose(); }
   });
 
-  it('leaves unsuccessful setup pending, supports cancellation and deletes the exact owned build', async () => {
+  it('retains a running server for cleanup when its lost create never submitted an image', async () => {
+    const native = fixture({ lostCreate: true, setupPending: true }), kit = await kitFor(native);
+    try {
+      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toMatchObject({ kind: 'unknown' });
+      const recovered = await kit.invokeAction('prepare-inspect', { operationId: operation.operationId, launch }, { surface: 'plugin' });
+      expect(recovered).toMatchObject({ kind: 'failed', code: 'native_preparation_interrupted', nativeOperationRef: ref(operation) });
+      if (recovered.kind !== 'failed') throw new Error('Expected retained server cleanup');
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: recovered.nativeOperationRef }, { surface: 'plugin' }))
+        .toEqual({ kind: 'confirmed' });
+      expect(native.resources()).toEqual({ server: false, image: false, ip: false });
+      expect(native.calls.filter(call => call.method === 'POST').map(call => call.path)).toEqual(['/v1/servers']);
+    } finally { await kit.dispose(); }
+  });
+
+  it('retains a cancelled setup for cleanup and deletes the exact owned build', async () => {
     const native = fixture({ setupPending: true }), kit = await kitFor(native);
     try {
       await expect(kit.invokeAction('prepare-build', input, { surface: 'plugin' })).rejects.toMatchObject({ data: { code: 'plugin_action_aborted' } });
       const inspected = await kit.invokeAction('prepare-inspect', { operationId: operation.operationId, launch }, { surface: 'plugin' });
-      expect(inspected).toMatchObject({ kind: 'pending', nativeOperationRef: ref(operation) });
+      expect(inspected).toMatchObject({ kind: 'failed', code: 'native_preparation_interrupted', nativeOperationRef: ref(operation) });
       expect(native.calls.some(call => call.path.endsWith('/create_image'))).toBe(false);
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: ref(operation) }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(native.resources()).toEqual({ server: false, image: false, ip: false });

@@ -91,11 +91,11 @@ describe('Crabbox native clean cloud preparation', () => {
   it('keeps a source with unknown script completion visible and never repeats its installer', async () => {
     const h = fixture({ loseScriptReply: true });
     expect(await h.client.build('cloud-lost-script', input)).toMatchObject({ kind: 'unknown' });
-    expect(await h.client.inspect({ operationId: 'cloud-lost-script', launch })).toMatchObject({ kind: 'unknown', code: 'native_build_source_retained' });
+    expect(await h.client.inspect({ operationId: 'cloud-lost-script', launch })).toMatchObject({ kind: 'failed', code: 'native_build_source_retained' });
     expect(await h.client.build('cloud-lost-script', input)).toMatchObject({ kind: 'unknown', code: 'native_build_source_retained' });
     expect(h.processes.filter(p => p.args?.[0] === 'run')).toHaveLength(1);
     const pending = await h.client.inspect({ operationId: 'cloud-lost-script', launch });
-    if (pending.kind !== 'unknown') throw new Error('Expected retained source');
+    if (pending.kind !== 'failed') throw new Error('Expected retained source');
     expect(await h.client.destroy(pending.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
   });
   it('retains native state when an interrupted warmup has not yet published its lease', async () => {
@@ -112,8 +112,8 @@ describe('Crabbox native clean cloud preparation', () => {
     expect(await h.client.build('cloud-ended-source', input)).toMatchObject({ kind: 'unknown' });
     h.endSource();
     const recovered = await h.client.inspect({ operationId: 'cloud-ended-source', launch });
-    expect(recovered).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { coordinatorScope: expect.stringMatching(/^[a-f0-9]{64}$/) } } });
-    if (recovered.kind !== 'unknown') throw new Error('Expected retained native state');
+    expect(recovered).toMatchObject({ kind: 'failed', nativeOperationRef: { value: { coordinatorScope: expect.stringMatching(/^[a-f0-9]{64}$/) } } });
+    if (recovered.kind !== 'failed') throw new Error('Expected retained native state');
     expect(await h.client.destroy(recovered.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
     await expect(stat(h.processes[0].cwd!)).rejects.toMatchObject({ code: 'ENOENT' });
   });

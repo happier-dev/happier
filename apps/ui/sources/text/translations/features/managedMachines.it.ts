@@ -684,6 +684,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareFailedConnection: "La connessione al provider si è interrotta prima che l’immagine fosse creata.",
         prepareFailedRefused: "Il provider ha rifiutato di creare l’immagine.",
         prepareFailedCommand: "Un comando non è riuscito durante la creazione dell’immagine.",
+        preparePreviousImageCleanupFailed: "Non è stato possibile eliminare l’immagine precedente.",
         prepareFailedStopped: "La creazione dell’immagine si è fermata prima di finire.",
         prepareBuild: "Crea ora",
         prepareRebuild: "Ricrea",

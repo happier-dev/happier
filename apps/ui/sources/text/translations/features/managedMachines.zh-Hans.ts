@@ -684,6 +684,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareFailedConnection: "镜像构建完成前，与提供商的连接已中断。",
         prepareFailedRefused: "提供商拒绝构建镜像。",
         prepareFailedCommand: "构建镜像时有命令执行失败。",
+        preparePreviousImageCleanupFailed: "无法删除上一版本的镜像。",
         prepareFailedStopped: "镜像构建在完成前停止了。",
         prepareBuild: "立即构建",
         prepareRebuild: "重新构建",

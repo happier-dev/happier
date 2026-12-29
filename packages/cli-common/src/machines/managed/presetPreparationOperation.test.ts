@@ -14,6 +14,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { PREPARATION_ARTIFACT_ABSENT_BUILD_UNCONFIRMED_CODE_V1 } from '@happier-dev/protocol/plugins/contributions/machineProvisionerPreparationSchemas';
 import { MachineProvisionerNativeCauseV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readManagedMachinePresetPreparationV1 } from './presetPreparation.js';
 import { ManagedMachineNativeEffectGuardRefusal } from './controllerErrors.js';
 import { advanceManagedMachinePresetPreparationOperationV1, archiveManagedMachinePreset, cancelManagedMachinePresetPreparationOperationV1,
@@ -74,6 +75,8 @@ function storageFixture(custody: FixtureCustody = { mode: 'plain' },
   const storage: ManagedMachinePresetPreparationStorageV1 = {
     read: async () => row,
     compareAndSwap: async replacement => {
+      // The Home's Action input refuses members that are present but undefined.
+      normalizeStrictJsonValue(replacement.content);
       if (replacement.expectedRevision !== row.revision) return { kind: 'conflict', currentRevision: row.revision };
       row = ManagedMachinePresetV1Schema.parse({ ...row, revision: row.revision + 1,
         content: replacement.content, recipients: replacement.recipients });
@@ -539,7 +542,7 @@ describe('private preset preparation operation', () => {
     expect(fixture.opened().prepared).toMatchObject({ status: 'ready', artifact });
   });
 
-  it('keeps the previous image usable when an opted-in update rebuild fails', async () => {
+  it.each(['retry', 'archive'] as const)('accounts for the previous image when the update choice changes before %s', async action => {
     const fixture = storageFixture({ mode: 'plain' }, {
       ...definition, preparation: { enabled: true, whenHappierUpdates: 'rebuild-automatically' },
     });
@@ -563,6 +566,37 @@ describe('private preset preparation operation', () => {
         content: fixture.opened(), cliIdentity: updatedCliIdentity, credentialConfigurations: [],
       }),
     }).toMatchObject({ effects: ['build'], selection: { artifact } });
+    const retryImage = { ...artifact, value: { image: 'retry-image' } };
+    const cleanupEffects: string[] = [];
+    const retry = { ...first, operationId: 'retry', cliIdentity: updatedCliIdentity,
+      composeBuild: async () => ({ input: { ...buildInput, cli: { ...buildInput.cli, identity: updatedCliIdentity } } }),
+      native: nativeFixture({
+        build: async () => { cleanupEffects.push('build'); return { kind: 'ready', artifact: retryImage }; },
+        destroy: async (references, root) => {
+          expect(references).toEqual({ artifact });
+          expect(root.operationId).toBe('original-image');
+          cleanupEffects.push('destroy');
+          return { kind: 'confirmed' };
+        },
+      }),
+    };
+    await editAuthor(fixture, { ...definition, preparation: { enabled: false } });
+    expect(await settleManagedMachinePresetPreparationOperationV1({ ...retry, expectedRevision: fixture.row().revision }))
+      .toEqual({ kind: 'refused', code: 'invalid_request' });
+    expect(cleanupEffects).toEqual([]);
+    expect(fixture.opened().prepared).toMatchObject({ previousImage: { artifact } });
+    if (action === 'archive') {
+      expect(await settleManagedMachinePresetPreparationOperationV1({ ...retry, operationId: 'archive',
+        expectedRevision: fixture.row().revision, cleanupOnly: true })).toMatchObject({ kind: 'cancelled' });
+      expect(cleanupEffects).toEqual(['destroy']);
+    } else {
+      await editAuthor(fixture, { ...definition, preparation: { enabled: true, whenHappierUpdates: 'update-at-start' } });
+      expect(fixture.opened().prepared).toMatchObject({ previousImage: { artifact } });
+      expect(await settleManagedMachinePresetPreparationOperationV1({ ...retry, expectedRevision: fixture.row().revision }))
+        .toMatchObject({ kind: 'ready', prepared: { artifact: retryImage } });
+      expect(cleanupEffects).toEqual(['destroy', 'build']);
+    }
+    expect(fixture.opened().prepared).not.toHaveProperty('previousImage');
   });
 
   it('recovers an interrupted paid build before preparing the latest version and retiring either old image', async () => {
@@ -658,7 +692,10 @@ describe('private preset preparation operation', () => {
     expect(fixture.opened().prepared).not.toHaveProperty('previousImage');
   });
 
-  it('reports a blocked previous-image retirement once and retries it without a second build', async () => {
+  it.each([
+    { kind: 'unknown', code: 'native_delete_blocked', nativeOperationRef },
+    { kind: 'refused', code: 'fly_preparation_app_not_empty' },
+  ] as const)('reports previous-image retirement failure $code once and retries without a second build', async refusal => {
     const fixture = storageFixture({ mode: 'plain' }, {
       ...definition, preparation: { enabled: true, whenHappierUpdates: 'rebuild-automatically' },
     });
@@ -674,20 +711,26 @@ describe('private preset preparation operation', () => {
       destroy: async (reference, root) => {
         expect(reference.artifact).toEqual(artifact);
         expect(root.operationId).toBe('original-image');
-        return ++deletes === 1 ? { kind: 'unknown', code: 'native_delete_blocked', nativeOperationRef } : { kind: 'confirmed' };
+        return ++deletes === 1 ? refusal : { kind: 'confirmed' };
       },
     });
     const replacement = { ...first, native, cliIdentity,
       composeBuild: async () => ({ input: { ...buildInput, cli: { ...buildInput.cli, identity: cliIdentity } } }) };
     expect(await settleManagedMachinePresetPreparationOperationV1({ ...replacement, operationId: 'replacement',
       expectedRevision: fixture.row().revision, automaticRebuild: true }))
-      .toMatchObject({ kind: 'failed', prepared: { code: 'native_delete_blocked', previousImage: { nativeOperationRef } } });
+      .toMatchObject({ kind: 'failed', prepared: { status: 'ready', code: refusal.code, previousImage: {
+        artifact, ...(refusal.kind === 'unknown' ? { nativeOperationRef } : {}),
+      } } });
     expect(readManagedMachinePresetPreparationV1({ content: fixture.opened(), cliIdentity, credentialConfigurations: [] }))
       .toMatchObject({ kind: 'warm', artifact: next });
     expect(await settleManagedMachinePresetPreparationOperationV1({ ...replacement, operationId: 'reconnect',
       expectedRevision: fixture.row().revision, automaticRebuild: true })).toEqual({ kind: 'unchanged' });
     expect(deletes).toBe(1);
+    if (refusal.kind === 'refused') {
+      await editAuthor(fixture, { ...definition, preparation: { enabled: true, whenHappierUpdates: 'update-at-start' } });
+    }
     expect(await settleManagedMachinePresetPreparationOperationV1({ ...replacement, operationId: 'retry',
+      cliIdentity: refusal.kind === 'refused' ? undefined : cliIdentity,
       expectedRevision: fixture.row().revision })).toMatchObject({ kind: 'ready', prepared: { status: 'ready', artifact: next } });
     expect([builds, deletes]).toEqual([1, 2]);
   });

@@ -1,13 +1,13 @@
 import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { ManagedNativeFailureDetailsV1Schema, type ActionOperationProgressStepV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { readManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
+import { hasManagedMachinePresetPreviousImageCleanupFailureV1, readManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
 
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import type { SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { describeManagedAcquisitionRefusal, describeManagedNativeFailureDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
+import { describeManagedAcquisitionRefusal, describeManagedNativeCause, describeManagedNativeFailureDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
 
 const STEP_STATE = {
   pending: 'upcoming',
@@ -102,12 +102,13 @@ export function describePresetPreparationFailure(
   prepared: PresetPreparedImage | null,
   operation: Pick<ActionOperationSnapshotV1, 'operationId' | 'state' | 'error'> | null,
 ): Readonly<{ reason: string; detail: string | null }> | null {
-  if (prepared && (prepared.status === 'failed'
-    || prepared.previousImage && prepared.code === 'native_delete_blocked')
-    && (operation === null || operation.operationId === prepared.operationId)) {
+  const cleanupFailed = hasManagedMachinePresetPreviousImageCleanupFailureV1(prepared);
+  if (prepared && (cleanupFailed || prepared.status === 'failed'
+    && (operation === null || operation.operationId === prepared.operationId))) {
     return {
-      reason: describePreparationCause(prepared.code, prepared.nativeCause),
-      detail: prepared.code ? describeManagedNativeFailureDiagnostic(prepared.code, prepared.nativeCause) : null,
+      reason: cleanupFailed ? t('machinePresets.preparePreviousImageCleanupFailed') : describePreparationCause(prepared.code, prepared.nativeCause),
+      detail: prepared.code ? describeManagedNativeFailureDiagnostic(prepared.code, prepared.nativeCause)
+        : prepared.nativeCause ? describeManagedNativeCause(prepared.nativeCause) : null,
     };
   }
   if (operation?.state !== 'failed') return null;

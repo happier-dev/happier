@@ -1,6 +1,6 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { readManagedMachinePresetPreparationPreferenceV1, type ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { readManagedMachinePresetPreparationPreferenceV1, type ManagedMachinePresetPreparationBindingV1, type ManagedMachinePresetPreparedV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { ManagedNativeOperationReferenceV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { splitMachineSetupForPreparationV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 
@@ -72,6 +72,12 @@ function selectPreparedCli(candidate: PreparedCandidate, cliIdentity: string): P
   const cliChanged = candidate.boundCliIdentity !== cliIdentity;
   if (cliChanged && candidate.rebuildForCliChange && candidate.attemptedCliIdentity !== cliIdentity) return { kind: 'rebuild', ...candidate.image };
   return { kind: 'warm', ...candidate.image, ...(cliChanged ? { updateCli: true } : {}) };
+}
+
+/** A ready replacement can still have a failed retirement recorded alongside it. */
+export function hasManagedMachinePresetPreviousImageCleanupFailureV1(prepared: ManagedMachinePresetPreparedV1 | null | undefined): boolean {
+  return prepared?.status === 'ready' && prepared.previousImage !== undefined
+    && (prepared.code !== undefined || prepared.nativeCause !== undefined);
 }
 
 /** Image freshness follows authored configuration; CLI changes follow the author's update policy. */

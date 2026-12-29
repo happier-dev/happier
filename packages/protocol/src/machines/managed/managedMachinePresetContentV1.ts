@@ -9,7 +9,7 @@ import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnv
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey,
   type VerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ManagedMachinePresetStoredContentCarrierV1Schema,
   ManagedMachinePresetLaunchNameOverrideV1Schema, type ManagedMachinePresetStoredContentCarrierV1,
@@ -684,7 +684,8 @@ export function replaceManagedMachinePresetPreparationV1(
   params: ManagedMachinePresetPreparationReplacementParamsV1,
 ): Readonly<{ content: ManagedMachinePresetStoredContentV1; prepared: ManagedMachinePresetPreparedV1 }> | null {
   try {
-    const prepared = ManagedMachinePresetPreparedV1Schema.safeParse(params.prepared);
+    // Optional members a caller leaves undefined are absent in the stored record.
+    const prepared = ManagedMachinePresetPreparedV1Schema.safeParse(projectNativeJsonValueForTransport(params.prepared));
     if (!prepared.success) return null;
     const content = replaceManagedMachinePresetExistingContentV1({ ...params, replace: content => {
       if ((content.prepared?.operationId ?? null) !== params.expectedOperationId) return null;

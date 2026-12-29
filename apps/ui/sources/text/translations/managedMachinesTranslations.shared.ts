@@ -701,6 +701,7 @@ export const managedMachinesEn = {
         prepareFailedConnection: "The connection to the provider dropped before the image was built.",
         prepareFailedRefused: "The provider refused to build the image.",
         prepareFailedCommand: "A command failed while the image was being built.",
+        preparePreviousImageCleanupFailed: "The previous image couldn’t be deleted.",
         prepareFailedStopped: "The image build stopped before it finished.",
         prepareBuild: "Build now",
         prepareRebuild: "Rebuild",

@@ -12,7 +12,8 @@ import { PREPARATION_ARTIFACT_ABSENT_BUILD_UNCONFIRMED_CODE_V1,
   type MachineProvisionerPreparationBuildInputV1, type MachineProvisionerPreparationBuildResultV1,
   type MachineProvisionerPreparationInspectInputV1, type MachineProvisionerPreparationInspectResultV1,
   type MachineProvisionerPreparationDestroyInputV1, type MachineProvisionerPreparationDestroyResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisionerPreparationSchemas';
-import { createManagedMachinePresetPreparationBindingV1, readManagedMachinePresetPreparationV1 } from './presetPreparation.js';
+import { createManagedMachinePresetPreparationBindingV1, hasManagedMachinePresetPreviousImageCleanupFailureV1,
+  readManagedMachinePresetPreparationV1 } from './presetPreparation.js';
 import { createManagedNativeObservationWait } from './nativeObservationWait.js';
 import { createPresetPreparationProgress, type ManagedMachinePresetPreparationProgressV1 } from './presetPreparationProgress.js';
 import type { ManagedMachinePresetPreparationBuildCompositionV1 } from './presetPreparationBuildInput.js';
@@ -188,7 +189,7 @@ async function advanceOperation(input: OperationInput, current: OpenPreset,
   const prior = current.content.prepared;
   const incumbent = prior?.operationId === input.operationId ? prior : undefined;
   if (prior && !incumbent && !previousImage
-    && !(prior.status === 'cancelled' && !prior.artifact && !prior.nativeOperationRef)) {
+    && !(prior.status === 'cancelled' && !prior.artifact && !prior.nativeOperationRef && !prior.previousImage)) {
     return { kind: 'conflict', currentRevision: current.preset.revision };
   }
   const incumbentStatus = incumbent?.status;
@@ -387,12 +388,15 @@ async function retirePreviousImage(input: OperationInput, current: OpenPreset, k
       return await persist(input, current, settled, kind);
     }
     case 'pending':
-    case 'unknown': return await persist(input, current, { ...prepared, previousImage: {
-      ...previous, nativeOperationRef: ManagedNativeOperationReferenceV1Schema.parse(destroyed.nativeOperationRef),
-    }, ...(destroyed.kind === 'unknown' ? nativeFailure(destroyed, prepared) : {}) },
-    destroyed.kind === 'unknown' && destroyed.code === 'native_delete_blocked' ? 'failed' : destroyed.kind);
-    // A ready replacement is still usable even if cleanup is refused.
-    case 'refused': return await persist(input, current, { ...prepared, ...nativeFailure(destroyed, prepared) }, kind === 'ready' ? 'ready' : 'failed');
+    case 'unknown': {
+      const blocked = destroyed.kind === 'unknown' && destroyed.code === 'native_delete_blocked';
+      return await persist(input, current, { ...prepared, previousImage: {
+        ...previous, nativeOperationRef: ManagedNativeOperationReferenceV1Schema.parse(destroyed.nativeOperationRef),
+      }, ...(destroyed.kind === 'unknown' && (blocked || kind === 'cancelled') ? nativeFailure(destroyed, prepared) : {}) },
+      blocked ? 'failed' : destroyed.kind);
+    }
+    // Report failed cleanup without changing the usable replacement's status.
+    case 'refused': return await persist(input, current, { ...prepared, code: destroyed.code, nativeCause: destroyed.nativeCause }, 'failed');
   }
 }
 
@@ -416,7 +420,9 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
   let current = initial;
   const progress = createPresetPreparationProgress(input.onProgress);
   const follow = async (request: OperationInput, cancelling = input.signal?.aborted === true,
-    expectedRevision?: number, capturedContent?: ManagedMachinePresetContentV1, previousImage?: ManagedMachinePresetPreparedV1['previousImage']): Promise<OperationResult> => {
+    cleanup?: Readonly<{ expectedRevision: number; retirePrevious?: boolean }>,
+    capturedContent?: ManagedMachinePresetContentV1, previousImage?: ManagedMachinePresetPreparedV1['previousImage']): Promise<OperationResult> => {
+    let expectedRevision = cleanup?.expectedRevision;
     let first = true;
     for (;;) {
       if (input.daemonShutdownSignal?.aborted) return { kind: 'refused', code: 'cancelled' };
@@ -443,7 +449,7 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
         let outcome = cancelling ? await cancelOperation(request, current, expectedRevision)
           : await advanceOperation(request, current, capturedContent, input.signal, progress, input.expectedRevision, previousImage);
         if (input.daemonShutdownSignal?.aborted) return { kind: 'refused', code: 'cancelled' };
-        if (outcome.kind === 'ready' || outcome.kind === 'cancelled' && input.cleanupOnly && cancelling) {
+        if (outcome.kind === 'ready' || outcome.kind === 'cancelled' && cancelling && cleanup?.retirePrevious) {
           outcome = await retirePreviousImage(request, current, outcome.kind);
         }
         expectedRevision = undefined;
@@ -484,7 +490,7 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
       return await persist(input, current, { ...incumbent, status: 'cancelled', code: 'preparation_cleanup_required' },
         'cancelled', input.expectedRevision);
     }
-    return await follow({ ...input, operationId: incumbent.operationId }, true, input.expectedRevision);
+    return await follow({ ...input, operationId: incumbent.operationId }, true, { expectedRevision: input.expectedRevision, retirePrevious: true });
   }
   if (input.automaticRebuild) {
     if (input.expectedRevision !== initial.preset.revision) return { kind: 'conflict', currentRevision: initial.preset.revision };
@@ -492,7 +498,7 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
       return { kind: 'unchanged' };
     }
     const status = incumbent?.status;
-    if (incumbent.code === 'native_delete_blocked') return { kind: 'unchanged' };
+    if (incumbent.code === 'native_delete_blocked' || hasManagedMachinePresetPreviousImageCleanupFailureV1(incumbent)) return { kind: 'unchanged' };
     if (input.cliIdentity === incumbent.binding.cliIdentity && status !== 'building'
       && !(status === 'ready' && incumbent.previousImage)) return { kind: 'unchanged' };
   }
@@ -517,9 +523,8 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
     // again while its outcome is unknown (O-MACH 2026-11-16 07:18).
     const recovered = await follow({ ...input, operationId: incumbent.operationId });
     if (recovered.kind !== 'ready' && recovered.kind !== 'failed') return recovered;
-    if (input.automaticRebuild && recovered.kind === 'failed' && recovered.prepared.binding.cliIdentity === input.cliIdentity) {
-      return recovered;
-    }
+    if (recovered.kind === 'failed' && (hasManagedMachinePresetPreviousImageCleanupFailureV1(recovered.prepared)
+      || input.automaticRebuild && recovered.prepared.binding.cliIdentity === input.cliIdentity)) return recovered;
     if (recovered.kind === 'ready' && input.cliIdentity !== undefined
       && readManagedMachinePresetPreparationV1({ content: { ...capturedContent, prepared: recovered.prepared },
         cliIdentity: input.cliIdentity, preparationDefaults: input.preparationDefaults,
@@ -537,6 +542,10 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
   }
   const preparation = current.content.prepared!;
   const preference = readManagedMachinePresetPreparationPreferenceV1(capturedContent.launch.provider, capturedContent.preparation, input.preparationDefaults);
+  if (hasManagedMachinePresetPreviousImageCleanupFailureV1(preparation)) {
+    if (cleanupRevision !== current.preset.revision) return { kind: 'conflict', currentRevision: current.preset.revision };
+    return await follow({ ...input, operationId: preparation.operationId });
+  }
   if (preference?.whenHappierUpdates === 'rebuild-automatically' && input.cliIdentity !== undefined
     && preparation.binding.machineId === input.machineId) {
     const selection = readManagedMachinePresetPreparationV1({ content: { ...capturedContent, prepared: preparation },
@@ -566,7 +575,7 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
         current = saved;
         cleanupRevision = saved.preset.revision;
       } else if (preparation.previousImage) {
-        const cleaned = await follow({ ...input, operationId: preparation.operationId }, true, cleanupRevision);
+        const cleaned = await follow({ ...input, operationId: preparation.operationId }, true, { expectedRevision: cleanupRevision });
         if (cleaned.kind !== 'cancelled' || input.signal?.aborted) return cleaned;
         cleanupRevision = cleaned.revision;
       }
@@ -574,7 +583,7 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
     }
   }
   if (input.automaticRebuild) return { kind: 'unchanged' };
-  const cleanup = await follow({ ...input, operationId: incumbent.operationId }, true, cleanupRevision);
+  const cleanup = await follow({ ...input, operationId: incumbent.operationId }, true, { expectedRevision: cleanupRevision, retirePrevious: true });
   if (cleanup.kind !== 'cancelled' || input.signal?.aborted) return cleanup;
   const next = await readPreset(input);
   if ('kind' in next) return next;

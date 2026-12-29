@@ -20,7 +20,7 @@ const input = { operationId, input: {
 } };
 type Request = { url: string; method: string; body?: Uint8Array };
 const response = (status: number, value: unknown) => ({ status, body: new TextEncoder().encode(JSON.stringify(value)) });
-function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: boolean; foreign?: boolean; refused?: boolean; failed?: boolean; setupExitCode?: number; deletePending?: boolean; deleteBlocked?: boolean; firstDeleteReadUnavailable?: boolean } = {}) {
+function fixture(options: { lost?: 'create' | 'command' | 'save'; beforeCommand?: () => Promise<void>; cancelled?: boolean; foreign?: boolean; refused?: boolean; failed?: boolean; setupExitCode?: number; deletePending?: boolean; deleteBlocked?: boolean; firstDeleteReadUnavailable?: boolean } = {}) {
   let guest = false, saved = false, status = 'saving', waits = 0, deletionAccepted = false;
   let firstDeleteReadUnavailable = options.firstDeleteReadUnavailable;
   let deleteBlocked = options.deleteBlocked, rejectStaleDeletionRead = false;
@@ -51,6 +51,7 @@ function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: bo
     }
     if (path.endsWith('/files/upload-url')) return response(200, { ok: true, type: 'file.upload_url', url: 'https://upload.example/private', method: 'PUT', expiresAt: '2026-11-15T00:15:00Z', path: JSON.parse(new TextDecoder().decode(request.body)).path });
     if (path.endsWith('/commands') && method === 'POST') {
+      await options.beforeCommand?.();
       if (options.lost === 'command') throw new TypeError('lost reply');
       return response(200, { ok: true, type: 'command.started', success: true, processId: 42, pid: 42, command: JSON.parse(new TextDecoder().decode(request.body)).command, startedAt: '2026-11-15T00:00:00Z' });
     }
@@ -110,7 +111,8 @@ describe('Boat native preparation through public Actions', () => {
         .rejects.toMatchObject({ code: 'boat_setup_failed' });
       expect(native.calls.some(call => call.method === 'POST' && new URL(call.url).pathname.endsWith('/saved-snapshots'))).toBe(false);
       const retained = await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
-      if (retained.kind !== 'pending') throw new Error('Expected the original builder to be recoverable');
+      expect(retained).toMatchObject({ kind: 'failed', code: 'boat_builder_cleanup_required' });
+      if (retained.kind !== 'failed') throw new Error('Expected the original builder to be recoverable');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: retained.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(native.calls.filter(call => call.method === 'DELETE').map(call => new URL(call.url).pathname))
         .toEqual([expect.stringMatching(/[/]sandboxes[/]bx_23456789$/)]);
@@ -138,22 +140,44 @@ describe('Boat native preparation through public Actions', () => {
     try {
       const result = await kit.invokeAction('prepare-build', input, { surface: 'plugin' });
       expect(result).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { name } } });
-      native.setReady();
+      if (lost === 'save') {
+        expect(await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' })).toMatchObject({ kind: 'pending' });
+        native.setReady();
+      }
       const recovered = await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
-      expect(recovered.kind).toBe(lost === 'save' ? 'failed' : 'pending');
+      expect(recovered).toMatchObject({ kind: 'failed', code: 'boat_builder_cleanup_required',
+        nativeOperationRef: { value: { sandboxId: 'bx_23456789' } } });
       const writes = native.calls.filter(call => call.method !== 'GET').length;
       await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
       expect(native.calls.filter(call => call.method !== 'GET')).toHaveLength(writes);
       if (lost === 'save') {
-        expect(recovered).toMatchObject({ code: 'boat_builder_cleanup_required', nativeOperationRef: { value: { sandboxId: 'bx_23456789' } } });
         expect(native.hasGuest()).toBe(true);
         expect(native.calls.filter(call => call.method === 'DELETE')).toEqual([]);
         expect(native.calls.filter(call => call.method === 'POST' && new URL(call.url).pathname.endsWith('/saved-snapshots'))).toHaveLength(1);
       }
-      if (result.kind !== 'unknown') throw new Error('Expected retained reference');
-      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+      if (recovered.kind !== 'failed') throw new Error('Expected retained builder cleanup');
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: recovered.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(native.hasGuest()).toBe(false); expect(native.hasSnapshot()).toBe(false);
     } finally { upload.mockRestore(); await kit.dispose(); }
+  });
+
+  it('observes an active build as pending before it submits the snapshot', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const native = fixture({ beforeCommand: async () => { entered.resolve(); await release.promise; } });
+    const upload = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: native.services });
+    const building = kit.invokeAction('prepare-build', input, { surface: 'plugin' });
+    try {
+      await Promise.race([entered.promise, building]);
+      expect(native.hasGuest()).toBe(true);
+      expect(native.hasSnapshot()).toBe(false);
+      expect(await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' }))
+        .toMatchObject({ kind: 'pending' });
+      release.resolve();
+      expect(await building).toMatchObject({ kind: 'ready' });
+      expect(native.hasGuest()).toBe(false);
+    } finally { release.resolve(); await building.catch(() => {}); upload.mockRestore(); await kit.dispose(); }
   });
 
   it.each([

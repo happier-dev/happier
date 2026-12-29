@@ -433,6 +433,7 @@ describe('daemon managed Machine Action factory', () => {
         const nativeRoles: string[] = [];
         const artifact = { contributionRef: provider, schemaVersion: 1, value: { launch: { name: 'prepared' } } };
         const replacementArtifact = { ...artifact, contributionRef: { ...provider, localId: 'replacement' } };
+        const rebuiltArtifact = { ...artifact, value: { launch: { name: 'rebuilt' } } };
         const interrupted = outcome.startsWith('interrupted-');
         if (interrupted) {
             preset = ManagedMachinePresetV1Schema.parse({ ...preset, content: { t: 'plain', v: { v: 1,
@@ -504,6 +505,7 @@ describe('daemon managed Machine Action factory', () => {
                     builds++;
                     if (outcome === 'native-failed') return { kind: 'unknown', code: 'setup_failed', nativeCause, nativeOperationRef };
                     if (outcome === 'native-failed-code-only') return { kind: 'pending', nativeOperationRef };
+                    if (outcome === 'interrupted-replace') return { kind: 'ready', artifact: rebuiltArtifact };
                     return completesDuringBuild || interrupted ? { kind: 'ready', artifact } : { kind: 'pending', nativeOperationRef };
                 }
                 if (action.id === 'prepare-inspect') {
@@ -735,11 +737,14 @@ describe('daemon managed Machine Action factory', () => {
             if (reconnected) expect(prepared?.binding.credentialConfigurations).toEqual([
                 { account, revision: 'configuration-after-reconnect' },
             ]);
-            expect(prepared).toMatchObject({ status: 'ready', artifact,
+            expect(prepared).toMatchObject({ status: 'ready', artifact: outcome === 'interrupted-replace' ? rebuiltArtifact : artifact,
                 operationId: outcome === 'interrupted-adopt' ? 'lost-original-operation' : 'prepare-operation' });
             expect(builds).toBe(outcome === 'interrupted-adopt' ? 0 : 1);
             expect(nativeRoles).toEqual(outcome === 'interrupted-adopt' ? ['options', 'prepare-inspect']
-                : ['options', 'prepare-inspect', 'prepare-destroy', 'prepare-build']);
+                // An automatic rebuild keeps the old image until its replacement is ready.
+                : outcome === 'interrupted-replace' ? ['options', 'prepare-inspect', 'prepare-build', 'prepare-destroy']
+                    : ['options', 'prepare-inspect', 'prepare-destroy', 'prepare-build']);
+            if (outcome === 'interrupted-replace') expect(prepared).not.toHaveProperty('previousImage');
             return;
         }
         if (!cancelled) {

@@ -685,6 +685,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareFailedConnection: "Połączenie z dostawcą zostało przerwane, zanim obraz był gotowy.",
         prepareFailedRefused: "Dostawca odmówił zbudowania obrazu.",
         prepareFailedCommand: "Podczas budowania obrazu nie powiodło się jedno z poleceń.",
+        preparePreviousImageCleanupFailed: "Nie udało się usunąć poprzedniego obrazu.",
         prepareFailedStopped: "Budowanie obrazu zatrzymało się przed ukończeniem.",
         prepareBuild: "Utwórz teraz",
         prepareRebuild: "Utwórz ponownie",

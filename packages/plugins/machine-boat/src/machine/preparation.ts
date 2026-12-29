@@ -27,6 +27,7 @@ type Artifact = ProtocolSchemaOutput<typeof BoatPreparedArtifactSchema>;
 type Inspect = ReturnType<typeof PREPARATION_SCHEMAS.inspectResult.parse>;
 type Build = ReturnType<typeof PREPARATION_SCHEMAS.buildResult.parse>;
 type Destroy = ReturnType<typeof PREPARATION_SCHEMAS.destroyResult.parse>;
+const activeBuilds = new Set<string>();
 const reference = <T>(value: T) => ({ contributionRef: { pluginId: 'happier.machine.boat', localId: 'boat' }, schemaVersion: 1, value });
 const pending = (value: Operation) => ({ kind: 'pending' as const, nativeOperationRef: reference(value) });
 const unknown = (value: Operation, code: string) => ({ kind: 'unknown' as const, code, nativeOperationRef: reference(value) });
@@ -79,7 +80,7 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
       throw error;
     }
   }
-  async function inspectOperation(raw: Operation): Promise<Inspect> {
+  async function inspectOperation(raw: Operation, snapshotSubmitted = false): Promise<Inspect> {
     let operation = raw;
     try {
       operation = await locate(operation);
@@ -97,7 +98,8 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
       const guest = await native.inspect({ sandboxId: operation.sandboxId });
       if (guest.kind === 'absent') return { kind: 'absent' };
       if (guest.kind === 'failed') return { kind: 'failed', code: 'boat_builder_failed', nativeOperationRef: reference(operation) };
-      return pending(operation);
+      return snapshotSubmitted ? pending(operation)
+        : { kind: 'failed', code: 'boat_builder_cleanup_required', nativeOperationRef: reference(operation) };
     } catch (error) { return failure(error, operation, 'boat_snapshot_read_unconfirmed'); }
   }
   async function beginGuestCleanup(operation: Operation): Promise<Operation> {
@@ -122,6 +124,9 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
     const definition = BoatPreparationInputSchema.parse(input.input);
     if (!supportsBoatPreparationSource(definition.launch.choices.source)) return { kind: 'refused', code: 'boat_preparation_source_unsupported' };
     let operation = operationFor(input.operationId, definition.launch.choices);
+    const buildKey = operation.managedId;
+    if (activeBuilds.has(buildKey)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+    activeBuilds.add(buildKey);
     try {
       const created = await native.acquire({ launch: operation.launch, idempotencyKey: operation.managedId });
       if (created.kind === 'refused') return { kind: 'refused', code: created.code };
@@ -167,7 +172,7 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
       const submitted = parseBoatValue(nativeSnapshot, await effect('/saved-snapshots', { name: operation.name, sandboxId: operation.sandboxId }));
       if (submitted.snapshot.name !== operation.name || submitted.snapshot.sourceSandboxId !== operation.sandboxId) throw new BoatNativeError('boat_snapshot_identity_mismatch');
       for (;;) {
-        const result = await inspectOperation(operation);
+        const result = await inspectOperation(operation, true);
         if (result.kind === 'ready') {
           operation = await beginGuestCleanup(operation);
           await observeGuestCleanup(operation.deletion, true);
@@ -177,10 +182,11 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
         if (result.kind !== 'pending') return result.kind === 'absent' ? unknown(operation, 'boat_snapshot_absent') : result;
         await pause();
       }
-    } catch (error) { return failure(error, operation, 'boat_snapshot_build_unconfirmed'); }
+    } catch (error) { return failure(error, operation, 'boat_snapshot_build_unconfirmed'); } finally { activeBuilds.delete(buildKey); }
   }
   async function inspect(input: { nativeOperation: Operation } | { operationId: string; launch: BoatLaunchV1 }): Promise<Inspect> {
     const operation = 'nativeOperation' in input ? BoatPreparationOperationSchema.parse(input.nativeOperation) : operationFor(input.operationId, input.launch);
+    if (activeBuilds.has(operation.managedId)) return { kind: 'pending', nativeOperationRef: reference(operation) };
     const result = await inspectOperation(operation);
     if (result.kind !== 'ready') return result;
     const retained = { ...operation, sandboxId: result.artifact.value.sourceSandboxId };

@@ -684,6 +684,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareFailedConnection: "La connexió amb el proveïdor s’ha tallat abans de crear la imatge.",
         prepareFailedRefused: "El proveïdor ha rebutjat crear la imatge.",
         prepareFailedCommand: "Una ordre ha fallat mentre es creava la imatge.",
+        preparePreviousImageCleanupFailed: "No s’ha pogut eliminar la imatge anterior.",
         prepareFailedStopped: "La creació de la imatge s’ha aturat abans d’acabar.",
         prepareBuild: "Crea ara",
         prepareRebuild: "Torna a crear",

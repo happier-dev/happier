@@ -125,8 +125,9 @@ describe('DigitalOcean preparation through public Actions', () => {
       const recovered = await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
       expect(native.calls.slice(beforeInspect).every(call => call.method === 'GET')).toBe(true);
       if (option === 'lostCreate') {
-        expect(recovered).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { operationTag, dropletId: 42 } } });
-        if (recovered.kind !== 'pending') throw new Error('Expected retained build');
+        expect(recovered).toMatchObject({ kind: 'failed', code: 'digitalocean_preparation_cleanup_required',
+          nativeOperationRef: { value: { operationTag, dropletId: 42 } } });
+        if (recovered.kind !== 'failed') throw new Error('Expected explicit leftover cleanup');
         expect(await kit.invokeAction('prepare-destroy', { nativeOperation: recovered.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       } else {
         expect(recovered).toMatchObject({ kind: 'failed', code: 'digitalocean_preparation_cleanup_required',
@@ -197,7 +198,7 @@ describe('DigitalOcean preparation through public Actions', () => {
     native.setPresent(true);
     try {
       const pending = await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
-      if (pending.kind !== 'pending') throw new Error('Expected retained build');
+      if (pending.kind !== 'failed') throw new Error('Expected explicit leftover cleanup');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: pending.nativeOperationRef }, { surface: 'plugin' }))
         .toMatchObject({ kind: 'pending', nativeOperationRef: { value: { dropletId: 42 } } });
     } finally { await kit.dispose(); }
@@ -232,9 +233,9 @@ describe('DigitalOcean preparation through public Actions', () => {
     const native = fixture({ snapshotCompletesDuringCleanup: true }), kit = await kitFor(native);
     native.setPresent(true);
     try {
-      const before = await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
-      if (before.kind !== 'pending') throw new Error('Expected retained build');
-      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: before.nativeOperationRef }, { surface: 'plugin' }))
+      expect(await kit.invokeAction('prepare-destroy', {
+        nativeOperation: { contributionRef: input.input.launch.provider, schemaVersion: 1, value: { operationTag, launch, dropletId: 42 } },
+      }, { surface: 'plugin' }))
         .toEqual({ kind: 'confirmed' });
       expect(native.isSnapshotPresent()).toBe(false);
       expect(native.isPresent()).toBe(false);
