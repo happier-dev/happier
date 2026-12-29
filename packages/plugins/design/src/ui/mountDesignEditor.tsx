@@ -1688,6 +1688,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function openRepoShare(anchor?: PluginUiOpenResourceAnchorV1) {
     await pending;
+    await followCheckout();
     if (!repo || repo.failure || !root || input.signal.aborted) return;
     if (restoredCheckoutDraft()) {
       offerSaveRestoredDraft();

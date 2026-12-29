@@ -36,8 +36,10 @@ import {
 } from '../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
+import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { freezeDesignPreview } from '../artifacts/freezeDesignPreview.js';
+import { decodePublishedDesignContentV1 } from '../artifacts/publishedDesignContentV1.js';
 import * as design from '../manifest.js';
 import designPreviewBrowser from '../render/designPreviewBrowser.js';
 import { compileDesignRenderSvg } from '../render/compileDesignRenderDocument.js';
@@ -1145,6 +1147,8 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
       viewport: { width: window.innerWidth, height: window.innerHeight } } }),
   );
   expect(studio.executeAction.mock.calls.map(([id]) => id)).not.toContain(DESIGN_ACTION_IDS.previewPublish);
+  const readsAfterShare = reads;
+  expect(readsAfterShare).toBe(3);
   await act(async () => button(studio.root, 'Commit…').click());
   expect(studio.openResource).toHaveBeenCalledWith(
     { kind: 'workspace_source_control', workspaceId: REPO.workspaceId, machineId: REPO.machineId,
@@ -1156,7 +1160,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   await act(async () => button(studio.root, 'Undo').click());
   expect(repoHeadline(studio.root).textContent).toBe('Edit four');
   expect(writes).toHaveLength(3);
-  expect(reads).toBe(2);
+  expect(reads).toBe(readsAfterShare);
 
   await act(async () => button(studio.root, 'Redo').click());
   expect(repoHeadline(studio.root).textContent).toBe('From another editor');
@@ -2140,11 +2144,11 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     commands: [{ command: { action: DESIGN_ACTION_IDS.edit, input: { repoSaveBasis: (saved as { repoSaveBasis: JsonValue }).repoSaveBasis } } }],
   });
   await sharePreview();
-  expect(studio.openResource).toHaveBeenCalledWith(
+  await vi.waitFor(() => expect(studio.openResource).toHaveBeenCalledWith(
     { kind: 'design_repo_work', presentation: 'share', ref: REPO,
       name: expect.any(String), repoSaveBasis: (saved as { repoSaveBasis: JsonValue }).repoSaveBasis },
     expect.anything(),
-  );
+  ));
   if (!studio.root.querySelector('.dce-xp')) await pressExport('Export / Code');
   if (studio.root.querySelector('.dce-xp [aria-label="Code"][aria-checked="false"]')) await pressExport('Code');
   expect(exportCalls().at(-1)?.[0]).toBe(DESIGN_ACTION_IDS.exportCode);
@@ -3513,6 +3517,87 @@ it('places imported checkout uploads after reopening even though the scene has n
     placement.shadowRoot?.querySelectorAll('img[data-sc-layer]').length === 2)).toBe(true);
 });
 
+it('freezes preference-only and checkout-only changes from Studio Share and keeps unchanged bytes stable', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-store-review-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  } };
+  const writeTokens = (color: string) => writeFile(join(directory, 'tokens.css'), projectDesignTokensCss([
+    { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': color } },
+  ]));
+  await writeFile(join(directory, 'DESIGN.md'), '# System');
+  await writeTokens('#112233');
+  await copyDesignWorkToRepo(checkout, {
+    ref: REPO, title: 'Pricing Design', work: { ...repoWork('Pricing', 1), themeModes: [] },
+  });
+
+  const accountScope = { serverId: 'home', accountId: 'designer' };
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: checkoutEnvironment(checkout),
+  } });
+  onTestFinished(() => daemon.dispose());
+  let alwaysIncludePersonalBreakpoints = false;
+  const storage = { account: { kv: { async get() {
+    return { revision: 1, value: { alwaysIncludePersonalBreakpoints, breakpoints: [720] } };
+  } } } } as unknown as StorageService;
+  const actions: ActionsService = { async execute(id, value) {
+    if (typeof id !== 'string') return daemon.invokeAction(id.localId, value, {
+      surface: 'plugin', requesterAccount: { accountId: accountScope.accountId },
+    });
+    if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: {} };
+    throw new Error(`Unexpected Home Action ${id}`);
+  } };
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(() => account.dispose());
+  const invoke = (id: string, value: JsonValue) => account.invokeAction(id, value, { surface: 'ui', accountScope });
+  const studio = await mountStudio({ fileViewer: { owner: 'project', checkout: REPO },
+    workAction: (id, value) => invoke(id, value as JsonValue),
+  });
+
+  const freezeFromShare = async () => {
+    studio.openResource.mockClear();
+    const share = button(studio.root, 'Share');
+    share.getBoundingClientRect = () => new DOMRect(900, 12, 72, 32);
+    await act(async () => share.click());
+    await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
+      .find(candidate => candidate.textContent?.includes('Publish frozen preview'))!.click());
+    const resource = await vi.waitFor(() => {
+      const match = studio.openResource.mock.calls.find(([resource]) =>
+        resource.kind === 'design_repo_work' && resource.presentation === 'share')?.[0];
+      if (match?.kind !== 'design_repo_work' || !match.repoSaveBasis) throw new Error('Checkout Design did not reach Share.');
+      return { ref: match.ref, repoSaveBasis: match.repoSaveBasis };
+    });
+    const frozen = await invoke(DESIGN_ACTION_IDS.previewFreeze, { ref: resource.ref, repoSaveBasis: resource.repoSaveBasis });
+    if (!frozen || typeof frozen !== 'object' || !('contentBase64' in frozen) || typeof frozen.contentBase64 !== 'string') {
+      throw new Error('Expected the frozen Store Design from Share.');
+    }
+    return {
+      bytes: frozen.contentBase64,
+      content: decodePublishedDesignContentV1('designTemplate', decodeBase64(frozen.contentBase64)),
+    };
+  };
+
+  const published = await freezeFromShare();
+  expect(published.content).toMatchObject({ themeModes: [{ tokens: { '--sc-ink': '#112233' } }] });
+  expect(published.content.viewports).not.toContainEqual(expect.objectContaining({ width: 720 }));
+
+  alwaysIncludePersonalBreakpoints = true;
+  const preferenceOnly = await freezeFromShare();
+  expect(preferenceOnly.content.viewports).toContainEqual(expect.objectContaining({ width: 720 }));
+  expect(preferenceOnly.content.themeModes).toEqual(published.content.themeModes);
+  expect(preferenceOnly.bytes).not.toBe(published.bytes);
+  expect((await freezeFromShare()).bytes).toBe(preferenceOnly.bytes);
+
+  await writeTokens('#abcdef');
+  const checkoutOnly = await freezeFromShare();
+  expect(checkoutOnly.content).toMatchObject({ themeModes: [{ tokens: { '--sc-ink': '#abcdef' } }] });
+  expect(checkoutOnly.content.viewports).toEqual(preferenceOnly.content.viewports);
+  expect(checkoutOnly.bytes).not.toBe(preferenceOnly.bytes);
+});
+
 it('follows the first guest pin on an open checkout Design and sends the reply back to that link', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-link-review-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
@@ -3627,9 +3712,12 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
   await act(async () => share.click());
   await act(async () => [...first.root.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
     .find(candidate => candidate.textContent?.includes('Publish frozen preview'))!.click());
-  const resource = first.openResource.mock.calls.find(([resource]) => resource.kind === 'design_repo_work' && resource.presentation === 'share')?.[0];
-  if (!resource || resource.kind !== 'design_repo_work') throw new Error('The checkout Design did not reach Share.');
-  const published = await invoke(DESIGN_ACTION_IDS.previewPublish, { ref: resource.ref, repoSaveBasis: resource.repoSaveBasis! });
+  const resource = await vi.waitFor(() => {
+    const match = first.openResource.mock.calls.find(([resource]) => resource.kind === 'design_repo_work' && resource.presentation === 'share')?.[0];
+    if (match?.kind !== 'design_repo_work' || !match.repoSaveBasis) throw new Error('The checkout Design did not reach Share.');
+    return { ref: match.ref, repoSaveBasis: match.repoSaveBasis };
+  });
+  const published = await invoke(DESIGN_ACTION_IDS.previewPublish, resource);
   expect(published).toMatchObject({ ref: { artifactId: expect.any(String) } });
   expect(previews.size).toBe(1);
   const [artifactId, preview] = [...previews][0]!;
