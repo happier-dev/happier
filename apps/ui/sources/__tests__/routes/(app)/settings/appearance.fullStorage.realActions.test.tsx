@@ -6,6 +6,7 @@ import 'fake-indexeddb/auto';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -72,10 +73,12 @@ async function openAppearance() {
         await vi.waitFor(() => expect(storage.getState().settingsVersion).toBe(version));
         return connection;
     };
-    await restore();
+    const connection = await restore();
     const alert = vi.spyOn(Modal, 'alert');
     onTestFinished(() => { standardCleanup(); alert.mockRestore(); });
-    const screen = await renderSettingsView(<AppearanceScreen />);
+    const screen = await renderWithBoundAccountSettings(renderSettingsView, <AppearanceScreen />, {
+        scope: { serverId: connection.home.id }, credentials: connection.credentials,
+    });
     const find = (key = 'wrapChatCodeBlocks') => screen.findAllByTestId(`settings-appearance-${key}-switch`)
         .find(node => typeof node.props.onValueChange === 'function')!;
     const set = (key = 'wrapChatCodeBlocks', value = false) => act(async () => { find(key).props.onValueChange(value); });

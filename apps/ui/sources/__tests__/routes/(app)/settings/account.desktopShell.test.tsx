@@ -6,6 +6,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 import 'fake-indexeddb/auto';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { act } from 'react-test-renderer';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -69,12 +70,11 @@ describe('Settings → Account desktop shell', () => {
             }] })) }));
         storage.setState({ isDataReady: true, profileScope: account.scope,
             localSettings: localSettingsParse({ settingsNavSidebarEnabled: true, settingsNavSidebarWidthPx: 230, settingsNavSidebarWidthBasisPx: 1200 }) });
-        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const { SettingsShell } = await import('@/components/settings/shell/SettingsShell');
         const { default: AccountScreen } = await import('@/app/(app)/settings/account');
-        const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
-            <SettingsShell><AccountScreen /></SettingsShell>
-        </InjectedAuthProvider>);
+        const screen = await renderWithBoundAccountSettings(
+            renderScreen, <SettingsShell><AccountScreen /></SettingsShell>, account,
+        );
 
         expect(screen.findByTestId('settings-sidebar')).toBeTruthy();
         expect(screen.findByTestId('settings-account-identity')).toBeTruthy();

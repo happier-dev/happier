@@ -10,10 +10,9 @@ vi.mock('socket.io-client', async (importOriginal) =>
 );
 import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '@happier-dev/protocol/sessions/replay-seed-budget';
 import { renderScreen as renderBaseScreen } from '@/dev/testkit/render/renderScreen';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
-import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -82,17 +81,7 @@ async function renderResume() {
     }),
     sharedEnabled: false,
   });
-  const binding = await resolveServerCredentialAccountScope(account.scope.serverId);
-  expect(binding).toMatchObject({ kind: 'bound', scope: account.scope });
-  const credentials = account.credentials;
-  const wrapper = ({ children }: React.PropsWithChildren) => (
-    <InjectedAuthProvider credentials={credentials}>
-      {children}
-    </InjectedAuthProvider>
-  );
-  return renderBaseScreen(React.createElement(resumeRoute.default), {
-    wrapper,
-  });
+  return renderWithBoundAccountSettings(renderBaseScreen, React.createElement(resumeRoute.default), account);
 }
 
 type Screen = Awaited<ReturnType<typeof renderResume>>;

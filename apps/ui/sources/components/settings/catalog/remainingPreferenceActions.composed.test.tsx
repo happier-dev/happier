@@ -1,4 +1,5 @@
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +13,6 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { useSettingActionWriter } from './useSettingActionWriter';
 import { getPreferredLanguage, setPreferredLanguageFromSettings } from '@/text/i18n';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -50,11 +50,12 @@ describe('remaining preference Action ingress', () => {
         const account = await createSecretSettingsTestHarness({ mode: 'e2ee', settings: baseline });
         storage.getState().applyLocalSettings({ devModeEnabled: false, debugMode: false, homeApplicationCarrierEligibility: 'automatic' });
         try {
-            const screen = await renderSettingsView(<InjectedAuthProvider credentials={account.credentials}>
-                {choice.anchor === 'settings.developerMode' ? <SettingsView />
+            const screen = await renderWithBoundAccountSettings(renderSettingsView,
+                choice.anchor === 'settings.developerMode' ? <SettingsView />
                     : choice.anchor === 'diagnosis.debugMode' ? <DevScreen />
-                        : <HomesCollectionProvider><HomesDeviceScreen /></HomesCollectionProvider>}
-            </InjectedAuthProvider>);
+                        : <HomesCollectionProvider><HomesDeviceScreen /></HomesCollectionProvider>,
+                account,
+            );
             const change = async () => {
                 if (choice.anchor === 'settings.developerMode') {
                     await vi.waitFor(() => expect(screen.tree.findAll(node => node.props.setting?.anchor === 'settings.version'
@@ -138,9 +139,7 @@ describe('remaining preference Action ingress', () => {
             }),
         });
         try {
-            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
-                <FeaturesSettingsScreen />
-            </InjectedAuthProvider>);
+            const screen = await renderWithBoundAccountSettings(renderScreen, <FeaturesSettingsScreen />, account);
             const suggestionSwitch = () => screen.tree.findAll(node =>
                 node.props.testID === 'settings-feature-toggle-happierCloud.suggest'
                 && typeof node.props.onValueChange === 'function')[0];
@@ -159,9 +158,9 @@ describe('remaining preference Action ingress', () => {
         const account = await createSecretSettingsTestHarness({ settings: baseline,
             features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }) });
         try {
-            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
-                {control === 'language' ? <LanguageSettingsScreen /> : <FeaturesSettingsScreen />}
-            </InjectedAuthProvider>);
+            const screen = await renderWithBoundAccountSettings(
+                renderScreen, control === 'language' ? <LanguageSettingsScreen /> : <FeaturesSettingsScreen />, account,
+            );
             const id = control === 'language' ? 'settings-language-option-fr'
                 : control === 'experiments' ? 'settings-feature-experiments-toggle' : 'settings-feature-toggle-voice';
             const change = () => {
@@ -207,9 +206,7 @@ describe('remaining preference Action ingress', () => {
             settings: settingsParse({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } } }),
         });
         const renderSecurity = async () => {
-            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
-                <AccountSecuritySettingsScreen />
-            </InjectedAuthProvider>);
+            const screen = await renderWithBoundAccountSettings(renderScreen, <AccountSecuritySettingsScreen />, account);
             // The page body is mounted for this Account: its Backup section answers in some state.
             await vi.waitFor(() => expect(screen.tree.findAll(node => typeof node.props.testID === 'string'
                 && node.props.testID.startsWith('settings-account-recovery-key')).length).toBeGreaterThan(0));

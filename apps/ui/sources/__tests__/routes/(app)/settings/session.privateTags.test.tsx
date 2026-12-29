@@ -3,8 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import 'fake-indexeddb/auto';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
@@ -51,9 +51,7 @@ async function renderPage(options: Readonly<{
         display: { t: 'plain' as const, v: { label } }, displayState: { status: 'available' as const, value: null },
     });
     const { default: Page } = await import('@/app/(app)/settings/session');
-    const credentials = account.credentials;
-    const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
-    const screen = await renderSettingsView(<Page />, { wrapper });
+    const screen = await renderWithBoundAccountSettings(renderSettingsView, <Page />, account);
     await act(async () => storage.setState((state) => ({
         sessionOrganizationSchemaVersionByServerId: { ...state.sessionOrganizationSchemaVersionByServerId, [serverId]: 1 },
         sessionOrganizationTagsByTagKey: {

@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import 'fake-indexeddb/auto';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { getCurrentAuth, InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { getCurrentAuth } from '@/auth/context/AuthContext';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -48,11 +49,7 @@ async function renderSettingsView(element: React.ReactElement) {
         sharedEnabled: false, settings: settingsParse({ preferredLanguage: shared.preferredLanguage,
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
         }) });
-    const credentials = account.credentials;
-    const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
-    const screen = await renderBaseSettingsView(element, { wrapper });
-    await flushHookEffects();
-    return screen;
+    return renderWithBoundAccountSettings(renderBaseSettingsView, element, account);
 }
 
 afterEach(async () => {

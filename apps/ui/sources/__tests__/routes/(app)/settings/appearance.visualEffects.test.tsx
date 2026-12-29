@@ -3,8 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import 'fake-indexeddb/auto';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -37,9 +37,7 @@ async function renderSettingsView(element: React.ReactElement, options?: Paramet
     account = await createSecretSettingsTestHarness({ token: createAccountTokenForTests('account-a', { currentAccount: true }),
         sharedEnabled: false, settings: settingsParse(shared.settingsState) });
     storage.setState({ localSettings: localSettingsParse(shared.settingsState) });
-    const credentials = account.credentials;
-    const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
-    return renderBaseSettingsView(element, { ...options, wrapper });
+    return renderWithBoundAccountSettings(renderBaseSettingsView, element, account, options);
 }
 
 await vi.hoisted(async () => {

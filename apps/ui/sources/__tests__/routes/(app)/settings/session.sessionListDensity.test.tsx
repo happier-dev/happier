@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 import { renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import 'fake-indexeddb/auto';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -42,12 +42,8 @@ async function renderSettingsView(element: React.ReactElement, options?: Paramet
         }), sharedEnabled: false });
         storage.setState({ localSettings: localSettingsParse({ sessionsRightPaneDefaultOpen: false, uiMultiPanePanelsEnabled: true }) });
     }
-    const credentials = account.credentials;
     const { ModalProvider } = await import('@/modal');
-    const wrapper = ({ children }: React.PropsWithChildren) => (
-        <InjectedAuthProvider credentials={credentials}><ModalProvider>{children}</ModalProvider></InjectedAuthProvider>
-    );
-    return renderBaseSettingsView(element, { ...options, wrapper });
+    return renderWithBoundAccountSettings(renderBaseSettingsView, element, account, { ...options, wrapper: ModalProvider });
 }
 
 async function expectPersistedSettings(delta: Partial<Settings>) {

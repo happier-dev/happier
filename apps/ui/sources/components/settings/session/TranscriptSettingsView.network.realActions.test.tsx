@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -59,7 +60,9 @@ describe('Transcript preferences through Actions', () => {
         const { Modal } = await import('@/modal');
         const alert = vi.spyOn(Modal, 'alert');
         onTestFinished(() => alert.mockRestore());
-        const screen = await renderScreen(<TranscriptSettingsView />);
+        const screen = await renderWithBoundAccountSettings(renderScreen, <TranscriptSettingsView />, {
+            scope, credentials: connection.credentials,
+        });
         await screen.pressByTestIdAsync('settings-session-transcript-agent-html-network:ask');
         await vi.waitFor(() => expect(alert).toHaveBeenCalled());
         alert.mockClear();

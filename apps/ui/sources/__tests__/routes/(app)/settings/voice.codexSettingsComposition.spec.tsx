@@ -5,10 +5,10 @@ import { act } from 'react-test-renderer';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
 import { renderSettingsView, standardCleanup, waitForTestEvent, withPopoverWebGlobals } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { createVoiceSettingsAccountTestHarness } from '@/voice/settings/panels/voiceSettingsAccountTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { Modal, ModalProvider } from '@/modal';
 import { NewSessionConnectedServicesSelectionContent } from '@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent';
 import { createConnectedServiceOptionId } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
@@ -51,9 +51,8 @@ describe('VoiceSettingsScreen Codex settings composition', () => {
       }));
       const { getVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
       const attempt = getVoiceSessionSnapshot();
-      const screen = await renderSettingsView(<InjectedAuthProvider credentials={account.credentials}>
-        <ModalProvider><VoiceConversationsSettingsScreen /></ModalProvider>
-      </InjectedAuthProvider>, {
+      const screen = await renderWithBoundAccountSettings(renderSettingsView, <VoiceConversationsSettingsScreen />, account, {
+        wrapper: ModalProvider,
         // Test Renderer has no browser geometry for the anchor or measured option rows.
         createNodeMock: () => ({
           offsetTop: 0,
@@ -98,7 +97,9 @@ describe('VoiceSettingsScreen Codex settings composition', () => {
       storage.getState().applyProfile(AccountProfileSchema.parse({ ...storage.getState().profile,
         connectedServicesV2: [{ serviceId: 'openai-codex', profiles: [{ profileId: 'work', status: 'connected', kind: 'oauth' }] }],
       }));
-      const screen = await renderSettingsView(<InjectedAuthProvider credentials={account.credentials}><ModalProvider><VoiceConversationsSettingsScreen /></ModalProvider></InjectedAuthProvider>);
+      const screen = await renderWithBoundAccountSettings(
+        renderSettingsView, <VoiceConversationsSettingsScreen />, account, { wrapper: ModalProvider },
+      );
       const accountFields = screen.tree.findAllByType(VoiceGlobalConnectedServicesBindingField);
       expect(accountFields).toHaveLength(1);
       expect(accountFields[0]!.props).toMatchObject({
