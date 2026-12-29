@@ -66,7 +66,7 @@ it.each([
       code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed',
     });
     expect(patchSessionMetadataEnvelopeTuple.mock.lastCall?.[0]?.patch).toMatchObject({
-      teamCredentialBindings: [{ deliveryMode, ...(deliveryMode !== 'vendor-native' ? { providerModelSelection: { modelId: 'excluded-model' } } : {}) }],
+      teamCredentialBindings: [{ deliveryMode, providerModelSelection: { modelId: 'excluded-model' } }],
     });
   }
 });
