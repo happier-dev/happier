@@ -194,18 +194,20 @@ async function discoverManagedInstallationEntries(params: Readonly<{
         channel,
         processEnv: params.processEnv,
       });
+      const currentPath = paths.resolvedCurrentPath ?? paths.currentPath;
+      const nodeEntrypointPath = paths.resolvedNodeEntrypointPath ?? paths.nodeEntrypointPath;
       const [hasCurrent, hasBinary, hasEntrypoint] = await Promise.all([
-        pathExists(paths.currentPath, params.fsApi),
-        pathExists(paths.binaryPath, params.fsApi),
-        paths.nodeEntrypointPath ? pathExists(paths.nodeEntrypointPath, params.fsApi) : Promise.resolve(false),
+        pathExists(currentPath, params.fsApi),
+        pathExists(paths.resolvedBinaryPath ?? paths.binaryPath, params.fsApi),
+        nodeEntrypointPath ? pathExists(nodeEntrypointPath, params.fsApi) : Promise.resolve(false),
       ]);
       if (!hasCurrent && !hasBinary && !hasEntrypoint) {
         return null;
       }
       const installLayout = resolveFirstPartyInstallLayout({ componentId, channel, processEnv: params.processEnv });
-      const realPath = await resolveRealPathSafe(paths.currentPath, params.fsApi);
+      const realPath = await resolveRealPathSafe(currentPath, params.fsApi);
       const version = await resolveManagedInstallationVersion({
-        currentPath: paths.currentPath,
+        currentPath,
         installRoot: installLayout.installRoot,
         realPath,
         fsApi: params.fsApi,
