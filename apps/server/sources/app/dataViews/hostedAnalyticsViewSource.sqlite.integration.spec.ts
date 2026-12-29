@@ -340,20 +340,23 @@ describe('hosted analytics Data View source', () => {
                 } });
                 expect(published.statusCode, published.body).toBe(200);
                 expect(published.json()).toEqual({ ok: true, id, revision: artifact.bodyVersion });
-                const automation = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
-                    automationId, name: 'Hosted analytics view', enabled: true, assignments: [],
-                    cloudDataView: { dataViewId: id, revision: artifact.bodyVersion },
-                    executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
-                        workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
-                            executionTarget: { kind: 'detached_run' }, inlineDefinition: {
-                                version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
-                                    input: { message: { kind: 'literal', value: 'Hosted analytics view' } } }],
-                            } } } },
-                    triggers: [{ triggerId, trigger: {
-                        kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt },
-                    } }],
-                } });
-                expect(automation.statusCode, automation.body).toBe(200);
+                const scheduleView = async (automationId: string, triggerId: ReturnType<typeof AutomationTriggerIdSchema.parse>, scheduledAt: number, revision: number) => {
+                    const automation = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                        automationId, name: 'Hosted analytics view', enabled: true, assignments: [],
+                        cloudDataView: { dataViewId: id, revision },
+                        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                            workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                                executionTarget: { kind: 'detached_run' }, inlineDefinition: {
+                                    version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+                                        input: { message: { kind: 'literal', value: 'Hosted analytics view' } } }],
+                                } } } },
+                        triggers: [{ triggerId, trigger: {
+                            kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt },
+                        } }],
+                    } });
+                    expect(automation.statusCode, automation.body).toBe(200);
+                };
+                await scheduleView(automationId, triggerId, scheduledAt, artifact.bodyVersion);
                 const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
                 const issuedAt = Date.now();
                 const arm = { ...binding, operation: 'dataView.arm',
@@ -449,19 +452,22 @@ describe('hosted analytics Data View source', () => {
                     expect(queries).toBe(0);
                     await db.account.update({ where: { id: owner.id }, data: { plan: 'pro' } });
                 }
-                const worker = startGrowthWorker();
-                try {
-                    const settled = await vi.waitFor(async () => {
-                        const current = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
-                        expect(['succeeded', 'failed', 'outcome_uncertain']).toContain(current.state);
-                        return current;
-                    });
-                    expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, dataViewResultRowCount: 2 });
-                    expect(settled.dataViewResultCiphertext).toBeInstanceOf(Uint8Array);
-                    expect(settled.dataViewResultCiphertext!.byteLength).toBeLessThanOrEqual(65_536);
-                } finally {
-                    await worker.stop();
-                }
+                const settleScheduledView = async (runId: string) => {
+                    const worker = startGrowthWorker();
+                    try {
+                        return await vi.waitFor(async () => {
+                            const current = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+                            expect(['succeeded', 'failed', 'outcome_uncertain']).toContain(current.state);
+                            return current;
+                        });
+                    } finally {
+                        await worker.stop();
+                    }
+                };
+                const settled = await settleScheduledView(run.id);
+                expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, dataViewResultRowCount: 2 });
+                expect(settled.dataViewResultCiphertext).toBeInstanceOf(Uint8Array);
+                expect(settled.dataViewResultCiphertext!.byteLength).toBeLessThanOrEqual(65_536);
                 const result = await app.inject({ method: 'GET', headers: automationHeaders,
                     url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id) });
                 expect(result.statusCode, result.body).toBe(200);
@@ -553,6 +559,39 @@ describe('hosted analytics Data View source', () => {
                 expect(retained.json()).toMatchObject({ runId: run.id, viewRevision: artifact.bodyVersion,
                     sourceKind: 'analytics_view', rowCount: 2 });
 
+                if (sourceOwner === 'Account') {
+                    // The original one-shot has fired. Review a new occurrence of the same View.
+                    const renewedAutomationId = randomUUID();
+                    const renewedTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
+                    const renewedScheduledAt = Date.now() - 1_000;
+                    await scheduleView(renewedAutomationId, renewedTriggerId, renewedScheduledAt, 2);
+                    const renewedTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: renewedTriggerId } });
+                    const renewedIssuedAt = Date.now();
+                    const signedRenewal = await account.signDataView({
+                        ...arm, automationId: renewedAutomationId, triggerId: renewedTriggerId, triggerRevision: renewedTrigger.revision,
+                        dataViewRevision: 2, schedule: { kind: 'once', scheduledAt: renewedScheduledAt }, startsAt: renewedScheduledAt,
+                        issuedAt: renewedIssuedAt, expiresAt: renewedIssuedAt + proofLifetimeMs,
+                    });
+                    const rearmed = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
+                        headers, payload: signedRenewal });
+                    expect(rearmed.statusCode, rearmed.body).toBe(200);
+                    await runAutomationScheduleWorkerPass({ now: new Date() });
+                    const renewedRun = await db.automationRun.findFirstOrThrow({
+                        where: { automationId: renewedAutomationId }, include: { assignments: true },
+                    });
+                    expect(renewedRun.assignments).toEqual([]);
+                    expect(await settleScheduledView(renewedRun.id)).toMatchObject({
+                        state: 'succeeded', errorCode: null, dataViewResultRowCount: 2,
+                    });
+                    const renewedResult = await app.inject({ method: 'GET', headers,
+                        url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', renewedRun.id) });
+                    expect(renewedResult.statusCode, renewedResult.body).toBe(200);
+                    expect(HostedDataViewReadResultSuccessV1Schema.parse(renewedResult.json())).toMatchObject({
+                        runId: renewedRun.id, viewId: id, viewRevision: 2, sourceKind: 'analytics_view',
+                        projection: { totalEvents: 30 },
+                    });
+                }
+
                 const removed = await app.inject({
                     method: 'POST', url: homeDomainActionPathForMethod(HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1, 'POST'),
                     headers, payload: { viewArtifactId: artifact.id },
@@ -563,7 +602,7 @@ describe('hosted analytics Data View source', () => {
                     url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id) });
                 expect(erased.statusCode).toBe(409);
                 expect(erased.json()).toEqual({ ok: false, code: 'data_view_result_unavailable' });
-                expect(queries).toBe(1);
+                expect(queries).toBe(sourceOwner === 'Account' ? 2 : 1);
                 expect(logSpies.some(spy => spy.mock.calls.some(args => JSON.stringify(args).includes(rawTransportCanary))))
                     .toBe(false);
             }, { authentication: 'real' });
