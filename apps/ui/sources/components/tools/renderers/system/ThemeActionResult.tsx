@@ -21,6 +21,10 @@ import { ThemeActionResultView } from './ThemeActionResultView';
 import { projectThemeActionTryEntry, useThemeActionResultModel, type ThemeActionCardEdit } from './useThemeActionResultModel';
 import type { ThemeResultDistribution } from './themeActionResultViewTypes';
 
+function sameDeviceTheme(first: ThemeDevicePickerInput['theme'], second: ThemeDevicePickerInput['theme']): boolean {
+    return first.mode === second.mode && sameStrictJsonValue(first.reference, second.reference);
+}
+
 /** Only the visible typed result mounts domain subscriptions; ordinary tool arrivals do no theme work. */
 export const ThemeActionResult = React.memo(function ThemeActionResult({ presentation, fallback }: Readonly<{ presentation: ThemeActionCardPresentation; fallback?: React.ReactNode }>) {
     const execute = useThemeActionExecution();
@@ -58,7 +62,7 @@ export const ThemeActionResult = React.memo(function ThemeActionResult({ present
     const anchorRef = React.useRef<unknown>(null);
     const dismiss = React.useCallback(() => setDevices(previous => previous && { ...previous, open: false }), []);
     const openDevices = React.useCallback((theme: ThemeDevicePickerInput['theme']) => {
-        setDevices(previous => previous?.theme.mode === theme.mode && sameStrictJsonValue(previous.theme.reference, theme.reference)
+        setDevices(previous => previous && sameDeviceTheme(previous.theme, theme)
             ? { ...previous, open: true } : { theme, open: true, outcomes: [] });
     }, []);
     const deviceTheme = devices?.theme;
@@ -67,19 +71,6 @@ export const ThemeActionResult = React.memo(function ThemeActionResult({ present
             ? { ...previous, outcomes: typeof update === 'function' ? update(previous.outcomes) : update }
             : previous);
     }, [deviceTheme]);
-    const outcomes = devices?.outcomes;
-    const unnamedDevice = t('themeDevices.unnamed');
-    const distribution = React.useMemo<ThemeResultDistribution | null>(() => {
-        if (!outcomes?.length) return null;
-        const applied: string[] = [];
-        const failed: ThemeResultDistribution['failed'][number][] = [];
-        for (const { label, outcome } of outcomes) {
-            const deviceLabel = label ?? unnamedDevice;
-            if (outcome === 'applied') applied.push(deviceLabel);
-            else failed.push({ label: deviceLabel, reason: outcome });
-        }
-        return { applied, failed };
-    }, [outcomes, unnamedDevice]);
     const onEdit = React.useCallback((target: ThemeActionCardEdit) => {
         if (target.kind === 'entry') {
             router.push({ pathname: '/settings/appearance/themes/[profileId]', params: { profileId: getThemePresetSourceReferenceId(target.entry.reference) } });
@@ -98,10 +89,24 @@ export const ThemeActionResult = React.memo(function ThemeActionResult({ present
         here: t('themeDevices.here'), before: presentation.replayTry ? before.current : undefined,
         onEdit,
         onUseOtherDevices: openDevices }, execute);
+    const unnamedDevice = t('themeDevices.unnamed');
+    const activeDevices = devices && facts?.deviceTarget && sameDeviceTheme(devices.theme, facts.deviceTarget) ? devices : null;
+    const outcomes = activeDevices?.outcomes;
+    const distribution = React.useMemo<ThemeResultDistribution | null>(() => {
+        if (!outcomes?.length) return null;
+        const applied: string[] = [];
+        const failed: ThemeResultDistribution['failed'][number][] = [];
+        for (const { label, outcome } of outcomes) {
+            const deviceLabel = label ?? unnamedDevice;
+            if (outcome === 'applied') applied.push(deviceLabel);
+            else failed.push({ label: deviceLabel, reason: outcome });
+        }
+        return { applied, failed };
+    }, [outcomes, unnamedDevice]);
     if (!facts) return fallback ?? null;
     return <>
         <ThemeActionResultView {...facts} testID="theme-action-result" devicesAnchorRef={anchorRef} distribution={distribution} />
-        {devices?.open ? <ThemeDevicePickerHost theme={devices.theme} anchorRef={anchorRef} execute={execute}
-            onDismiss={dismiss} outcomes={[devices.outcomes, setOutcomes]} /> : null}
+        {activeDevices?.open ? <ThemeDevicePickerHost theme={activeDevices.theme} anchorRef={anchorRef} execute={execute}
+            onDismiss={dismiss} outcomes={[activeDevices.outcomes, setOutcomes]} /> : null}
     </>;
 });

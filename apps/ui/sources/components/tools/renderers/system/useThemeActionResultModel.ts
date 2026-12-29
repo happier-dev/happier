@@ -61,7 +61,7 @@ export function projectThemeActionTryEntry({ input }: TranscriptThemeTry) {
 
 /** Card-local presentation and replay data; every effect goes through the existing Action front door. */
 export function useThemeActionResultModel(input: ThemeActionCardPresentation, facts: ThemeActionCardFacts,
-    execute: ThemeUiActionExecute): ThemeActionResultViewProps | null {
+    execute: ThemeUiActionExecute): (ThemeActionResultViewProps & Readonly<{ deviceTarget: ThemeDevicePickerInput['theme'] | null }>) | null {
     const presented = useLayoutPresentationActive();
     const call = input.call;
     const [retainedRedo] = React.useState(() => {
@@ -216,6 +216,7 @@ export function useThemeActionResultModel(input: ThemeActionCardPresentation, fa
         hides: hiddenSurfaces && Array.from(hiddenSurfaces, themeSurfaceLabel),
         onTryOption, onKeep, onUndo, onRedo, onRetry,
         onEdit: facts.onEdit && editTarget ? () => facts.onEdit!(editTarget) : undefined,
+        deviceTarget,
         onUseOtherDevices: facts.onUseOtherDevices && deviceTarget ? () => facts.onUseOtherDevices!(deviceTarget) : undefined,
     };
 }

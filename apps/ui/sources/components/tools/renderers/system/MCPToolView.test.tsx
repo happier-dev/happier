@@ -201,7 +201,7 @@ describe('MCPToolView', () => {
         }
     });
 
-    it('keeps the laptop success when the picker is reopened to retry only the phone', async () => {
+    it('keeps picker results on the dispatched theme when the card keeps another proposal', async () => {
         const { THEME_ACTION_IDS, ThemeActionOutputSchemas } = await import('@happier-dev/protocol/actions/themeActionFamily');
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
@@ -211,6 +211,11 @@ describe('MCPToolView', () => {
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
         const { ThemeDevicePickerPopover } = await import('@/components/settings/appearance/themeProfiles/ThemeDevicePickerPopover');
         const { ThemeDevicePickerView } = await import('@/components/settings/appearance/themeProfiles/ThemeDevicePickerView');
+        const { MCPToolView } = await import('./MCPToolView');
+        const { createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
+        const { createFrontDoorActionExecute, requireActionSuccess } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { themeActionDocument } = await import('@/dev/testkit/harness/themeActionHarness');
+        const { getThemeTryOnOwner } = await import('@/theme/profiles/themeTryOnRuntime');
         const homes = createHomeGovernanceHarness();
         const serverUrl = 'https://theme-device-retry.test';
         const accountId = 'theme-device-retry';
@@ -230,7 +235,7 @@ describe('MCPToolView', () => {
             access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         })]);
 
-        const targets: string[] = [];
+        const targets: { id: string; input: unknown }[] = [];
         let phoneConnected = false;
         const socketId = vi.spyOn(apiSocket, 'getSocketId').mockReturnValue('here');
         const dispatch = vi.spyOn(apiSocket, 'callClientAction').mockImplementation(async ({ request, answeringClient }) => {
@@ -240,7 +245,7 @@ describe('MCPToolView', () => {
             };
             const id = answeringClient?.clientId;
             if (request.actionId !== THEME_ACTION_IDS.apply || !id) throw new Error('Expected a targeted theme apply');
-            targets.push(id);
+            targets.push({ id, input: request.input });
             if (id === 'phone' && !phoneConnected) return { result: { v: 1, execution: {
                 ok: false, errorCode: 'client_not_connected', error: 'client_not_connected',
             } } };
@@ -250,12 +255,33 @@ describe('MCPToolView', () => {
         });
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
-            screen = await renderScreen(<ThemeActionResult presentation={{ cardId: 'retry-theme', visible: true,
-                options: [], replayTry: null, call: { actionId: THEME_ACTION_IDS.apply,
-                    input: { ref: null, mode: 'dark' }, output: { applied: { mode: 'dark' }, undoHandle: 'local' },
-                } }} />);
+            const execute = createFrontDoorActionExecute();
+            const propose = async (id: string) => {
+                const input = { document: themeActionDocument(id), mode: 'dark', origin: { kind: 'agent' }, group: 'choices', clientId: 'here' };
+                const result = await execute(THEME_ACTION_IDS.tryOn, input, { surface: 'ui', authority: 'present_user',
+                    actionCaller: { kind: 'host' }, ...scope });
+                requireActionSuccess(result);
+                return createToolCallMessageFixture({ id, tool: makeToolCall({ id, name: 'mcp__happier__action_execute',
+                    state: 'completed', input: { actionId: THEME_ACTION_IDS.tryOn, input }, result }) });
+            };
+            const first = await propose('Ink');
+            const second = await propose('Pine');
+            screen = await renderScreen(<MCPToolView {...makeToolViewProps(second.tool, {
+                detailLevel: 'summary', messageId: second.id, messages: [first, second],
+            })} />);
             const picker = () => screen!.findAllByType(ThemeDevicePickerView)[0];
-            const summary = () => screen!.findAllByType(ThemeActionResultView)[0].props.distribution;
+            const card = () => screen!.findAllByType(ThemeActionResultView)[0]?.props;
+            const summary = () => card()?.distribution;
+            const selection = () => storage.getState().localSettings.themeProfileSelection?.dark;
+            const keep = async (name: string) => {
+                await act(async () => card()!.onTryOption(name));
+                await vi.waitFor(() => expect(card()).toMatchObject({ theme: { name }, phase: { kind: 'trying' }, busy: null }));
+                await screen!.pressByTestIdAsync('theme-action-result:keep');
+                await vi.waitFor(() => expect(card()).toMatchObject({ theme: { name }, phase: { kind: 'kept' }, busy: null }));
+            };
+            await keep('Ink');
+            const ink = selection();
+            expect(ink).toMatchObject({ kind: 'artifact' });
             expect(dispatch).not.toHaveBeenCalled();
             await screen.pressByTestIdAsync('theme-action-result:devices');
             await vi.waitFor(() => expect(picker()?.props.state).toBe('ready'));
@@ -277,14 +303,33 @@ describe('MCPToolView', () => {
             }
             await act(async () => invokeTestInstanceHandler(picker(), 'onUse'));
             await vi.waitFor(() => expect(summary()).toEqual({ applied: ['Laptop', 'Phone'], failed: [] }));
-            expect(targets).toEqual(['laptop', 'phone', 'phone']);
+            expect(targets).toMatchObject(['laptop', 'phone', 'phone'].map(id => ({
+                id, input: { ref: ink, mode: 'dark' },
+            })));
             expect(laptopOnReopen?.outcome).toBe('applied');
             await act(async () => screen!.findAllByType(ThemeDevicePickerPopover)[0].props.onDismiss());
             expect(screen.findByTestId('theme-action-result:failed-devices')).toBeNull();
             expect(screen.getTextContent()).toContain('Laptop');
             expect(screen.getTextContent()).toContain('Phone');
+
+            await keep('Pine');
+            const pine = selection();
+            expect(pine).toMatchObject({ kind: 'artifact' });
+            expect(pine).not.toEqual(ink);
+            expect(screen.findByTestId('theme-action-result:distribution')).toBeNull();
+
+            await screen.pressByTestIdAsync('theme-action-result:devices');
+            await vi.waitFor(() => expect(picker()?.props.state).toBe('ready'));
+            const laptop = picker()!.props.rows.find((row: React.ComponentProps<typeof ThemeDevicePickerView>['rows'][number]) => row.id === 'laptop');
+            if (laptop?.checked) await act(async () => invokeTestInstanceHandler(picker(), 'onToggle', 'laptop'));
+            await act(async () => invokeTestInstanceHandler(picker(), 'onUse'));
+            await vi.waitFor(() => expect(summary()).toEqual({ applied: ['Phone'], failed: [] }));
+            expect(targets.slice(3)).toMatchObject([{ id: 'phone', input: { ref: pine, mode: 'dark' } }]);
         } finally {
             await screen?.unmount();
+            const owner = getThemeTryOnOwner();
+            const preview = owner.read();
+            if (preview) owner.revert(preview.previewRef);
             socketId.mockRestore();
             dispatch.mockRestore();
             await connection.dispose();
