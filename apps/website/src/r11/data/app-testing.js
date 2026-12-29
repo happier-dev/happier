@@ -96,7 +96,7 @@ export default {
         ['Quick, and no tokens', 'Saved steps replay without a model. All 5 steps here pass in 6 seconds.'],
         ['Yours to keep', 'As a file in your repository, reviewed like the rest of your code, or only in Happier.'],
         ['Some things need an eye', 'A step such as “does this layout look right?” can stay with an agent.'],
-        ['Bring your Playwright tests', 'They run in the same suite, and their own report opens from the result.'],
+        ['Bring your Playwright tests', 'They run in the same suite, and their own report opens from the result. <a href="/use-cases/test-every-release">Test every release</a>'],
       ]),
     },
 

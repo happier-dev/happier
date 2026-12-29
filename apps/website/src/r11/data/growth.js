@@ -111,7 +111,7 @@ export default {
         ['Connect it once', 'Google sign-in, or a service account JSON key for a team or CI. Final daily totals, top queries and pages stay in local SQLite. On Happier Cloud they keep syncing while your Machines are offline, once you opt in.'],
         ['Told when it matters', 'You hear about it when clicks drop from one finalized Search Console reporting window to the next.'],
         ['Look closer', 'Filter Overview and deploy Search impact by country. Inspect rendered pages, structured-data issues and Open Graph previews.'],
-        ['Learn from every release', 'Turn on SEO deploy-impact learning, and a Workflow saves editable takeaways after releases.'],
+        ['Learn from every release', 'Turn on SEO deploy-impact learning, and a Workflow saves editable takeaways after releases. <a href="/features/ab-testing">Two headlines? Let visitors decide</a>'],
       ]),
       mount: hedge.mount,
       bleed: true,

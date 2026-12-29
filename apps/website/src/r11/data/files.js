@@ -246,7 +246,7 @@ export default {
       html: `<article id="media-and-git">${socks.html}</article>${facts([
         ['Your switch', 'Turn on Source control operations to stage whole files or single lines, and write commit messages with AI.'],
         ['Safe on a phone', 'Nothing in the app rewrites history (no reset, rebase or cherry-pick), so a wrong tap never loses a commit.'],
-        ['Parallel worktrees', 'Run one per task, each with its own dev server ports, switch branches without losing what you were doing, and clear a stuck Git lock in one tap.'],
+        ['Parallel worktrees', 'Run one per task, each with its own dev server ports, switch branches without losing what you were doing, and clear a stuck Git lock in one tap. <a href="/features/projects#ports">How each copy gets its own port</a>'],
         ['GitHub, GitLab, Bitbucket, Azure DevOps', 'Open pull requests on all four. Sapling repositories have status, diffs, history, commit, back out and discard.'],
       ])}`,
       mount: socks.mount,

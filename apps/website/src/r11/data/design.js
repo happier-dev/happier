@@ -165,7 +165,7 @@ export default {
       html: `${vending.html}${facts([
         ['Code that keeps your brand', 'Copy React, HTML and CSS, Vue, Svelte or SVG, or export the design system values. Your CSS variables stay in the code.'],
         ['Pictures in the right size', 'Preview PNG or JPEG with the actual dimensions and size. Download at 1×, 2× or 3×, or a ZIP with every frame and viewport. Social presets cover a link preview, portrait, square slide, story or thumbnail.'],
-        ['Checked before it leaves', 'Contrast, clipping, resolution and missing image alt text: jump to the affected layer. Print one frame or the whole Work to PDF with a connected Machine running managed Chromium.'],
+        ['Checked before it leaves', 'Contrast, clipping, resolution and missing image alt text: jump to the affected layer. Print one frame or the whole Work to PDF with a connected Machine running managed Chromium. Slides in a PowerPoint file? <a href="/features/office-files#point-and-say">Point at one and say what should change</a>'],
         ['Straight to Social', 'Send selected frames to one Social draft in Work order. Review the saved images, Design warnings and editable alt text in Composer. <a href="/features/growth#social-approval">Review the draft in Social</a>.'],
       ])}`,
       mount: vending.mount,

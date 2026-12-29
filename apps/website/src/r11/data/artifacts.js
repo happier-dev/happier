@@ -98,7 +98,7 @@ export default {
       lede: 'Every save is a version. Look at an earlier one, compare it, or put it back on top.',
       html: `${wall.html}${facts([
         ['Restoring never erases', 'It saves the old content as a new version. The one you didn’t like stays in History, below it.'],
-        ['You see where it came from', 'Saved by you, saved by an agent session, or an accepted suggestion: History says it beside every version.'],
+        ['You see where it came from', 'Saved by you, saved by an agent session, or an accepted suggestion: History says it beside every version. <a href="/features/office-files#versions">Word, Excel and PowerPoint files have versions, too</a>'],
         ['How many are kept', 'The server operator sets the limit. History keeps the newest versions and spaces out the older ones.'],
       ])}`,
       mount: wall.mount,

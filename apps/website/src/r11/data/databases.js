@@ -451,7 +451,7 @@ export default {
       lede: 'Save a query, and share the number instead of the database.',
       html: `${parrots.html}<article id="saved-queries">${facts([
         ['Saved queries your team can share', 'Keep the queries you run often, with values like a start date left open.'],
-        ['Mark one Verified', 'Your boards, reports and agents read that exact version. An edit is a draft until someone checks it.'],
+        ['Mark one Verified', 'Your boards, reports and agents read that exact version. An edit is a draft until someone checks it. <a href="/use-cases/one-trusted-number">Why three people get three numbers</a>'],
         ['On every board', '<a href="/features/data-views">One number everyone can trust →</a>'],
       ])}</article>`,
       bleed: true,

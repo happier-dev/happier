@@ -147,9 +147,10 @@ export default {
       title: 'Take a deep breath.<br>Then clear the backlog.',
       lede: 'Select Sentry alerts, GitHub issues and Linear tickets together, and start on all of them in one move.',
       html: dandelion.html + facts([
-        ['You see each one start', '“Starting 2 of 12…”. Press Stop, and what had not started is left alone.'],
+        ['You see each one start', '“Starting 2 of 12…”. Press Stop, and what had not started is left alone. <a href="/use-cases/open-source-maintainer">A maintainer’s day</a>'],
         ['Honest when it’s unclear', 'If Happier could not confirm that one started, it says so and offers Try again. It never counts it as done.'],
         ['Only what fits', 'An entry your Action isn’t offered on stays where it is, with the reason beside it.'],
+        ['Which one goes first?', 'Turn them into Tasks and put them in order, so each one knows what it waits for. <a href="/features/tasks#order">Put Tasks in order</a>'],
       ]),
       mount: dandelion.mount,
       bleed: true,

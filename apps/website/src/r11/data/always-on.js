@@ -153,7 +153,7 @@ export default {
       title: 'Leave your own light on.<br>Or use the street lamp.',
       lede: 'Run it on your own machine, or let Happier Cloud run it. The same webhooks, monitors and automations come either way, and you can switch whenever you&nbsp;like.',
       ...scene(moths, [
-        ['Your own always-on machine', 'A Mac mini, home server or VPS you keep on. It listens while that machine is on, at no cost and with no limits.'],
+        ['Your own always-on machine', 'A Mac mini, home server or VPS you keep on. It listens while that machine is on, at no cost and with no limits. <a href="/use-cases/old-computers">What an old computer can do</a>'],
         ['Everything stays with you', 'Run Happier there and keep every trigger, monitor and credential on your own hardware, tokens and secrets too.'],
         ['Let Happier Cloud run it', 'Happier keeps listening around the clock, even while every machine sleeps, and wakes the cloud machine you choose.'],
         ['Nothing to maintain', 'No box to keep online, no ports to open and no ingress to maintain. Your Workflows stay the same.'],

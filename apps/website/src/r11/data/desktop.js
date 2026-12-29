@@ -160,7 +160,7 @@ export default {
       html: `${pet.html}${facts([
         ['It sits outside the app window.', 'On top of whatever you have open, as large as you choose. Tuck it away when you want the space.'],
         ['It only says what it may.', 'Its bubble follows the privacy, mute and quiet-hours choices of your Home.'],
-        ['Bots, pets or your own', 'Pick one from the Store, or describe one and Codex draws it in a new session.'],
+        ['Bots, pets or your own', 'Pick one from the Store, or describe one and Codex draws it in a new session. <a href="/features/little-things#pets">Meet the pets</a>'],
         ['On all your devices', 'New pets join your account, and each device decides for itself. <a href="/features/bots">More on Bots</a>'],
       ])}`,
       mount: pet.mount,

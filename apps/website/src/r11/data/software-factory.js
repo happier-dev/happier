@@ -158,7 +158,7 @@ export default {
       lede: 'Every issue you label <code>agent-ok</code> becomes a Task in the Ready queue. One agent claims it, builds and tests it in its own worktree or sandbox, gets it reviewed and opens a pull request. Then it takes the next one.',
       ...scene(night, [
         ['Never two agents on one Task', 'Only one claim can win. If a run ends or its computer drops off, the Task goes back to the queue with its branch and report.'],
-        ['In the right order', 'A Task waits until what blocks it is done. Approve a plan that lists its steps, and they become linked Tasks.'],
+        ['In the right order', 'A Task waits until what blocks it is done. Approve a plan that lists its steps, and they become linked Tasks. <a href="/features/tasks#order">See what waits for what</a>'],
         ['Urgent work first', 'Give incidents High priority, and cap how many runs a rule may have at once.'],
         ['Done means what you choose', 'Leave the Task ready for review, complete it, or wait for the merge. Take one yourself or take it back from an agent whenever you like.'],
       ]),

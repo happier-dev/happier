@@ -117,7 +117,7 @@ function themesHTML() {
 export const more = facts([
   ['18 built-in themes', 'Crisp, Sunset, Tokyo Night, One Dark Pro, GitHub, Catppuccin and more. Clone any of them to make it yours, and your themes follow you to every device.'],
   ['Your editor’s theme, imported', 'Bring a VS Code theme file, the same kind Cursor uses. A broken file is turned away with a reason, never half applied.'],
-  ['Glass, layer by layer', 'Glass or solid for the window, title bar, sidebar, cards and menus, with one tint. Window glass needs the desktop app: a browser can’t see your desktop.'],
+  ['Glass, layer by layer', 'Glass or solid for the window, title bar, sidebar, cards and menus, with one tint. Window glass needs the desktop app: a browser can’t see your desktop. <a href="/features/little-things#backdrops">More skies behind your sessions</a>'],
   ['A corner for your own CSS', 'Reshape the app with it, not only recolour it. If it ever hides something you need, choose Reload without custom CSS from Happier’s tray menu.'],
 ]);
 

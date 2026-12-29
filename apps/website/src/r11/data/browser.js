@@ -253,6 +253,7 @@ export default {
         ['Real device sizes', 'Pixel 7, Galaxy S5, Galaxy Tab S4, MacBook Air 13", Full HD, or Fit viewer for the room you have.'],
         ['It sees what a person sees', 'Your agent finds buttons and forms by name and role, the way a screen reader does, and takes screenshots.'],
         ['A check worth keeping', '<a href="/features/app-testing">Turn a browser check into a test</a>, and run it again on every pull request.'],
+        ['Only one word to change?', 'You don’t need a release for that. <a href="/features/feature-flags#change">Change it on the live site</a>'],
       ]),
       mount: accordion.mount,
       bleed: true,

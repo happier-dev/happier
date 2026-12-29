@@ -238,7 +238,7 @@ export default {
           text: 'Give each pull request its own database branch on your own server or in a linked Vercel project. Your own server can also give each preview its own address, health check, and empty database. Happier cleans up what it created when the pull request closes. Cloudflare Pages previews still show up in the pull request.',
           points: [
             '<strong>Promote what you tested</strong>: move a release from staging to production without building it again.',
-            '<strong>Go back in one step</strong>: open the history and return to any release you kept.',
+            '<strong>Go back in one step</strong>: open the history and return to any release you kept. <a href="/features/feature-flags#back">Or take back only the new part</a>',
             '<strong>Safe with strangers</strong>: changes from outside your team stay off until you approve each commit, and never get production secrets.',
           ],
           pic: {
