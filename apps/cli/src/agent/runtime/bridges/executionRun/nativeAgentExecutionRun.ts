@@ -53,7 +53,7 @@ import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type { CreateCliExecutionRunBackendParams, EngineResolutionAgent } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { AgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { continueNativeRuntimeAfterFailure, createRecoveringAgentSessionRuntime, NativeRuntimeRecoveryAttempt } from './hostRuntime/recovery';
+import { continueNativeRuntimeAfterFailure, createRecoveringAgentSessionRuntime, NativeRuntimeRecoveryAttempt, projectNativeRecoveryRefusal } from './hostRuntime/recovery';
 import { withRunScopedSessionContext } from './runtime/sessionContext';
 import {
     createPluginInteractionsService,
@@ -1605,8 +1605,9 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         } catch (error) {
             if (terminal || disposed || recoverySignal.aborted) return;
             recovery = null;
-            const diagnostic = error instanceof Error && 'code' in error && typeof error.code === 'string'
-                ? sanitizeNativeProviderDiagnostic({ code: error.code, message: error.message, severity: 'error' }, sanitizeProviderDiagnosticText)
+            const refusal = projectNativeRecoveryRefusal(error);
+            const diagnostic = refusal
+                ? sanitizeNativeProviderDiagnostic(refusal, sanitizeProviderDiagnosticText)
                 : failure.diagnostic;
             settleEvent({ ...failure, ...(diagnostic ? { diagnostic } : {}) });
         }

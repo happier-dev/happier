@@ -1,9 +1,10 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import type { createSdkExecFixture } from '../../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import { buildClaudeCodeNativeAuthProvenance, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME } from '../../../../../../../../packages/plugins/claude/src/agent/auth/services/native/provenance';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
+import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { connectedServiceRecoveryScopeKey } from '@/daemon/connectedServices/runtimeRegistry/target';
@@ -12,6 +13,9 @@ import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connec
 import { HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues, serializeConnectedServiceMaterializedEnvKeys } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { ConnectedServiceTemporaryThrottleRetryScheduler, type ConnectedServiceTemporaryThrottleRetryIntent } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { ApiClient } from '@/api/api';
+import { admitConnectedServiceAuthForSpawn, serializeAdmittedConnectedServiceSelections } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import type { ConnectedServiceQualifiedAuthGroupApi } from '@/daemon/connectedServices/spawnBindingAccountApi';
 import { configuration } from '@/configuration';
 import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServices/runs/requesterHome';
 import { createExecutionRunConnectedServicesBridge } from '@/daemon/connectedServices/runs/executionRunMaterialization';
@@ -44,11 +48,15 @@ const primary = 'primary';
 const backup = 'backup';
 
 /** One Account's pool of two Claude logins as its Home stores it, behind the real selector. */
-function createClaudeModelPool(directory: string) {
+type DelayedBackupQuota = Readonly<{ backupAvailableAtMs(): number }>;
+
+function createClaudeModelPool(directory: string, delayedQuota?: DelayedBackupQuota) {
     const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
     let pool: ConnectedServiceAuthGroupSwitchState = {
         serviceId, groupId, activeProfileId: primary, generation: 1,
-        policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
+        policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true,
+            ...(delayedQuota ? { preTurnProbeMode: 'always_for_group' as const } : {}) },
+        ...(delayedQuota ? { credentialRevision } : {}),
         members: [primary, backup].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
         memberStatesByProfileId: new Map(),
     };
@@ -60,10 +68,40 @@ function createClaudeModelPool(directory: string) {
     const nowMs = Date.now;
     const storedRepeats = new Map<string, ConnectedServiceTemporaryThrottleRetryIntent>();
     const temporaryThrottleScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
-        nowMs, store: { read: key => storedRepeats.get(key) ?? null, write: (key, value) => { storedRepeats.set(key, value); } },
+        nowMs, ...(delayedQuota ? { jitterMs: () => 0 } : {}), store: { read: key => storedRepeats.get(key) ?? null, write: (key, value) => { storedRepeats.set(key, value); } },
         resume: async () => { throw new Error('An exhausted pool member should rotate immediately'); },
     });
     const commits: string[] = [];
+    const accountUsageStore = createProviderAccountUsageStore();
+    const readVendorQuota = (profileIds: readonly string[], capturedAtMs = nowMs()) => {
+        if (!delayedQuota) return;
+        const memberStates = new Map(pool.memberStatesByProfileId);
+        for (const profileId of profileIds) {
+            const state = memberStates.get(profileId);
+            const exhausted = profileId === primary
+                ? state?.lastFailureKind === 'usage_limit'
+                : capturedAtMs < delayedQuota.backupAvailableAtMs();
+            const remainingPct = exhausted ? 0 : 100;
+            const resetAtMs = state?.providerResetsAtMs ?? null;
+            memberStates.set(profileId, { ...state, quotaSnapshot: {
+                capturedAtMs, staleAfterMs: 60_000, effectiveRemainingPercent: remainingPct,
+                meters: [{ meterId: 'five_hour', providerLimitId: 'five_hour',
+                    limitCategory: 'usage_limit', remainingPct, resetAtMs }],
+            } });
+            const recordKey = { providerId: 'claude-subscription', accountSubjectId: profileId,
+                subjectKind: 'subscription', quotaScope: 'account' } as const;
+            accountUsageStore.recordSnapshot(ProviderAccountUsageSnapshotV1Schema.parse({
+                v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: recordKey.providerId,
+                accountSubject: { kind: 'providerSubject', id: profileId }, observedAtMs: capturedAtMs, fetchedAtMs: capturedAtMs,
+                staleAfterMs: 60_000, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data',
+                meters: [{ meterId: 'five_hour', label: 'Five-hour usage', remainingPct, utilizationPct: 100 - remainingPct,
+                    used: 100 - remainingPct, limit: 100, remaining: remainingPct, usedPct: 100 - remainingPct,
+                    resetsAt: resetAtMs, resetAtMs, unit: 'unknown', status: 'ok', limitScope: 'account',
+                    confidence: 'exact', details: { limitCategory: 'usage_limit', providerLimitId: 'five_hour' } }],
+            }), { sources: [{ serviceId, profileId, bindingKind: 'group_member', groupId, groupGeneration: pool.generation }] });
+        }
+        pool = { ...pool, memberStatesByProfileId: memberStates };
+    };
     const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
         leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs,
         // Home persistence and vendor allowance are the external boundaries.
@@ -72,20 +110,54 @@ function createClaudeModelPool(directory: string) {
             commits.push(toProfileId);
             return (pool = { ...pool, activeProfileId: toProfileId, generation: pool.generation + 1 });
         },
+        ...(delayedQuota ? { async recordObservedFailureState({ observedProfileId, resetsAtMs, reason, providerLimitId }) {
+            if (!observedProfileId || reason !== 'usage_limit') return;
+            pool = { ...pool, memberStatesByProfileId: new Map(pool.memberStatesByProfileId).set(observedProfileId, {
+                ...pool.memberStatesByProfileId.get(observedProfileId),
+                lastFailureKind: reason, lastFailureProviderLimitId: providerLimitId,
+                lastObservedAtMs: nowMs(), providerResetsAtMs: resetsAtMs, quotaExhaustedUntilMs: resetsAtMs,
+            }) };
+        } } : {}),
         probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
-            pool = { ...pool, memberStatesByProfileId: new Map([primary, backup].map(profileId => [
+            if (delayedQuota) readVendorQuota(profileIds);
+            else pool = { ...pool, memberStatesByProfileId: new Map([primary, backup].map(profileId => [
                 profileId, { quotaSnapshot: { capturedAtMs: nowMs(), staleAfterMs: 60_000,
                     effectiveRemainingPercent: profileId === primary ? 0 : 100 } },
             ])) };
             return { status: 'complete', requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
         },
         applyGeneration: async ({ activeProfileId }) => {
-            if (activeProfileId !== backup) throw new Error('Expected the backup account');
+            if (activeProfileId !== backup && (!delayedQuota || activeProfileId !== pool.activeProfileId)) {
+                throw new Error('Expected the admitted account');
+            }
             return { ok: true, mode: 'restart_resume' };
         },
     });
     const accountEnvironment = (profileId: string) => ({ CLAUDE_CONFIG_DIR: join(directory, profileId) });
-    return { readSelection, commits, nowMs, switchCoordinator, temporaryThrottleScheduler, accountEnvironment, storedRepeats };
+    const qualifiedConnectedAccountApi: ConnectedServiceQualifiedAuthGroupApi = {
+        readGroup: async ({ service }) => {
+            return QualifiedConnectedAccountGroupV4Schema.parse({
+                v: 1, ref: { service, groupId }, incarnation: 'fixture-pool', displayName: 'Pool',
+                policy: pool.policy, activeConnectedAccountId: pool.activeProfileId, generation: pool.generation,
+                runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+                members: pool.members.map(({ profileId, priority, enabled }) => ({
+                    v: 1, connectedAccountId: profileId, priority, enabled,
+                    state: pool.memberStatesByProfileId.get(profileId) ?? {}, createdAt: 1, updatedAt: 1,
+                })),
+            });
+        },
+        listAccounts: async ({ service }) => QualifiedConnectedAccountListResponseV4Schema.parse({
+            service, accounts: pool.members.map(({ profileId }) => ({
+                ref: { service, accountId: profileId }, status: 'connected', authenticationModeId: 'oauth',
+                revisionSemantics: 'revisioned', credentialRevision, configurationReady: true,
+                configurationRevision: null, scopes: [],
+            })),
+        }),
+    };
+    return { readSelection, commits, nowMs, switchCoordinator, temporaryThrottleScheduler, accountEnvironment, storedRepeats,
+        qualifiedConnectedAccountApi, accountUsageStore,
+        observeQuotaForAdmission: (atMs: number) => readVendorQuota(pool.members.map(member => member.profileId), atMs),
+    };
 }
 
 /** Keep the real selector and recovery owner over simulated Home and vendor boundaries. */
@@ -132,12 +204,18 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     accountIds: readonly [string, ...string[]];
     sessionId?: string;
     useSetupTokens?: boolean;
+    delayedQuota?: DelayedBackupQuota;
     readRunHost(): ExecutionRunHostBridge | null;
     beforeMaterialize?(materialize: () => ReturnType<ReturnType<typeof createExecutionRunConnectedServicesBridge>['materialize']>): void | Promise<void>;
     afterRecoveryMaterialize?(activationId: string): Promise<void>;
 }>) {
     const [ownerAccountId] = input.accountIds;
-    const pools = new Map(input.accountIds.map(accountId => [accountId, createClaudeModelPool(join(input.directory, accountId))]));
+    const pools = new Map(input.accountIds.map(accountId => [
+        accountId, createClaudeModelPool(join(input.directory, accountId), input.delayedQuota),
+    ]));
+    const credentials = { token: 'fixture-home-token', encryption: null };
+    const api = input.delayedQuota ? await ApiClient.create(credentials) : null;
+    const exhaustedAdmissionsAtMs: number[] = [];
     // A Run without a requester of its own is the owner's, as in the daemon.
     const readPool = (requester: Readonly<{ attribution: Readonly<{ accountId: string }> }> | undefined) => {
         const pool = pools.get(requester?.attribution.accountId ?? ownerAccountId);
@@ -174,10 +252,25 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         acquireAgentPurposeContributions: async () => ({
             contributions: getResolvedContributionRegistry(), isCurrent: () => true, release: async () => {},
         }),
-        resolveAuthForSpawn: async ({ requesterSessionBootstrap }) => {
-            const pool = readPool(requesterSessionBootstrap);
+        resolveAuthForSpawn: async request => {
+            const pool = readPool(request.requesterSessionBootstrap);
+            const admissionAtMs = pool.nowMs();
+            if (api) pool.observeQuotaForAdmission(admissionAtMs);
+            const admitted = api ? await admitConnectedServiceAuthForSpawn({
+                ...request, api, credentials, nowMs: () => admissionAtMs,
+                qualifiedConnectedAccountApi: pool.qualifiedConnectedAccountApi,
+                accountUsageStore: pool.accountUsageStore,
+                authGroupSwitchCoordinator: { async switchBeforeTurn(selection) {
+                    const result = await pool.switchCoordinator.switchBeforeTurn(selection);
+                    if (result.status === 'no_eligible_member') exhaustedAdmissionsAtMs.push(pool.nowMs());
+                    return result;
+                } },
+            }) : null;
             const selection = pool.readSelection();
-            const { activeProfileId, generation, credentialRevision } = selection;
+            const group = api ? admitted?.groupSelections.get(serviceId) : selection;
+            if (!group) throw new Error('Expected pool admission before writing the login');
+            const { activeProfileId, generation } = group;
+            const credentialRevision = api ? admitted?.credentialRevisionsByServiceId.get(serviceId) ?? null : selection.credentialRevision;
             const login = pool.accountEnvironment(activeProfileId);
             const env = input.useSetupTokens ? { ...login, ANTHROPIC_OAUTH_TOKEN: `setup-${activeProfileId}` } : login;
             await mkdir(login.CLAUDE_CONFIG_DIR, { recursive: true });
@@ -189,7 +282,9 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
             }
             return { env: { ...env,
                 [HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY]: serializeConnectedServiceMaterializedEnvKeys(Object.keys(env))!,
-                [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([selection])! },
+                [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: (admitted
+                    ? serializeAdmittedConnectedServiceSelections(admitted)
+                    : serializeConnectedServiceChildSelectionValues([selection]))! },
                 producedConnectedAccountPurposes: [], connectedServicesBindings: claudeModelPoolBindings,
                 qualifiedPurposeBindingSnapshot: null, cleanupOnFailure: null, cleanupOnExit: null };
         },
@@ -266,7 +361,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     if (!address || typeof address === 'string') throw new Error('The daemon has no port');
     writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken });
     return {
-        recoveryRequestsAtMs,
+        recoveryRequestsAtMs, exhaustedAdmissionsAtMs,
         finishRecoveryWaits: () => { for (const pool of pools.values()) pool.temporaryThrottleScheduler.dispose(); },
         /** The logins an Account's pool has changed to, in order. */
         readChanges: (accountId: string) => [...pools.get(accountId)!.commits],

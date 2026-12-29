@@ -1510,24 +1510,28 @@ vi.mock('node:timers', async (importOriginal) => {
 
 it.each([
   { lateBy: 0, continuedAt: 0, readCount: 1 },
-  { lateBy: 900, continuedAt: 1_000, readCount: 2 },
   { lateBy: 1_000, continuedAt: 1_000, readCount: 2 },
-  { lateBy: 3_000, continuedAt: 4_000, readCount: 4 },
   { lateBy: 20_000, continuedAt: 32_000, readCount: 7 },
-  { lateBy: 60_000, continuedAt: 64_000, readCount: 8 },
+  ...(['claude', 'codex'] as const).flatMap(agentId => [
+    { agentId, lateBy: 900, continuedAt: 1_000, readCount: 2 },
+    { agentId, lateBy: 3_000, continuedAt: 4_000, readCount: 4 },
+    { agentId, lateBy: 60_000, continuedAt: 64_000, readCount: 8 },
+  ]),
   { lateBy: 600_000, continuedAt: 604_000, readCount: 17 },
   { lateBy: 900, continuedAt: 1_000, readCount: 2, sessionCount: 80, poolCount: 1 },
   { lateBy: 900, continuedAt: 1_000, readCount: 2, sessionCount: 80, poolCount: 2 },
   { lateBy: 20_000, continuedAt: 20_000, readCount: 2, futureReset: true },
   { lateBy: 900, continuedAt: 1_000, readCount: 2, encrypted: true },
   { lateBy: 900, continuedAt: null, readCount: 0, unreadable: true },
-])('continues a parked pool $lateBy ms after its announced reset ($sessionCount Sessions in $poolCount pools, new reset $futureReset, encrypted $encrypted, unreadable $unreadable)',
-  async ({ lateBy, continuedAt, readCount, sessionCount = 3, poolCount = 1, futureReset = false, encrypted = false, unreadable = false }) => {
+])('continues a parked pool $lateBy ms after its announced reset ($agentId, $sessionCount Sessions in $poolCount pools, new reset $futureReset, encrypted $encrypted, unreadable $unreadable)',
+  async ({ agentId, lateBy, continuedAt, readCount, sessionCount = 3, poolCount = 1, futureReset = false, encrypted = false, unreadable = false }) => {
   const startedAt = 1_000_000;
   const resetAtMs = startedAt + 60_000;
   const freeAtMs = resetAtMs + lateBy;
   const backupResetAtMs = resetAtMs + 4 * 60 * 60_000;
-  const service = { pluginId: 'example.parked-usage', localId: 'account' };
+  const service = agentId === 'claude' ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
+    : agentId === 'codex' ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
+      : { pluginId: 'example.parked-usage', localId: 'account' };
   const serviceId = buildQualifiedPluginContributionKey(service);
   const sessionIds = Array.from({ length: sessionCount }, (_, index) => `session-${index}`);
   const poolBySessionId = new Map(sessionIds.map((id, index) => [id, `pool-${index % poolCount}`]));
@@ -1593,7 +1597,7 @@ it.each([
     activeServerDir, nowMs: () => now,
     recover: input => handleConnectedServiceRuntimeAuthFailureForSession({
       ...input, getChildren: () => [],
-      resolveInactiveSession: async () => ({ agentId: 'codex', continuesHere: true, connectedServices: {
+      resolveInactiveSession: async () => ({ agentId: agentId ?? 'codex', continuesHere: true, connectedServices: {
         v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId: poolBySessionId.get(input.sessionId)! } },
       } }),
       switchCoordinator: switcher,

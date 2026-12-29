@@ -1,6 +1,11 @@
 import '@/testkit/async/mockNodeTimers';
 import { describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, type ConnectedServiceAuthGroupMemberRuntimeState } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import {
+    ConnectedServiceAuthGroupSwitchCoordinator,
+    InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
+} from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createCodexAppServerTurnFailure } from '@happier-dev/plugins-codex/agent/runtime/appServer/turns/failure';
 import { readCodexOpenAiApiKeyOperationIdentity } from '../../../../../../packages/plugins/codex/src/agent/runtime/appServer/connectedServiceRuntimeIdentity';
@@ -116,6 +121,110 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
         } finally {
             controller.abort();
             await pending;
+            scheduler.dispose();
+            vi.useRealTimers();
+        }
+    });
+
+    const latePoolCases = [
+        'happier.agent.claude/claude-subscription',
+        'happier.agent.codex/openai-codex',
+    ].flatMap(serviceId => [
+        ...[0, 900, 3_000, 60_000].map(lateByMs => ({ serviceId, lateByMs, recoveryMode: 'switch_or_wait' as const })),
+        { serviceId, lateByMs: 3_000, recoveryMode: 'wait_until_reset' as const },
+    ]);
+
+    it.each(latePoolCases)('continues a Run in $recoveryMode when $serviceId restores quota $lateByMs ms after reset', async ({
+        serviceId, lateByMs, recoveryMode,
+    }) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(200_000);
+        const resetAtMs = 205_000;
+        const availableAtMs = resetAtMs + lateByMs;
+        const backupResetAtMs = resetAtMs + 4 * 3_600_000;
+        const profileId = 'second';
+        const groupId = 'pool';
+        const scope = { kind: 'run', runId: 'pooled-run' } as const;
+        const selection = { kind: 'group', serviceId, groupId, activeProfileId: profileId } as const;
+        const memberStates = new Map<string, ConnectedServiceAuthGroupMemberRuntimeState>([
+            ['first', { providerResetsAtMs: backupResetAtMs, quotaExhaustedUntilMs: backupResetAtMs }],
+        ]);
+        const readings: string[][] = [];
+        const meter = (remainingPct: number, reset: number) => ({
+            meterId: 'allowance', limitCategory: 'usage_limit' as const, remainingPct, resetAtMs: reset, providerLimitId: 'allowance',
+        });
+        memberStates.set(profileId, { quotaSnapshot: {
+            capturedAtMs: Date.now(), staleAfterMs: 300_000, meters: [meter(0, resetAtMs)],
+        } });
+        const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+            nowMs: Date.now,
+            leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+            loadState: async () => ({ serviceId, groupId, activeProfileId: profileId, generation: 1,
+                policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true,
+                    recoveryMode, preTurnProbeMode: 'always_for_group' },
+                members: ['first', profileId].map((id, priority) => ({ profileId: id, priority, enabled: true, createdAtMs: 1 })),
+                memberStatesByProfileId: memberStates,
+            }),
+            recordObservedFailureState: async ({ resetsAtMs }) => {
+                memberStates.set(profileId, { ...memberStates.get(profileId), providerResetsAtMs: resetsAtMs,
+                    quotaExhaustedUntilMs: resetsAtMs, lastFailureKind: 'usage_limit', lastObservedAtMs: Date.now(),
+                });
+            },
+            probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
+                readings.push([...profileIds]);
+                if (profileIds.includes(profileId)) {
+                    await new Promise<void>(resolve => setTimeout(resolve, 1));
+                    const available = Date.now() >= availableAtMs;
+                    memberStates.set(profileId, { ...memberStates.get(profileId), quotaSnapshot: {
+                        capturedAtMs: Date.now(), staleAfterMs: 300_000, meters: [meter(available ? 100 : 0, resetAtMs)],
+                    } });
+                }
+                return { status: 'complete', requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
+            },
+            commitSwitch: async () => { throw new Error('The backup is still exhausted'); },
+            applyGeneration: async () => ({ ok: true, mode: 'restart_resume' }),
+        });
+        const intents = new Map<string, unknown>();
+        const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+            nowMs: Date.now, jitterMs: () => 0,
+            store: { read: key => intents.get(key) ?? null, write: (key, intent) => { intents.set(key, intent); } },
+            resume: async () => { throw new Error('The Run owns delivery of its continuation'); },
+        });
+        const controller = new AbortController();
+        const attempts: number[] = [];
+        const waits: number[] = [];
+        const work = (async () => {
+            do {
+                attempts.push(Date.now());
+                if (Date.now() >= availableAtMs) return 'accepted';
+                const result = await recoverConnectedServiceRuntimeFailure({
+                    scope, selection, switchCoordinator: coordinator, temporaryThrottleScheduler: scheduler,
+                    classification: { kind: 'usage_limit', quotaScope: 'account', serviceId, profileId, groupId,
+                        resetsAtMs: resetAtMs, planType: null, rateLimits: null, source: 'structured_provider_error' },
+                    continuation: { interruptedOriginId: `provider-turn-${attempts.length}`, resumePromptMode: 'standard',
+                        customResumePrompt: null, recoveryKind: 'usage_limit' },
+                    signal: controller.signal, isCurrent: () => !controller.signal.aborted, nowMs: Date.now,
+                    onRecoveryWaiting: recovery => { if (recovery.nextCheckAtMs !== null) waits.push(recovery.nextCheckAtMs); },
+                });
+                if (result.status === 'failed') return result.reason;
+            } while (!controller.signal.aborted);
+            return 'cancelled';
+        })();
+        try {
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(waits[0]).toBe(resetAtMs);
+            expect(attempts.slice(0, 2)).toEqual([200_000, resetAtMs]);
+            if (recoveryMode === 'wait_until_reset') {
+                expect(readings).toEqual([[profileId]]);
+            }
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(attempts.at(-1), JSON.stringify({ lateByMs, waits, attempts })).toBeGreaterThanOrEqual(availableAtMs);
+            await expect(work).resolves.toBe('accepted');
+            if (lateByMs === 0) expect(waits).toEqual([resetAtMs]);
+            else expect(waits[1]).toBeGreaterThan(resetAtMs);
+        } finally {
+            controller.abort();
+            await work;
             scheduler.dispose();
             vi.useRealTimers();
         }

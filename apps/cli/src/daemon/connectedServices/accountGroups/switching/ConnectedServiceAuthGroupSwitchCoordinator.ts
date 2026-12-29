@@ -2062,7 +2062,10 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             const policyResult = resolveAuthGroupSwitchPolicyResult({ trigger, request: input, loaded });
             // Once the policy wait is due, retry the account that reported the refusal.
             const retryOnlyProfileId = policyResult?.status === 'no_eligible_member'
-                && input.replayedFailureObservedAtMs !== undefined
+                && (input.replayedFailureObservedAtMs !== undefined
+                    || (input.allowCurrentProfileRetry === true
+                        && refusedAccount !== null
+                        && refusedAccount === loaded.activeProfileId))
                 && (policyResult.retryAtMs == null || policyResult.retryAtMs <= this.deps.nowMs())
                 ? observedProfileId : null;
             if (policyResult && retryOnlyProfileId === null) {

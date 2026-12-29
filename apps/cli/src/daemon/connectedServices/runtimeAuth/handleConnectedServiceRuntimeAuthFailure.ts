@@ -395,7 +395,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     classification: ConnectedServiceRuntimeFailureClassification;
     switchesThisTurn?: number;
     switchCoordinator: SwitchCoordinatorLike | null;
-    temporaryThrottleScheduler: Pick<ConnectedServiceTemporaryThrottleRetryScheduler, 'waitForRecovery' | 'enable'>;
+    temporaryThrottleScheduler: Pick<ConnectedServiceTemporaryThrottleRetryScheduler, 'waitForRecovery' | 'enable' | 'read'>;
     continuation: ConnectedServiceTemporaryThrottleContinuationIntent;
     signal: AbortSignal;
     isCurrent(): boolean;
@@ -407,6 +407,14 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     const classificationObservedAtMs = input.classification.replayedFailureObservedAtMs ?? input.nowMs();
     const selection = input.selection;
     const profileId = selection?.kind === 'group' ? selection.activeProfileId : selection?.profileId ?? null;
+    const previousWait = input.classification.kind === 'usage_limit' && selection?.kind === 'group'
+        ? input.temporaryThrottleScheduler.read(connectedServiceRecoveryScopeKey(input.scope)) : null;
+    // Once the scheduler has woken this Run, let the pool recheck the same login for its next look.
+    const recheckCurrentProfile = previousWait?.status === 'awaiting_outcome'
+        && previousWait.continuation?.recoveryKind === 'usage_limit'
+        && previousWait.serviceId === selection?.serviceId
+        && previousWait.groupId === (selection?.kind === 'group' ? selection.groupId : null)
+        && previousWait.profileId === profileId;
     const schedulerInput = (timing: Readonly<{ issueFingerprint: string; retryAfterMs?: number | null; resetAtMs?: number | null }>) => ({
         ...timing, scope: input.scope, continuation: input.continuation,
         serviceId: selection?.serviceId ?? input.classification.serviceId,
@@ -431,6 +439,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
                 onRefreshed: async (refresh) => ({ status: 'credential_refreshed' as const, refresh }),
             });
             const result = credential.status === 'prepared' ? credential.result : await handleConnectedServiceRuntimeAuthFailure({ ...input,
+                ...(recheckCurrentProfile ? { allowCurrentProfileRetry: true } : {}),
                 temporaryThrottleRecovery: { enable: async (timing) => continuationEnabled ? ({
                     status: await wait(timing) ? 'resumed' : 'unsupported', nextRetryAtMs: null, attemptCount: 0,
                 }) : await arm(timing) },

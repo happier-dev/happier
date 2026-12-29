@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { ApiClient } from '@/api/api';
-import { ConnectedServiceSpawnResumeUnreachableError, resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
+import { admitConnectedServiceAuthForSpawn, ConnectedServiceSpawnResumeUnreachableError, resolveConnectedServiceAuthForSpawn, serializeAdmittedConnectedServiceSelections } from '../resolveConnectedServiceAuthForSpawn';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { deriveConnectedServiceRunMaterializeToken, isValidConnectedServiceRunMaterializeToken } from './capabilityToken';
 
@@ -47,7 +47,7 @@ import { resolveConnectedServiceMaterializedRootDir } from '../materialize/resol
 import { logger } from '@/ui/logger';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
-import { resolveConnectedServiceAuthForLaunch } from '../resolveConnectedServiceAuthForLaunch';
+import { createConnectedServiceLaunchAuthGroupSwitch } from '../resolveConnectedServiceAuthForLaunch';
 import { CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServiceRunRejectedStartResultSchema } from './materializeContract';
 import { RunOwnAgentV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import { keepSignInsForSessionRuns } from '../sessionGrants/lentConnectedAccounts';
@@ -741,9 +741,14 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         expect(registerRunTargets).not.toHaveBeenCalled();
     });
 
-    it('preserves quota refusal evidence in the materialized Run', async () => {
-        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
-        const serviceId = 'happier.agent.codex/openai-codex';
+    it.each([
+        { agentId: 'claude', localId: 'claude-subscription' },
+        { agentId: 'codex', localId: 'openai-codex' },
+    ])('reopens the admitted $agentId Run while the pool still reports exhausted', async ({ agentId, localId }) => {
+        const service = { pluginId: `happier.agent.${agentId}`, localId };
+        const serviceId = `${service.pluginId}/${localId}`;
+        let stillLimited = false;
+        let signedOut = false;
         const credentials = { token: 'fixture-home-token', encryption: null };
         const api = await ApiClient.create(credentials);
         const group = QualifiedConnectedAccountGroupV4Schema.parse({
@@ -766,8 +771,12 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         // spawn resolution and materializer failure projection stay real.
         const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
-            if (path === '/v4/connect/qualified/group') return { status: 200, data: { group } };
-            if (path === '/v4/connect/qualified/accounts') return { status: 200, data: accounts };
+            if (path === '/v4/connect/qualified/group') return { status: 200, data: {
+                group: stillLimited ? group : { ...group, members: group.members.map(member => ({ ...member, state: {} })) },
+            } };
+            if (path === '/v4/connect/qualified/accounts') return { status: 200, data: signedOut
+                ? { ...accounts, accounts: accounts.accounts.map(account => ({ ...account, status: 'needs_reauth' })) }
+                : accounts };
             throw new Error(`Unexpected Home read: ${path}`);
         });
         const unexpected = async (): Promise<never> => { throw new Error('Quota refusal must precede credential materialization'); };
@@ -778,37 +787,84 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
         });
         const registry = new ConnectedServiceRuntimeRegistry();
-        const { bridge } = createBridge({
+        const connectedServices = { v: 2, bindingsByServiceId: {
+            [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
+        } } as const;
+        const deps: Parameters<typeof createBridge>[0] = {
             acquireAgentPurposeContributions: async () => ({
-                contributions: REQUEST_AUTH_CONTRIBUTIONS,
+                contributions: getResolvedContributionRegistry(),
                 isCurrent: () => true, release: async () => undefined,
             }),
             purposeBindingOwner: { activatePurposeBindings: async input => ({ lease: await purposes.activatePurposeBindings(input) }) },
             requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
             registerRunTargets: input => { registry.registerRunTarget({ ...input, pid: input.runnerPid }); },
             unregisterRunTargets: runKey => { registry.unregisterRunKey(runKey); },
-            resolveAuthForSpawn: input => resolveConnectedServiceAuthForLaunch({ ...input, api, credentials,
-                activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
-                activeServerDir: '/unused-home', baseDir: '/unused-materialization', nowMs: () => 1_000,
-            }, async selection => createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
-                token: credentials.token, nowMs: () => 1_000,
-                applyGeneration: selection.applyGeneration,
-            })),
-        });
+            resolveAuthForSpawn: async input => {
+                const admitted = await admitConnectedServiceAuthForSpawn({ ...input, api, credentials, nowMs: () => 1_000,
+                    authGroupSwitchCoordinator: createConnectedServiceLaunchAuthGroupSwitch(
+                        async selection => createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+                            token: credentials.token, nowMs: () => 1_000, applyGeneration: selection.applyGeneration,
+                        }),
+                    ),
+                });
+                const selection = admitted?.groupSelections.get(serviceId);
+                if (!admitted || !selection) throw new Error('Expected pool admission before writing the login');
+                return { env: { FIXTURE_LOGIN: selection.activeProfileId,
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeAdmittedConnectedServiceSelections(admitted) ?? '[]' },
+                    cleanupOnFailure: null, cleanupOnExit: vi.fn(), connectedServicesBindings: connectedServices };
+            },
+        };
+        const { bridge } = createBridge(deps);
         const runId = `quota-refusal-${randomUUID()}`;
+        const request = { ...MATERIALIZE_INPUT, agentId, runId, connectedServices };
+        const localRunHome = await mkdtemp(join(tmpdir(), 'happier-reopen-limited-run-'));
+        const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+        Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: localRunHome });
         try {
-            const result = await bridge.materialize({ ...MATERIALIZE_INPUT, runId, activationId: randomUUID(),
-                connectedServices: { v: 2, bindingsByServiceId: {
-                    [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
-                } },
-            });
+            const opened = await bridge.materialize({ ...request, activationId: randomUUID() });
+            if (!opened.ok) throw new Error(JSON.stringify(opened));
+            expect(opened.env).toMatchObject({ FIXTURE_LOGIN: 'first' });
+
+            stillLimited = true;
+            const freshRunId = randomUUID();
+            const retainedState = {
+                callId: 'call', sidechainId: 'side', sessionId: 'session-1', depth: 0, intent: 'delegate',
+                backendTarget: { kind: 'builtInAgent', agentId }, backendId: agentId, instructions: 'Delegate',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+                status: 'running', startedAtMs: 1,
+            } as const;
+            await retainExecutionRunState({ ...retainedState, runId: freshRunId });
+            const result = await bridge.materialize({ ...request, runId: freshRunId, activationId: randomUUID() });
             expect(result).toMatchObject({ ok: false, errorCode: 'no_eligible_member',
                 failureCause: { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' } });
             expect(ConnectedServiceRunMaterializationFailureResponseSchema.parse(result)).toEqual(result);
             expect(ConnectedServiceRunRejectedStartResultSchema.parse(result)).toEqual(result);
+            expect(registry.getRunTargetByRunKey(freshRunId)).toBeNull();
+
+            const reopened = await bridge.materialize({ ...request, activationId: randomUUID(),
+                recovery: { activationId: opened.activationId, nativeResumeId: 'native-checkpoint' },
+            });
+            expect(reopened).toMatchObject({ ok: true, env: { FIXTURE_LOGIN: 'first' } });
+            if (!reopened.ok) throw new Error(reopened.errorMessage);
+            await bridge.release({ runId, runnerPid: request.runnerPid, activationId: reopened.activationId });
+            await retainExecutionRunState({ ...retainedState, runId, resumeHandle: {
+                kind: 'provider_session.v1', backendTarget: retainedState.backendTarget, providerSessionId: 'native-checkpoint',
+            } });
+            const replacement = createBridge(deps).bridge;
+            const resumed = await replacement.materialize({ ...request, activationId: randomUUID() });
+            expect(resumed).toMatchObject({ ok: true, env: { FIXTURE_LOGIN: 'first' } });
+            if (!resumed.ok) throw new Error(resumed.errorMessage);
+
+            signedOut = true;
+            const refused = await replacement.materialize({ ...request, activationId: randomUUID(),
+                recovery: { activationId: resumed.activationId, nativeResumeId: 'native-checkpoint' },
+            });
+            expect(refused).toMatchObject({ ok: false });
             expect(registry.getRunTargetByRunKey(runId)).toBeNull();
         } finally {
             home.mockRestore();
+            Object.defineProperty(configuration, 'happyHomeDir', originalHome);
+            await rm(localRunHome, { recursive: true, force: true });
         }
     });
 

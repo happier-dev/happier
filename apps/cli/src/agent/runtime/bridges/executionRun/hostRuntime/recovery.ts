@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import { readAgentSessionProviderIdentityConflict } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isTemporaryThrottleRecoveryFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { ExecutionRunHostRuntimeEvent } from '../executionRunHostRuntime';
 import { logger } from '@/ui/logger';
@@ -18,6 +19,17 @@ type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 
 type RecoveryPreparation = NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>;
 type RecoveryWaiting = Extract<ExecutionRunHostRuntimeEvent, { kind: 'recovery-waiting' }>;
 type RecoveryProgress = RecoveryWaiting | Extract<ExecutionRunHostRuntimeEvent, { kind: 'recovery-wait-ended' }>;
+
+export function projectNativeRecoveryRefusal(error: unknown): FailedTurn['diagnostic'] | undefined {
+    if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string') return undefined;
+    const failureCause = readSessionRuntimeFailureCause(error);
+    return {
+        code: failureCause?.code ?? error.code,
+        message: error.message,
+        severity: 'error',
+        ...(failureCause ? { details: { failureCause } } : {}),
+    };
+}
 
 export class NativeRuntimeRecoveryAttempt extends AbortController {
     private waiting: RecoveryWaiting | null = null;
@@ -230,9 +242,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
         } catch (error) {
             if (disposed || (recovery !== null && recovery !== attempt) || activeInput !== interrupted) return;
             recovery = null;
-            const diagnostic = error instanceof Error && 'code' in error && typeof error.code === 'string'
-                ? { code: error.code, message: error.message, severity: 'error' as const }
-                : failure.diagnostic;
+            const diagnostic = projectNativeRecoveryRefusal(error) ?? failure.diagnostic;
             settleRecoveryInterruption({ ...failure, diagnostic });
         }
     };

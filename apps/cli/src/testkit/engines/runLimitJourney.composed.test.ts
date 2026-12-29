@@ -103,7 +103,7 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain') {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain', delayedQuota?: Parameters<typeof startClaudeModelPoolDaemon>[0]['delayedQuota']) {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
@@ -121,7 +121,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   let host: ExecutionRunHostBridge | null = null;
   const bootDaemon = () => startClaudeModelPoolDaemon({ directory: engine.cwd, machineId: MACHINE, serverId: SERVER,
     accountIds: [OWNER, GUEST], readRunHost: () => host, useSetupTokens, ...(sessionId ? { sessionId } : {}),
-    afterRecoveryMaterialize,
+    afterRecoveryMaterialize, delayedQuota,
     beforeMaterialize: async materialize => {
       if (signedGuest?.custody === 'retired') custodyCurrent = false;
       if (signedGuest?.custody !== 'briefly_unavailable' || checkedTransientRefusal) return;
@@ -519,6 +519,84 @@ it('continues a streaming Run on the next setup-token account after a timed limi
     expect(computer.logins.at(-1)).toBe(computer.daemon.loginDirectory(OWNER, 'backup'));
     await finishTurn('The build and tests pass');
   }, undefined, null, true)), 60_000);
+
+it('keeps the interrupted and queued turns in order when the second login stays limited after reset', () =>
+  withClaudeEngine(engine => {
+    let availableAtMs = 0;
+    return withComputer(engine, async computer => {
+      const { vendor } = engine;
+      const ask = computer.as(OWNER);
+      const runId = await startRun(ask, engine, claudeModelPoolBindings, 'long_lived', null, 'streaming');
+      const send = (message: string, localInputId?: string) => ask('execution.run.send', { runId, message, delivery: 'prompt', ...(localInputId ? { localInputId } : {}) });
+      const waitForAnswer = (value: string) => vi.waitFor(async () => expect(turnResult((await readRun(ask, runId)).run))
+        .toEqual({ kind: 'text', value }));
+      const finish = async (value: string) => {
+        await vendor.say(value);
+        await vendor.finishTurn();
+        await waitForAnswer(value);
+      };
+
+      await prompted(ask, engine, runId, 1);
+      const [window, assistant, result] = recording.cases['the five-hour limit is used up'].frames;
+      await vendor.replay!([window, { ...assistant, api_error_params: undefined }, { ...result, api_error_params: undefined }]);
+      await prompted(ask, engine, runId, 2);
+      const backup = computer.daemon.loginDirectory(OWNER, 'backup');
+      expect(computer.logins.at(-1)).toBe(backup);
+      await finish('The build is ready');
+
+      expect(await send('Run the tests', 'second')).toMatchObject({ ok: true });
+      await prompted(ask, engine, runId, 3);
+      expect(vendor.prompts[2]).toMatchObject({ text: 'Run the tests' });
+      const resetAtMs = (Math.ceil(Date.now() / 1_000) + 2) * 1_000;
+      availableAtMs = resetAtMs + 3_000;
+      const rateLimitInfo = { ...window?.rate_limit_info, resetsAt: resetAtMs / 1_000 };
+      const refuse = () => vendor.replay!([
+        { ...window, rate_limit_info: rateLimitInfo },
+        { ...assistant, api_error_params: { ...assistant?.api_error_params, rate_limit_info: rateLimitInfo } },
+        { ...result, api_error_params: { ...assistant?.api_error_params, rate_limit_info: rateLimitInfo } },
+      ]);
+      await refuse();
+      await vi.waitFor(async () => expect((await readRun(ask, runId)).run.usageLimitRecovery)
+        .toMatchObject({ status: 'waiting', nextCheckAtMs: resetAtMs }));
+      const queuedThird = send('Check the artifacts');
+      const queuedFourth = send('Summarize the result');
+
+      await prompted(ask, engine, runId, 4);
+      expect(computer.daemon.exhaustedAdmissionsAtMs).toHaveLength(1);
+      expect(computer.daemon.exhaustedAdmissionsAtMs[0]).toBeGreaterThanOrEqual(resetAtMs);
+      expect(computer.daemon.exhaustedAdmissionsAtMs[0]).toBeLessThan(availableAtMs);
+      expect(computer.logins.at(-1)).toBe(backup);
+      await refuse();
+      await vi.waitFor(async () => {
+        const { run } = await readRun(ask, runId);
+        expect(run).toMatchObject({ status: 'running', usageLimitRecovery: { status: 'waiting' } });
+        expect(run.usageLimitRecovery?.nextCheckAtMs).toBeGreaterThan(resetAtMs);
+      });
+      // The simulated vendor keeps refusing the backup until three seconds after reset.
+      let attempts = 5;
+      for (;;) {
+        await prompted(ask, engine, runId, attempts);
+        if (Date.now() >= availableAtMs) break;
+        await refuse();
+        attempts++;
+      }
+      const conversation = vendor.prompts[0]!.conversation;
+      expect(vendor.prompts.slice(3, attempts).every(prompt => prompt.resumed === conversation)).toBe(true);
+      expect(computer.logins.at(-1)).toBe(backup);
+      await finish('The tests pass');
+
+      expect(await queuedThird).toMatchObject({ ok: true });
+      await prompted(ask, engine, runId, attempts + 1);
+      expect(vendor.prompts[attempts]).toMatchObject({ text: 'Check the artifacts', conversation });
+      await finish('The artifacts are valid');
+      expect(await queuedFourth).toMatchObject({ ok: true });
+      await prompted(ask, engine, runId, attempts + 2);
+      expect(vendor.prompts[attempts + 1]).toMatchObject({ text: 'Summarize the result', conversation });
+      await finish('The build, tests and artifacts are ready');
+      expect(vendor.prompts.filter(prompt => prompt.text === 'Run the tests')).toHaveLength(1);
+      expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+    }, undefined, null, true, undefined, 'plain', { backupAvailableAtMs: () => availableAtMs });
+  }), 60_000);
 
 // What Claude received after the login changed decides, for each of the person's choices on its own.
 it('adds a message to the running turn after the login changed', () =>

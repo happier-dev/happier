@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
+import { ExecutionRunConnectedServicesError } from '../runtime/connectedServicesEnv';
 import { createRecoveringAgentSessionRuntime } from './recovery';
 
 type NativeEvent = AgentSessionRuntimeEvent extends infer E
@@ -31,6 +33,33 @@ function providerBoundary() {
 }
 
 describe('Run recovery turn identity', () => {
+    it('reports the materializer’s usage limit and reset for a refused continuation', async () => {
+        const first = providerBoundary();
+        const failureCause = { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit',
+            resetAtMs: 120_000 } as const;
+        const runtime = createRecoveringAgentSessionRuntime({
+            session: first.session,
+            openSession: async () => { throw new Error('Materialization did not open the provider'); },
+            request: { kind: 'create', sessionId: 'run', cwd: '/repo' },
+            recover: async () => ({ status: 'continue', input: 'Continue', async prepareResume() {
+                throw new ExecutionRunConnectedServicesError('Pool exhausted', 'no_eligible_member', undefined, failureCause);
+            } }),
+            signal: new AbortController().signal,
+        });
+        const failed = Promise.withResolvers<Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>>();
+        runtime.watch(event => { if (event.kind === 'turn-failed') failed.resolve(event); });
+        try {
+            await runtime.send({ input: { text: 'Start' }, inputIds: ['initial'], delivery: { kind: 'newTurn', turnId: 'outer' } });
+            first.emit({ kind: 'turn-start', turnId: 'outer', startedBy: 'host' });
+            first.emit({ kind: 'turn-failed', turnId: 'outer', diagnostic: { code: 'usage_limit', severity: 'error' } });
+            const event = await failed.promise;
+            const report = projectExecutionRunError(createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, 'claude'));
+            expect(report).toMatchObject({ code: 'usage_limit', runtimeIssueV1: { failureCause } });
+        } finally {
+            await runtime.dispose();
+        }
+    });
+
     it('does not open a second Gemini process when Stop wins during resume preparation', async () => {
         const first = providerBoundary();
         const resumed = providerBoundary();
