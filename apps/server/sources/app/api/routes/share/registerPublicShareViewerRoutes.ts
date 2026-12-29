@@ -5,6 +5,7 @@ import { createHomeCommunitySourceV1 } from '@happier-dev/protocol/registries/re
 import { resolveConfiguredPublicServerUrl, resolveEffectiveWebappBaseUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { resolveStoredContentPublicShareDelivery } from '@/app/share/storedContentPublicShareOrigin';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { readHomePublicReleaseChannels } from '@/config/serverConfigRegistry';
 import { ARTIFACT_HTML_SHELL_CSP_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import { renderPublicShareViewerLandingHtml } from './publicShareViewerLanding';
 
@@ -65,7 +66,7 @@ export function registerPublicShareViewerRoutes(app: Fastify): void {
             const publicUrl = resolveConfiguredPublicServerUrl(configEnv);
             const html = renderPublicShareViewerLandingHtml({
                 entryUrl, delivery: delivery.mode, appUrl: resolveEffectiveWebappBaseUrl(configEnv),
-                buildCatalogServiceUrl: resolveBuildCatalogServiceUrl(),
+                buildCatalogServiceUrl: resolveBuildCatalogServiceUrl(undefined, readHomePublicReleaseChannels(configEnv).catalog),
                 ...(publicUrl ? { homeCommunitySourceId: createHomeCommunitySourceV1({ indexUrl: publicUrl, title: '' }).id } : {}),
             });
             return reply.type("text/html; charset=utf-8").send(html);

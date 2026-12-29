@@ -37,7 +37,10 @@ describe('public share landing recovery through the HTTP owner', () => {
         vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN', 'preview.other.test');
         vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER', '1');
     });
-    afterEach(() => vi.unstubAllEnvs());
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+    });
 
     it.each(['share', 'profile'] as const)('prepares the %s viewer only on first demand and reuses its settled promise', async kind => {
         let listenJobs = 0;
@@ -160,8 +163,16 @@ describe('public share landing recovery through the HTTP owner', () => {
         });
     });
 
-    it.each(['isolated-origin', 'main-origin'] as const)('hands the alpha catalog to the %s landing', async mode => {
-        vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
+    it.each([
+        { mode: 'isolated-origin', mark: 'alpha', setting: undefined, appChannel: 'stable', expected: 'https://api-alpha.happier.dev' },
+        { mode: 'main-origin', mark: 'alpha', setting: 'stable', appChannel: 'alpha', expected: 'https://api.happier.dev' },
+        { mode: 'isolated-origin', mark: undefined, setting: undefined, appChannel: 'alpha', expected: 'https://api-alpha.happier.dev' },
+        { mode: 'isolated-origin', mark: 'publicdev', setting: undefined, appChannel: 'alpha', expected: 'https://api-alpha.happier.dev' },
+    ] as const)('hands the $expected catalog to the $mode landing with build $mark and setting $setting', async ({ mode, mark, setting, appChannel, expected }) => {
+        vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', mark);
+        vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', setting);
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', appChannel);
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', '');
         if (mode === 'main-origin') {
             vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN', '');
             vi.stubEnv('HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH', '1');
@@ -173,7 +184,7 @@ describe('public share landing recovery through the HTTP owner', () => {
             expect(landing.statusCode).toBe(200);
             expect(String(landing.headers['content-security-policy']).split(';').find(part => part.trim().startsWith('connect-src')))
                 .toContain('https:');
-            expect(landing.body.match(/data-build-catalog-service="([^"]+)"/u)?.[1]).toBe('https://api-alpha.happier.dev');
+            expect(landing.body.match(/data-build-catalog-service="([^"]+)"/u)?.[1]).toBe(expected);
         });
     });
 

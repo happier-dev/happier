@@ -46,7 +46,6 @@ import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephe
 import { claimEphemeralRunnerActivation } from './activationClaim';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent, openBoxBundleWithSecretKey, sealBoxBundle } from '@happier-dev/protocol';
 import { computeRunnerMachineContentKeyFingerprintV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
-import zipVector from '../../../../../packages/release-runtime/tests/fixtures/runnerZipMinisign.json';
 import { readSessionDraft as readSessionDraftWithAuthentication } from '@/app/account/sessionDrafts/sessionDraftService';
 import { db, initDbPostgres } from '@/storage/db';
 import { snapshotEnv, restoreEnv } from '@/testkit/env';
@@ -231,54 +230,61 @@ describe('Runner activation and draft lifecycle', () => {
         ]);
     });
 
-    it('uses the Home release ring for both artifact availability and activation admission', async () => {
+    it.each([
+        { mark: 'alpha', setting: undefined, channel: 'alpha', version: '0.3.101' },
+        { mark: 'alpha', setting: 'stable', channel: 'stable', version: '0.3.102' },
+        { mark: undefined, setting: undefined, channel: 'stable', version: '0.3.103' },
+        { mark: 'publicdev', setting: undefined, channel: 'stable', version: '0.3.104' },
+        { mark: undefined, setting: 'dev', channel: 'publicdev', version: '0.3.105' },
+    ] as const)('uses $channel for listing and activation with build $mark and setting $setting', async ({ mark, setting, channel, version }) => {
         const fixture = await activationFixture();
+        const request = { ...fixture.request, artifact: { ...fixture.request.artifact, version } };
+        const releaseUrl = `https://github.com/happier-dev/happier/releases/download/runner-v${version}`;
         const artifact = {
-            identity: {
-                product: 'happier-runner',
-                version: fixture.request.artifact.version,
-                target: 'linux-x64',
-                sha256: fixture.request.artifact.sha256,
-            },
-            channel: 'publicdev' as const,
-            url: `https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/${zipVector.artifactName}`,
-            checksumsUrl: 'https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/checksums-happier-runner-v0.3.0.txt',
-            checksumsSignatureUrl: 'https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/checksums-happier-runner-v0.3.0.txt.minisig',
+            identity: request.artifact,
+            channel,
+            url: `${releaseUrl}/happier-runner-v${version}-linux-x64.zip`,
+            checksumsUrl: `${releaseUrl}/checksums-happier-runner-v${version}.txt`,
+            checksumsSignatureUrl: `${releaseUrl}/checksums-happier-runner-v${version}.txt.minisig`,
             sizeBytes: 123,
             entries: [{ path: 'happier-runner', kind: 'file' as const, sizeBytes: 100, mode: 0o755 }],
         } satisfies VerifiedRunnerArtifactV1;
-        runnerArtifactPublicationSnapshots.write('happier-dev/happier\u0000publicdev\u00000.3.0', [artifact]);
+        runnerArtifactPublicationSnapshots.write(`happier-dev/happier\u0000${channel}\u0000${version}`, [artifact]);
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const app = await activationRouteApp({
-            ...process.env,
-            HAPPIER_SERVER_IDENTITY_ID: fixture.options.homeServerIdentityId,
-            HAPPIER_PUBLIC_RELEASE_CHANNEL: 'dev',
-        });
-        const headers = { authorization: `Bearer ${token}` };
+        vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', mark);
+        vi.stubEnv('HAPPIER_GITHUB_REPO', 'happier-dev/happier');
         vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 404 })));
+        let app: Awaited<ReturnType<typeof activationRouteApp>> | undefined;
         try {
+            app = await activationRouteApp({
+                ...process.env,
+                HAPPIER_SERVER_IDENTITY_ID: fixture.options.homeServerIdentityId,
+                HAPPIER_PUBLIC_RELEASE_CHANNEL: setting,
+            });
+            const headers = { authorization: `Bearer ${token}` };
             const available = await app.inject({
                 method: 'GET',
-                url: '/v1/ephemeral-runners/artifacts?version=0.3.0',
+                url: `/v1/ephemeral-runners/artifacts?version=${version}`,
                 headers,
             });
             expect(available.statusCode).toBe(200);
-            expect(available.json()).toEqual({ status: 'available', artifacts: [artifact] });
+            expect.soft(available.json()).toEqual({ status: 'available', artifacts: [artifact] });
 
             const created = await app.inject({
                 method: 'POST',
                 url: '/v1/ephemeral-runners/activations',
                 headers,
-                payload: fixture.request,
+                payload: request,
             });
             expect(created.statusCode).toBe(200);
             expect(created.json()).toMatchObject({
                 status: 'created',
-                activation: { activationId: fixture.request.activationId, artifact: fixture.request.artifact },
+                activation: { activationId: request.activationId, artifact: request.artifact },
             });
         } finally {
             vi.unstubAllGlobals();
-            await app.close();
+            vi.unstubAllEnvs();
+            await app?.close();
         }
     });
 
