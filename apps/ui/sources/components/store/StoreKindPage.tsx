@@ -1,3 +1,4 @@
+import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
 import type { HappierCapabilityFactsInput } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
@@ -975,6 +976,7 @@ export function useAddRegistryItem(): (item: RegistryCatalogItemSummary) => void
 
 /** The directory key of the selected listing, so the row its pane shows reads selected. */
 export function directoryKeyOf(reference: StoreListingReference | null): string | null {
+  if (reference?.type === 'software') return actionInputOptionValueKey(reference.value);
   if (reference?.type === 'pluginTheme') return JSON.stringify(['pluginTheme', reference.reference.pluginId, reference.reference.contributionId]);
   if (reference?.type === 'builtInPet') return `pet|builtIn|${reference.petId}`;
   return reference?.type === 'registryItem' ? `${reference.kind}|${reference.sourceId}|${reference.itemId}` : null;

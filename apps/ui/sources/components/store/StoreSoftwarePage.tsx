@@ -44,6 +44,7 @@ import {
   StoreKindFrame,
   type DirectoryGroup,
   type DirectoryRow,
+  directoryKeyOf,
 } from './StoreKindPage';
 import { StoreSoftwareKind, type StoreKindList } from './StoreKindScreen';
 import {
@@ -143,7 +144,7 @@ export function StoreSoftwarePage(
             list={list}
             query={input.query}
             open={openItem}
-            selectedKey={selected?.type === 'software' ? actionInputOptionValueKey(selected.value) : null}
+            selectedKey={selected?.type === 'software' ? directoryKeyOf(selected) : null}
             onClear={() => directory.setQuery('')}
           />
           {/* The Account's presets hold software for any Machine. */}
