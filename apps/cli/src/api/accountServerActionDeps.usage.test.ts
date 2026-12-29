@@ -26,7 +26,9 @@ import fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply }
 import tweetnacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, createActionExecutor, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol';
-import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { projectUsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageSummary';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { enforceExternalActionResponseEnvelopeLimitV1, ExternalActionHttpErrorSchema, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from '@happier-dev/protocol/usage/usageAccountingMembership';
@@ -92,7 +94,8 @@ afterEach(() => { cleanup?.(); cleanup = undefined; vi.restoreAllMocks(); socket
 
 /** The HTTP boundary serves the same fixture facts through scalar and batch contracts. */
 function registerAccountingRoutes(app: FastifyInstance,
-  handler: (request: FastifyRequest, reply: FastifyReply) => unknown | Promise<unknown>) {
+  handler: (request: FastifyRequest, reply: FastifyReply) => unknown | Promise<unknown>,
+  options?: Readonly<{ compactBatch: true }>) {
   const read = async (request: FastifyRequest, reply: FastifyReply) => {
     const value = await handler(request, reply);
     if (reply.sent || reply.statusCode >= 400) return value;
@@ -117,8 +120,11 @@ function registerAccountingRoutes(app: FastifyInstance,
       if (reply.sent || reply.statusCode >= 400) return value;
       results.push({ query, value: UsageAnalyticsQueryResponseSchema.parse(value) });
     }
-    return { v: 1, priceCatalog: results.find(row => row.value.priceCatalog)?.value.priceCatalog,
+    const batch = { v: 1 as const, priceCatalog: results.find(row => row.value.priceCatalog)?.value.priceCatalog,
       results: results.map(({ query, value: { priceCatalog: _catalog, ...facts } }) => ({ query, value: facts })) };
+    return options?.compactBatch
+      ? collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch, body, false))
+      : batch;
   });
 }
 
@@ -1986,7 +1992,7 @@ describe('CLI and MCP personal usage Account transport', () => {
         { meterId: 'weekly', label: 'Weekly', used: 20, limit: 100, unit: 'requests', utilizationPct: 20,
           resetsAt: null, status: 'ok', details: {} },
       ] });
-    const native = { ...response, coverage: { status: 'complete', reasons: [], sources: [
+    const native: UsageAnalyticsQueryResponse = { ...response, coverage: { status: 'complete', reasons: [], sources: [
       { source: 'native', path: 'native', status: 'available', asOfMs: 180, eventCount: 1, historyComplete: true },
     ], missingDimensions: [], range: { startMs: 100, endMs: 200, complete: true }, ranked: [] }, contributions: [
       { id: 'native-cost', observedAtMs: 150, sessionId: null, turnId: null, agentId: null, modelId: null,
@@ -2072,13 +2078,15 @@ describe('CLI and MCP personal usage Account transport', () => {
     const concurrentAccounting = { entered: createDeferred(), release: createDeferred(), hold: true };
     app.addHook('preHandler', async request => { expect(request.headers.authorization).toBe('Bearer owner-token'); });
     registerAccountingRoutes(app, async request => {
-      accountingRequests.push(UsageAnalyticsQueryRequestSchema.parse(request.body));
+      const accountingRequest = UsageAnalyticsQueryRequestSchema.parse(request.body);
+      accountingRequests.push(accountingRequest);
       if (concurrentAccounting.hold) {
         concurrentAccounting.entered.resolve();
         await concurrentAccounting.release.promise;
       }
-      return native;
-    });
+      const { summary } = projectUsageAnalyticsSummary(native, accountingRequest, native.contributions);
+      return { ...native, summary };
+    }, { compactBatch: true });
     app.post(USAGE_SESSION_EVIDENCE_PATH, async request => {
       const body = UsageSessionEvidenceRequestSchema.parse(request.body);
       // This native-only fixture has no retained Happier Sessions to open.

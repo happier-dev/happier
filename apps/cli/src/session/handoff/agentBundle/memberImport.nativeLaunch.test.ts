@@ -467,6 +467,7 @@ it.skipIf(process.platform !== 'linux')('retires the staged member bundle withou
       await expect(access(staged)).resolves.toBeUndefined();
       await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3)!({ handoffId, reason: 'user_cancelled' }))
         .resolves.toMatchObject({ handoffId, status: { status: 'aborted' } });
+      await vi.waitFor(() => expect(boundary.phases).toContain('native_terminated'));
     } finally {
       resumeRead.resolve();
       await vi.waitFor(async () => { await expect(access(leasePath)).rejects.toMatchObject({ code: 'ENOENT' }); }, { timeout: 10_000 });

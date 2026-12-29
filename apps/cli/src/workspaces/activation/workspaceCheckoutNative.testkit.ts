@@ -125,12 +125,12 @@ export function spawnWorkspaceCheckoutNativeBoundary(spawnChild: typeof spawn, o
   const input = child.stdout;
   const framed = Object.assign(child, { stdin: child.stdin, stdout: output, stderr: child.stderr });
   const worker = new AbortController();
-  const kill = child.kill.bind(child);
-  child.kill = signal => {
-    const sent = kill(signal);
-    if (sent && signal !== 0) worker.abort();
-    return sent;
-  };
+  child.once('exit', (_code, signal) => {
+    if (signal) {
+      worker.abort();
+      boundary.phases.push('native_terminated');
+    }
+  });
   child.once('close', () => { boundary.phases.push('native_closed'); });
   queueMicrotask(() => {
     void boundary.identity.run('member', async () => {
