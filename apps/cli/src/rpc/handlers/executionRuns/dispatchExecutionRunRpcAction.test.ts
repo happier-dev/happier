@@ -236,7 +236,7 @@ const CURRENT_AGENT_TARGET = {
 
 function createAgentExecutionRunStartExecutor(
   start: ExecutionRunHostBridgeContract['start'],
-  attached: Pick<Parameters<typeof createExecutionRunRpcActionExecutor>[0]['context'], 'attachedRequesterAuthorization' | 'runtimeAccountId'> = {},
+  attached: Pick<Parameters<typeof createExecutionRunRpcActionExecutor>[0]['context'], 'attachedRequesterAuthorization' | 'runtimeAccountId' | 'readHomeServerIdentityId'> = {},
 ) {
   return createExecutionRunRpcActionExecutor({
     manager: {
@@ -930,6 +930,24 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(start.mock.calls[0]?.[0]).toMatchObject({ requestedBy });
     expect(start.mock.calls[0]?.[0].ownWorkflowStep).toBe(ownWorkflowStep);
+  });
+
+  it.each([
+    { home: 'known', identity: 'home-a', allowed: true },
+    { home: 'unknown', identity: undefined, allowed: false },
+  ])('starts a Run for a person the Session is shared with only while its Home is $home', async ({ identity, allowed }) => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'sidechain_1' }));
+    const result = await createAgentExecutionRunStartExecutor(start, { runtimeAccountId: 'owner', readHomeServerIdentityId: () => identity }).execute(
+      'execution.run.start', { ...AGENT_EXECUTION_RUN_START_REQUEST, permissionMode: 'read_only' },
+      { ...ownerCall, actingAccountId: 'contributor', rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } });
+    if (allowed) {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(start.mock.calls[0]?.[0]).toMatchObject({ requestedBy: { requester: { serverId: 'home-a', accountId: 'contributor' } } });
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_scope_mismatch',
+        details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+      expect(start).not.toHaveBeenCalled();
+    }
   });
 
   it('starts an ordinary Run with only the Crew row prepared by admission', async () => {

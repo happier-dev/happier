@@ -937,6 +937,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const requesterReviewPorts = reviewAuthorization ? bindAdmittedReviewRunPorts(reviewAuthorization)
         : invocation?.heldReviewRunKey ? bindRequesterReviewRunPorts({ held: invocation.heldReviewRunKey }) : undefined;
       const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
+      // Somebody the Session is shared with, whom the Home can't name now, must not start as its owner.
+      const contributorReceipt = readRunSessionWriteReceipt(sessionId, caller?.rpcSessionAuthorization);
+      if (requestedBy === 'not_named' && contributorReceipt && contributorReceipt.authority !== 'sessionOwner') {
+        return beforeStart(executionRunScopeMismatch());
+      }
       // The admitted Session owner remains the requester when the Run wakes their Agent.
       // Keep that attribution alongside the start's existing launch authority.
       const personStarter = caller?.[personRunStarterAccountId];
