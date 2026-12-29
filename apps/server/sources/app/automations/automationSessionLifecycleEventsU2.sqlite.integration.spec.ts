@@ -537,9 +537,10 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 sessionId: current.sessionId, turnId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
             }));
         }
-        async function runTurn(turnId: string, commands: readonly (readonly [string, number])[]) {
+        async function runTurn(turnId: string, commands: readonly (readonly [string, number, (() => Promise<void>)?])[]) {
             observe(turnId, { kind: "turn-start", startedBy: "host" });
-            for (const [index, [command, expectedExitCode]] of commands.entries()) {
+            for (const [index, [command, expectedExitCode, beforeCommand]] of commands.entries()) {
+                await beforeCommand?.();
                 const toolCallId = `${turnId}-${index}`;
                 observe(turnId, { kind: "tool-call", toolName: "Bash", toolCallId, input: { command } });
                 const result = spawnSync("sh", ["-c", command], { cwd: directory, encoding: "utf8" });
@@ -578,7 +579,42 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             await writeFile(join(directory, "build.cjs"), "process.exitCode = 1;\n");
             await runTurn("turn-skipped-after-replay", [[`cat previous.txt; npm run build && ${runner}`, 1]]);
             await runTurn("turn-skipped-in-chain", [[`cat previous.txt && npm run build && ${runner}`, 1]]);
-            expect(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId, "turn-test-before-build"]);
+            for (const [source, replay] of [
+                ["absolute", "/bin/cat previous.txt"],
+                ["wrapped", "env cat previous.txt"],
+                ["copied", "tee /dev/null < previous.txt"],
+            ] as const) {
+                await runTurn(`turn-skipped-after-${source}`, [[`${replay} && false && ${runner}`, 1]]);
+            }
+
+            await runTurn("turn-repaired-before-build-fails", [
+                [`${runner} && npm run build`, 1],
+                ["node --test passing.test.cjs && npm run build", 1],
+            ]);
+            await writeFile(join(directory, "quiet-reporter.cjs"), [
+                'module.exports = async function* (events) {',
+                '    for await (const event of events) {',
+                '        if (event.type === "test:summary" && !event.data.file && event.data.counts.failed > 0) {',
+                '            yield "# fail " + event.data.counts.failed + "\\n";',
+                '        }',
+                '    }',
+                '};',
+            ].join("\n"));
+            const quietRunner = "node --test --test-reporter=./quiet-reporter.cjs quiet.test.cjs";
+            const writeFailingTest = () => writeFile(join(directory, "quiet.test.cjs"),
+                'require("node:test")("quiet", () => { throw new Error("failed check"); });\n');
+            const repairTest = () => writeFile(join(directory, "quiet.test.cjs"),
+                'require("node:test")("quiet", () => {});\n');
+            await runTurn("turn-quiet-rerun", [[quietRunner, 1, writeFailingTest], [quietRunner, 0, repairTest]]);
+            const conditional = `${quietRunner} && echo done`;
+            await runTurn("turn-quiet-rerun-in-chain", [[conditional, 1, writeFailingTest], [conditional, 0, repairTest]]);
+            const unrelatedStatus = `${quietRunner}; echo done`;
+            await runTurn("turn-quiet-rerun-with-unrelated-status", [
+                [unrelatedStatus, 0, writeFailingTest], [unrelatedStatus, 0, repairTest],
+            ]);
+            expect(await readFiredTurnIds(trigger.id)).toEqual([
+                failedTurnId, "turn-test-before-build", "turn-quiet-rerun-with-unrelated-status",
+            ]);
         } finally {
             lifecycle.dispose();
             await rm(directory, { recursive: true, force: true });

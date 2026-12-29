@@ -697,6 +697,19 @@ describe('createSessionTurnLifecycle', () => {
         { name: 'a replayed summary in a failed prerequisite chain', calls: [
             ['cat old.log && pnpm build && node --test', '# pass 2\n# fail 1\nbuild failed', 1],
         ], failed: false },
+        { name: 'Go tests fail before a conditional git status', calls: [
+            ['go test ./... && git status', '--- FAIL: TestSum (0.00s)\n    sum_test.go:3: wrong sum\nFAIL\nFAIL\texample.com/sum\t0.071s\nFAIL', 1],
+        ], failed: true },
+        { name: 'Cargo tests fail before a conditional git status', calls: [
+            ['cargo test --offline && git status', 'running 1 test\ntest sum ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `--lib`', 101],
+        ], failed: true },
+        { name: 'a Cargo suite fails before another suite passes', calls: [
+            ['cargo test --offline --no-fail-fast && git status', 'running 1 test\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nerror: test failed, to rerun pass `--lib`\nrunning 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nerror: 1 target failed:', 101],
+        ], failed: true },
+        { name: 'a verbose Go rerun passes before git status fails', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.071s', 1],
+            ['go test -v ./... && git status', '=== RUN   TestSum\n--- PASS: TestSum (0.00s)\nPASS\nok  \texample.com/sum\t0.022s\nfatal: not a git repository (or any of the parent directories): .git', 128],
+        ], failed: false },
         { name: 'a verbose Go rerun of the same suite', calls: [
             ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
             ['go test -v ./...', '=== RUN   TestSum\n--- PASS: TestSum (0.00s)\nPASS\nok  \texample.com/sum\t0.003s', undefined],

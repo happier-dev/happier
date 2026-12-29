@@ -332,14 +332,25 @@ function isTestRun(words: readonly string[]): boolean {
 
 type TestRunCallEvidence = Readonly<{
     command: string;
-    hasRunnerStatus: boolean;
-    output: 'none' | 'runner' | 'runner-summary';
+    status: 'runner' | 'success-only' | 'unrelated';
+    output: 'runner' | 'runner-summary';
 }>;
 
-/** Commands that print stored text can print the summary of an earlier test run. */
-function canPrintOldTestSummary(line: string): boolean {
-    return /^(?:cat|head|tail|less|more|bat|grep|rg|sed|awk|jq|gh|curl|journalctl|git (?:show|log|diff))\b/.test(line);
+function canShareTestOutput(line: string): boolean {
+    // Limit mixed output to routine setup and follow-up. Arbitrary commands can replay old runner summaries.
+    return isPlainShellMessage(line)
+        || /^cd\s|^git (?:status\b|diff --stat(?:\s|$))/.test(line)
+        || /^(?:npm|pnpm|yarn|bun) (?:run )?(?:build|install|lint|typecheck)(?:\s|$)/.test(line);
 }
+
+const runnerSummary = new RegExp(String.raw`^[ \t]*(?:${[
+    String.raw`Tests(?::[ \t]*|[ \t]{2,})(?<js>[^\r\n]+)`,
+    String.raw`(?:=+[ \t]*)?(?<pytest>\d+ (?:failed|passed)(?:, \d+ \w+)* in \d+(?:\.\d+)?s)`,
+    String.raw`(?:(?:# |\u2139 )pass (?<nodePassed>\d+)\r?\n[ \t]*)?(?:# |\u2139 )fail (?<nodeFailed>\d+)`,
+    String.raw`test result: (?:ok|FAILED)\. (?<cargo>\d+ passed; \d+ failed; [^\r\n]+)`,
+    String.raw`(?<goTest>--- (?:PASS|FAIL): \S+ \(\d+(?:\.\d+)?s\)|FAIL\t\S+[ \t]+\d+(?:\.\d+)?s)`,
+    String.raw`(?<goPackage>ok[ \t]+\S+[ \t]+\d+(?:\.\d+)?s)`,
+].join('|')})(?=[ \t=]*(?:\r?$|"))`, 'gm');
 
 export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | null {
     const command = extractShellCommand(input);
@@ -349,22 +360,23 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const runner = runners.lastIndexOf(true);
     if (runner < 0) return null;
     const firstWithSuccess = firstCommandWithOwnSuccess(parts);
-    const hasRunnerStatus = runner >= firstWithSuccess;
+    const status = runner < firstWithSuccess ? 'unrelated'
+        : runner === parts.length - 1 ? 'runner' : 'success-only';
     // In an all-test chain, even the runner that stopped the chain owns its output.
     const runnerChain = firstWithSuccess === 0 && runners.every(Boolean);
     const ownsOutput = runnerChain || runner === readOutputOwner(parts, /^cd\s/);
     // Other commands can share the runner's output on either side. Generic
     // diagnostics could be theirs, so only a runner summary counts there.
     const output = ownsOutput ? 'runner'
-        : parts.slice(0, runner).every(({ words, followedBy }) => followedBy === '&&' && !canPrintOldTestSummary(words.join(' ')))
-            && readOutputOwner(parts.slice(runner), /^$/, line => !canPrintOldTestSummary(line)) === 0
-            ? 'runner-summary' : 'none';
-    return hasRunnerStatus || output !== 'none' ? { command, hasRunnerStatus, output } : null;
+        : parts.slice(0, runner).every(({ words, followedBy }) => followedBy === '&&' && canShareTestOutput(words.join(' ')))
+            && readOutputOwner(parts.slice(runner), /^$/, canShareTestOutput) === 0
+            ? 'runner-summary' : undefined;
+    return output ? { command, status, output } : null;
 }
 
 /** Reports the runner's failure or success. An ambiguous result leaves the previous fact alone. */
 export function resolveTestRunCallResult(
-    { command, output: outputEvidence, hasRunnerStatus }: TestRunCallEvidence,
+    { command, output: outputEvidence, status }: TestRunCallEvidence,
     output: unknown,
     isError: boolean,
     failedTestCommand: string | undefined,
@@ -373,10 +385,6 @@ export function resolveTestRunCallResult(
     const failed = isError || (exitCode !== undefined && exitCode !== 0);
     // Not every Agent reports how a command ended.
     const passed = !isError && exitCode === 0;
-    // Exit zero alone also describes discovery and compilation. It only clears
-    // a failure when the same command ran again and its own exit status is known.
-    const reranSuccessfully = hasRunnerStatus && !failed && command === failedTestCommand;
-    if (outputEvidence === 'none') return reranSuccessfully ? false : undefined;
     const text = (typeof output === 'string' ? output : (JSON.stringify(output) ?? '')
         .replace(/\\[nr]|":"/g, '\n').replace(/\\t/g, '\t').replace(/\\u001b/gi, '\u001b'))
         .replace(/\u001b\[[\d;]*m/g, '')
@@ -385,34 +393,39 @@ export function resolveTestRunCallResult(
             return printed && command.includes(printed) ? '' : line;
         });
     // Prefer the last runner summary to failure-shaped text earlier in the output.
-    const summaries = text.matchAll(
-        /^[ \t]*(?:Tests(?::[ \t]*|[ \t]{2,})(?<js>[^\r\n]+)|(?:=+[ \t]*)?(?<pytest>\d+ (?:failed|passed)(?:, \d+ \w+)* in \d+(?:\.\d+)?s)|(?:(?:# |\u2139 )pass (?<nodePassed>\d+)\r?\n[ \t]*)?(?:# |\u2139 )fail (?<nodeFailed>\d+))(?=[ \t=]*(?:\r?$|"))/gm,
-    );
+    const summaries = text.matchAll(runnerSummary);
     let reportedFailure: boolean | 'empty' | undefined;
     for (const { groups } of summaries) {
-        const counts = groups?.js ?? groups?.pytest;
+        const counts = groups?.js ?? groups?.pytest ?? groups?.cargo;
         if (counts && /\b[1-9]\d* (?:failed|passed)\b/.test(counts)) {
-            reportedFailure = /\b[1-9]\d* failed\b/.test(counts);
+            // Cargo can continue to report more suites after one failed.
+            reportedFailure = /\b[1-9]\d* failed\b/.test(counts)
+                || (groups?.cargo !== undefined && reportedFailure === true);
         } else if (groups?.nodeFailed !== undefined) {
             reportedFailure = Number(groups.nodeFailed) > 0 ? true
                 : Number(groups.nodePassed) > 0 ? false : 'empty';
+        } else if (groups?.goTest !== undefined) {
+            // Go can report a failed package before another package passes.
+            reportedFailure = reportedFailure === true || !groups.goTest.startsWith('--- PASS:');
+        } else if (groups?.goPackage !== undefined && reportedFailure === undefined && command === failedTestCommand) {
+            // Non-verbose Go reports only a package result, which listing can also print.
+            reportedFailure = false;
         }
     }
     if (reportedFailure === 'empty') return undefined;
     if (reportedFailure !== undefined) {
-        return hasRunnerStatus && (reportedFailure ? passed : failed) ? undefined : reportedFailure;
+        // A later command in an && chain can fail after tests passed.
+        if (reportedFailure ? passed && status !== 'unrelated' : failed && status === 'runner') return undefined;
+        return reportedFailure;
     }
     // Other runners word their summary differently. Their text only counts while the status doesn't say they passed.
-    if (outputEvidence === 'runner' && !(hasRunnerStatus && passed)
+    if (outputEvidence === 'runner' && !(status !== 'unrelated' && passed)
         && (/\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?)\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
             || /\bfail(?:ed|ures):\s*[1-9]/i.test(text)
-            || /^[^\w\n]*(?:--- FAIL: |FAIL\t)/m.test(text)
             || /^[^\w\n]*(?:fail [1-9]\d*|failing tests:)$/m.test(text))) return true;
-    if (failed) return undefined;
-    if (reranSuccessfully) return false;
-    if (outputEvidence !== 'runner') return undefined;
-    const goPassed = /^--- PASS: \S+ \(\d+(?:\.\d+)?s\)\r?$/m.test(text)
-        && /^PASS\r?\nok[ \t]+\S+[ \t]+(?:\d+(?:\.\d+)?s|\(cached\))(?=[ \t]*(?:\r?$|"))/m.test(text);
-    return goPassed || /\b[1-9]\d*\s+(?:tests?\s+)?passed\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
+    // A repeat of the failed command can pass without reporting a summary.
+    if (passed && status !== 'unrelated' && command === failedTestCommand) return false;
+    if (failed || outputEvidence !== 'runner') return undefined;
+    return /\b[1-9]\d*\s+(?:tests?\s+)?passed\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
         ? false : undefined;
 }
