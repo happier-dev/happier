@@ -83,6 +83,7 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     runs: Map<string, ExecutionRunState>;
     agentId?: string;
     controller: ExecutionRunBackendController;
+    reopenedForInput?: string;
     onInputTurnUpdated?: () => void;
     onTurnComplete?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
         resultContract?: ExecutionRunBackendController['turnResultContract'] }>) => Promise<void>;
@@ -527,7 +528,16 @@ export function createRetainedExecutionRunInputDelivery(
         const refusal = await readProviderEffectRefusal();
         if (refusal) {
             // The Run can take up its changed accounts only between two turns.
-            return waitsWhenRefused && refusal.diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED ? waitForOwnTurn(refusal.diagnostic) : refusal;
+            if (refusal.diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED) {
+                if (waitsWhenRefused) return waitForOwnTurn(refusal.diagnostic);
+                if (providerAction === 'interrupt_and_send' && !options.prepareNextBoundedTurn
+                    && controller.turnInFlight && controller.backend.waitForTurnCompletion) {
+                    // Keep the claim while the old account finishes. Reopening owns publication and the successor's claim.
+                    await raceExecutionRunControllerFailure(controller, controller.backend.waitForTurnCompletion())
+                        .catch(() => undefined);
+                }
+            }
+            return refusal;
         }
 
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
@@ -554,7 +564,9 @@ export function createRetainedExecutionRunInputDelivery(
                 ? { structuredInput: normalizeStrictJsonValue(resolved.structuredInput) }
                 : {}),
         };
-        if (providerAction === 'interrupt_and_send') {
+        // The rejoined Send now keeps its original action, even when its old turn is already over.
+        const rejoinedWithoutIncumbent = options.reopenedForInput === localId && !controller.turnInFlight;
+        if (providerAction === 'interrupt_and_send' && !rejoinedWithoutIncumbent) {
             try {
                 interruptedTurnId = turnObservation.readActiveTurnId();
                 await stopExecutionRunTurnForReplacement(controller, runtimeId, interruptedTurnId ?? controller.lastInputTurn?.turnId);

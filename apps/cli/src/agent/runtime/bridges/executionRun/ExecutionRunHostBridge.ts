@@ -1457,6 +1457,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runs: this.runs,
       agentId: this.runs.get(runId)?.backendId,
       controller,
+      reopenedForInput: params.reopenedForInput,
       onInputTurnUpdated: () => {
         this.emitPublicStateUpdated(params.runId);
         // What waited for this turn can go now. A one-shot Run looks itself before it ends.

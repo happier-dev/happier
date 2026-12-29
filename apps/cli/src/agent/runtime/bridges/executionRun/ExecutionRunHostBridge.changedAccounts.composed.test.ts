@@ -699,6 +699,46 @@ it('keeps a message added to the working turn for the next one when the pool cha
     });
 });
 
+it('keeps Send now in order while a stale Run account is being replaced', { timeout: 90_000 }, async () => {
+    const pool = createPool();
+    let observedStaleAccount = false;
+    await withIdleRun({
+        open: pool.open,
+        isCurrent: () => {
+            const current = pool.isCurrent();
+            if (!current) observedStaleAccount = true;
+            return current;
+        },
+    }, async ({ native, write, rows, read }) => {
+        await native.waitForInputs(1);
+        await vi.waitFor(async () => expect(await read()).toMatchObject({ turnInFlight: true }));
+        pool.change('second account');
+        await write('send on the next account', { v: 1, kind: 'send_now' });
+        await vi.waitFor(async () => {
+            expect(observedStaleAccount).toBe(true);
+            expect(await rows()).toMatchObject([{
+                localId: 'send on the next account', deliveryStatus: { status: 'delivering' },
+            }]);
+        }, { timeout: 10_000 });
+        expect(handedOver(native)).toEqual([['before the change']]);
+        expect(pool.used).toEqual(['first account']);
+
+        await write('later ordinary message');
+        native.complete('Answer from the first account');
+        await vi.waitFor(async () => {
+            const diagnostic = JSON.stringify({ pending: await rows(), run: await read(), accounts: pool.used });
+            expect(handedOver(native), diagnostic).toEqual([['before the change'], ['send on the next account']]);
+        }, { timeout: 10_000 });
+        expect(pool.used).toEqual(['first account', 'second account']);
+        native.complete('Answer to Send now from the second account');
+        await native.waitForInputs(3);
+        expect(handedOver(native)).toEqual([['before the change'], ['send on the next account'], ['later ordinary message']]);
+        native.complete('Answer to the later message');
+        await vi.waitFor(async () => expect(await rows()).toEqual([]));
+        expect(native.opens).toMatchObject([1, 2].map(() => ({ kind: 'resume', providerSessionId: CONVERSATION })));
+    });
+});
+
 it('answers the next message on the newest account when the pool changes during reopening', { timeout: 90_000 }, async () => {
     const pool = createPool();
     await withIdleRun({
