@@ -11,6 +11,8 @@ import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol
 
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
+import { readScopedAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { resolvePickedAccountModelsMachineId } from '@/providers/actions/pickedAccountModelsMachine';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -139,6 +141,8 @@ export function useProviderModelProjection(query: Readonly<{
     const unselectedGuestSources = sharedMachine && ((exactGuestSource && !sourceConnectionId) || emptyConnectedSources);
     const scopeEnabled = Boolean(input.enabled && input.agentTargetKey && !unselectedGuestSources);
     const { describeProviderModels, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(scopeEnabled ? input.serverId : []);
+    const fullGuestPicker = scopeEnabled && sharedAccess === 'full' && !sourceConnectionId
+        && !input.connectedAccountSourcePurpose && !input.teamCredentialResources && input.mode !== 'management';
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [state, setState] = React.useState<ProjectionState>({
         scopeKey: null,
@@ -248,24 +252,67 @@ export function useProviderModelProjection(query: Readonly<{
             : { scopeKey, accountLifetime, error: null, loading: true });
         const publish = beginProviderModelProjectionRead(binding.scope, binding.credentialKey, scopeKey);
         try {
-            const result = await describeProviderModels({
+            const fullEncryptedGuestPicker = fullGuestPicker
+                && (input.connectedServices === undefined || input.includeSavedConnections === true)
+                && await readScopedAccountEncryptionMode(binding.scope, controller.signal) === 'e2ee';
+            if (requestGeneration !== generation.current || !requestStillCurrent()) return null;
+            // Use the source-less read for the selected computer's saved Provider grants.
+            const savedInput = fullEncryptedGuestPicker
+                ? { ...input, connectedServices: undefined, includeSavedConnections: undefined }
+                : input;
+            const accountModelsMachineId = fullEncryptedGuestPicker && input.includeSavedConnections && input.machineId
+                ? resolvePickedAccountModelsMachineId(input.serverId, input.machineId, binding.scope) : null;
+            // Keep the Connected Account read on the requester's own online computer when available.
+            const managedSourcesRead = accountModelsMachineId && accountModelsMachineId !== input.machineId
+                ? describeProviderModels({
+                    machineId: accountModelsMachineId,
+                    ...(forceRefresh ? { forceRefresh: true as const } : {}),
+                    serverId: input.serverId,
+                    agentTargetKey: input.agentTargetKey,
+                    connectedServices: query.connectedServices ?? EMPTY_PICKER_CONNECTED_SERVICES,
+                    ...(input.mode ? { mode: input.mode } : {}),
+                    ...(connectedFavorites ? { favoriteConnectedAccountModels: [...connectedFavorites] } : {}),
+                }, { signal: controller.signal }).catch((caught: unknown) => {
+                    if (isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)) return null;
+                    return { status: 'error' as const, error: providerErrorFromRpcFailure(caught, { machineId: accountModelsMachineId }) };
+                })
+                : null;
+            const saved = await describeProviderModels({
                 // Keep the refresh discriminator correlated with its required machine.
-                ...(forceRefresh && input.machineId && !wholeGuestPicker
+                ...(forceRefresh && input.machineId && !wholeGuestPicker && !fullEncryptedGuestPicker
                     ? { machineId: input.machineId, forceRefresh: true as const }
                     : input.machineId ? { machineId: input.machineId } : {}),
                 serverId: input.serverId,
                 agentTargetKey: input.agentTargetKey,
                 ...(input.mode ? { mode: input.mode } : {}),
-                ...(requestedSelection ? { currentSelection: requestedSelection } : {}),
+                ...(requestedSelection && !(fullEncryptedGuestPicker && requestedSelection.providerConnectionId === null)
+                    ? { currentSelection: requestedSelection } : {}),
                 ...(sourceConnectionId ? { sourceConnectionId } : {}),
-                ...(input.connectedServices ? { connectedServices: input.connectedServices } : {}),
-                ...(input.includeSavedConnections ? { includeSavedConnections: true as const } : {}),
+                ...(savedInput.connectedServices ? { connectedServices: savedInput.connectedServices } : {}),
+                ...(savedInput.includeSavedConnections ? { includeSavedConnections: true as const } : {}),
                 ...(observeSavedCatalogs ? { observeSavedCatalogs: true as const } : {}),
                 ...(input.connectedAccountSourcePurpose ? { connectedAccountSourcePurpose: input.connectedAccountSourcePurpose } : {}),
                 ...(requestedFavorites ? { favoriteSelections: [...requestedFavorites] } : {}),
-                ...(connectedFavorites ? { favoriteConnectedAccountModels: [...connectedFavorites] } : {}),
+                ...(connectedFavorites && !fullEncryptedGuestPicker ? { favoriteConnectedAccountModels: [...connectedFavorites] } : {}),
                 ...(input.teamCredentialResources ? { teamCredentialResources: [...input.teamCredentialResources] } : {}),
-            }, { signal: controller.signal });
+            }, { signal: controller.signal }).catch((caught: unknown) => {
+                if (!managedSourcesRead || isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)) throw caught;
+                return { status: 'error' as const, error: providerErrorFromRpcFailure(caught, {
+                    ...(input.machineId ? { machineId: input.machineId } : {}),
+                }) };
+            });
+            const managed = await managedSourcesRead;
+            const savedGroups = saved.status === 'success' ? saved.groups : [];
+            const result: DaemonProviderModelProjectionResponseV1 = fullEncryptedGuestPicker && input.includeSavedConnections && (managed || saved.status === 'success')
+                ? {
+                    ...(saved.status === 'success' ? saved : { status: 'success' as const, agentTargetKey: input.agentTargetKey }),
+                    groups: [...savedGroups, ...(managed?.status === 'success' ? managed.groups : [])],
+                    combinedProjection: {
+                        savedConnections: saved.status === 'error' ? saved : { status: 'success', groupCount: savedGroups.length },
+                        managedSources: managed?.status === 'error' ? managed : { status: 'success' },
+                    },
+                }
+                : saved;
             if (requestGeneration !== generation.current || !requestStillCurrent()) return null;
             if (input.includeSavedConnections && result.status === 'success' && !result.combinedProjection) {
                 throw createProviderErrorV1('provider_rpc_response_invalid');
@@ -323,6 +370,7 @@ export function useProviderModelProjection(query: Readonly<{
         input.agentTargetKey,
         scopeEnabled,
         wholeGuestPicker,
+        fullGuestPicker,
         sourceConnectionId,
         input.machineId,
         input.mode,

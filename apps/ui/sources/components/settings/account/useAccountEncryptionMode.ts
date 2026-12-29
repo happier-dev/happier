@@ -25,7 +25,7 @@ export function useAccountEncryptionModeRevision(serverId: string | null | undef
     return React.useSyncExternalStore(subscribe, getRevision, getRevision);
 }
 
-async function readScopedAccountEncryptionMode(scope: ServerAccountScope, signal: AbortSignal) {
+export async function readScopedAccountEncryptionMode(scope: ServerAccountScope, signal: AbortSignal) {
     return await runWithServerRequestAuthorityForServerAccountScope({ scope, signal, activeRequest: serverFetch }, async authority =>
         (await fetchAccountEncryptionMode(authority.context.credentials ?? { token: authority.context.token }, {
             request: authority.request, readTransport: authority.readTransport, signal, usage: 'identity',

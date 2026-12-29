@@ -1177,7 +1177,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // Without a source the computer would list its owner's models. Other Actions need no connection for what stays with the owner.
     if (foreignGuest && !sourceConnectionId && binding.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
         && readRecord(input).connectedAccountTarget === undefined && readRecord(input).connectedServices === undefined) {
-        if (custody.accessClass === 'restricted' && readRecord(input).teamCredentialResources === undefined) {
+        const mode = readRecord(input).mode;
+        if (readRecord(input).teamCredentialResources === undefined && (custody.accessClass === 'restricted'
+            || (custody.accessClass === 'full' && params.accountMode === 'e2ee' && (mode === undefined || mode === 'picker')))) {
             return refuseActionOnSessionWithoutRequesterSignInV1();
         }
         return failure('provider_authorization_changed');
