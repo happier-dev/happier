@@ -21,6 +21,8 @@ export function RightSidebarPaneHeader(props: Readonly<{
     tabs: readonly RightSidebarTabDefinition[];
     activeTabId: string | null;
     scopeId?: string;
+    /** A main page supplies its route, or null until that route can be addressed. */
+    routeHref?: string | null;
     size?: 'band' | 'large';
     onClose?: () => void;
     /** The pane's own operations (for a session pane: Add to Companion), in the band's one ⋯. */
@@ -36,7 +38,7 @@ export function RightSidebarPaneHeader(props: Readonly<{
 }>): React.ReactElement | null {
     const tab = props.activeTabId ? props.tabs.find((candidate) => candidate.id === props.activeTabId) : undefined;
     const published = usePublishedPaneHeaderContent(tab ? tab.id : null);
-    const openActions = usePaneDestinationWindowActions(props.scopeId, 'right');
+    const openActions = usePaneDestinationWindowActions(props.scopeId, 'right', props.routeHref);
     const menuActions = React.useMemo(() => [...(props.menuActions ?? []), ...openActions.presentationItems.map(item => ({
         id: item.id, title: item.title, icon: item.icon, onPress: () => { openActions.select(item.id); },
     }))], [openActions, props.menuActions]);

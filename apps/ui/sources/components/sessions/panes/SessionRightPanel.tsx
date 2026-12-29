@@ -11,6 +11,7 @@ import { SessionBoardRailBadge, SessionServicesRailBadge } from './SessionResour
 import { SessionCollaborationRailBadge, useSessionConversationMentioned } from '@/components/sessions/collaboration/sessionConversationAttention';
 import { useSessionOthersHere } from '@/sync/domains/session/humanPresence/useSessionHumanPresence';
 import { parseSessionPaneScopeId } from './sessionPaneScopeId';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import * as React from 'react';
@@ -716,6 +717,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
     const rightTabSelection = bodyTab ? { kind: 'available' as const, tab: bodyTab } : model.rightTabSelection;
     const activeTab = props.bodyTabId ? props.surfacePlacement === 'hidden' ? null : props.bodyTabId : model.activeTab;
     const inSessionColumn = props.surfacePlacement === 'main';
+    const mainRouteHref = inSessionColumn && collaborationAddress ? buildScopedSessionRouteHref(collaborationAddress) : null;
     const closeNavigationPane = props.onRequestClose ?? (inSessionColumn ? model.backToTranscript : model.closeRight);
     const selectTab = (tabId: string) => model.selectTab(tabId, inSessionColumn ? 'main' : 'side');
     const openConnections = React.useCallback(() => model.selectTab('connections', inSessionColumn ? 'main' : 'side'), [model.selectTab, inSessionColumn]);
@@ -777,6 +779,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
             </View> : null}
             <RightSidebarPaneHeader
                 scopeId={props.scopeId}
+                routeHref={inSessionColumn ? mainRouteHref : undefined}
                 tabs={presentableTabs}
                 activeTabId={activeTab}
                 // Info's header is its name and Close only (lab csinfo I2); every other pane keeps its ⋯, and
