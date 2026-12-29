@@ -389,7 +389,13 @@ function HeaderBarProbe(props: Readonly<{ targetKey: string }>) {
   return null;
 }
 
-async function mountConsole(
+async function mountConsole(options: Parameters<typeof mountWorkbench>[0]) {
+  const { instance, ...mount } = await mountWorkbench(options);
+  if (!instance) throw new Error('The workbench mount must be live');
+  return { ...mount, instance };
+}
+
+async function mountWorkbench(
   options: Readonly<{
     sql: string;
     headerBar?: boolean;
@@ -403,6 +409,9 @@ async function mountConsole(
     readRailPage?: (input: { cursor?: string; connectionRef?: typeof connectionRef }) => Promise<JsonValue>;
     setupDatabase?: Parameters<typeof daemon>[0];
     seedSavedQueries?: (remote: Awaited<ReturnType<typeof daemon>>) => Promise<void>;
+    remote?: Awaited<ReturnType<typeof daemon>>;
+    destinationSubPath?: string;
+    describeSavedConnection?: (input: PluginUiTestkitExecuteActionInput['input']) => DatabaseDescriptorV1;
     descriptor?: DatabaseDescriptorV1;
     holdSqliteConnection?: true;
     peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
@@ -413,7 +422,7 @@ async function mountConsole(
   }>,
 ) {
   const { holdSqliteConnection } = options;
-  const remote = await daemon(options.setupDatabase, holdSqliteConnection);
+  const remote = options.remote ?? await daemon(options.setupDatabase, holdSqliteConnection);
   await options.seedSavedQueries?.(remote);
   const descriptor = options.descriptor ?? connectionDescriptor();
   const snapshot = JSON.stringify({
@@ -533,12 +542,13 @@ async function mountConsole(
     },
     authorPlugin: { id: 'happier.database', version: '0.0.0' },
     surface: (context: RenderContext) => {
-      const entry = defineUiSurface((mountedContext: RenderContext) => options.phone
+      const entry = options.destinationSubPath ? renderPage(context) : defineUiSurface((mountedContext: RenderContext) => options.phone
         ? <HappierPageChromeProvider chrome={phoneChrome}><MountedConsole {...mountedContext} /></HappierPageChromeProvider>
         : <MountedConsole {...mountedContext} />)(context);
       if (!isValidElement<{ dataClient?: PluginUiDataClient }>(entry)) throw new Error('Expected the mounted surface provider');
       return cloneElement(entry, { dataClient });
     },
+    subPath: options.destinationSubPath,
     surfaceContext: createSurfaceContextFixture({
       mount: {
         kind: 'destination',
@@ -583,6 +593,9 @@ async function mountConsole(
         if (typeof request.action === 'object' && request.action.pluginId === ANALYTICS_VIEWS_PLUGIN_ID && options.invokeAnalyticsView) {
           return options.invokeAnalyticsView(request.action.localId, request.input, remote);
         }
+        if (request.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) && options.describeSavedConnection) {
+          return projectNativeJsonValueForTransport({ targets: [options.describeSavedConnection(request.input)], completeness: { complete: true } });
+        }
         if (request.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 && options.readRailPage) {
           return options.readRailPage(request.input as { cursor?: string; connectionRef?: typeof connectionRef });
         }
@@ -603,9 +616,8 @@ async function mountConsole(
   });
   cleanups.push(() => page.dispose());
   await settle();
-  if (!mounted) throw new Error('The workbench mount must be live');
-  const instance: WorkbenchInstance = mounted;
-  return { consoleReads: () => consoleReads, page, control, remote, instance, targetKey };
+  return { consoleReads: () => consoleReads, page, control, remote, targetKey,
+    get instance(): WorkbenchInstance | null { return mounted; } };
 }
 
 function typeInto(label: string, value: string, exclude?: ReadonlySet<Element>) {
@@ -845,6 +857,62 @@ describe('saved queries in the Console', () => {
     expect(console.saved.get('saved')).toMatchObject({
       queryId: draft.queryId, revision: 3, status: 'draft', sql: newerSql,
       parameters: [{ name: 'period', defaultValue: { type: 'text', value: 'quarterly' } }],
+    });
+  });
+
+  it.each(['rename', 'edit the defaults'])('opens the latest connection to %s from an older tab', async operation => {
+    const sql = 'SELECT ?1 AS period';
+    const newerSql = 'SELECT ?1 AS reporting_period';
+    const newerConnection = { ...connectionRef, connectionId: 'reporting' };
+    const descriptor = { ...connectionDescriptor(), target: { kind: 'connection' as const, ...newerConnection } };
+    const parameters = [{ name: 'period', defaultValue: { type: 'text', value: 'monthly' } }];
+    const opened: string[] = [];
+    const { page, remote, instance, targetKey } = await mountConsole({
+      sql,
+      openSurface: ({ subPath }) => { if (subPath) opened.push(subPath); },
+      describeSavedConnection(input) {
+        expect(input).toMatchObject({ scope: descriptor.target });
+        return descriptor;
+      },
+    });
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const ref = ({ ownerAccountId, rowId, revision }: ReturnType<typeof read.parse>) => ({ ownerAccountId, rowId, revision });
+    const definition = { label: 'Report range', sql, parameters };
+    const first = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { ...definition, connectionRef }));
+    await act(async () => { await instance.console(targetKey).openSaved({ ...first, sql }); });
+    const latest = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      ...definition, previous: ref(first), connectionRef: newerConnection, sql: newerSql,
+    }));
+    await settle();
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    const destinationSubPath = opened.at(-1)?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, '');
+    expect(decodeWorkbenchSubPath(destinationSubPath)).toMatchObject({ target: descriptor.target, savedQuery: ref(latest) });
+    const olderFields = new Set(document.querySelectorAll('input, textarea'));
+    expect(instance.console(targetKey).saved.get('saved')).toMatchObject(ref(first));
+    const editor = await mountWorkbench({ sql: '', remote, descriptor, destinationSubPath });
+    expect(await editor.page.queryByText('Save this query')).toBeUndefined();
+    await editor.page.press(await editor.page.getByRole('button', { name: 'More' }));
+    await editor.page.press(await editor.page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    expect(await editor.page.getByText('Save this query')).toBeTruthy();
+    if (operation === 'rename') {
+      await act(async () => typeInto('Name', 'Renamed report', olderFields));
+    } else {
+      await act(async () => typeInto('Value of ?1', 'quarterly', olderFields));
+    }
+    await act(async () => editor.control.press('Save query'));
+    await settle();
+
+    const expectedRevision = operation === 'rename' ? latest.revision : latest.revision + 1;
+    const third = await remote.queryRows.get(`${latest.queryId}:3`);
+    if (operation === 'rename') expect(third).toBeNull();
+    const edited = operation === 'rename' ? await remote.queryRows.get(latest.rowId) : third;
+    expect(edited?.value.body).toMatchObject({
+      revision: expectedRevision, connectionRef: newerConnection, sql: newerSql, label: operation === 'rename' ? 'Renamed report' : latest.label,
+      parameters: [{ name: 'period', defaultValue: { type: 'text', value: operation === 'rename' ? 'monthly' : 'quarterly' } }],
     });
   });
 

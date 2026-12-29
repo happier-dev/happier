@@ -1,7 +1,6 @@
 import * as React from 'react';
 import type { WorktreeScope } from './oneTimeConnection.js';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { PluginError } from '@happier-dev/plugin-sdk';
 import type { DatabaseDescriptorV1, DatabaseTargetV1, DatabaseTargetsListResultV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -68,10 +67,10 @@ import {
   WORKBENCH_DISPLAY_PAGE_ROWS,
 } from './mount.js';
 import { decodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent, type WorkbenchTargetDisplay } from './subPath.js';
-import { OpenSavedQueryIntent, savedQueryRevisionLabel, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
-import { savedQueryRef, savedQueryRowKey, type SavedQuery } from '../savedQueries.js';
+import { OpenSavedQueryIntent, openSavedQueryWorkbenchPage, savedQueryRevisionLabel, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
+import { savedQueryRowKey, type SavedQuery } from '../savedQueries.js';
 import { SavedQueryViewChartPage } from './SavedQueryViewForm.js';
-import { openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchPage.js';
+import { openWorkbenchDescriptorPage } from './openWorkbenchPage.js';
 import { isSavedConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
 
@@ -320,15 +319,14 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
       {nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
         onPress={() => { setOpenError(undefined); readPage(nextCursor); }} /> : null}
     </ItemGroup>
-    <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} client={client} list={queries}
+    <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} list={queries}
       connections={page?.targets} teamId={teamId} suppressReadFailure={queriesShareFailure} />
   </Stack>;
 }
 
 /** The catalogue's saved queries, each once at its latest revision with its trust word; a Team shows what it was given. */
-function SavedQueryCatalogue({ hostApi, client, list, connections, teamId, suppressReadFailure }: Readonly<{
+function SavedQueryCatalogue({ hostApi, list, connections, teamId, suppressReadFailure }: Readonly<{
   hostApi: RenderContext['hostApi'];
-  client: ReturnType<typeof createHostTargetCatalogueClient>;
   list: ReturnType<typeof useSavedQueryList>;
   connections?: readonly DatabaseDescriptorV1[];
   teamId?: string;
@@ -342,10 +340,7 @@ function SavedQueryCatalogue({ hostApi, client, list, connections, teamId, suppr
   const open = async (query: SavedQuery) => {
     setFailedOpen(undefined);
     try {
-      const descriptor = connectionFor(query)
-        ?? (await client.targets({ scope: { kind: 'connection', ...query.connectionRef } })).targets[0];
-      if (!descriptor) throw new PluginError({ code: 'database_target_unavailable' });
-      await openWorkbenchPage(hostApi, descriptor, { mode: 'console' }, undefined, savedQueryRef(query));
+      await openSavedQueryWorkbenchPage(hostApi, query, { descriptor: connectionFor(query) });
     } catch (error) {
       setFailedOpen({ query, error });
     }

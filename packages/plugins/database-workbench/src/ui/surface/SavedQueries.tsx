@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import type { PluginUiActionControlExecution, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import {
   Action,
@@ -60,13 +62,31 @@ import {
   type SavedQueryBadge,
   type SavedQueryTeam,
 } from '../savedQueries.js';
-import { isSavedConnectionTarget } from '../../targetIdentity.js';
+import { isSavedConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { createResource } from '../resource.js';
 import { useResource } from '../resourceHooks.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { SavedQueryViewForm } from './SavedQueryViewForm.js';
-import { workbenchPageDestination } from './openWorkbenchPage.js';
+import { createHostTargetCatalogueClient } from './hostClient.js';
+import { openWorkbenchPage, workbenchPageDestination } from './openWorkbenchPage.js';
+
+/** Open an exact saved revision on the connection it names. */
+export async function openSavedQueryWorkbenchPage(
+    host: PluginUiHostApi,
+    query: SavedQuery,
+    { descriptor, signal }: Readonly<{
+        descriptor?: DatabaseDescriptorV1;
+        signal?: AbortSignal;
+    }> = {},
+) {
+    const resolved = descriptor ?? (await createHostTargetCatalogueClient(host).targets({
+        scope: { kind: 'connection', ...query.connectionRef },
+    }, signal)).targets[0];
+    if (signal?.aborted) return;
+    if (!resolved) throw new PluginError({ code: 'database_target_unavailable' });
+    await openWorkbenchPage(host, resolved, { mode: 'console' }, signal, savedQueryRef(query));
+}
 
 /** Beside the value on a wide page, on its own line under it on a phone. */
 const PARAMETER_NAME_FIELD = { width: 160, maxWidth: '100%' } as const;
@@ -249,7 +269,7 @@ export function SaveQueryFlow(
   const teams = useSavedQueryTeams(true);
   // A saved query names a saved connection; a one-time connection has none to name.
   if (!isSavedConnectionTarget(descriptor.target)) return null;
-  const connectionRef = {
+  const connectionRef = saved && own ? saved.connectionRef : {
     ownerAccountId: descriptor.target.ownerAccountId,
     connectionId: descriptor.target.connectionId,
   };
@@ -638,6 +658,11 @@ export function useSavedQueryMenu(
                 { signal },
               ) as SavedQuery;
               if (signal.aborted || console.saved.get('saved') !== saved || console.text.get().sql !== text) return;
+              if (workbenchTargetKey({ kind: 'connection', ...latest.connectionRef }) !== props.targetKey) {
+                await openSavedQueryWorkbenchPage(host, latest, { signal });
+                if (!signal.aborted) setOpen(false);
+                return;
+              }
               if (latest.revision !== saved.revision) {
                 if (latest.sql === undefined) throw new TypeError('The saved query has no SQL for this reader.');
                 const opened = { ...latest, sql: latest.sql };
