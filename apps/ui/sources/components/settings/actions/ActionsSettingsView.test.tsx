@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { act } from 'react-test-renderer';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderRealScreen, standardCleanup } from '@/dev/testkit';
 import type { SelectionListStep } from '@/components/ui/selectionList/_types';
@@ -454,6 +455,13 @@ describe('ActionsSettingsView on the Account: the shared Action list', () => {
       expect(screen.findByTestId(row('session.list'))).not.toBeNull();
       expect(screen.findByTestId(row('session.status.get'))).toBeNull();
       const offBuilds = builds.mock.calls.length;
+      const allCallersOff = normalizeActionsSettingsV1({
+        ...settings, actions: { ...settings.actions, 'session.list': {
+          enabled: true, disabledSurfaces: Object.keys(getActionSpec('session.list').surfaces),
+        } },
+      });
+      await act(async () => { storage.setState({ settings: { ...before, actionsSettingsV1: allCallersOff } }); });
+      expect(screen.findByTestId(row('session.list'))).not.toBeNull();
       builds.mockClear();
       await act(async () => { storage.setState({ settings: { ...before, actionsSettingsV1: normalizeActionsSettingsV1({
         ...settings, actions: { ...settings.actions, 'session.list': { enabled: true } },

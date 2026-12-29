@@ -32,7 +32,6 @@ import { groupActionSettingsEntriesByFamily } from './groupActionSettingsEntries
 import { useActionPolicyWriter } from './useActionPolicyWriter';
 import {
     listActionSettingsEntryStatusParts,
-    resolveAccountAnswer,
     resolveActionSettingsEntryStatusSummary,
     type ActionSettingsEntryStatusTarget,
 } from './resolveActionSettingsEntryStatusSummary';
@@ -308,13 +307,12 @@ const AccountActionsList = React.memo(function AccountActionsList(props: Readonl
         const entry = entriesById.get(id);
         if (!entry) return null;
         if (!readAccountActionEnabled(entry, settings)) return 'off' as const;
-        const asks = entry.targets.some((target) => {
-            if (target.definition.kind !== 'surface' || target.state === 'unavailable') return false;
-            return resolveAccountAnswer({
-                settings, actionId: entry.actionId, targetId: target.id, target: target.definition, scmRemoteConfirmPolicy,
-            }).answer === 'ask_first';
+        const summary = resolveActionSettingsEntryStatusSummary({
+            settings, actionId: entry.actionId, scmRemoteConfirmPolicy,
+            targets: entry.targets.filter(target => target.definition.kind === 'surface'),
         });
-        return asks ? 'ask_first' as const : 'allowed' as const;
+        if (summary.askFirstCount > 0) return 'ask_first' as const;
+        return summary.allowedCount === 0 && summary.offCount > 0 ? 'off' as const : 'allowed' as const;
     }, [entriesById, scmRemoteConfirmPolicy]);
     const manage = React.useMemo(() => ({ onOpen: (id: string) => props.onOpen(id as ActionSettingsActionId), renderControl,
         head: props.head }), [props.head, props.onOpen, renderControl]);
