@@ -510,6 +510,7 @@ describe('useWorkflowRunNowController', () => {
       launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'App setup', choices: {} },
       setup: { scripts: [{ body: 'echo ready', affects: 'none' }] } });
     homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { status: 404, body: { code: 'managed_not_found' } });
     const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
     const hook = await renderHook(() => useWorkflowRunNowController());
     await act(async () => {
@@ -914,8 +915,12 @@ describe('useWorkflowRunNowController', () => {
       controller: { machineId: 'their-computer', installationId: 'their-installation' } });
     homes.answer(homeA, '/v1/machines/managed/actions/list', { select: () => ({ body: { machines: [made[0]!.answer().body] } }) });
     homes.answer(homeA, 'POST /v1/machines/pools/resolve', { body: { kind: 'unavailable', poolId: poolA.poolId, reason: 'maximum_reached' } });
-    expect(await press(poolA, 'starts', '00000000-0000-4000-8000-0000000000c1')).toBeNull();
+    expect(await press(poolA, 'starts', '00000000-0000-4000-8000-0000000000c1')).toBe(
+      accessClass === 'restricted' ? 'machine-1' : null);
+    expect(executeMock).not.toHaveBeenCalled();
     expect(hook.getCurrent().refusal?.message, JSON.stringify(hook.getCurrent().refusal)).toBe(message);
+    expect(hook.getCurrent().refusal?.machineLink?.target ?? null).toEqual(
+      accessClass === 'restricted' ? { serverId: homeA, machineId: 'machine-1' } : null);
     expect(made).toHaveLength(1);
     await hook.unmount();
   });

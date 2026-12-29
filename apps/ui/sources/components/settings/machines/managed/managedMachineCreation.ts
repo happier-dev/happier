@@ -51,6 +51,7 @@ import type { ActionOperationObservation } from '@/sync/domains/actionOperations
 import { buildManagedInstallationRetryInput, canRetryManagedInstallation, managedCreationSetup } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { buildManagedMachineDeleteInput, isManagedMachineGone, qualifyManagedMachineDeleteReview, readManagedMachineDeleteRefusal, readManagedMachineDeleteSubject, sendAnsweredManagedMachineDelete } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { WORKFLOW_COMPUTER_REQUIRES_FULL_ACCESS } from '@/sync/domains/workflows/workflowComputerStartRefusal';
 import { readStartsWithoutAccountKey } from './cloudMachineDefaultAccess';
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
 import type { ForegroundManagedCreationSetup, UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
@@ -345,6 +346,7 @@ type ManagedMachineCreationRun = Readonly<{
     sentRequest?: UiActionSentRequest;
     /** For a Run: the Preset's own free computer before a new one. */
     reuse?: true;
+    workflowComputerStart?: true;
     acquireOnly?: true;
     reviewEnrolledDelete?: true;
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
@@ -402,7 +404,16 @@ export async function runManagedMachineCreation(input: ManagedMachineCreationRun
         onProgress: value => input.onProgress(value.kind === 'acquiring' ? { ...value, stopping: true } : value) });
 }
 
-async function continueManagedMachineCreation(input: ManagedMachineCreationRun): Promise<ManagedMachineCreationResult> {
+type AdmittedManagedMachineCreation = Omit<ManagedMachineCreationRun, 'draft' | 'acquisition'> & Readonly<{
+    acquisition: ManagedMachineAcquisitionDraft & { managedId: string };
+    draft?: never;
+}>;
+
+export async function resumeManagedMachineCreation(input: AdmittedManagedMachineCreation): Promise<ManagedMachineCreationResult> {
+    return await continueManagedMachineCreation(input);
+}
+
+async function continueManagedMachineCreation(input: ManagedMachineCreationRun | AdmittedManagedMachineCreation): Promise<ManagedMachineCreationResult> {
     const execute = input.executeAction ?? createFrontDoorActionExecute();
     let acquisition = input.acquisition;
     let observedOperation: ActionOperationSnapshotV1 | undefined;
@@ -438,20 +449,23 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         fail(code, undefined, undefined, failure, code === 'managed_not_found' ? undefined : 'stateUnread');
     const current = () => input.isCurrent() && !input.signal.aborted;
     if (!current()) return fail('continuation_retired');
-    if (!sameStrictJsonValue(acquisition.selection, input.draft.selection)) return fail('request_conflict');
-    const deferredAuthorPreset = isDeferredManagedMachineAuthorPresetDraft(input.draft);
-    if (!deferredAuthorPreset) {
-        if (input.draft.archiveEffect && input.draft.archiveEffect !== 'keep'
-            && !supportedMachineRetentionEffectsV1(input.draft.receipt.retentionCapabilities.supportedIntents).includes(input.draft.archiveEffect)) {
+    const draft = input.draft;
+    if (draft && !sameStrictJsonValue(acquisition.selection, draft.selection)) return fail('request_conflict');
+    const deferredAuthorPreset = draft !== undefined && isDeferredManagedMachineAuthorPresetDraft(draft);
+    if (draft && !deferredAuthorPreset) {
+        if (draft.archiveEffect && draft.archiveEffect !== 'keep'
+            && !supportedMachineRetentionEffectsV1(draft.receipt.retentionCapabilities.supportedIntents).includes(draft.archiveEffect)) {
             return fail('native_intent_unsupported');
         }
-        if (!acquisition.managedId && (input.draft.receipt.optionStatus !== 'current'
-            || input.draft.receipt.prerequisites.some(item => item.status === 'unavailable'))) return fail('review_required');
+        if (!acquisition.managedId && (draft.receipt.optionStatus !== 'current'
+            || draft.receipt.prerequisites.some(item => item.status === 'unavailable'))) return fail('review_required');
     }
     const context = { surface: 'ui' as const, authority: 'present_user' as const,
         teamCredentialPresentation: input.teamCredentialPresentation,
         serverId: input.scope.serverId, expectedAccountId: input.scope.accountId, signal: input.signal };
-    let controller = deferredAuthorPreset ? input.draft.presetOrigin.controller : input.draft.receipt.controller;
+    // The controller for an accepted Workflow creation was fixed at admission.
+    let controller = acquisition.managedId && input.workflowComputerStart ? undefined
+        : deferredAuthorPreset ? draft.presetOrigin.controller : draft?.receipt.controller;
     /** Everything sent here follows a press, and that press is the answer to an "Ask". */
     const executeConfirmed = async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond' | 'action.operations.cancel', actionInput: unknown, nativeTarget?: string, actionRequestId?: string) =>
         awaitActionApprovalResult<unknown, { kind: 'completed'; value: unknown } | { kind: 'failed'; code: string; failure?: ActionExecuteFailure }>({
@@ -585,12 +599,32 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     if (!deletes && alreadyAdmitted && isManagedMachineCreationEnded(alreadyAdmitted)) {
         return fail(alreadyAdmitted.startRefusal ?? homeCreationFailure(alreadyAdmitted, input.scope.serverId) ?? 'enrollment_retired');
     }
+    if (alreadyAdmitted && input.workflowComputerStart) controller = alreadyAdmitted.controller;
+    if (input.workflowComputerStart && alreadyAdmitted?.controller && !alreadyAdmitted.enrolledMachineId
+        && !acquisition.operation && !input.retryInstallation && !deletes) {
+        const { homeId, id: managedId, controller } = alreadyAdmitted;
+        const requestId = acquisition.requestId;
+        const retained = await execute(ACTION_OPERATION_LIST_ACTION_ID_V1, {
+            serverId: input.scope.serverId, machineId: controller.machineId,
+            managed: { homeId, managedId }, requestIdentity: { actionId: 'machines.managed.acquire', requestId },
+        }, context);
+        if (!current()) return fail('continuation_retired');
+        const outcome = classifyHomeActionOutcome(retained);
+        if (outcome.kind === 'failed') return unread(homeDomainFailureCode(outcome.failure), retained.ok ? undefined : retained);
+        const operation = outcome.kind === 'completed' ? ActionOperationListV1ResponseSchema.parse(outcome.result).items.find(item =>
+            item.requestId === requestId && managedMachineOperationMatchesResource(alreadyAdmitted, item)
+            && item.scope.accountId === input.scope.accountId && item.scope.machineId === controller.machineId) : undefined;
+        if (operation) {
+            acquisition = { ...acquisition, operation: { operationId: operation.operationId } };
+            input.onAcquisitionChange(acquisition);
+        }
+    }
     if (!acquisition.managedId || input.retryInstallation) {
         if (input.retryInstallation && (!alreadyAdmitted?.resource || alreadyAdmitted.allocation !== 'bound')) return fail('installation_retry_unavailable');
         const actionId = input.retryInstallation ? 'machines.managed.bootstrap.retry' as const : 'machines.managed.acquire' as const;
         const actionInput = input.retryInstallation && alreadyAdmitted
             ? buildManagedInstallationRetryInput(alreadyAdmitted)
-            : buildManagedMachineAcquireInput(input.draft, input.agentStart, input.reuse);
+            : draft && buildManagedMachineAcquireInput(draft, input.agentStart, input.reuse);
         if (!actionInput) return fail('content_unavailable');
         const accepted = await awaitActionApprovalResult<ManagedAcceptedV1, { kind: 'accepted'; value: ManagedAcceptedV1 }
             | { kind: 'failed'; code: string; diagnosticDetail?: string; failure?: ActionExecuteFailure }>({
@@ -601,8 +635,9 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
                 const result = await execute.confirmed(actionId, actionInput, {
                     ...context, actionRequestId: input.retryInstallation ? `${acquisition.requestId}:bootstrap:${alreadyAdmitted?.intentRevision}` : acquisition.requestId,
                     ...(actionId === 'machines.managed.acquire' && input.sentRequest ? { managedAcquireSentRequest: input.sentRequest } : {}),
-                    ...(actionId === 'machines.managed.acquire' && input.draft.presetOrigin
-                        ? { managedPresetOrigin: input.draft.presetOrigin } : {}),
+                    ...(actionId === 'machines.managed.acquire' && input.workflowComputerStart ? { workflowComputerStart: true } : {}),
+                    ...(actionId === 'machines.managed.acquire' && draft?.presetOrigin
+                        ? { managedPresetOrigin: draft.presetOrigin } : {}),
                     ...(controller ? { executionRunTargetMachineId: controller.machineId } : {}),
                 });
                 const outcome = classifyHomeActionOutcome(result);
@@ -650,10 +685,13 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
                 if (current()) input.onProgress({ kind: 'idle' });
                 return { kind: 'failed', code: accepted.code };
             }
+            if (accepted.code === WORKFLOW_COMPUTER_REQUIRES_FULL_ACCESS) {
+                return fail('full_access_required', undefined, undefined, undefined, 'startsWithoutAccountKey');
+            }
             // A failed installation leaves the computer there to try once more.
             const kept = input.retryInstallation ? await read() : null;
-            const withoutKey = accepted.code === 'full_access_required' && input.draft.presetOrigin
-                && await readStartsWithoutAccountKey(input.scope, input.draft.presetOrigin, input.signal);
+            const withoutKey = accepted.code === 'full_access_required' && draft?.presetOrigin
+                && await readStartsWithoutAccountKey(input.scope, draft.presetOrigin, input.signal);
             return fail(accepted.code, kept ? canRetryManagedInstallation(kept) : undefined, accepted.diagnosticDetail, accepted.failure,
                 withoutKey ? 'startsWithoutAccountKey' : undefined);
         }
@@ -757,10 +795,10 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     if (!deletes && isManagedMachineCreationEnded(machine)) {
         return fail(machine.startRefusal ?? operationError?.errorCode ?? homeCreationFailure(machine, input.scope.serverId) ?? 'enrollment_retired');
     }
-    const foregroundFunded = deferredAuthorPreset && input.draft.presetOrigin.homeFunding && !controller;
+    const foregroundFunded = deferredAuthorPreset && draft.presetOrigin.homeFunding && !controller;
     // Decided by what this person picked alone: such a rental has no controller, and one the Home names never ends the check.
-    const readPickedContentRefusal = (row: ManagedMachineReadSnapshotV1) => deferredAuthorPreset && input.draft.presetOrigin.homeFunding
-        ? readForegroundCreationRefusal(row, input.draft.presetContentOverride.content) : null;
+    const readPickedContentRefusal = (row: ManagedMachineReadSnapshotV1) => deferredAuthorPreset && draft.presetOrigin.homeFunding
+        ? readForegroundCreationRefusal(row, draft.presetContentOverride.content) : null;
     const handsBackWhenReady = (row: ManagedMachineReadSnapshotV1) => Boolean(foregroundFunded
         && row.homeCreation?.pending && !row.homeCreation.errorCode && row.custodianAccountId === input.scope.accountId
         && row.preset?.contentEncryptionMode === 'e2ee');

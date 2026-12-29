@@ -103,9 +103,12 @@ export type WorkflowProblemPresentation = Readonly<{
 /** What a preset without a free computer says: the Run its computer works for, which may still wait for that computer. */
 export type WorkflowPresetBusyDetails = Readonly<{ serverId?: string; run?: Readonly<{ id: string; title: string; exists: boolean }> }>;
 /** Why a refused computer wasn't made, where the App knows more than its code. */
-export type WorkflowComputerRefusalDetails = Readonly<{ startsWithoutAccountKey?: true }>;
+export type WorkflowComputerRefusalDetails = Readonly<{
+    startsWithoutAccountKey?: true;
+    machine?: Readonly<{ serverId: string; machineId: string }>;
+}>;
 /** A Pool at its maximum: whether some of its computers take work again with full access. */
-export type WorkflowFullPoolDetails = Readonly<{ restrictedComputers?: boolean }>;
+export type WorkflowFullPoolDetails = Readonly<{ restrictedComputers?: boolean; machine?: Readonly<{ serverId: string; machineId: string }> }>;
 
 type WorkflowProblemShape = Readonly<{
     titleKey?: TranslationKeyNoParams;
@@ -490,9 +493,13 @@ function resolveWorkflowProblemCopy(
             message: run ? t('workflows.destination.now.presetBusy', { run: run.title }) : t('workflows.destination.now.presetFull'),
             ...(run?.exists ? { machineLink: { label: t('workflows.destination.now.open'), target: { serverId, runId: run.id } } } : {}) };
     }
+    const computer = error instanceof WorkflowActionError
+        ? (error.rawDetails as WorkflowComputerRefusalDetails | undefined)?.machine : undefined;
+    const machineLink = computer ? { label: t('runs.openMachine'), target: computer } : undefined;
     if (code === null && error instanceof WorkflowActionError && error.rawCode === 'full_access_required'
         && (error.rawDetails as WorkflowComputerRefusalDetails | undefined)?.startsWithoutAccountKey)
-        return { ...present(null, { ...GENERIC_SHAPE, repair: 'none' }), message: t('managedMachines.creation.fullAccessAfterCreation') };
+        return { ...present(null, { ...GENERIC_SHAPE, repair: 'none' }), message: t('managedMachines.creation.fullAccessAfterCreation'),
+            startRecovery: 'choose_own_machine', ...(machineLink ? { machineLink } : {}) };
     if (code === null && error instanceof WorkflowActionError && error.rawCode === 'creation_canceled')
         return { ...present(null, { ...GENERIC_SHAPE, repair: 'none', accessibilitySemantics: 'status' }), message: t('workflows.runState.cancelled') };
     const workflowError = error instanceof WorkflowActionError ? error : null;
@@ -586,7 +593,7 @@ function resolveWorkflowProblemCopy(
     const creation = error instanceof WorkflowActionError && error.rawCode !== null
         ? describeMachinePoolRefusal(error.rawCode, error.rawDetails as WorkflowFullPoolDetails | undefined)
             ?? presentSessionStartupFailureCause(error.rawCode) ?? describeComputerNotReady(error.rawCode) : undefined;
-    return { ...present(null, GENERIC_SHAPE), ...(creation ? { message: creation } : {}) };
+    return { ...present(null, GENERIC_SHAPE), ...(creation ? { message: creation } : {}), ...(machineLink ? { machineLink } : {}) };
 }
 
 /** Why the computer that a Run waited for could not be made ready, before the Run exists and on the Run itself. */

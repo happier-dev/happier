@@ -76,8 +76,6 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useKeyboardShortcutHandlers } from '@/keyboard';
-import { useStartsWithoutAccountKey } from '@/components/settings/machines/managed/cloudMachineDefaultAccess';
-import { managedMachinePresetOrigin } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t, tLoose } from '@/text';
@@ -460,9 +458,7 @@ export function WorkflowRunComposer(
     // A Pool's computer isn't known yet; only the files it will get matter here.
     placement: copyPlacement.kind === 'pool' ? { ...copyPlacement, kind: 'managed' } : copyPlacement,
     projectFiles: startPlace.preset?.projectFiles })?.input : undefined;
-  const madeWithoutKey = useStartsWithoutAccountKey(startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? null,
-    retained === null && startPlace.preset ? managedMachinePresetOrigin(startPlace.preset) : undefined);
-  const startRefusal = props.startRefusal ?? (madeWithoutKey ? t('managedMachines.creation.fullAccessAfterCreation') : undefined);
+  const startRefusal = props.startRefusal;
   const placeMachineLabel = startPlace.machineName;
   const placeFolderLabel = startPlace.code?.label ?? null;
   const startPlacementChips = React.useMemo(() => {

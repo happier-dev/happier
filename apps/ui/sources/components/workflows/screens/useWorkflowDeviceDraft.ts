@@ -6,6 +6,7 @@ import { validateExecutionRunProfileResult } from '@happier-dev/protocol/executi
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { WorkflowDraftRoleV1Schema } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { WorkflowInputDefinitionSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { WorkflowDraftSettingsV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
@@ -53,6 +54,8 @@ const recordSchema = z.object({
     baseRevision: z.nullable(WorkflowArtifactRevisionV1Schema),
     // Absent if the person did not edit the trigger set. Its current rows stay server-owned.
     triggerBaseRevision: z.optional(z.nullable(z.number())),
+    pendingComputerRunId: z.optional(z.string()),
+    pendingComputerRunPlace: z.optional(WorkflowRunsOnTargetV1Schema),
     snapshot: z.extend(WorkflowDraftSettingsV1Schema, {
         draft: draftSchema,
         incompleteTriggers: z.object({
@@ -66,6 +69,8 @@ const recordSchema = z.object({
 export type WorkflowDeviceDraft = Readonly<{
     baseRevision: z.infer<typeof WorkflowArtifactRevisionV1Schema> | null;
     triggerBaseRevision?: number | null;
+    pendingComputerRunId?: string;
+    pendingComputerRunPlace?: z.infer<typeof WorkflowRunsOnTargetV1Schema>;
     snapshot: WorkflowEditorSnapshot;
 }>;
 type StoredDraft = WorkflowDeviceDraft & Readonly<{ omittedPrivateValues: boolean }>;

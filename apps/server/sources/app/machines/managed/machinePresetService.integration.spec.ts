@@ -1347,7 +1347,7 @@ describe("Machine preset relational owner", () => {
         expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId: controller.machineId, accountId: member } })).toBe(0);
     });
 
-    it.each(['stays', 'stays while the Preset is archived', 'stays behind a required sign-in',
+    it.each(['stays', 'starts a standalone Pool computer', 'stays while the Preset is archived', 'stays behind a required sign-in',
         'leaves', 'becomes a Guest without a seat', 'stays but the computer’s owner leaves', 'stays but members may no longer start with it'] as const)(
         'creates a machine from an admitted Session Preset only for its current people: the requester %s', async change => {
         const homeId = await getOrCreateServerIdentityId();
@@ -1395,6 +1395,23 @@ describe("Machine preset relational owner", () => {
             await db.managedMachinePreset.update({ where: { id: definition.id }, data: { teamAcquireDelegated: false } });
         }
 
+        if (change === 'starts a standalone Pool computer') {
+            const poolId = 'plain-team-preset-pool';
+            await db.machinePool.create({ data: { id: poolId, accountId: member, name: storedPlainPrivateLabel('Team computers'),
+                presetMembers: { create: { presetId: definition.id, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1 } },
+            } });
+            const standalone = { custodianAccountId: owner, requesterAccountId: member, managedAcquireDelegation: true as const,
+                requestEnvelopeDigest: 'standalone-plain-team-pool',
+                input: { requestId: 'standalone-plain-team-pool', continuationPresent: false,
+                    input: { ...request.input.input, selection: { ...selection, poolId } } } };
+            const created = await admitManagedAcquire(standalone);
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } })).toMatchObject({
+                machinePoolId: poolId, custodianAccountId: owner, admittedInput: { enrollmentAccountId: member },
+                admittedActionRequestId: standalone.input.requestId,
+            });
+            expect(await admitManagedAcquire(standalone)).toMatchObject({ replayed: true, machine: { id: created.machine.id } });
+            return;
+        }
         if (change.startsWith('stays') && !withdrawn) {
             const admitted = await admitManagedAcquire(request);
             await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: member } } });
@@ -1577,6 +1594,14 @@ describe("Machine preset relational owner", () => {
                 presetContentOverride,
             } },
         };
+        const poolId = 'preset-managed-read-pool';
+        await db.machinePool.create({ data: { id: poolId, accountId: member, name: storedPlainPrivateLabel('Team computers'),
+            presetMembers: { create: { presetId: id, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1 } },
+        } });
+        await expect(admitManagedAcquire({ ...request, input: { ...request.input, input: {
+            ...request.input.input, selection: { ...request.input.input.selection, poolId },
+        } } })).rejects.toMatchObject({ code: 'full_access_required' });
+        expect(await db.managedMachine.count({ where: { machinePoolId: poolId } })).toBe(0);
         const admitted = await admitManagedAcquire(request);
 
         const app = createAuthenticatedTestApp();

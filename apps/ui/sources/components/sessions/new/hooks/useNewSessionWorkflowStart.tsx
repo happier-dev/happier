@@ -30,7 +30,6 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { managedMachineCreationIntent, type ManagedMachineAcquisitionDraft, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
-import { useStartsWithoutAccountKey } from '@/components/settings/machines/managed/cloudMachineDefaultAccess';
 import { managedCreationThrownFailure, runManagedMachineCreation, settleEarlierManagedCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { runNewManagedWorkflowCreation, type AcceptedManagedWorkflowCreation } from '../modules/newManagedWorkflowCreation';
@@ -110,9 +109,6 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         : selected.value.source.kind === 'catalog' && scope === null) ? selected.value : null;
     const selectionRef = React.useRef(selection);
     selectionRef.current = selection;
-    // The computer of somebody else's Preset would be made, and only then refuse the Workflow.
-    const madeWithoutKey = useStartsWithoutAccountKey(targetIsCurrent && scope && selection && !selection.repositoryProject ? scope.serverId : null,
-        selection && !selection.repositoryProject ? props.managedMachineDraft?.selection?.presetOrigin : undefined);
     const [values, setValues] = React.useState<WorkflowRunComposerProps['values']>({});
     const [rawTextValues, setRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
     const pendingRunId = React.useRef<string | null>(null);
@@ -247,7 +243,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                 return;
             }
         }
-        let runId = pendingRunId.current ?? randomUUID();
+        let runId = pendingRunId.current ?? (draft ? managed?.acquisition?.requestId : undefined) ?? randomUUID();
         pendingRunId.current = runId;
         if (retained === null) submittedValues.current = review;
         if (retained === null && !selection.repositoryProject && directory !== undefined && directory !== props.selectedPath) void props.onChangeDirectory?.(directory);
@@ -279,9 +275,9 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             const activeAttempt: ManagedWorkflowAttempt = attempt ?? { workflow: selection, draft,
                 acquisition: earlierAcquisition ?? { requestId: runId, selection: draft.selection } };
             managedAttempt.current = activeAttempt;
-            const directory = props.selectedPath || '~';
+            const managedDirectory = directory ?? props.selectedPath ?? '~';
             if (draft.presetOrigin?.homeCreates && retained === null) {
-                const handed = (id: string) => ({ workflowRun: readWorkflowRunStartForNewComputer({ ...content, runId: id }), directory, ownComputer: true as const });
+                const handed = (id: string) => ({ workflowRun: readWorkflowRunStartForNewComputer({ ...content, runId: id }), directory: managedDirectory, ownComputer: true as const });
                 // The computer may have started what was asked before, so changed work is another Run.
                 if (activeAttempt.run && !sameStrictJsonValue(activeAttempt.run, handed(runId))) runId = pendingRunId.current = randomUUID();
                 activeAttempt.run = handed(runId);
@@ -300,10 +296,11 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             };
             setManagedBusy('creating');
             try {
-                const reviewDelete: Parameters<typeof runManagedMachineCreation>[0]['reviewDelete'] = (census, machine) =>
+                const reviewDelete: Parameters<typeof runNewManagedWorkflowCreation>[0]['reviewDelete'] = (census, machine) =>
                     confirmManagedMachineDeleteReview(draft, lifetime.scope, census, machine);
                 const creation = { draft, scope: lifetime.scope, signal: cancellation.signal, isCurrent,
                     onProgress: progress, onApprovalPending: managedApproval.requestApproval, reviewDelete };
+                let retryInstallation = recovery?.retryInstallation;
                 if (earlierAcquisition && !activeAttempt.accepted && !recovery) {
                     const earlier = await settleEarlierManagedCreation(createFrontDoorActionExecute(), earlierAcquisition,
                         { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId,
@@ -319,6 +316,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                         activeAttempt.acquisition = { requestId: randomUUID(), selection: draft.selection };
                     } else if (earlier.kind !== 'none') {
                         activeAttempt.acquisition = { ...earlierAcquisition, managedId: earlier.managedId };
+                        if (earlier.kind === 'installation') retryInstallation = true;
                     }
                 }
                 // Persist paid-resource correlation before its explicit acquire can be admitted.
@@ -331,7 +329,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                         if (isCurrent()) managed.onAcquisitionChange?.(value);
                     },
                     ...recovery,
-                    startRun: (machineId, managedCreation) => startRun({ machineId, directory }, managedCreation),
+                    retryInstallation,
+                    startRun: (machineId, managedCreation) => startRun({ machineId, directory: managedDirectory }, managedCreation),
                     onAccepted: value => { activeAttempt.accepted = value; },
                 });
                 if (isCurrent() && result.kind === 'delete_requested') {
@@ -415,7 +414,6 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         startDisabled={(!selection.repositoryProject && (props.managedMachineDraft?.selection
             ? !props.managedMachineDraft.onAcquisitionChange : !props.selectedMachineId)) || props.isCreating
             || !targetIsCurrent || workflowDecision?.state !== 'enabled'}
-        startRefusal={retained === null && madeWithoutKey ? t('managedMachines.creation.fullAccessAfterCreation') : undefined}
         startNeedsFolder={!selection.repositoryProject && !props.managedMachineDraft?.selection && Boolean(props.selectedMachineId) && !props.selectedPath}
         pending={managedBusy !== null || runNow.isPending(pendingRunId.current ?? '')}
         pendingApproval={runNow.pendingApproval}

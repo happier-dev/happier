@@ -61,7 +61,7 @@ import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/art
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { followWorkflowPlaceChoice, isWorkflowProjectTarget, readWorkflowAuthoringTarget, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget, type WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowPoolProject, followWorkflowPlaceChoice, isWorkflowProjectTarget, readWorkflowAuthoringTarget, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget, type WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
 import {
@@ -1087,12 +1087,19 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 savedBy: saved?.savedBy, savedAt: saved?.savedAt });
         }
         deviceDraftBasisRef.current = { key: deviceDraft.key, draft: recovered };
+        pendingRunIdRef.current = recovered.pendingComputerRunId ?? null;
         setWarnPrivateRecovery(recovered.omittedPrivateValues);
         if (canEditDefinition) {
             setDraft(snapshot.draft);
             setDescription(snapshot.description);
         }
-        setProjectTarget(snapshot.projectTarget);
+        const pendingPlace = recovered.pendingComputerRunPlace;
+        if (pendingPlace && isWorkflowPoolProject(pendingPlace)) {
+            setProjectTarget(snapshot.projectTarget);
+            setRunPool(pendingPlace);
+        } else {
+            setProjectTarget(pendingPlace ?? snapshot.projectTarget);
+        }
         setExecutionTarget(snapshot.executionTarget);
         if (triggerIssue === null) triggers.updateIncomplete(() => snapshot.incompleteTriggers);
     });
@@ -1102,16 +1109,19 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     ]);
 
     const persistSnapshot = useEventCallback((snapshot: WorkflowEditorSnapshot, triggersChanged = false,
-        acceptedRevision?: NonNullable<WorkflowDeviceDraft['baseRevision']>, acceptedTriggerRevision?: number | null) => {
+        acceptedRevision?: NonNullable<WorkflowDeviceDraft['baseRevision']>, acceptedTriggerRevision?: number | null,
+        pendingComputerRunId?: string | null, pendingComputerRunPlace?: WorkflowDeviceDraft['pendingComputerRunPlace']) => {
         // Callers update the trigger draft first; onUseExample must preserve this ordering.
         const current = deviceDraftBasisRef.current;
         const basis = current?.key === deviceDraft.key ? current.draft : undefined;
+        const computerRunId = pendingComputerRunId === undefined ? basis?.pendingComputerRunId : pendingComputerRunId ?? undefined;
+        const computerRunPlace = pendingComputerRunId === undefined ? basis?.pendingComputerRunPlace : pendingComputerRunPlace;
         const triggersEdited = triggers.isEdited(snapshot.incompleteTriggers);
         const triggerDirty = triggersChanged || triggersEdited || isWorkflowTriggerDraftDirty(triggers.readDraft())
             || snapshot.incompleteTriggers.pending.length > 0 || Object.keys(snapshot.incompleteTriggers.edits).length > 0;
         // Recovery follows unsaved intent. Returning to the accepted baseline
         // must retire the old revision before a later saved update can advance it.
-        if (triggerRecoveryIssue === null && !definitionHasChanges(snapshot.draft)
+        if (computerRunId === undefined && triggerRecoveryIssue === null && !definitionHasChanges(snapshot.draft)
             && snapshot.description === savedDescriptionRef.current
             && pluginJsonValuesEqual(snapshot.projectTarget, savedProjectTargetRef.current)
             && snapshot.executionTarget === savedExecutionTargetRef.current
@@ -1125,6 +1135,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const next = {
             baseRevision: acceptedRevision ?? (basis === undefined ? saved?.revision ?? null : basis.baseRevision),
             ...(triggerBaseRevision === undefined ? {} : { triggerBaseRevision }),
+            ...(computerRunId === undefined ? {} : { pendingComputerRunId: computerRunId,
+                ...(computerRunPlace ? { pendingComputerRunPlace: computerRunPlace } : {}) }),
             snapshot: triggerRecoveryIssue === null || basis === undefined ? snapshot : {
                 ...snapshot, triggers: basis.snapshot.triggers, incompleteTriggers: basis.snapshot.incompleteTriggers,
             },
@@ -1318,6 +1330,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const lifetime = accountLifetime;
         if (lifetime === null) return;
         const sourceIsCurrent = () => lifetime.isCurrent() && sourceGenerationIsCurrent();
+        const placement = runProjectTarget?.sessionPlacement;
+        const snapshot = snapshotRef.current;
+        // The Home indexes the computer by the request id derived from this Run and placement.
+        if (snapshot && (placement?.kind === 'preset' || placement?.kind === 'pool')) {
+            persistSnapshot(snapshot, false, undefined, undefined, runId, runProjectTarget ?? undefined);
+        }
         // One prompt is a workflow and Run now needs no name (UX §2.2 J1). The
         // admitted title is `min(1)` at its Protocol owner, so an unnamed draft
         // admits with no metadata rather than an empty title the schema refuses.
@@ -1396,6 +1414,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // the previous source's navigation is not this call's decision.
         if (!sourceIsCurrent()) return;
         pendingRunIdRef.current = null;
+        if (deviceDraftBasisRef.current?.draft.pendingComputerRunId === runId && snapshotRef.current) {
+            persistSnapshot(snapshotRef.current, false, undefined, undefined, null);
+        }
         setInputSheetOpen(false);
         if (testStep !== null) setTestStep(null);
         if (testDraft) setTestDraft(false);
@@ -1416,7 +1437,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             return;
         }
         openAdmittedRun(admitted.run.id, lifetime.scope.serverId);
-    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectDirectoryContext, startTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, reviewIsTestStep, saved?.definitionId, setProjectTarget, testDraft, testStep, testStepProject]);
+    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, persistSnapshot, projectDirectoryContext, startTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, reviewIsTestStep, saved?.definitionId, setProjectTarget, testDraft, testStep, testStepProject]);
 
     const [runWaitsForStart, setRunWaitsForStart] = React.useState(false);
     const runOpenedByLinkRef = React.useRef(false);

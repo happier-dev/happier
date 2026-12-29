@@ -11,7 +11,6 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { useNewSessionWorkflowStart } from '../hooks/useNewSessionWorkflowStart';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
-import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { act } from 'react-test-renderer';
 import { View } from 'react-native';
 import { createMachineFixture, flattenTestStyle } from '@/dev/testkit';
@@ -582,17 +581,22 @@ describe('New workflow entry', () => {
             await act(async () => { getStorage().setState({ profileScope: previous }); });
         }
     });
-    it.each([
-        { preset: 'somebody else', account: 'e2ee', refused: true },
-        { preset: 'this person', account: 'e2ee', refused: false },
-        { preset: 'somebody else', account: 'plain', refused: false },
-        // Not known is no reason to refuse: the computer's page still offers the way on.
-        { preset: 'somebody else', account: 'unread', refused: false },
-    ] as const)('says before the press that a new computer of $preset runs no Workflow yet ($account Account)', async ({ preset, account, refused }) => {
-        const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+    it('refuses an encrypted Workflow Start before making a Home computer', async () => {
+        const { createManagedMachineSelectionDraft, managedMachinePresetOrigin } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+        const { projectManagedMachinePresetForRecipientV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         await home!.dispose();
+        const homeId = 'srv_workflow_home';
+        const accountId = 'account-a';
+        const secret = new Uint8Array(32).fill(59);
+        const credentials = { token: createServedHomeAccountToken(accountId, true), secret: encodeBase64(secret, 'base64url') };
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId });
         home = await serveActionHomes({
-            homes: [{ key: 'workflow', serverUrl: 'https://new-workflow.test', accountId: 'account-a', accountMode: account === 'plain' ? 'plain' : 'e2ee' }],
+            homes: [{ key: 'workflow', serverUrl: 'https://new-workflow.test', serverIdentityId: homeId, accountId, credentials, currentAccount: true, encryptionCurrentness: () => currentness, accountMode: 'e2ee' }],
             route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] })
                 : request.path === '/v1/features' || request.path === '/v1/features/authenticated'
                     ? Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } })) : undefined,
@@ -600,37 +604,36 @@ describe('New workflow entry', () => {
         serverId = home.homes.workflow!.id;
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         CurrentContextWrapper = await createMountedCurrentUiContextWrapper();
-        const controller = { machineId: 'their-computer', installationId: 'their-installation' };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const content = { v: 1, name: 'Home computer', funding: { kind: 'home', size: 'small' } } as const;
+        const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId, encryption, provesAccount: true, preset: {
+            presetId: 'preset', content, randomBytes: length => new Uint8Array(length).fill(7),
+            recipientCensus: [createManagedPresetRecipientCensusFixture({ accountId, contentPublicKey: encryption.contentDataKey, currentness })],
+        } });
+        const recipientProjection = projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: accountId });
+        const preset = { id: 'preset', homeId, revision: 1, owner: { kind: 'account', accountId },
+            contentEncryptionMode: 'e2ee', ...content, recipientProjection } as const;
         const props: NewSessionSimplePanelProps = { ...panelProps(), selectedMachineId: null, targetServerId: serverId, managedMachineDraft: {
             selection: createManagedMachineSelectionDraft({
-                selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
-                presetOrigin: { id: 'preset', homeId: 'home', revision: 1, controller, ...(preset === 'somebody else' ? { teamAcquireDelegated: true as const } : {}) },
-                receipt: { launch: { provider: { pluginId: 'machine.vercel', localId: 'sandbox' }, schemaVersion: 1, name: 'vercel-1', choices: {} },
-                    controller, optionStatus: 'current', prerequisites: [], billing: { location: 'cloud', stoppedBilling: 'not-billed' },
-                    retentionCapabilities: { supportedIntents: ['stop', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+                deferredAuthorPreset: true,
+                selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision },
+                presetOrigin: managedMachinePresetOrigin(preset, true),
+                presetContentOverride: { content: recipientProjection.content },
             }),
             acquisition: null, onAcquisitionChange: () => {}, select: () => {}, retryInstallation: () => {}, progress: { kind: 'idle' },
         } };
-        const restoreFetch = account === 'unread' ? pushRuntimeFetchOverlay(next => async (input, init) =>
-            new URL(input instanceof Request ? input.url : String(input)).pathname.startsWith('/v1/account/encryption')
-                ? Response.json({ error: 'unavailable' }, { status: 400 }) : await next(input, init)) : () => {};
         const restorePopoverGlobals = withPopoverWebGlobals();
         const screen = await renderScreen(<NewSessionSimplePanel {...props} />, workflowPopoverOptions);
         try {
             await openWorkflowPicker(screen);
             await screen.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel');
-            const start = () => screen.findByTestId('workflow-run-inputs-run')?.props;
             const sentence = 'managedMachines.creation.fullAccessAfterCreation';
-            if (refused) await vi.waitFor(() => expect(screen.getTextContent()).toContain(sentence));
-            else {
-                await vi.waitFor(() => expect(start()?.disabled, JSON.stringify(screen.getTextContent())).toBe(false));
-                expect(screen.getTextContent()).not.toContain(sentence);
-            }
-            if (refused) expect(start()?.disabled).toBe(true);
-            expect(home!.requests.filter(({ path }) => path.includes('/machines/managed/'))).toEqual([]);
+            expect(screen.getTextContent()).not.toContain(sentence);
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(sentence));
+            expect(home!.requests.filter(({ path }) => path.includes('/machines/managed/') && !path.endsWith('/get'))).toEqual([]);
         } finally {
             await screen.unmount();
-            restoreFetch();
             restorePopoverGlobals();
         }
     });

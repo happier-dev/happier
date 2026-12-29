@@ -252,6 +252,17 @@ describe('workflowProblemPresentation', () => {
         }
     });
 
+    it('links to the exact computer when a Workflow Start needs Full access', () => {
+        const machine = { serverId: 'home', machineId: 'created-cloud-computer' };
+        const refused = new WorkflowActionError({ rawCode: 'full_access_required', message: 'full_access_required',
+            rawDetails: { startsWithoutAccountKey: true, machine } });
+        expect(resolveWorkflowProblemPresentation(refused, 'start')).toMatchObject({
+            message: 'managedMachines.creation.fullAccessAfterCreation',
+            startRecovery: 'choose_own_machine',
+            machineLink: { target: machine },
+        });
+    });
+
     it('sends a person whose own provider account is out of credit to that provider, not to their Happier plan', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'native_billing_required' })?.message)
             .toBe('session.startFailure.cause.provider_bill_unpaid');

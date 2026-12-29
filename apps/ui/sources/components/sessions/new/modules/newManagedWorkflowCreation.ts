@@ -25,7 +25,7 @@ export async function runNewManagedWorkflowCreation(input: Omit<Parameters<typeo
     | Extract<ManagedMachineCreationResult, { kind: 'delete_requested' }>> {
     let accepted = input.accepted;
     if (!accepted) {
-        const acquired = await runManagedMachineCreation(input);
+        const acquired = await runManagedMachineCreation({ ...input, workflowComputerStart: true });
         if (acquired.kind === 'delete_requested') return acquired;
         if (acquired.kind !== 'enrolled') return { kind: acquired.kind,
             ...('code' in acquired ? { code: acquired.code } : {}) };
