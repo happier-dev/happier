@@ -3,7 +3,7 @@ import { readArtifactSharedAudienceV1, type ArtifactSharingResourceV1 } from '@h
 
 /** Admitted audience details; an unavailable roster is unknown, never an empty audience. */
 export type ArtifactAudience = Readonly<{
-  shared: boolean;
+  shared: boolean | null;
   team: string | null;
   grants: ArtifactAccessGrantsListResponseV1['grants'] | null;
   publicLink: boolean | null;
@@ -25,10 +25,10 @@ export async function readArtifactAudience(params: Readonly<{
     return value;
   }));
   const shared = await readArtifactSharedAudienceV1({ ...params, readGrants }).catch(() => null);
-  if (shared === null) return null;
   // A recipient or public reader can know it is shared without authority to enumerate its grants.
   const grants = (await readGrants().catch(() => null))?.grants ?? null;
   params.signal?.throwIfAborted();
+  if (shared === null && grants === null) return null;
   return { shared, grants,
     team: grants?.find(grant => grant.principal.kind === 'team' && grant.display.name)?.display.name ?? null,
     publicLink: params.current.publicAudience === 'retained' ? true : params.current.publicAudience === 'none' ? false : null,

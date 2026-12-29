@@ -319,7 +319,7 @@ export function useMemoryDocument(
       void refresh();
     }, { serverIds: [homeId], includeCatchUpPending: 'recovery', reconnect: { readNotCurrent: () => {
       const current = loadedRef.current;
-      return current?.identity !== identity || !current.isCurrent() || current.status !== 'ready' || current.view?.audience === null;
+      return current?.identity !== identity || !current.isCurrent() || current.status !== 'ready' || current.view?.audience === null || current.view?.audience?.shared === null;
     } } });
   }, [artifactId, enabled, homeId, identity, refresh]);
 

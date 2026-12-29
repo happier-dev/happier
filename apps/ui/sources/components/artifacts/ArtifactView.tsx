@@ -334,7 +334,7 @@ function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration 
             ...(openThreadList ? { onPress: () => collaboration.openSuggestions(openThreadList) } : {}) }] : []),
         // Who accepted the edit that made this version is said once, on its thread's receipt (with Undo) and in History.
         { key: 'edited', text: t('artifacts.browser.facts.edited', { age: formatRelativeTimeShort(artifact.updatedAt, Date.now()) }) },
-        ...(audience === null ? [] : [audience.shared
+        ...(audience?.shared == null ? [] : [audience.shared
             ? { key: 'audience', icon: 'users' as const, text: audience.team
                 ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team })
                 : t('artifacts.browser.facts.shared') }

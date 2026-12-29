@@ -32,6 +32,14 @@ const personGrant = {
 };
 
 describe('readArtifactAudience', () => {
+  it('clears the last revoked recipient while public-link exposure is unknown', async () => {
+    const current = { ...owner, publicAudience: 'unknown' as const };
+    await expect(readArtifactAudience({ current, readGrants: async () => roster([personGrant]) }))
+      .resolves.toMatchObject({ shared: true, grants: [personGrant], publicLink: null });
+    await expect(readArtifactAudience({ current, readGrants: async () => roster([]) }))
+      .resolves.toMatchObject({ shared: null, grants: [], publicLink: null });
+  });
+
   it('retains only the actual admitted principals and independent public-link fact', async () => {
     const audience = await readArtifactAudience({ current: { ...owner, publicAudience: 'retained' },
       readGrants: async () => roster([personGrant, teamGrant]),
