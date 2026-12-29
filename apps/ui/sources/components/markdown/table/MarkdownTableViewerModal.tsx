@@ -7,6 +7,7 @@ import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { t } from '@/text';
 
+import { MarkdownWorkspaceFileLinksContext } from '../rendering/MarkdownLinkPolicyContext';
 import { MarkdownTableCopyFooter } from './MarkdownTableCopyFooter';
 import {
     MarkdownTableBodyRows,
@@ -21,6 +22,7 @@ type MarkdownTableViewerModalProps = CustomModalInjectedProps
     & Readonly<{
         selectable: boolean;
         textStyle?: StyleProp<TextStyle>;
+        workspaceFileLinks: boolean;
         renderCell: RenderMarkdownTableCell;
     }>;
 
@@ -70,28 +72,30 @@ export function MarkdownTableViewerModal(props: MarkdownTableViewerModalProps) {
     };
 
     return (
-        <View style={styles.body}>
-            <HorizontalOverflowScrollView
-                testID="markdown-table-viewer-scroll-x"
-                showsHorizontalScrollIndicator={true}
-                keepNativeTextSelection={props.selectable}
-                style={styles.horizontalScroll}
-                contentContainerStyle={[styles.horizontalContent, contentSizeStyle]}
-            >
-                <ScrollView
-                    testID="markdown-table-viewer-scroll-y"
-                    style={styles.verticalScroll}
-                    stickyHeaderIndices={STICKY_HEADER_INDICES}
-                    showsVerticalScrollIndicator={true}
+        <MarkdownWorkspaceFileLinksContext.Provider value={props.workspaceFileLinks}>
+            <View style={styles.body}>
+                <HorizontalOverflowScrollView
+                    testID="markdown-table-viewer-scroll-x"
+                    showsHorizontalScrollIndicator={true}
+                    keepNativeTextSelection={props.selectable}
+                    style={styles.horizontalScroll}
+                    contentContainerStyle={[styles.horizontalContent, contentSizeStyle]}
                 >
-                    <MarkdownTableHeaderRow {...rowProps} style={styles.stickyHeader} />
-                    <View style={styles.bodyRows}>
-                        <MarkdownTableBodyRows {...rowProps} />
-                    </View>
-                </ScrollView>
-            </HorizontalOverflowScrollView>
-            <MarkdownTableCopyFooter headers={props.headers} rows={props.rows} alignments={props.alignments} />
-        </View>
+                    <ScrollView
+                        testID="markdown-table-viewer-scroll-y"
+                        style={styles.verticalScroll}
+                        stickyHeaderIndices={STICKY_HEADER_INDICES}
+                        showsVerticalScrollIndicator={true}
+                    >
+                        <MarkdownTableHeaderRow {...rowProps} style={styles.stickyHeader} />
+                        <View style={styles.bodyRows}>
+                            <MarkdownTableBodyRows {...rowProps} />
+                        </View>
+                    </ScrollView>
+                </HorizontalOverflowScrollView>
+                <MarkdownTableCopyFooter headers={props.headers} rows={props.rows} alignments={props.alignments} />
+            </View>
+        </MarkdownWorkspaceFileLinksContext.Provider>
     );
 }
 

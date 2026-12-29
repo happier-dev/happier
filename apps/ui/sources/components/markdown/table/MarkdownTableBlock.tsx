@@ -19,6 +19,7 @@ import {
     type MarkdownTableContent,
     type RenderMarkdownTableCell,
 } from './MarkdownTableRows';
+import { MarkdownWorkspaceFileLinksContext } from '../rendering/MarkdownLinkPolicyContext';
 import { MarkdownTableViewerModal } from './MarkdownTableViewerModal';
 
 // Outer frame border on both sides.
@@ -61,12 +62,13 @@ export function MarkdownTableBlock(props: MarkdownTableContent & Readonly<{
         [layout.floorWidth],
     );
 
+    const workspaceFileLinks = React.useContext(MarkdownWorkspaceFileLinksContext);
     const openViewer = React.useCallback(() => {
         Modal.show({
             component: MarkdownTableViewerModal,
-            props: { headers, rows, alignments, selectable, textStyle, renderCell: renderViewerCell },
+            props: { headers, rows, alignments, selectable, textStyle, renderCell: renderViewerCell, workspaceFileLinks },
         });
-    }, [alignments, headers, renderViewerCell, rows, selectable, textStyle]);
+    }, [alignments, headers, renderViewerCell, rows, selectable, textStyle, workspaceFileLinks]);
 
     return (
         <View style={[styles.frame, frameSizeStyle, props.first && styles.first, props.last && styles.last]}>

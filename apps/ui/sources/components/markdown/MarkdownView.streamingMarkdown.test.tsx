@@ -69,6 +69,21 @@ describe('MarkdownView (streaming markdown)', () => {
         expect(screen.findByType(CodeBlockView).props.growing).toBeFalsy();
     }, 60_000);
 
+    it('settles an open fence when the reply finishes without a closing marker', async () => {
+        const { MarkdownView } = await import('./MarkdownView');
+        const markdown = ['```ts', 'const answer = 42;'].join('\n');
+        const screen = await renderScreen(<MarkdownView markdown={markdown} streamingMode="streaming" />);
+
+        const code = screen.findByType(CodeBlockView);
+        expect(code.props.growing).toBe(true);
+        await screen.update(<MarkdownView markdown={markdown} streamingMode="static" />);
+
+        expect(screen.findByType(CodeBlockView)).toBe(code);
+        expect(code.props.growing).toBeFalsy();
+        expect(visibleText(screen)).toContain('const answer = 42;');
+        await screen.unmount();
+    }, 60_000);
+
     it('reads an unfinished patch as code instead of re-parsing it as a diff on every chunk', async () => {
         const { DiffFilesListView } = await import('@/components/ui/code/diff/DiffFilesListView');
         const screen = await renderStreamingMarkdown(['```diff', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-const a = 1'].join('\n'));

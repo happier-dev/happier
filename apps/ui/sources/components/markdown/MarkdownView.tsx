@@ -101,6 +101,7 @@ export const MarkdownView = React.memo((props: {
     images?: MarkdownImageResolver;
     /** Explicit Machine context for workspace image bytes; never inferred from a Session. */
     imageScope?: WorkspaceScopeBase;
+    imageReloadToken?: string | number;
 }) => {
     const transcript = useOptionalSessionTranscriptSource();
     const { openResourceUrl } = useOpenResource({ sessionId: transcript?.sessionId,
@@ -147,6 +148,7 @@ export const MarkdownView = React.memo((props: {
             inlineReferences={props.inlineReferences}
             images={props.images}
             imageScope={props.imageScope}
+            imageReloadToken={props.imageReloadToken}
         />
     );
 });
