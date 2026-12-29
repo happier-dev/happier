@@ -10998,9 +10998,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         editPrompt: {
           title: "Modifier le message en attente",
         },
+        removed: "Message retiré",
         removeConfirm: {
           title: "Retirer le message en attente ?",
-          body: "Cela supprimera le message en attente.",
+          body: "Tu ne pourras pas le récupérer.",
         },
         discardConfirm: {
           title: "Abandonner la livraison en attente ?",
@@ -11026,7 +11027,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
           failedTitle: "Non envoyé",
           removeConfirm: {
             title: "Retirer le message abandonné ?",
-            body: "Cela supprimera le message abandonné.",
+            body: "Tu ne pourras pas le récupérer.",
           },
         },
         errors: {

@@ -10994,9 +10994,10 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         editPrompt: {
           title: "Edytuj oczekującą wiadomość",
         },
+        removed: "Wiadomość usunięta",
         removeConfirm: {
           title: "Usunąć oczekującą wiadomość?",
-          body: "To usunie oczekującą wiadomość.",
+          body: "Nie da się jej odzyskać.",
         },
         discardConfirm: {
           title: "Odrzucić oczekujące dostarczenie?",
@@ -11022,7 +11023,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           failedTitle: "Nie wysłano",
           removeConfirm: {
             title: "Usunąć odrzuconą wiadomość?",
-            body: "To usunie odrzuconą wiadomość.",
+            body: "Nie da się jej odzyskać.",
           },
         },
         errors: {

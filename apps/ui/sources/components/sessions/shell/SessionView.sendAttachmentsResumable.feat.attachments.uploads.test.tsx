@@ -3854,6 +3854,14 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.pendingMessages.errors.editStructuredInputUnsupported');
             // Nothing was withdrawn, so there is no outcome to report.
             expect(recovery).toBeUndefined();
+            // Remove leaves it to the row, which asks first.
+            modalAlertSpy.mockClear();
+            await act(async () => {
+                recovery = await chatListPropsSpy.mock.calls.at(-1)?.[0].onEditPendingMessage({
+                    id: message.id, text: message.text, message, mode: 'remove' });
+            });
+            expect(recovery).toBeUndefined();
+            expect(modalAlertSpy).not.toHaveBeenCalled();
         } finally {
             act(() => { tree.unmount(); });
         }

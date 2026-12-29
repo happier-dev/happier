@@ -11958,9 +11958,10 @@ const enSession = {
     editPrompt: {
       title: 'Edit pending message',
     },
+    removed: 'Message removed',
     removeConfirm: {
       title: 'Remove pending message?',
-      body: 'This will delete the pending message.',
+      body: 'You can’t get it back.',
     },
     discardConfirm: {
       title: 'Discard this message?',
@@ -11986,7 +11987,7 @@ const enSession = {
       failedTitle: 'Not sent',
       removeConfirm: {
         title: 'Remove discarded message?',
-        body: 'This will delete the discarded message.',
+        body: 'You can’t get it back.',
       },
     },
     errors: {

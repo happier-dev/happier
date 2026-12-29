@@ -11155,9 +11155,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         editPrompt: {
           title: "Editar mensaje pendiente",
         },
+        removed: "Mensaje eliminado",
         removeConfirm: {
           title: "¿Eliminar mensaje pendiente?",
-          body: "Esto eliminará el mensaje pendiente.",
+          body: "No podrás recuperarlo.",
         },
         discardConfirm: {
           title: "¿Descartar entrega pendiente?",
@@ -11183,7 +11184,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
           failedTitle: "No enviado",
           removeConfirm: {
             title: "¿Eliminar mensaje descartado?",
-            body: "Esto eliminará el mensaje descartado.",
+            body: "No podrás recuperarlo.",
           },
         },
         errors: {

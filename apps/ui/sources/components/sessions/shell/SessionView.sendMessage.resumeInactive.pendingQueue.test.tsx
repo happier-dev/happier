@@ -43,7 +43,7 @@ import { PendingResetStartBindingV1Schema } from '@happier-dev/protocol/sessions
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec, SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -60,6 +60,7 @@ import type { SessionViewPresentation } from './embedded/embeddedSessionPresenta
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readComposerText } from '@/dev/testkit/readComposerText';
+import { invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
 import { getSessionDraftDocumentFieldValue } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 
 // The shell statically imports Sync before the pane harness can bind its Socket.
@@ -2556,6 +2557,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     it.each(['edit', 'remove', 'reorder'] as const)('can %s Home Pending while the computer is offline', async operation => {
         setMachineOnline(false);
         queueComputerOffline = true;
+        showQueueTranscript = operation === 'remove';
         homeSendResult = () => offlineHomeSendRefusal;
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
@@ -2622,11 +2624,19 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                     { localId: secondId, text: 'Edited offline' },
                 ]);
             } else if (operation === 'remove') {
-                const result = await execute(SESSION_PENDING_WITHDRAW_ACTION_ID_V1,
-                    { sessionId: 's1', localId: secondId }, context);
-                expect(result).toMatchObject({ ok: true, result: { outcome: 'removed' } });
+                const { readPresentationNotices } = await import('@/components/sessions/presentation/presentationNotices');
+                await changeText(screen, 'Still typing');
+                const row = screen.findByTestId(`pendingMessages.row:${second.id}`);
+                await act(async () => { invokeTestInstanceHandler(row, 'onPointerEnter', undefined, 'pending row'); });
+                await screen.pressByTestIdAsync(`pendingMessages.remove:${second.id}`);
                 await reload();
                 expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId: firstId }]);
+                expect(modalMockState.current?.spies.confirm).not.toHaveBeenCalled();
+                expect(readComposerText(findAgentInput(screen))).toBe('Still typing');
+                const notice = readPresentationNotices().find(entry => entry.message === 'session.pendingMessages.removed');
+                // Undo brings the words back below what the person is typing.
+                await act(async () => { notice?.undo?.run(); });
+                expect(readComposerText(findAgentInput(screen))).toMatch(/^Still typing\s+Move or remove this$/);
             } else {
                 const result = await execute('session.pending.reorder', {
                     scope: scope(), sessionId: 's1', recipient: null, sourceId: secondId,

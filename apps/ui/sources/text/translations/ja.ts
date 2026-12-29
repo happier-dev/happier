@@ -11468,9 +11468,10 @@ localTailscale: {
         editPrompt: {
           title: "保留中メッセージを編集",
         },
+        removed: "メッセージを削除しました",
         removeConfirm: {
           title: "保留中メッセージを削除しますか？",
-          body: "保留中メッセージを削除します。",
+          body: "元に戻すことはできません。",
         },
         discardConfirm: {
           title: "保留中の配信を破棄しますか？",
@@ -11496,7 +11497,7 @@ localTailscale: {
           failedTitle: "未送信",
           removeConfirm: {
             title: "破棄されたメッセージを削除しますか？",
-            body: "破棄されたメッセージを削除します。",
+            body: "元に戻すことはできません。",
           },
         },
         errors: {

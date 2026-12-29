@@ -11254,9 +11254,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         editPrompt: {
           title: "Editar mensagem pendente",
         },
+        removed: "Mensagem removida",
         removeConfirm: {
           title: "Remover mensagem pendente?",
-          body: "Isso excluirá a mensagem pendente.",
+          body: "Não será possível recuperá-la.",
         },
         discardConfirm: {
           title: "Descartar entrega pendente?",
@@ -11282,7 +11283,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           failedTitle: "Não enviado",
           removeConfirm: {
             title: "Remover mensagem descartada?",
-            body: "Isso excluirá a mensagem descartada.",
+            body: "Não será possível recuperá-la.",
           },
         },
         errors: {

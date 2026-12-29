@@ -2644,7 +2644,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sessionRpcRequests.filter(request => request.method.endsWith(':abort'))).toEqual([]);
     });
 
-    it('ignores duplicate remove presses while the confirmation is unresolved', async () => {
+    it('asks once before removing a message whose words cannot come back', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const confirmDeferred = createDeferred<boolean>();
         modalConfirm.mockReturnValueOnce(confirmDeferred.promise);
@@ -2664,6 +2664,8 @@ describe('PendingMessagesTranscriptBlock', () => {
             sessionId: 's1',
             pendingMessages: [pendingMessage],
             discardedMessages: [],
+            // The composer can't take these words back, so nothing was removed yet.
+            onEditPendingMessage: async () => undefined,
         }));
 
         await hoverPendingMessageRow(screen, 'p-delivering');

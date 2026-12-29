@@ -142,6 +142,7 @@ import { buildFileReferenceOperation } from '@/components/sessions/composer/comp
 import { projectComposerDocumentSnapshot } from "@/components/sessions/composer/composerSnapshotProjection";
 import { composerAttachmentDraftToView, composerAttachmentViewToDraft, composerReferencesFromStructuredMentions, composerStructuredMentionsFromReferences, resolveCurrentComposerAttachmentCatalogEntry } from "@/components/sessions/composer/composerScopeAdapters";
 import { prepareComposerSubmissionSnapshot, submitComposerSnapshot, type ComposerSubmissionAdmissionHandoff, type ComposerSubmissionAdmissionOutcome, type ComposerSubmissionResult, type ComposerSubmissionSnapshot } from "@/components/sessions/composer/composerSubmissionCoordinator";
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { PendingMessageEditRequest } from "@/components/sessions/pending/PendingMessagesTranscriptBlock";
 import { useDraft } from "@/hooks/session/useDraft";
 import { SessionDraftConflictResolution, useSessionDraftConflictComposerBanner } from "@/components/sessions/drafts/SessionDraftConflictResolution";
@@ -4165,8 +4166,11 @@ export function useSessionComposerController({
     });
     const handleEditPendingMessage = React.useCallback(async (request: PendingMessageEditRequest) => {
         if (externalSessionOperationShell.blocksNewOperation) return;
-        const mode = resolvePendingMessageEditMode(request.message, sessionAccountLifetime?.scope ?? null, session, request.mode);
-        if (mode === null || mode !== (request.mode ?? 'edit')) return;
+        // Removing is a withdrawal whose text comes back only with Undo. Where it can't, nothing happens here and the row asks.
+        const removes = request.mode === 'remove';
+        const requestedMode = request.mode === 'remove' ? 'withdraw' : request.mode;
+        const mode = resolvePendingMessageEditMode(request.message, sessionAccountLifetime?.scope ?? null, session, requestedMode);
+        if (mode === null || mode !== (requestedMode ?? 'edit')) return;
         // A row its Session reader hasn't opened holds a placeholder; the composer never takes it as text.
         if (request.message.pendingDecryption?.kind === 'loading') return;
         // The composer reopens what the reader SAW. A queued turn that expanded
@@ -4182,6 +4186,7 @@ export function useSessionComposerController({
         // An edit in place keeps the message's uploaded files and review comments; the composer can't take them back.
         const losesContent = mode === 'withdraw' && hasContentOutsideComposer(messageMeta);
         if (attachmentHydration.status !== 'ready' || losesContent) {
+            if (removes) return;
             Modal.alert(
                 t('common.error'),
                 tLoose('session.pendingMessages.errors.editStructuredInputUnsupported'),
@@ -4195,10 +4200,11 @@ export function useSessionComposerController({
             references: attachmentHydration.mentions ?? [],
             existing: [],
         });
-        if (request.mode === 'withdraw') {
+        if (mode === 'withdraw') {
             if (!accountLifetime || !accountLifetime.isCurrent()) return;
             const cancellation = new AbortController();
-            pendingWithdrawalControllersRef.current.add(cancellation);
+            // A removal the person pressed goes on after they leave the Session; its Undo follows them.
+            if (!removes) pendingWithdrawalControllersRef.current.add(cancellation);
             const retirement = accountLifetime.onRetire(() => cancellation.abort());
             let recovery;
             try { recovery = await withdrawPendingMessageToComposerWithActionApproval({
@@ -4208,7 +4214,21 @@ export function useSessionComposerController({
                     structuredInputMentions: hydratedComposerMentions,
                     composerAttachments: attachmentHydration.attachments,
                 },
-                isCurrent: isActiveComposerPresentationCurrent,
+                isCurrent: removes ? () => accountLifetime.isCurrent() : isActiveComposerPresentationCurrent,
+                ...(removes ? { offerRestore: (restore: () => boolean) => {
+                    const key = `pending-message-removed:${request.message.localId ?? request.id}`;
+                    publishPresentationNotice({ key, severity: 'info', message: t('session.pendingMessages.removed'), undo: {
+                        label: t('common.undo'), run: () => {
+                            if (!restore()) {
+                                publishPresentationNotice({ key, severity: 'error', message: t('session.pendingMessages.errors.restoreFailed') });
+                                return;
+                            }
+                            if (pendingMessageEditRef.current || !isActiveComposerPresentationCurrent()) return;
+                            notifyComposerPresentationTargetChanged({ kind: 'session', sessionId });
+                            composerFocusRequestRef.current?.();
+                        },
+                    } });
+                } } : {}),
                 actionExecutor: request.withdrawalConfirmed ? { execute: actionExecutor.executeConfirmed } : actionExecutor,
                 scope: accountLifetime.scope,
                 signal: cancellation.signal,

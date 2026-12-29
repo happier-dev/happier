@@ -9537,9 +9537,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 editPrompt: {
                     title: '編輯待傳送訊息',
                 },
+                removed: '訊息已移除',
                 removeConfirm: {
                     title: '移除待傳送訊息？',
-                    body: '這將刪除待傳送訊息。',
+                    body: '之後無法復原。',
                 },
                 discardConfirm: {
                     title: '丟棄待傳送？',
@@ -9564,7 +9565,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     failedTitle: '未傳送',
                     removeConfirm: {
                         title: '移除已丟棄訊息？',
-                        body: '這將刪除已丟棄訊息。',
+                        body: '之後無法復原。',
                     },
                 },
                 errors: {

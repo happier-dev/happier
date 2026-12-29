@@ -11210,9 +11210,10 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             editPrompt: {
                 title: 'Offene Nachricht bearbeiten',
             },
+            removed: 'Nachricht entfernt',
             removeConfirm: {
                 title: 'Offene Nachricht entfernen?',
-                body: 'Damit wird die offene Nachricht gelöscht.',
+                body: 'Du kannst sie nicht zurückholen.',
             },
             discardConfirm: {
                 title: 'Offene Zustellung verwerfen?',
@@ -11238,7 +11239,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 failedTitle: 'Nicht gesendet',
                 removeConfirm: {
                     title: 'Verworfene Nachricht entfernen?',
-                    body: 'Damit wird die verworfene Nachricht gelöscht.',
+                    body: 'Du kannst sie nicht zurückholen.',
                 },
             },
             errors: {

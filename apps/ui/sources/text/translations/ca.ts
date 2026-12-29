@@ -10536,9 +10536,10 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
               editPrompt: {
                   title: 'Edita el missatge pendent',
               },
+              removed: 'Missatge eliminat',
               removeConfirm: {
                   title: 'Vols eliminar el missatge pendent?',
-                  body: 'Això eliminarà el missatge pendent.',
+                  body: 'No el podràs recuperar.',
               },
               discardConfirm: {
                   title: 'Vols descartar el lliurament pendent?',
@@ -10563,7 +10564,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                   failedTitle: 'No enviat',
                   removeConfirm: {
                       title: 'Vols eliminar el missatge descartat?',
-                      body: 'Això eliminarà el missatge descartat.',
+                      body: 'No el podràs recuperar.',
                   },
               },
               errors: {

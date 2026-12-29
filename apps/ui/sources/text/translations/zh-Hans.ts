@@ -10844,9 +10844,10 @@ export const zhHans: TranslationStructure = {
         editPrompt: {
           title: "编辑待发送消息",
         },
+        removed: "消息已移除",
         removeConfirm: {
           title: "移除待发送消息？",
-          body: "这将删除待发送消息。",
+          body: "之后无法恢复。",
         },
         discardConfirm: {
           title: "丢弃待投递？",
@@ -10871,7 +10872,7 @@ export const zhHans: TranslationStructure = {
           failedTitle: "未发送",
           removeConfirm: {
             title: "移除已丢弃消息？",
-            body: "这将删除已丢弃消息。",
+            body: "之后无法恢复。",
           },
         },
         errors: {

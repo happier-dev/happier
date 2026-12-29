@@ -11388,9 +11388,10 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         editPrompt: {
           title: "Modifica messaggio in sospeso",
         },
+        removed: "Messaggio rimosso",
         removeConfirm: {
           title: "Rimuovere il messaggio in sospeso?",
-          body: "Questo eliminerà il messaggio in sospeso.",
+          body: "Non potrai recuperarlo.",
         },
         discardConfirm: {
           title: "Scartare la consegna in sospeso?",
@@ -11416,7 +11417,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           failedTitle: "Non inviato",
           removeConfirm: {
             title: "Rimuovere il messaggio scartato?",
-            body: "Questo eliminerà il messaggio scartato.",
+            body: "Non potrai recuperarlo.",
           },
         },
         errors: {

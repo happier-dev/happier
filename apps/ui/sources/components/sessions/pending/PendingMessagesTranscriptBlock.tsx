@@ -239,8 +239,11 @@ export type PendingMessageEditRequest = Readonly<{
     text: string;
     displayText?: string;
     message: PendingMessage;
-    /** Ordinary editing retains queue custody; withdrawal requires confirmed owner removal. */
-    mode?: 'edit' | 'withdraw';
+    /**
+     * Ordinary editing retains queue custody; withdrawal requires confirmed owner removal. `remove` withdraws and offers
+     * the text back with Undo; it settles as `undefined`, with nothing removed, when the composer can't take the message back.
+     */
+    mode?: 'edit' | 'withdraw' | 'remove';
     /** Host-only receipt from the direct UI confirmation, never an Action input. */
     withdrawalConfirmed?: true;
 }>;
@@ -532,13 +535,25 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     ) => runPendingRecovery({ executor: pendingRecoveryExecutor, sessionId: props.sessionId, scope: accountActorViewerScope, actionId, message }),
     [accountActorViewerScope, pendingRecoveryExecutor, props.sessionId]);
 
-    const handleRemove = React.useCallback(async (message: Pick<PendingMessage, 'id' | 'localId' | 'recipient'>, primaryModifier = false) => {
-        // Holding Ctrl or Cmd is the answer.
-        const confirmed = primaryModifier
-            || await Modal.confirm(t('session.pendingMessages.removeConfirm.title'),
-                t('session.pendingMessages.removeConfirm.body'), { confirmText: t('common.remove'), destructive: true });
-        if (!confirmed) return;
+    const handleRemove = React.useCallback((message: PendingMessage, primaryModifier = false) => runPendingDeliveryAction(message, async () => {
         try {
+            // Undo gives the words back, so nothing is asked first.
+            const taken = await props.onEditPendingMessage?.({
+                id: message.id, text: message.text, displayText: message.displayText, message, mode: 'remove',
+            });
+            if (taken) {
+                if (taken.status === 'not_removed' && !isActionApprovalDeclinedErrorCode(taken.failure?.errorCode)) {
+                    const fallback = t('session.pendingMessages.errors.deleteFailed');
+                    Modal.alert(t('common.error'), taken.failure
+                        ? resolveActionExecutionFailureMessage(taken.failure, fallback) ?? fallback : fallback);
+                }
+                return;
+            }
+            // Someone else's message, one for a helper Run, or one with uploaded files can't come back: ask. Holding Ctrl or Cmd is the answer.
+            const confirmed = primaryModifier
+                || await Modal.confirm(t('session.pendingMessages.removeConfirm.title'),
+                    t('session.pendingMessages.removeConfirm.body'), { confirmText: t('common.remove'), destructive: true });
+            if (!confirmed) return;
             const result = await executePendingRecovery('session.pending.withdraw', message);
             const settled = SessionPendingWithdrawResultV1Schema.safeParse(result);
             if (settled.success && settled.data.outcome !== 'removed') {
@@ -547,7 +562,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         } catch (e) {
             Modal.alert(t('common.error'), e instanceof Error ? e.message : t('session.pendingMessages.errors.deleteFailed'));
         }
-    }, [executePendingRecovery]);
+    }), [executePendingRecovery, props.onEditPendingMessage, runPendingDeliveryAction]);
 
     // The same public Action agents use (`session.draft.open`): the saved draft keeps the text and attachments.
     const handleOpenLaunchDraft = React.useCallback((draftId: string) => {
@@ -599,8 +614,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             if (!isAnotherAccountsUnsentMessage(message, accountActorViewerScope)) storage.getState().removePendingMessage(props.sessionId, message.id);
             return;
         }
-        await runPendingDeliveryAction(message, () => handleRemove(message, primaryModifier));
-    }, [accountActorViewerScope, handleRemove, props.sessionId, runPendingDeliveryAction]);
+        await handleRemove(message, primaryModifier);
+    }, [accountActorViewerScope, handleRemove, props.sessionId]);
 
     const handleMarkDeliveryHandled = React.useCallback(async (message: PendingMessage) => {
         await runPendingDeliveryAction(message, async () => {
