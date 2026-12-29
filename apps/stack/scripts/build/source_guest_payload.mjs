@@ -276,6 +276,11 @@ async function retainLocalGuestPayload({ repoDir, checkoutDir, commit, env, rete
 export const SOURCE_GUEST_TOOL_ARCHIVES = 'apps/cli/tools/archives';
 
 export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir, outputDir, targets, sourceCapture, env, signal, onTiming, retention, cargoTargetDir, commit }) {
+  const nativeTarget = resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS });
+  const foreignTarget = targets.find(({ target }) => target.os !== nativeTarget.os || target.arch !== nativeTarget.arch)?.target;
+  if (foreignTarget) {
+    throw new Error(`[source-bundle] guest executable requires a native builder for ${foreignTarget.os}-${foreignTarget.arch}; import a guest archive from that builder`);
+  }
   const reportTiming = (phase, target, started) => onTiming?.({
     phase, target: `${target.os}-${target.arch}`, elapsedMs: Math.round(performance.now() - started),
   });
