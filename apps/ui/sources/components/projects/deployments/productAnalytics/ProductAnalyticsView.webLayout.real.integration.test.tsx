@@ -127,6 +127,9 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
     const phonePages = phone.rect(`${id}.card.pages`)!;
     const phoneSources = phone.rect(`${id}.card.sources`)!;
     expect(phoneSources.top).toBeGreaterThan(phonePages.bottom - 2);
+    // The live count, the filter and the cards start on one left edge.
+    expect(phone.rect(`${id}.live.dot`).left).toBeCloseTo(phonePages.left, 0);
+    expect(phone.rect(`${id}.filter-line`).left).toBeCloseTo(phonePages.left, 0);
     // A long source name gives way; its share stays in the card's last column with the rows above it.
     const longRow = phone.rect(`${id}.sources.row.news.ycombinator.com.share`);
     expect(longRow.width).toBeGreaterThan(0);

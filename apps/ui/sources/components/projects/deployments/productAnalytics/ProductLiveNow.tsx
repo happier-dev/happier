@@ -68,10 +68,11 @@ export function ProductLiveNowButton(
           onPress={() => changeOpen(!open)}
           style={({ hovered }: Readonly<{ pressed: boolean; hovered?: boolean }>) => [
             styles.pill,
+            props.phone ? styles.pillOnEdge : null,
             open || hovered ? styles.pillOn : null,
           ]}
         >
-          <View style={styles.dot} />
+          <View style={styles.dot} testID={`${props.testID}.dot`} />
           <Text variant="meta" emphasis="semiBold" style={styles.count}>
             {label}
           </Text>
@@ -346,6 +347,8 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'transparent',
   },
+  // On a phone the count leads its line, so its dot stands on the page's edge and the pill reaches into the margin.
+  pillOnEdge: { marginLeft: -(theme.space.s8 + StyleSheet.hairlineWidth) },
   pillOn: {
     borderColor: theme.colors.border.default,
     backgroundColor: theme.colors.surface.hover,

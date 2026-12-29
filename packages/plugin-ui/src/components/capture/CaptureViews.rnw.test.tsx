@@ -6,6 +6,7 @@ import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureQueryDetail, Capt
 
 import { HappierUiPlatformProvider } from '../../environment/context.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
+import { HAPPIER_PAGE_METRICS } from '../../presentation/layout/pageMetrics.js';
 import { readHitAreaReach } from '../../presentation/interaction/hitArea.testSupport.js';
 import { CapturedLogLines } from './CapturedLogLines.js';
 import { PluginUiProvider } from '../PluginUiProvider.js';
@@ -13,6 +14,33 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 
 describe('the public capture renderers', () => {
+  it.each([
+    ['Endpoints', 'No grouped endpoints'],
+    ['Traces', 'No requests in this window'],
+    ['Logs', 'No log lines in this window'],
+  ])('starts the empty line of %s on the sheet edge, where the tabs above it start', (list, words) => {
+    const context = createSurfaceContext();
+    const none = { items: [], loading: false, locale: 'en-GB' };
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        {list === 'Endpoints' ? <CaptureEndpoints {...none} onOpen={() => {}} />
+          : list === 'Traces' ? <CaptureTraces {...none} onOpen={() => {}} />
+            : <CaptureLogs {...none} readBody={async () => ({ text: '', secretMaskingIncomplete: false })} />}
+      </PluginUiProvider>,
+    );
+    try {
+      let node = [...view.container.querySelectorAll<HTMLElement>('*')]
+        .filter(element => element.textContent?.startsWith(words)).at(-1) ?? null;
+      expect(node).not.toBeNull();
+      let startPx = 0;
+      for (; node && node !== view.container; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        startPx += (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.marginLeft) || 0);
+      }
+      expect(startPx).toBe(HAPPIER_PAGE_METRICS.sheetInsetPx);
+    } finally { view.unmount(); }
+  });
+
   it.each([
     ['commit', 'Transaction · committed'],
     ['rollback', 'Transaction · rolled back'],
@@ -126,7 +154,7 @@ describe('the public capture renderers', () => {
     const view = mountThroughReactNativeWeb(
       <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
         <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
-          <CaptureLogs items={lines} loading={false} locale="en-GB" onOpenTrace={vi.fn()} readBody={async () => null} />
+          <CaptureLogs items={lines} loading={false} locale="en-GB" onOpenTrace={vi.fn()} readBody={async () => ({ text: '', secretMaskingIncomplete: false })} />
         </HappierUiPlatformProvider>
       </PluginUiProvider>,
     );

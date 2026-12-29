@@ -3,6 +3,8 @@ import { captureSummaryFailed, type DatabaseCaptureQueryGetResultV1, type Databa
 
 import { useHappierCollection } from '../../presentation/collection/useCollection.js';
 import { formatHappierDuration } from '../../presentation/data/dataModel.js';
+import { useHappierColumnEdgeRemainder } from '../../presentation/layout/columnEdge.js';
+import { HAPPIER_PAGE_METRICS } from '../../presentation/layout/pageMetrics.js';
 import { Button } from '../Button.js';
 import { Collection, type CollectionAnatomy, type CollectionDetailHeader, type CollectionDetailRenderContext, type CollectionRowActions } from '../Collection.js';
 import { usePluginTranslation } from '../PluginUiProvider.js';
@@ -12,6 +14,16 @@ import { captureClockOf, captureTimeOf, displayDatabaseStatementShape } from './
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;
+
+/** What an empty capture list says, on the sheet edge its rows' card and the tabs above it start on. */
+export function CaptureEmptyLine(props: Readonly<{ value: string; testID?: string }>) {
+  const insetPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx);
+  return (
+    <Stack style={{ paddingHorizontal: insetPx }}>
+      <Text tone="secondary" value={props.value} {...(props.testID ? { testID: props.testID } : {})} />
+    </Stack>
+  );
+}
 
 /**
  * A list whose rows open beside it (lab dbCapture-traces): the chosen row's detail stands beside the list where both
@@ -151,7 +163,7 @@ export function CaptureList<Item>(
       collapsedGroups={EMPTY_SET}
       loading={props.loading && items.length === 0}
       {...(props.useRowActions ? { useRowActions: props.useRowActions } : {})}
-      empty={<Text tone="secondary" value={props.empty} />}
+      empty={<CaptureEmptyLine value={props.empty} />}
       scroll="page"
       {...(detail
         ? {

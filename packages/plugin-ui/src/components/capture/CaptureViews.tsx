@@ -4,11 +4,11 @@ import { captureSummaryFailed, type DatabaseCaptureEndpointV1, type DatabaseCapt
 import { formatHappierDataValue, formatHappierDuration } from '../../presentation/data/dataModel.js';
 import type { CollectionAnatomy, CollectionField, CollectionRowActions } from '../Collection.js';
 import { ItemGroup } from '../List.js';
-import { ContentInset, Stack } from '../Layout.js';
+import { Stack } from '../Layout.js';
 import { usePluginTranslation, type PluginTranslate } from '../PluginUiProvider.js';
 import { Text } from '../Text.js';
 import {
-  CaptureList, CaptureMoreButton, CaptureTimeMeta, type CaptureListDetail, type CapturePageMore,
+  CaptureEmptyLine, CaptureList, CaptureMoreButton, CaptureTimeMeta, type CaptureListDetail, type CapturePageMore,
 } from './CaptureQueries.js';
 import { CapturedLogLines, type CapturedLogBodyReader } from './CapturedLogLines.js';
 import {
@@ -313,19 +313,15 @@ export function CaptureLogs(
 ) {
   const text = usePluginTranslation();
   if (props.items.length === 0) {
-    // The line stands on the page's text edge, as the Endpoints and Traces empty rows do.
     return (
-      <ContentInset>
-        <Text
-          testID="telemetry.capture.logs.empty"
-          tone="secondary"
-          value={
-            props.loading
-              ? text('plugins.telemetry.capture.reading', 'Reading…')
-              : text('plugins.telemetry.capture.noLogs', 'No log lines in this window')
-          }
-        />
-      </ContentInset>
+      <CaptureEmptyLine
+        testID="telemetry.capture.logs.empty"
+        value={
+          props.loading
+            ? text('plugins.telemetry.capture.reading', 'Reading…')
+            : text('plugins.telemetry.capture.noLogs', 'No log lines in this window')
+        }
+      />
     );
   }
   return (

@@ -320,17 +320,19 @@ function HostedProductAnalyticsPanel(
   return (
     <PageContentColumn testID="project-deployments.telemetry.hosted-analytics">
       <View style={styles.panel}>
-        <View style={styles.barControls}>
-          <SegmentedTabBar<WindowId>
-            compact
-            segmentSizing="content"
-            testIDPrefix="project-deployments.telemetry.hosted.window"
-            accessibilityLabel={t('deploymentTelemetry.window.label')}
-            activeTabId={windowId}
-            tabs={windowTabs}
-            onSelectTab={setWindowId}
-          />
-          {props.onOpenSettings ? <TelemetryMenu onOpenSettings={props.onOpenSettings} onClear={null} /> : null}
+        <View style={styles.lines}>
+          <View style={styles.barControls}>
+            <SegmentedTabBar<WindowId>
+              compact
+              segmentSizing="content"
+              testIDPrefix="project-deployments.telemetry.hosted.window"
+              accessibilityLabel={t('deploymentTelemetry.window.label')}
+              activeTabId={windowId}
+              tabs={windowTabs}
+              onSelectTab={setWindowId}
+            />
+            {props.onOpenSettings ? <TelemetryMenu onOpenSettings={props.onOpenSettings} onClear={null} /> : null}
+          </View>
         </View>
         <CoreCollectionScope translationNamespace="plugins.telemetry">
           <ProductAnalyticsTab
@@ -895,7 +897,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
               }}
             />
           ) : (
-            <Text variant="meta" style={storageFull ? styles.factsAttention : styles.facts} numberOfLines={1} testID="project-deployments.telemetry.collector">
+            <Text variant="meta" style={storageFull ? styles.factsAttention : styles.facts} testID="project-deployments.telemetry.collector">
               {collectorLabelText}
             </Text>
           )

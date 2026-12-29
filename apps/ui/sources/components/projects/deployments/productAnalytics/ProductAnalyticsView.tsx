@@ -658,7 +658,6 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       <View style={[styles.pageInset, styles.topLine, phone ? styles.topLinePhone : null]}>
         {phone && (ready.live || props.onLiveOpenChange || moreMenu) ? (
           <View style={styles.topActions}>
-            {refreshSign}
             {ready.live || props.onLiveOpenChange ? (
               <ProductLiveNowButton
                 live={ready.live}
@@ -673,6 +672,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
                 testID={`${testID}.live`}
               />
             ) : null}
+            {refreshSign}
             {moreMenu}
           </View>
         ) : null}
