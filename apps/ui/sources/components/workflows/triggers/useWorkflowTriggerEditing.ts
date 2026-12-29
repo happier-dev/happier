@@ -1,4 +1,5 @@
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { WorkflowTriggerEventOption } from './workflowTriggerStarts';
 import type { WorkflowValueEventDeclaration } from '../presentation/workflowValuePresentation';
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { useWorkflowTriggerEventMachine, useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
@@ -100,6 +101,7 @@ export type WorkflowTriggerEditing = Readonly<{
     draft: WorkflowTriggerDraft;
     readDraft: () => WorkflowTriggerDraft;
     triggerEvents: readonly WorkflowValueEventDeclaration[] | undefined;
+    eventOptions: readonly WorkflowTriggerEventOption[];
     /** An Event or Action trigger on screen is not set up yet, so the values it will give are not declared. */
     valuesNeedSetup: boolean;
     intendedTriggers: readonly WorkflowIntendedTriggerV1[] | undefined;
@@ -508,7 +510,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const valuesNeedSetup = [...incomplete.pending.map((row) => row.when), ...Object.values(incomplete.edits)]
         .some((when) => when.kind === 'pluginEvent' || when.kind === 'action');
     const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
-    return { set, sessionRows, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, startWith, starting, isEdited, captureSnapshot, restoreSnapshot, followWhere, status, retry,
+    return { set, sessionRows, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents, eventOptions, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, startWith, starting, isEdited, captureSnapshot, restoreSnapshot, followWhere, status, retry,
         inputText, hasInvalidInputText, dirty: inputTextInvalid || !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
         updateIncomplete, summary, hasTriggerRow, hasExpiredOnceTime, save };
 }

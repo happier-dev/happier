@@ -520,7 +520,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     if (incoming) {
         const names = input.incomingDiscussionNames?.providerPluginId === incoming.providerPluginId ? input.incomingDiscussionNames : null;
         return { title: [t('session.collaboration.discussion.controls.incomingMessage'), names?.providerName,
-            incoming.conversationDisplayName, names?.ownerName].filter(Boolean).join(' · '),
+            incoming.conversationDisplayName, incoming.senderDisplayName === incoming.conversationDisplayName ? undefined : incoming.senderDisplayName, names?.ownerName].filter(Boolean).join(' · '),
             summary: null, confirmLabel };
     }
     if (spec.id === REGISTRY_SOURCE_DELETE_ACTION_ID_V1) {
