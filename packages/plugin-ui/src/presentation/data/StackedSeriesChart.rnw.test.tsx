@@ -1276,17 +1276,17 @@ describe('neutral series dataset', () => {
       expect(find(mount.container, 'wide-frame').textContent).not.toContain('Supplied total');
     } finally { mount.unmount(); }
   });
-  it('draws no part that has no figure on a stack, and keeps a tiny day and an empty day visible', () => {
+  it.each([undefined, 10])('draws no part without a figure with minimum bar height %s', (barMinHeight) => {
     const day = (values: readonly number[]) => values.map((y, x) => ({ id: String(x), x, y }));
     const input = [{ id: 'ai', label: 'AI', points: day([15_000, 0, 0, 900]) }, { id: 'search', label: 'Search', points: day([0, 1, 0, 0]) },
       { id: 'other', label: 'Other', points: day([0, 0, 0, 0]) }];
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Bots" series={input} variant="bar"
-      width={400} viewportHeight={150} size="full" testID="bots" />);
+      width={400} viewportHeight={150} size="full" barMinHeight={barMinHeight} testID="bots" />);
     try {
       const drawn = [0, 1, 2, 3].map(bucket => [0, 1, 2]
         .filter(part => Number.parseFloat(find(mount.container, `bots-bar-${bucket}-${part}`).style.height) > 0));
       expect(drawn).toEqual([[0], [1], [2], [0]]);
-      expect(Number.parseFloat(find(mount.container, 'bots-bar-1-1').style.height)).toBeGreaterThanOrEqual(3);
+      expect(Number.parseFloat(find(mount.container, 'bots-bar-1-1').style.height)).toBeGreaterThanOrEqual(barMinHeight ?? 3);
     } finally { mount.unmount(); }
   });
   it('respects a supplied magnitude floor for tiny costs and keeps zero at the baseline', () => {

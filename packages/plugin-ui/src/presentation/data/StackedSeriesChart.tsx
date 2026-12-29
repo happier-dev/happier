@@ -1097,7 +1097,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
               : props.barMotion.change && drawn.current ? { durationMs: HAPPIER_MOTION_V1.baseMs, delayMs: 0 } : null}>
           {bucket.values.map((entry, seriesIndex) => {
             if (entry.value === null) return null;
-            const extent = Math.max(props.barMinHeight ?? (seriesIndex === stubIndex ? HAPPIER_DATA_METRICS.barStubPx : 0), Math.abs(geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - geometry.yAt(entry.upper, props.series[seriesIndex]?.axis)));
+            const minimumExtent = entry.value === 0 && seriesIndex !== stubIndex ? 0
+              : props.barMinHeight ?? (seriesIndex === stubIndex ? HAPPIER_DATA_METRICS.barStubPx : 0);
+            const extent = Math.max(minimumExtent, Math.abs(geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - geometry.yAt(entry.upper, props.series[seriesIndex]?.axis)));
             // Stacked segments part on a paper seam, as stacked areas do; the base segment sits on the axis.
             const seam = props.series.length > 1 && seriesIndex > 0 && entry.lower !== 0 && extent > HAPPIER_DATA_METRICS.barSeamPx * 2 ? HAPPIER_DATA_METRICS.barSeamPx : 0;
             const barHeight = extent - seam;
