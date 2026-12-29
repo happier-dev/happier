@@ -41,6 +41,8 @@ export const ProjectOpenWhereRow = React.memo(function ProjectOpenWhereRow(
     onSelect: (machineId: string) => void;
     /** An attached workspace folder: the workspace is the place ("via" its controller) and no other Machine can hold it. */
     managedPlace?: Readonly<{ name: string; hint: string | null }> | null;
+    /** What choosing this Machine means, under the section's title. */
+    description?: string;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -74,7 +76,7 @@ export const ProjectOpenWhereRow = React.memo(function ProjectOpenWhereRow(
         : t('common.choose');
   if (props.managedPlace) {
     return (
-      <ItemGroup title={t('projects.open.where')}>
+      <ItemGroup title={t('projects.open.where')} description={props.description}>
         <Item
           testID="projects.open.where.row"
           title={props.managedPlace.name}
@@ -85,7 +87,7 @@ export const ProjectOpenWhereRow = React.memo(function ProjectOpenWhereRow(
     );
   }
   return (
-    <ItemGroup title={t('projects.open.where')}>
+    <ItemGroup title={t('projects.open.where')} description={props.description}>
       <DropdownMenu
         testID="projects.open.where"
         open={open}

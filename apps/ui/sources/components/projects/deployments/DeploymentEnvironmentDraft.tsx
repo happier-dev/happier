@@ -2372,7 +2372,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const controllerField = !homeDeploys && chosen?.isShared ? (
       <View>
         {controllerChoice}
-        <RequesterDisclosureLine machine={machineName(chosen.id)} />
+        <BareSectionContent><RequesterDisclosureLine machine={machineName(chosen.id)} /></BareSectionContent>
       </View>
     ) : controllerChoice;
     const whereGroup = <>
