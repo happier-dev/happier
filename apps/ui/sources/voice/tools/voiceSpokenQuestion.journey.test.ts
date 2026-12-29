@@ -983,8 +983,8 @@ describe('What Voice asks aloud before it does something', () => {
             const ambiguous = await call.calls('discardChanges', { file: 'news' });
             expect(ambiguous).toMatchObject({ status: 'error', errorCode: 'INVALID_REQUEST' });
             for (const path of ['docs/NEWS.md', 'NEWS.txt']) expect(JSON.stringify(ambiguous)).not.toContain(path);
-            expect(ambiguous.errorDetails.explanation).toContain('More than one changed file matches');
-            expect(ambiguous.errorDetails.explanation).toContain('a dot followed by a slash');
+            expect(ambiguous.errorDetails).not.toHaveProperty('candidates');
+            expect(ambiguous.errorDetails.explanation).toContain('File paths are hidden');
             expect(call.requests()).toEqual([]);
 
             const { renderScreen } = await import('@/dev/testkit');
@@ -1003,6 +1003,21 @@ describe('What Voice asks aloud before it does something', () => {
                 expect(card.getTextContent()).toContain('will be deleted');
                 expect(git_('status', '--porcelain', '-uall')).toContain('?? docs/NEWS.md');
             } finally { await card.unmount(); }
+        });
+
+        it.each(['discardChanges', 'action_execute'])('asks with the full repository-relative choices through %s when paths are shared', async tool => {
+            mkdirSync(join(gitOnMachine.folder, 'apps/docs'), { recursive: true });
+            writeFileSync(join(gitOnMachine.folder, 'README.md'), 'root\n');
+            writeFileSync(join(gitOnMachine.folder, 'apps/docs/README.md'), 'nested\n');
+            await begin({ ...shares, shareFilePaths: true }, SESSION);
+            const input = { file: 'readme' };
+            const ambiguous = tool === 'discardChanges' ? await call.calls(tool, input) : await asks('scm.change.discard', input);
+            expect(ambiguous).toMatchObject({ status: 'error', errorCode: 'INVALID_REQUEST', errorDetails: {
+                candidates: [{ path: './README.md' }, { path: 'apps/docs/README.md' }],
+            } });
+            expect(ambiguous.errorDetails.explanation).toContain('./README.md or apps/docs/README.md');
+            expect(call.requests()).toEqual([]);
+            expect(git_('status', '--porcelain', '-uall')).toBe('M login.txt\n?? README.md\n?? apps/docs/README.md');
         });
 
         it.each([

@@ -10,6 +10,7 @@ import {
   APPROVAL_REQUEST_LIST_ACTION_ID_V1,
   CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
   CURRENT_UI_CONTEXT_READ_ACTION_ID,
+  SCM_CHANGE_DISCARD_ACTION_ID_V1,
   SESSION_LIST_ACTION_ID_V1,
   SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1,
@@ -693,6 +694,22 @@ export function redactVoiceToolResultForProvider(
       const { target, result } = readResultRecord(entry);
       return { target, result: redactVoiceActionExecutionResultForProvider(actionId, result, prefs) };
     }) };
+  }
+  if (actionId === SCM_CHANGE_DISCARD_ACTION_ID_V1 && resultRecord.ok === false) {
+    const { candidates, ...details } = readResultRecord(resultRecord.details);
+    if (Array.isArray(candidates) && candidates.length > 1) {
+      const paths = candidates.map(candidate => readResultRecord(candidate).path);
+      if (prefs?.shareFilePaths === true && paths.every(path => typeof path === 'string')) {
+        const choices = new Intl.ListFormat('en', { type: 'disjunction' }).format(paths);
+        value = { ...resultRecord, details: { ...details, candidates,
+          explanation: `Ask which changed file they mean: ${choices}. Use the full paths exactly as listed.`,
+        } };
+      } else {
+        value = { ...resultRecord, details: { ...details,
+          explanation: 'More than one changed file matches. File paths are hidden. Ask the person for the repository-relative path without suggesting any paths.',
+        } };
+      }
+    }
   }
   const workflowStart = actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
   if (resultRecord.ok === false && (resultRecord.errorCode === 'action_disabled'

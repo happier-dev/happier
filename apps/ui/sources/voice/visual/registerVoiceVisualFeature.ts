@@ -890,7 +890,7 @@ export async function registerVoiceVisualFeature(
                 const session = about !== null && about.runId === undefined;
                 // A Run is known by the Session it belongs to; its ID is never read aloud.
                 watches.push({ id: watchedRun, kind: session ? 'session' : 'run',
-                    ...(about ? { label: voiceHooks.readSessionName(about.address) } : {}) });
+                    ...(about ? { label: voiceHooks.readSessionName(about.address, 'requested') } : {}) });
             }
             if (watchedBrowser && !watchedBrowser.signal.aborted && browserWatchState?.status === 'watching') {
                 watches.push({ id: 'browser', kind: 'browser' });

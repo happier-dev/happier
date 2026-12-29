@@ -548,8 +548,13 @@ export const voiceHooks = {
   },
 
   /** The Session's name as far as the person shares names with Voice. */
-  readSessionName(address: SessionAddress): string {
-    return resolveVoiceSessionLabel(address, getVoiceContextPrefs(address), { fallbackLabel: t('voicePresence.sessionWatch.unnamed') });
+  readSessionName(address: SessionAddress, disclosure: 'update' | 'requested' = 'update'): string {
+    // A name requested in the watch list follows the Account's title switch.
+    // Per-Session update levels govern the reports sent without a request.
+    const prefs = disclosure === 'requested'
+      ? getVoiceContextFormatterPrefs({ settings: storage.getState().settings })
+      : getVoiceContextPrefs(address);
+    return resolveVoiceSessionLabel(address, prefs, { fallbackLabel: t('voicePresence.sessionWatch.unnamed') });
   },
 
   /**

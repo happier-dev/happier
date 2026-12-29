@@ -1289,26 +1289,37 @@ describe('a Session watched by speaking', () => {
     });
 
     it('lists two watches, asks which to stop, and stops only the one the person picks', async () => {
+        const sessionId = 'desk-watch';
         const run = { runId: 'run_build', callId: 'call_build', sidechainId: 'side_build', intent: 'delegate',
             backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
             permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
         const finished = createDeferred<void>();
         sessionRpc.mockImplementation(async method => {
-            if (method === `${SESSION_ID}:execution.run.get`) return { run: { ...run, status: 'running' } };
-            if (method !== `${SESSION_ID}:execution.run.wait`) return undefined;
+            if (method === `${sessionId}:execution.run.get`) return { run: { ...run, status: 'running' } };
+            if (method !== `${sessionId}:execution.run.wait`) return undefined;
             await finished.promise;
             return { ok: true, status: 'succeeded', result: { run: { ...run, status: 'succeeded', finishedAtMs: 2 } } };
         });
         const share = new AbortController();
         await withCall(async call => {
             const { settings } = storage.getState();
+            const title = 'S187 Voice Desk';
+            const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+            const { serverId } = getActiveServerSnapshot();
+            const metadata = { path: '/work', host: 'work.test', summary: { text: title, updatedAt: 1 } };
+            environment.sessionHttp.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+                id: sessionId, active: true, metadata,
+            }));
+            storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: true, encryptionMode: 'plain', metadata })]);
             storage.setState({ settings: { ...settings, voice: {
                 ...settings.voice, visual: { ...settings.voice.visual, observationMode: 'live_watch' },
+                privacy: { ...settings.voice.privacy, shareSessionSummary: true },
+                ui: { ...settings.voice.ui, updates: { ...settings.voice.ui.updates, otherSessions: 'activity' } },
             } } });
             const viewer = await openSharedViewer(share);
             try {
                 expect(await call.askFor('Tell me when the build is done', 'startVoiceWatch', {
-                    target: { kind: 'run', runId: run.runId, sessionId: SESSION_ID },
+                    target: { kind: 'run', runId: run.runId, sessionId },
                 })).toMatchObject({ ok: true });
                 expect(viewer.feature.runWatch.read()).toMatchObject({ status: 'watching' });
                 call.beginReply('build-watched');
@@ -1318,20 +1329,25 @@ describe('a Session watched by speaking', () => {
                 })).toMatchObject({ ok: true });
                 call.beginReply('display-watched');
                 call.endReply('display-watched');
-                const { voiceHooks } = await import('@/voice/context/voiceHooks');
                 const listed = await call.askFor('What are you watching?', 'getVoiceWatches', {});
                 expect(listed).toMatchObject({ ok: true, watches: [
                     // A Run is known by the Session it belongs to; Voice may not read its ID aloud.
-                    { kind: 'run', label: voiceHooks.readSessionName({ serverId: environment.accountConnection.home.id, sessionId: SESSION_ID }), id: expect.any(String) },
+                    { kind: 'run', label: title, id: expect.any(String) },
                     { kind: 'marked_region' },
                 ] });
                 expect(listed.watches[0].label).not.toContain(run.runId);
                 const [runWatch] = listed.watches as { id: string }[];
                 call.beginReply('listed-watches');
                 call.endReply('listed-watches');
-                expect(await call.askFor('Stop watching that', 'getVoiceWatches', {})).toMatchObject({
+                const current = storage.getState().settings;
+                storage.setState({ settings: { ...current, voice: {
+                    ...current.voice, privacy: { ...current.voice.privacy, shareSessionSummary: false },
+                } } });
+                const privateList = await call.askFor('Stop watching that', 'getVoiceWatches', {});
+                expect(privateList).toMatchObject({
                     ok: true, watches: [{ id: runWatch!.id }, { kind: 'marked_region' }],
                 });
+                expect(privateList.watches[0]).not.toHaveProperty('label');
                 call.beginReply('which-watch');
                 call.endReply('which-watch', [{ type: 'message', role: 'assistant', content: [
                     { type: 'audio', transcript: 'Which should I stop watching, the build or the shared display?' },
