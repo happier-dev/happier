@@ -15,6 +15,7 @@ import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
 import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
+import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { captureLoopbackOauthRedirect } from '@/cloud/loopbackOauthPkce';
 import { describeBrowserHandoffFallback, openBrowser } from '@/ui/openBrowser';
@@ -198,6 +199,10 @@ async function recoverDirectoryContentKeys(input: Readonly<{
   } finally {
     clearRecoverySelectedResealHistory(history);
     currentRoot.fill(0);
+    const signedOut = await confirmAccountSignInLogout(
+      ordinaryToken, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs), request,
+    );
+    if (!signedOut) console.error('Could not confirm sign-out of the temporary sign-in used to recover Account Service data.');
   }
 }
 

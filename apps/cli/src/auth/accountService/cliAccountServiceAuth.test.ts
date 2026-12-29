@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import tweetnacl from 'tweetnacl';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { createKeyChallengeProofSigningInputV3, createMtlsAccountEnrollmentContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
@@ -181,7 +182,7 @@ describe('CLI Account Service authentication', () => {
     expect(calls).toEqual([['/v1/auth/mtls', { credentialKind: 'account_directory' }]]);
   });
 
-  it('uses explicit tagged recovery through ordinary Home authority to open unchanged Directory labels', async () => {
+  it.each([200, 503])('opens existing Directory labels and ends the temporary sign-in (logout status %s)', async (logoutStatus) => {
     const accountId = 'account-directory-1';
     const oldSecret = new Uint8Array(32).fill(17);
     const winningSecret = new Uint8Array(32).fill(18);
@@ -203,6 +204,8 @@ describe('CLI Account Service authentication', () => {
     const jwt = (kind: string) => `e30.${Buffer.from(JSON.stringify({ sub: accountId, extras: { kind } })).toString('base64url')}.signature`;
     const directoryToken = jwt('account_directory');
     const ordinaryToken = jwt('terminal');
+    let temporarySignInActive = false;
+    let logoutAttempts = 0;
     const issue = (directory: boolean) => ({
       challengeId: directory ? 'directory_challenge_rotated' : 'ordinary_challenge_rotated', nonce: 'bm9uY2U',
       audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
@@ -212,6 +215,14 @@ describe('CLI Account Service authentication', () => {
       if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) {
         expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${directoryToken}`);
         return Response.json(directoryAccount(accountId));
+      }
+      if (path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
+        expect(init?.method).toBe('POST');
+        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${ordinaryToken}`);
+        logoutAttempts += 1;
+        if (logoutStatus !== 200) return Response.json({}, { status: logoutStatus });
+        temporarySignInActive = false;
+        return Response.json({ status: 'signed_out' });
       }
       const directory = path.includes('account-directory');
       const body = JSON.parse(String(init?.body));
@@ -226,6 +237,7 @@ describe('CLI Account Service authentication', () => {
           credentialKind: directory ? 'account_directory' : 'terminal', locator,
           challenge: { ...issue(directory), requireExistingAccount: true, ...(directory ? {} : { expectedAccountId: accountId }) },
         }), decodeBase64(body.signature), publicKey)).toBe(true);
+        if (!directory) temporarySignInActive = true;
         return Response.json({ token: directory ? directoryToken : ordinaryToken });
       }
       expect(path).toBe(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
@@ -252,6 +264,8 @@ describe('CLI Account Service authentication', () => {
       accountKey: recovered.credential.accountContentPrivateKey,
       readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' } })).toBe('Existing Home');
     expect(recovered.credential).toHaveProperty('accountContentRoot', winningRoot);
+    expect(logoutAttempts).toBe(1);
+    expect(temporarySignInActive).toBe(logoutStatus !== 200);
   });
 
   it.each([

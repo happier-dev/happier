@@ -4,10 +4,23 @@ import axios from '@/api/client/credentialAxios';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 /** True only when the Home itself says it ended this sign-in. A refused token may belong to one that still lives there. */
-export async function confirmAccountSignInLogout(token: string, signal?: AbortSignal): Promise<boolean> {
+export async function confirmAccountSignInLogout(
+  token: string,
+  signal?: AbortSignal,
+  request?: (path: string, init?: RequestInit) => Promise<Response>,
+): Promise<boolean> {
+  const headers = { Authorization: `Bearer ${token}` };
   try {
+    if (request) {
+      const response = await request(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, { method: 'POST', headers, signal });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        return false;
+      }
+      return AccountSignInsRevokeOutputSchema.safeParse(await response.json()).success;
+    }
     const response = await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1}`, {}, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers,
       ...(signal ? { signal } : {}),
       validateStatus: () => true,
     });
