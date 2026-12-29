@@ -8244,7 +8244,7 @@ export function useSessionComposerController({
                                 }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId, ...redirectActionContext });
                                 if (!result.ok && result.errorCode === 'permission_request_not_found') {
                                     // The denial and its feedback were refused together. Keep the text for the message path.
-                                    const remainingTargets = redirectTargets?.filter(candidate => candidate !== target);
+                                    const remainingTargets: readonly PermissionRedirectTarget[] | undefined = redirectTargets?.filter(candidate => candidate !== target);
                                     redirectTargets = remainingTargets?.length ? remainingTargets : undefined;
                                     if (target === nativeFeedback?.target) nativeFeedback = undefined;
                                     continue;

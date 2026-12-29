@@ -50,7 +50,7 @@ export function resolveSessionListHomeKey<T>(
 }
 
 export function readSessionListRowsForServerId(
-    rowsByServerId: SessionListRowStateByServerId | null | undefined,
+    rowsByServerId: Readonly<Record<string, SessionListRowStateByServerId[string] | undefined>> | null | undefined,
     serverIdRaw: string | null | undefined,
     resolveScopeId?: ProfileScopeResolver,
 ): Readonly<Record<string, SessionListRenderableSession>> | null {

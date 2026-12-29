@@ -24,6 +24,9 @@ export type ComputerActionApproval = Readonly<{
     suggestion?: string | null;
 }>;
 
+/** What the person picked. A request without display facts knows no Machine name. */
+export type ComputerApprovalSelection = Omit<ComputerApprovalDisplayV1, 'machineDisplayName'> & Readonly<{ machineDisplayName: string | null }>;
+
 export function isComputerApprovalAction(actionId: string): boolean {
     return actionId === 'computer.capture' || actionId === 'computer.query' || actionId === 'computer.input'
         || actionId === 'computer.target.select' || actionId === 'computer.secret.fill';
@@ -49,7 +52,7 @@ export function describeComputerActionApproval(input: Readonly<{
     /** What the Action returned once it ran: an executed capture shows the picture it produced. */
     result?: unknown;
     /** The person's picker answer for this approval, applied before what the Action produced. */
-    selection?: ComputerApprovalDisplayV1 | null;
+    selection?: ComputerApprovalSelection | null;
 }>): ComputerActionApproval | null {
     const produced = readProducedCapture(input.actionId, input.result);
     const described = describeComputerRequest(input, produced !== null);
@@ -108,7 +111,7 @@ function describeComputerRequest(input: Readonly<{ actionId: string; actionArgs:
 }
 
 /** The owner's picker answer replaces the unchosen display, without retargeting confidential entry. */
-export function applyComputerSelection(presentation: ComputerActionApproval, display: ComputerApprovalDisplayV1 | null): ComputerActionApproval {
+export function applyComputerSelection(presentation: ComputerActionApproval, display: ComputerApprovalSelection | null): ComputerActionApproval {
     if (presentation.act === 'fill' || !display || display.requiresTargetSelection || !display.target) return presentation;
     return { ...presentation, machineName: display.machineDisplayName, appName: display.appName,
         ...(presentation.act === 'share' && display.access ? { access: display.access } : {}),
