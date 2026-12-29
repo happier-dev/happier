@@ -40,7 +40,7 @@ import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExe
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t, type TranslationKey } from '@/text';
-import { formatCalendarDate, readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
+import { formatCalendarDate, readDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 
 type WindowKindChoice = 'off' | MaintenanceWindowV1['schedule']['kind'];
 
@@ -66,10 +66,6 @@ const INITIAL_STATE: MaintenanceState = Object.freeze({
 
 const DEFAULT_START_TIME = '02:00';
 const DEFAULT_END_TIME = '04:00';
-
-function resolveLocalTimeZone(): string {
-  return readCachedDeviceTimeZone() ?? 'UTC';
-}
 
 function readWindowKind(window: MaintenanceWindowV1 | null): WindowKindChoice {
   return window?.schedule.kind ?? 'off';
@@ -99,7 +95,7 @@ function buildWindowForChoice(
   if (choice === 'off') return null;
   const startTime = current?.schedule.startTime ?? DEFAULT_START_TIME;
   const endTime = current?.schedule.endTime ?? DEFAULT_END_TIME;
-  const timeZone = current?.schedule.timeZone ?? resolveLocalTimeZone();
+  const timeZone = current?.schedule.timeZone ?? readDeviceTimeZone() ?? 'UTC';
   if (choice === 'weekly') {
     const daysOfWeek =
       current?.schedule.kind === 'weekly' && current.schedule.daysOfWeek.length > 0

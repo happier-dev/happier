@@ -26,10 +26,11 @@ import { readSessionAttentionKindFilter, readSessionLifecycleKind, SESSION_ATTEN
 import { buildSimpleScheduleCron, parseSimpleSchedule, resolveOnceSchedule, type OnceScheduleDraft, type SimpleSchedule, type TriggerIntervalUnit } from './triggerSchedule';
 import { toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
 import type { PluginEventAutomationFilterClauseDraft } from '@/components/automations/editor/pluginEventAutomationFilterBuilder';
+import { readDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { projectWorkflowRunInputFields, buildWorkflowRunStartInputs, type WorkflowRunInputFieldState } from '@/sync/domains/workflows/workflowAuthoring';
 
-export { readSessionAttentionKindFilter };
+export { readDeviceTimeZone, readSessionAttentionKindFilter };
 export { readSessionNumericThresholdFilter, type SessionNumericThresholdField } from './formatTriggerSummary';
 
 /**
@@ -244,15 +245,6 @@ export function matchesSessionLifecycleEvents(
     const actual = new Set(events);
     const expected = LIFECYCLE_EVENTS[kind];
     return actual.size === expected.length && expected.every(event => actual.has(event));
-}
-
-/** The device's own zone, which a new schedule is written in (07 S4 "At", its description). */
-export function readDeviceTimeZone(): string | null {
-    try {
-        return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
-    } catch {
-        return null;
-    }
 }
 
 export function createDefaultWhen(

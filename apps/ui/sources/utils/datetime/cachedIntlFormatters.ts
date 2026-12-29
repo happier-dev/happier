@@ -313,20 +313,28 @@ const OTHER_YEAR_CALENDAR_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.free
     year: 'numeric',
 });
 
-/**
- * Read the device's current IANA time zone reusing one constructor-identity-guarded
- * `Intl.DateTimeFormat` instance (Hermes-safe when `Intl.DateTimeFormat` is absent or swapped).
- */
-export function readCachedDeviceTimeZone(): string | null {
+function readDefaultDeviceTimeZone(reuseFormatter: boolean): string | null {
     const DateTimeFormatCtor = readDateTimeFormatCtor();
     if (!DateTimeFormatCtor) return null;
     try {
-        cachedDefaultTimeZoneFormatter ??= new DateTimeFormatCtor();
-        const zone = cachedDefaultTimeZoneFormatter.resolvedOptions().timeZone;
+        const formatter = reuseFormatter
+            ? (cachedDefaultTimeZoneFormatter ??= new DateTimeFormatCtor())
+            : new DateTimeFormatCtor();
+        const zone = formatter.resolvedOptions().timeZone;
         return typeof zone === 'string' && zone.trim().length > 0 ? zone : null;
     } catch {
         return null;
     }
+}
+
+/** Read the device zone at the time of the request, such as when creating a schedule. */
+export function readDeviceTimeZone(): string | null {
+    return readDefaultDeviceTimeZone(false);
+}
+
+/** Reuse the default-zone formatter for display paths that read it repeatedly. */
+export function readCachedDeviceTimeZone(): string | null {
+    return readDefaultDeviceTimeZone(true);
 }
 
 /** A calendar day as "Oct 18"; the year appears only when it is not the current one ("Jan 3, 2027"). */

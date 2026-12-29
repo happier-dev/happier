@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
 import {
@@ -18,6 +18,7 @@ import {
   type MachineMaintenancePolicyV1,
   type MachineMaintenanceSetInputV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import { readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { storage } from '@/sync/domains/state/storage';
 import { resetScopedHomeActionExecutorsForTests } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -312,7 +313,17 @@ describe('MachineMaintenanceSection', () => {
     expect(screen.findByTestId(`${prefix}:repair-authentication-failed`)).toBeTruthy();
   });
 
-  it('enables and disables the maintenance window via machines.maintenance.set', async () => {
+  it('enables a new maintenance window in the current device time zone after travel', async () => {
+    const DateTimeFormat = Intl.DateTimeFormat;
+    let deviceTimeZone = 'America/New_York';
+    const formatter = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locales, options) {
+      return new DateTimeFormat(locales, { timeZone: deviceTimeZone, ...options });
+    });
+    onTestFinished(() => { formatter.mockRestore(); });
+
+    expect(readCachedDeviceTimeZone()).toBe('America/New_York');
+    deviceTimeZone = 'Europe/Amsterdam';
+
     const screen = await renderScreen(
       <MachineMaintenanceSection
         serverId={serverId}
@@ -347,7 +358,7 @@ describe('MachineMaintenanceSection', () => {
           kind: 'daily',
           startTime: expect.stringMatching(/^([01]\d|2[0-3]):([0-5]\d)$/),
           endTime: expect.stringMatching(/^([01]\d|2[0-3]):([0-5]\d)$/),
-          timeZone: expect.any(String),
+          timeZone: 'Europe/Amsterdam',
         },
       },
     });
