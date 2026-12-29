@@ -486,8 +486,9 @@ it.each([
 });
 
 function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_health_setup', native = false,
-    contribution = { eventId: 'health-check-failed', actionId: 'health/setup' }, authoredManifest: unknown = PLUGIN_MANIFEST,
-    machineId = 'eadc2422-b42b-478d-97b1-af9b530d5f08', includeCheckNowAction = false) {
+    contribution = { eventId: 'health-check-failed', actionId: 'health-check-failed/setup' }, authoredManifest: unknown = PLUGIN_MANIFEST,
+    machineId = 'eadc2422-b42b-478d-97b1-af9b530d5f08', includeCheckNowAction = false,
+    publication = { generation: 1, occurrenceId: 'machine-services-current' }) {
     // Source publication admits authored bytes before they can become eligible Events.
     const admitted = ingestPluginManifestV2(authoredManifest);
     expect(admitted.ok, admitted.ok ? undefined : JSON.stringify(admitted.diagnostics)).toBe(true);
@@ -497,7 +498,7 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
     const displayName = resolvePluginLocalizedStringV2Text(admitted.manifest.displayName);
     const sourceCustody = { kind: 'development', registeredRootId: 'machine-services-source' } as const;
     const origin = { serverIdentityId, sourceRef: { machineId, pluginId, sourceCustody } };
-    const occurrenceId = 'machine-services-current';
+    const { occurrenceId, generation } = publication;
     const action = admitted.manifest.contributes.actions?.find(row => row.id === contribution.actionId);
     const declaration = admitted.manifest.contributes.events?.find(row => row.id === contribution.eventId);
     if (!action || declaration?.kind !== 'event' || !declaration.automation) throw new Error('Missing health setup declaration');
@@ -514,7 +515,7 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
             inputSchema: action.inputSchema, inputHints: inputHints ?? null },
         observationBinding: { executionOrigin: origin, materializationRef: { machineId, pluginId, materializationId: 'machine-services-observer' } },
         ...(native && setupRenderer ? { setupSurface: {
-            contribution: { pluginId, localId: declaration.id }, occurrenceId, projectionGeneration: 1,
+            contribution: { pluginId, localId: declaration.id }, occurrenceId, projectionGeneration: generation,
             rendererChain: [{ pluginId, localId: setupRenderer }],
             selectedRenderer: { identity: { pluginId, localId: setupRenderer },
                 renderer: { kind: 'reactNative', contributionId: setupRenderer },
@@ -528,7 +529,7 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
         : undefined;
     if (includeCheckNowAction && !checkNowAction) throw new Error('Missing the Machine Services Check now Action');
     const projectedActions = checkNowAction ? [action, checkNowAction] : [action];
-    const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+    const projection = PluginProjectionV2Schema.parse({ v: 2, generation,
         installedPackagesById: { [pluginId]: { id: pluginId, displayName,
             version, enabled: true, source: { kind: 'path', locator: `/sources/${pluginId}` },
             occurrenceId, sourceCustody, executionOrigin: origin } },
@@ -1712,7 +1713,7 @@ it.each(['configured', 'refused', 'webhooks-off'] as const)('settles native Add 
 
 // The alternate Machine can finish its first origin read after the native form opens.
 // R17-D3 (refusedInDraft): the open form keeps its draft until the write settles, and a refused write comes back to it.
-it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machineServiceSavedReadRefused', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'rendererBlocked', 'schemaRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check follows the saved source and watcher through setup (%s)', async (outcome) => {
+it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machineServiceSavedReadRefused', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'rendererBlocked', 'schemaRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite', 'catalogRepublishedDuringWrite'] as const)('Add check follows the saved source and watcher through setup (%s)', async (outcome) => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { AddCheckSetup } = await import('@/components/projects/deployments/AddCheckSetup');
     const { Modal, ModalProvider } = await import('@/modal');
@@ -1757,6 +1758,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
     let savedWithoutReceipt = false;
     let refusedByHome = 0;
     let refreshWatcherProjection = () => {};
+    const refuseRepublishedWrite = createDeferred<void>();
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://native-add-check.test',
         serverIdentityId, accountId, installationId, machineId: collectorMachineId, peerMachineIds, request: async (input, init) => {
             const url = new URL(String(input));
@@ -1783,6 +1785,11 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
                 refreshWatcherProjection();
                 return Response.json({ error: 'event_watcher_not_current' }, { status: 400 });
             }
+            if (outcome === 'catalogRepublishedDuringWrite' && refusedByHome === 0 && path === '/v3/automations' && init?.method === 'POST') {
+                refusedByHome++;
+                await refuseRepublishedWrite.promise;
+                return Response.json({ error: 'event_watcher_not_owned' }, { status: 400 });
+            }
             const response = await workflows.handle(new URL(String(input)), init);
             if (machineService && path === '/v3/automations/query' && init?.method === 'POST' && response?.ok) {
                 const query: unknown = JSON.parse(String(init.body));
@@ -1808,9 +1815,21 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
         PLUGIN_MANIFEST, collectorMachineId, outcome === 'secondCheck',
     );
     refreshWatcherProjection = () => publishMachineContributionRegistryProjectionInvalidation({ machineId, serverId: connection.serverId }, 'refresh');
+    const healthContribution = { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' };
+    const peerManifest = outcome === 'switched' ? {
+        ...PLUGIN_MANIFEST,
+        contributes: {
+            ...PLUGIN_MANIFEST.contributes,
+            events: PLUGIN_MANIFEST.contributes.events?.map(declaration => (
+                declaration.id === healthContribution.eventId && declaration.kind === 'event'
+                    ? { ...declaration, payloadSchema: { type: 'object', properties: { observationDetails: { type: 'string' } } } }
+                    : declaration
+            )),
+        },
+    } : PLUGIN_MANIFEST;
+    let localCatalog = { projection, event, inputs };
     const peer = withPeer
-        ? healthSetupFixture(connection.serverId, serverIdentityId, true,
-            { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' }, PLUGIN_MANIFEST, peerMachineId)
+        ? healthSetupFixture(connection.serverId, serverIdentityId, true, healthContribution, peerManifest, peerMachineId)
         : null;
     const secondPeer = multipleWatchers
         ? healthSetupFixture(connection.serverId, serverIdentityId, true,
@@ -1850,7 +1869,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
             { machineId, inputs }, ...(machineService && peer ? [peer] : []), ...(secondPeer ? [secondPeer] : []),
         ]);
     const projectionListeners = new Set<() => void>();
-    const disposeProjection = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
+    const disposeProjection = publishCommittedAppShellPluginUiProjection(() => localCatalog.inputs.pluginUiProjection,
         id => id === pluginId ? sourceFacts : null, listener => {
             projectionListeners.add(listener);
             return () => { projectionListeners.delete(listener); };
@@ -1872,7 +1891,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             if (refuseProjection) return { protocolVersion: 1 };
             const selected = peer && peer.machineId === request.machineId ? peer
-                : secondPeer && secondPeer.machineId === request.machineId ? secondPeer : { projection, event };
+                : secondPeer && secondPeer.machineId === request.machineId ? secondPeer : localCatalog;
             if (request.machineId) describeMachines.add(request.machineId);
             const surface = selected.event.setupSurface;
             const currentEvent = blockRenderer && surface
@@ -2214,6 +2233,41 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
             expect(add.state?.disabled ?? false).toBe(false);
             expect(previews).toEqual([machineId]);
             await act(async () => { await alternate.press(add); });
+        } else if (outcome === 'catalogRepublishedDuringWrite') {
+            const { t } = await import('@/text');
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const occurrenceId = 'machine-services-republished';
+            let firstSave: Promise<void> | undefined;
+            await act(async () => { firstSave = settleThroughSheet(0)({ kind: 'completed', input: setupInput }); });
+            await waitForHomeGovernance(() => expect(refusedByHome).toBe(1));
+            await act(async () => {
+                localCatalog = healthSetupFixture(connection.serverId, serverIdentityId, true,
+                    healthContribution, PLUGIN_MANIFEST, machineId, false, { generation: 2, occurrenceId });
+                sourceFacts = readSourceFacts([{ machineId, inputs: localCatalog.inputs }]);
+                projectionListeners.forEach(listener => listener());
+                publishMachineContributionRegistryProjectionInvalidation(scope, 'refresh');
+            });
+            await waitForHomeGovernance(() => expect(projectionEntry()).toMatchObject({
+                kind: 'ready', inputs: { automationEligibleEvents: [{ event: { occurrenceId }, setupAction: { occurrenceId } }] },
+            }));
+            await act(async () => {
+                refuseRepublishedWrite.resolve();
+                await firstSave;
+            });
+            await waitForHomeGovernance(() => expect(screen!.findByType(SurfaceStateCard).props)
+                .toMatchObject({
+                    diagnosticCode: 'event_watcher_not_owned',
+                    reason: t('projects.deployments.monitoring.addCheckCollectorOwnership'),
+                    action: { label: t('common.retry') },
+                }));
+            expect(workflows.rows.size).toBe(0);
+            expect(onClose).not.toHaveBeenCalled();
+            await act(async () => screen!.findByType(SurfaceStateCard).props.action.onPress());
+            await waitForHomeGovernance(() => expect(modal).toHaveBeenCalledTimes(2));
+            await act(async () => { await settleThroughSheet(1)({ kind: 'completed', input: setupInput }); });
+            await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledTimes(1));
+            expect(workflows.rows.size).toBe(1);
+            return;
         } else if (watcherOwnershipChanged || watcherRefreshedDuringWrite) {
             const { t } = await import('@/text');
             expect(refusedByHome).toBe(0);
@@ -2454,6 +2508,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
     } finally {
         alternateProjection.resolve();
         schemaResponse.resolve();
+        refuseRepublishedWrite.resolve();
         await nativeForm?.dispose();
         await screen?.unmount();
         modal.mockRestore();

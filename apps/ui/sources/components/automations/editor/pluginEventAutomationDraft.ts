@@ -10,6 +10,7 @@ import { GITHUB_EVENT_SETUP_ACTIONS_V1, type PluginEventAutomationSetupResultV1 
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import {
     arePluginContributionIdentitiesEqual,
+    resolveUniquePluginEventAutomationEligibleEvent,
 } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 
 import { validatePluginEventAutomationSetupResult } from './pluginEventAutomationSetupResult';
@@ -96,7 +97,6 @@ function isExactEligibleEventForDraft(
 ): boolean {
     const setupActionRef = eligibleEvent.event.automation.source.setupActionRef;
     return supportsPluginEventAutomationObservationTransport(eligibleEvent, draft.observation.kind)
-        && arePluginContributionIdentitiesEqual(eligibleEvent.event.identity, draft.eventRef)
         && eligibleEvent.event.occurrenceId === draft.expectedEventOccurrenceId
         && arePluginContributionIdentitiesEqual(eligibleEvent.setupAction.identity, draft.setupActionRef)
         && eligibleEvent.setupAction.occurrenceId === draft.expectedSetupActionOccurrenceId
@@ -236,10 +236,8 @@ export function resolveCurrentPluginEventAutomationEligibleEvent(params: Readonl
     eligibleEvents: readonly DaemonContributionRegistryProjectionAutomationEligibleEventV1[];
     draft: PluginEventAutomationAuthoringDraft;
 }>): DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null {
-    const matches = params.eligibleEvents.filter((candidate) => (
-        isExactEligibleEventForDraft(candidate, params.draft)
-    ));
-    return matches.length === 1 ? matches[0]! : null;
+    const current = resolveUniquePluginEventAutomationEligibleEvent(params.eligibleEvents, params.draft.eventRef);
+    return current && isExactEligibleEventForDraft(current, params.draft) ? current : null;
 }
 
 /** One strict projection serves the plural editor and definition writers. */

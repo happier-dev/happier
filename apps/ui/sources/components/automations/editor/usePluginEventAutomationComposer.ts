@@ -35,8 +35,14 @@ import {
 import { resolveFreshPluginMachineExecutionOrigin } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { readCurrentAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { isOwnedCheckMachine } from '@/sync/domains/machines/reachability/useOwnedCheckMachine';
-import { readSeededPluginEventAutomationSetupFailure, readPluginEventAutomationWatcherFailure, resolvePluginEventAutomationObserverMaterialization,
-    type PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
+import {
+    EVENT_OBSERVER_BINDING_UNAVAILABLE,
+    readMissingPluginEventCatalogFailure,
+    readPluginEventAutomationWatcherFailure,
+    readSeededPluginEventAutomationSetupFailure,
+    resolvePluginEventAutomationObserverMaterialization,
+    type PluginEventAutomationWatcherFailure,
+} from './pluginEventAutomationObservationBinding';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import {
     useAllProfileMachineInventorySnapshots,
@@ -53,6 +59,10 @@ import {
 } from '@/sync/domains/plugins/availability/projection';
 import {
     arePluginContributionIdentitiesEqual,
+    arePluginEventAutomationSelectionsCompatible,
+    arePluginEventAutomationSourceSelectionsCompatible,
+    matchesPluginEventAutomationSourceContract,
+    resolveUniquePluginEventAutomationEligibleEvent,
 } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 
 import {
@@ -245,7 +255,7 @@ function readPluginEventAutomationPluginPresentationFacts(
     state: PluginEventAutomationPresentationState,
     event: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
 ): PluginEventAutomationPluginPresentationFacts {
-    const currentEvent = state.eligibleEvents.find((candidate) => sameEligibleEvent(candidate, event)) ?? null;
+    const currentEvent = resolveExactSetupEvent(state.eligibleEvents, event);
     const pluginId = event.event.identity.pluginId;
     const projectionEntry = state.projectionInputs?.pluginProjectionById[pluginId] ?? null;
     const candidatePackage = state.projectionInputs?.pluginProjectionV2?.installedPackagesById[pluginId] ?? null;
@@ -275,22 +285,22 @@ function readPluginEventAutomationPluginPresentationFacts(
     });
 }
 
+function resolveExactSetupEvent(
+    eligibleEvents: readonly DaemonContributionRegistryProjectionAutomationEligibleEventV1[],
+    desired: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
+): DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null {
+    const current = resolveUniquePluginEventAutomationEligibleEvent(eligibleEvents, desired.event.identity);
+    return current && sameEligibleEvent(current, desired) ? current : null;
+}
+
 function resolveCurrentEligibleEventForEditSeed(params: Readonly<{
     eligibleEvents: readonly DaemonContributionRegistryProjectionAutomationEligibleEventV1[];
     seed: PluginEventAutomationEditSeed;
 }>): DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null {
-    const matches = params.eligibleEvents.filter((candidate) => (
-        arePluginContributionIdentitiesEqual(candidate.event.identity, params.seed.eventRef)
-        && candidate.event.automation.source.sourceContractVersion === params.seed.source.sourceContractVersion
-        && candidate.event.automation.source.supportedObservationTransports.includes(
-            params.seed.observation.kind,
-        )
-        && arePluginContributionIdentitiesEqual(
-            candidate.setupAction.identity,
-            candidate.event.automation.source.setupActionRef ?? { pluginId: '', localId: '' },
-        )
-    ));
-    return matches.length === 1 ? matches[0]! : null;
+    const current = resolveUniquePluginEventAutomationEligibleEvent(params.eligibleEvents, params.seed.eventRef);
+    return current && matchesPluginEventAutomationSourceContract(current, params.seed.source.sourceContractVersion)
+        && current.event.automation.source.supportedObservationTransports.includes(params.seed.observation.kind)
+        ? current : null;
 }
 
 function readMaximumObservationAgeMs(value: string): Readonly<{
@@ -460,9 +470,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             : []
     ), [params.projectionInputs?.automationEligibleEvents, params.projectionPhase]);
     const currentSetupEvent = React.useMemo(() => selectedEvent
-        ? eligibleEvents.find(candidate => sameEligibleEvent(candidate, selectedEvent)) ?? null : null,
+        ? resolveExactSetupEvent(eligibleEvents, selectedEvent) : null,
     [eligibleEvents, selectedEvent]);
-    const openingNewSource = params.newSourceSetup !== undefined && sourceStatus === 'settingUp';
+    const setupInProgress = sourceStatus === 'settingUp' || sourceStatus === 'applying';
+    const newSourceSetup = params.newSourceSetup !== undefined;
     React.useEffect(() => {
         // A pending catalog cannot withdraw the retained Event or its configured source.
         if (params.projectionPhase === 'loading') return;
@@ -470,56 +481,59 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         if (!selected) return;
         const watcherCatalogMachine = pendingWatcherCatalogMachineRef.current;
         if (watcherCatalogMachine && (params.machineId !== watcherCatalogMachine || params.projectionPhase === 'idle')) return;
-        const matches = eligibleEvents.filter((candidate) => (
-            arePluginContributionIdentitiesEqual(candidate.event.identity, selected.event.identity)
-        ));
-        const current = matches.length === 1 ? matches[0]! : null;
-        if (watcherCatalogMachine) {
-            pendingWatcherCatalogMachineRef.current = null;
-            // Occurrences are Machine-local. Only the explicit watcher move can
-            // replace one with a compatible declaration from the destination.
-            if (current && initialEditSeed && selectedWatcherOrigin
-                && resolveCurrentEligibleEventForEditSeed({ eligibleEvents, seed: initialEditSeed }) === current
-                && arePluginContributionIdentitiesEqual(current.setupAction.identity, selected.setupAction.identity)
-                && resolvePluginEventAutomationObserverMaterialization(current, selectedWatcherOrigin)) {
-                setSelectedEvent(current);
-                advanceRevision();
-                return;
-            }
-        }
-        if (
-            !current || watcherCatalogMachine !== null
-            || (nativeSetupResume
-                ? current.event.automation.source.sourceContractVersion !== selected.event.automation.source.sourceContractVersion
-                : current.event.occurrenceId !== selected.event.occurrenceId
-                    || current.setupAction.occurrenceId !== selected.setupAction.occurrenceId)
-            || !arePluginContributionIdentitiesEqual(
-                current.setupAction.identity,
-                selected.setupAction.identity,
-            )
-        ) {
-            if (params.newSourceSetup) appliedActivityIntentRef.current = false;
+        const current = resolveUniquePluginEventAutomationEligibleEvent(eligibleEvents, selected.event.identity);
+        const compareSelections = watcherCatalogMachine || nativeSetupResume
+            ? arePluginEventAutomationSourceSelectionsCompatible
+            : arePluginEventAutomationSelectionsCompatible;
+        const compatible = current && compareSelections(current, selected) ? current : null;
+        if (watcherCatalogMachine) pendingWatcherCatalogMachineRef.current = null;
+
+        const catalogFailure = () => readMissingPluginEventCatalogFailure(
+            params.projectionInputs?.pluginProjectionById[selected.event.identity.pluginId],
+        );
+        if (!compatible || (watcherCatalogMachine && !(initialEditSeed && selectedWatcherOrigin
+            && matchesPluginEventAutomationSourceContract(compatible, initialEditSeed.source.sourceContractVersion)
+            && compatible.event.automation.source.supportedObservationTransports.includes(initialEditSeed.observation.kind)
+            && resolvePluginEventAutomationObserverMaterialization(compatible, selectedWatcherOrigin)))) {
+            if (newSourceSetup) appliedActivityIntentRef.current = false;
             setSelectedEvent(null);
             setConfiguredSetup(null);
             setSourceStatus('unavailable');
-            setSourceFailure(openingNewSource ? RETIRED_SETUP_FAILURE : null);
+            setSourceFailure(catalogFailure());
             setWebhookEndpoint(null);
             advanceRevision();
             return;
         }
-        if (!sameEligibleEvent(current, selected)) {
-            // The semantic Event and setup Action remain current, but the cold
-            // physical setup presentation was replaced. Swap in that exact
-            // row so the setup scope retires the predecessor renderer.
-            setSelectedEvent(current);
-            if (openingNewSource) {
+
+        if (sameEligibleEvent(compatible, selected)) return;
+        // Switching the occurrence retires any exact setup presentation in flight.
+        setSelectedEvent(compatible);
+        if (configuredSetup) {
+            const previous = configuredSetup.draft;
+            const observer = resolvePluginEventAutomationObserverMaterialization(compatible, previous.watcherOrigin);
+            const sameObserver = observer && arePluginMachineMaterializationRefsEqual(observer, previous.observerMaterializationRef);
+            const draft = sameObserver ? createPluginEventAutomationAuthoringDraft({
+                ...previous,
+                eligibleEvent: compatible,
+                setupResult: previous.source,
+            }) : null;
+            if (draft) {
+                setConfiguredSetup({ ...configuredSetup, draft });
+            } else {
+                setConfiguredSetup(null);
+                setWebhookEndpoint(null);
                 setSourceStatus('unavailable');
-                setSourceFailure(RETIRED_SETUP_FAILURE);
+                setSourceFailure(sameObserver ? catalogFailure() : EVENT_OBSERVER_BINDING_UNAVAILABLE);
+                return advanceRevision();
             }
-            advanceRevision();
         }
-    }, [eligibleEvents, initialEditSeed, nativeSetupResume, openingNewSource, params.machineId, params.newSourceSetup,
-        params.projectionPhase, selectedWatcherOrigin]);
+        if (setupInProgress) {
+            setSourceStatus('unavailable');
+            setSourceFailure(RETIRED_SETUP_FAILURE);
+        }
+        advanceRevision();
+    }, [configuredSetup, eligibleEvents, initialEditSeed, nativeSetupResume, newSourceSetup, params.machineId, params.projectionInputs,
+        params.projectionPhase, selectedWatcherOrigin, setupInProgress]);
     const eventCatalogStatus = params.projectionPhase === 'ready'
         && params.projectionInputs?.automationEligibleEvents !== undefined
         ? 'ready' as const
@@ -742,7 +756,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
 
     const chooseEvent = React.useCallback((event: DaemonContributionRegistryProjectionAutomationEligibleEventV1, preserveWatcher = false,
         filterClauses: ReturnType<typeof readPluginEventAutomationFilterClauses> = []) => {
-        const current = eligibleEvents.find((candidate) => sameEligibleEvent(candidate, event)) ?? null;
+        const current = resolveExactSetupEvent(eligibleEvents, event);
         if (!current || (selectedEventRef.current && sameEligibleEvent(current, selectedEventRef.current))) return;
         if (!selectedEventRef.current || !arePluginContributionIdentitiesEqual(selectedEventRef.current.event.identity, current.event.identity)) {
             setApprovalProfileOverride(null);
@@ -767,15 +781,14 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     React.useEffect(() => {
         if (initialEditSeed || appliedActivityIntentRef.current || !initialEventPluginId || !initialEventLocalId
             || eventCatalogStatus !== 'ready') return;
-        const matches = eligibleEvents.filter((candidate) => arePluginContributionIdentitiesEqual(candidate.event.identity,
-            { pluginId: initialEventPluginId, localId: initialEventLocalId }));
-        if (matches.length !== 1) return;
+        const current = resolveUniquePluginEventAutomationEligibleEvent(eligibleEvents,
+            { pluginId: initialEventPluginId, localId: initialEventLocalId });
+        if (!current) return;
         appliedActivityIntentRef.current = true;
         // Selecting intent does not configure a source or supply admission/currentness witnesses.
         if (selectedEventRef.current === null) {
-            const { identity } = matches[0].event;
-            const seeded = initialSetupSeed && arePluginContributionIdentitiesEqual(initialSetupSeed.eventRef, identity);
-            chooseEvent(matches[0], true, readPluginEventAutomationFilterClauses(seeded ? initialSetupSeed.initialFilter ?? null : null));
+            const seeded = initialSetupSeed && arePluginContributionIdentitiesEqual(initialSetupSeed.eventRef, current.event.identity);
+            chooseEvent(current, true, readPluginEventAutomationFilterClauses(seeded ? initialSetupSeed.initialFilter ?? null : null));
         }
     }, [chooseEvent, eligibleEvents, eventCatalogStatus, initialEditSeed, initialEventLocalId, initialEventPluginId, initialSetupSeed]);
 
@@ -1120,7 +1133,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         beforeSetup?: Readonly<{ status: PluginEventAutomationComposerSourceStatus; failure: PluginEventAutomationSetupFailure | null }>,
     ) => {
         void (async () => {
-            const previous = beforeSetup ?? { status: sourceStatus, failure: sourceFailure };
+            const previous = beforeSetup ?? (configuredSetup && sourceFailure === RETIRED_SETUP_FAILURE
+                ? { status: 'configured' as const, failure: null }
+                : { status: sourceStatus, failure: sourceFailure });
             // Every pass ends with the sheet closed unless its draft took a refusal back.
             let sheet = openSheet;
             let keepSheet = false;
@@ -1234,7 +1249,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     return;
                 }
                 if (configured.kind !== 'configured') {
-                    setWebhookEndpoint(null);
+                    if (configured.kind !== 'stale') setWebhookEndpoint(null);
                     if (configured.kind === 'unavailable' && configured.code && configured.reason) {
                         const { kind: _kind, surfaceHold, code, reason, ...failure } = configured;
                         if (surfaceHold && resumeRefusedDraft({
@@ -1243,7 +1258,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                         })) return;
                         setSourceFailure({ code, reason, ...failure });
                     } else {
-                        setSourceFailure(configured.kind === 'stale' && params.newSourceSetup ? RETIRED_SETUP_FAILURE : null);
+                        setSourceFailure(configured.kind === 'stale' ? RETIRED_SETUP_FAILURE : null);
                     }
                     setSourceStatus('unavailable');
                     return;
@@ -1262,8 +1277,11 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     if (params.savedSourceSetup) params.savedSourceSetup.onSettled({ kind: 'configured', trigger });
                     else if (observationOnly && params.newSourceSetup) {
                         const refusal = await params.newSourceSetup.onSettled({ kind: 'configured', trigger, observationOnly });
-                        // A refused Save goes back to the open draft, which waits for the person's correction.
-                        if (refusal) resumeRefusedDraft(refusal);
+                        if (refusal && accountLifetime.isCurrent() && !resumeRefusedDraft(refusal)) {
+                            const { errorCode, ...failure } = refusal.failure;
+                            setSourceFailure({ ...failure, code: errorCode, reason: errorCode, message: refusal.reason });
+                            setSourceStatus('unavailable');
+                        }
                     } else setSourceStatus('unavailable');
                 }
             } finally {

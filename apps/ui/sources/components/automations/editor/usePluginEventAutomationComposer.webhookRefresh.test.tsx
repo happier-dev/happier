@@ -56,6 +56,10 @@ const MATERIALIZATION_ID = 'github-materialization-a';
 // The dialog painter is a platform boundary; setup, selection and composer remain real.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
+// The Event picker uses the native list recycler.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 installDisconnectedServerSocketBoundary();
@@ -367,6 +371,10 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const { buildDeploymentPushEventSeed } =
             await import('@/components/workflows/triggers/deploymentPushSetup');
         const base = eligibleEvent();
+        const setupActionRef = {
+            pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
+            localId: GITHUB_EVENT_SETUP_ACTIONS_V1.repository,
+        };
         const githubEvent = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
             ...base,
             event: {
@@ -376,14 +384,15 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                     pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
                     localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1,
                 },
+                automation: {
+                    ...base.event.automation,
+                    source: { ...base.event.automation.source, setupActionRef },
+                },
             },
             setupAction: {
                 ...base.setupAction,
-                id: `${GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId}/${SETUP_ACTION_LOCAL_ID}`,
-                identity: {
-                    pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
-                    localId: SETUP_ACTION_LOCAL_ID,
-                },
+                id: `${setupActionRef.pluginId}/${setupActionRef.localId}`,
+                identity: setupActionRef,
             },
         });
         const inputs = projectionInputs(githubEvent);
@@ -1246,6 +1255,129 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(endpointReads()).toHaveLength(0);
     });
 
+    it.each(['unchanged', 'source version changed', 'payload schema changed'] as const)(
+        'reconciles an open Event editor when the catalog is republished (%s)', async (contract) => {
+            const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+            const { Modal } = await import('@/modal');
+            const fixture = eligibleEvent();
+            const previous = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                ...fixture,
+                setupAction: {
+                    ...fixture.setupAction,
+                    inputSchema: { type: 'object', properties: { repositoryId: { type: 'string' } }, additionalProperties: false },
+                    inputHints: { fields: [{ path: 'repositoryId', title: 'Repository', widget: 'text' }] },
+                },
+                observationBinding: {
+                    executionOrigin: { serverIdentityId: SERVER_IDENTITY_ID, materializationRef: endpointReadResult().targetMaterialization },
+                    materializationRef: endpointReadResult().targetMaterialization,
+                },
+            });
+            const publication = (occurrenceId: string, version: number, payloadSchema = previous.event.payloadSchema) =>
+                DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                    ...previous,
+                    event: { ...previous.event, occurrenceId, payloadSchema, automation: {
+                        ...previous.event.automation,
+                        source: { ...previous.event.automation.source, sourceContractVersion: version },
+                    } },
+                    setupAction: { ...previous.setupAction, occurrenceId },
+                });
+            harness.answer(serverId, 'GET /v1/machines/' + WATCHER_MACHINE_ID, {
+                body: { machine: createPlainMachineRowFixture({ id: WATCHER_MACHINE_ID, accountId: 'account-a' }) },
+            });
+            setupEvent = previous;
+            const invocations: Array<ReturnType<typeof ActionInvokeInputSchema.parse>> = [];
+            await answerExternalActionAccountForHome(harness, serverId, {
+                machineId: WATCHER_MACHINE_ID, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
+                execute: input => {
+                    invocations.push(ActionInvokeInputSchema.parse(input));
+                    return editSeed(previous).source;
+                },
+            });
+            const completed = vi.fn();
+            function Editor({ inputs }: Readonly<{ inputs: DaemonMergedProjectionInputs }>) {
+                const model = usePluginEventAutomationComposer({
+                    machineId: WATCHER_MACHINE_ID, serverId, defaultWatcherMachineId: WATCHER_MACHINE_ID,
+                    projectionPhase: 'ready', projectionInputs: inputs,
+                });
+                return <InlinePluginEventEditor model={model} presentation="inFlow" onComplete={completed} onCancel={() => {}} />;
+            }
+            const screen = await renderScreen(<Editor inputs={projectionInputs(previous)} />);
+            const model = () => screen.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
+            await waitForHomeGovernance(() => expect(model().eligibleEvents[0]?.event.occurrenceId).toBe(previous.event.occurrenceId));
+            await screen.pressByTestIdAsync('automation-event-picker');
+            await screen.pressByTestIdAsync(`automation-event-option-${previous.event.id}`);
+            await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+            const filterInput = 'automation-event-filter-clause-draft-0-value';
+            await act(async () => screen.changeTextByTestId(filterInput, 'kept'));
+            await waitForHomeGovernance(() => expect(model().selectedWatcherOrigin).not.toBeNull());
+
+            const announce = async (event: typeof previous) => {
+                setupEvent = event;
+                await screen.update(<Editor inputs={projectionInputs(event)} />);
+                await waitForHomeGovernance(() => expect(model().eligibleEvents[0]?.event.occurrenceId).toBe(event.event.occurrenceId));
+            };
+            const next = publication('github-generation-b', contract === 'source version changed' ? 4 : 3,
+                contract === 'payload schema changed'
+                    ? { type: 'object', properties: { eventId: { type: 'integer' } } }
+                    : previous.event.payloadSchema);
+            await announce(next);
+            if (contract !== 'unchanged') {
+                expect(model()).toMatchObject({ selectedEvent: null, sourceStatus: 'unavailable', createDraft: null });
+                expect(model().sourceFailure?.reason).toBe('event_contribution_not_current');
+                expect(invocations).toHaveLength(0);
+                return;
+            }
+
+            expect(model().selectedEvent?.event.occurrenceId).toBe(next.event.occurrenceId);
+            expect(screen.findByTestId(filterInput)?.props.value).toBe('kept');
+            const openSetup = async () => {
+                const priorShows = vi.mocked(Modal.show).mock.calls.length;
+                const shown = createDeferred<ActionInputFormModalProps['form']>();
+                vi.mocked(Modal.show).mockImplementationOnce(config => {
+                    shown.resolve((config.props as Pick<ActionInputFormModalProps, 'form'>).form);
+                    return 'republished-event-setup';
+                });
+                await screen.pressByTestIdAsync('automation-event-configure-source');
+                await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalledTimes(priorShows + 1));
+                return shown.promise;
+            };
+            const retiredForm = await openSetup();
+            const latest = publication('github-generation-c', 3);
+            await announce(latest);
+            expect(model()).toMatchObject({
+                selectedEvent: { event: { occurrenceId: latest.event.occurrenceId } },
+                sourceFailure: { code: 'event_retired', retryable: true },
+            });
+            expect(Modal.hide).toHaveBeenCalledWith('republished-event-setup');
+            await act(async () => { await retiredForm.submit(); });
+            expect(invocations).toHaveLength(0);
+
+            const form = await openSetup();
+            await act(async () => expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } }));
+            await waitForHomeGovernance(() => expect(model().sourceStatus).toBe('configured'));
+            expect(invocations).toMatchObject([{ action: latest.setupAction.identity, expectedContributorOccurrenceId: latest.setupAction.occurrenceId }]);
+            expect(model().createDraft?.draft).toMatchObject({
+                expectedEventOccurrenceId: latest.event.occurrenceId,
+                expectedSetupActionOccurrenceId: latest.setupAction.occurrenceId,
+            });
+
+            const configured = publication('github-generation-d', 3);
+            await announce(configured);
+            expect(model().sourceStatus).toBe('configured');
+            expect(model().createDraft?.draft).toMatchObject({
+                expectedEventOccurrenceId: configured.event.occurrenceId,
+                expectedSetupActionOccurrenceId: configured.setupAction.occurrenceId,
+            });
+            await screen.pressByTestIdAsync('automation-plugin-event-done');
+            expect(completed).toHaveBeenCalledWith(expect.objectContaining({
+                eventRef: configured.event.identity,
+                filter: { v: 1, all: [{ op: 'eq', field: '/eventId', value: 'kept' }] },
+                sourceConfig: editSeed(previous).source.sourceConfig,
+            }), expect.anything());
+            expect(invocations).toHaveLength(1);
+        },
+    );
+
     it.each([[true, false], [false, false], [true, true]] as const)('opens the selected Machine catalog for an ordinary saved Event (compatible=%s, predecessor offline=%s)', async (compatible, predecessorOffline) => {
         const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
@@ -1284,8 +1416,13 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const eventB = {
             ...eventA,
             observationBinding: bindingFor(secondMaterialization),
-            event: { ...eventA.event, occurrenceId: 'github-generation-b', automation: { ...eventA.event.automation,
-                source: { ...eventA.event.automation.source, sourceContractVersion: compatible ? 3 : 4 } } },
+            event: {
+                ...eventA.event, occurrenceId: 'github-generation-b',
+                payloadSchema: { type: 'object', properties: { eventId: { type: 'string' }, observer: { type: 'string' } },
+                    required: ['eventId'], additionalProperties: false },
+                automation: { ...eventA.event.automation,
+                    source: { ...eventA.event.automation.source, sourceContractVersion: compatible ? 3 : 4 } },
+            },
             setupAction: { ...eventA.setupAction, occurrenceId: 'github-generation-b' },
         };
         watcherEvents.set(WATCHER_MACHINE_ID, eventA);

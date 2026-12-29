@@ -43,6 +43,8 @@ import {
 import {
     areFreshPluginMachineExecutionOriginsCurrent,
     arePluginContributionIdentitiesEqual,
+    arePluginEventAutomationSelectionsCompatible,
+    resolveUniquePluginEventAutomationEligibleEvent,
 } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 
 import {
@@ -107,12 +109,11 @@ export function arePluginEventAutomationEligibleSetupPresentationsEqual(
     left: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
     right: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
 ): boolean {
-    return arePluginContributionIdentitiesEqual(left.event.identity, right.event.identity)
-        && left.event.occurrenceId === right.event.occurrenceId
-        && arePluginContributionIdentitiesEqual(left.setupAction.identity, right.setupAction.identity)
+    return left.event.occurrenceId === right.event.occurrenceId
         && left.setupAction.occurrenceId === right.setupAction.occurrenceId
         && sameObservationBinding(left.observationBinding, right.observationBinding)
-        && sameSetupSurface(left.setupSurface, right.setupSurface);
+        && sameSetupSurface(left.setupSurface, right.setupSurface)
+        && arePluginEventAutomationSelectionsCompatible(left, right);
 }
 
 function sameObservationBinding(
@@ -204,9 +205,7 @@ function resolveCurrentSetupSnapshot(params: Readonly<{
     if (!inputs || !origin || params.signal.aborted || !params.accountLifetime.isCurrent()) {
         return { kind: 'unavailable' };
     }
-    const event = inputs.automationEligibleEvents?.find((candidate) => (
-        arePluginContributionIdentitiesEqual(candidate.event.identity, params.desiredEvent.event.identity)
-    )) ?? null;
+    const event = resolveUniquePluginEventAutomationEligibleEvent(inputs.automationEligibleEvents, params.desiredEvent.event.identity);
     if (!event || !arePluginEventAutomationEligibleSetupPresentationsEqual(event, params.desiredEvent)) {
         return { kind: 'stale', reason: 'event_retired' };
     }
