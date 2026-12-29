@@ -78,7 +78,6 @@ import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import type { DeploymentPlatformLinkActions } from './DeploymentPlatformTargetSheet';
 import { useProviderDatabaseReferenceChoices } from './railwayDatabaseVariables';
 import { deploymentBindingSourceTitle, deploymentVariableFactTitle } from './deploymentBindingSource';
-const providerKeyOf = (fact: DeploymentTargetVariableMetadataV1) => fact.key;
 type ProviderSaveResult = NonNullable<Extract<DeploymentBindingsSetResultV1, { ok: true }>['providerVariables']>;
 
 type VariableBinding = Extract<EnvironmentSecretBindingProjectionV1['binding'], { purpose: 'variable' }>;
@@ -92,6 +91,10 @@ type VariableRow = Readonly<{
   /** The binding identities this row stands for: one, or the build+runtime pair a "Both" row reads as. */
   identities: readonly string[];
 }>;
+/** A name the platform has and Happier doesn't: it reads in the same table, and nothing here changes it. */
+type PlatformOnlyRow = Readonly<{ key: string; name: string; platformOnly: true }>;
+type TableRow = VariableRow | PlatformOnlyRow;
+const isAuthored = (row: TableRow): row is VariableRow => !('platformOnly' in row);
 type BindingsDraft = ReturnType<typeof useEnvironmentSecretBindingsDraft>;
 type SavedSecretBindings = ReturnType<typeof useEnvironmentSavedSecretBindings>;
 type SecretSources = EnvironmentSavedSecretBindingResult['sources'];
@@ -103,7 +106,9 @@ const PHASES: readonly Phase[] = ['build', 'runtime', 'both'];
 /** A pasted secret's value never shows again: a fixed run of dots stands for it. */
 const MASK = '••••••••••••••••••••••••';
 const TABLE_MIN_WIDTH_PX = 520;
-const keyOf = (row: VariableRow) => row.key;
+/** With the platform's column beside ours; narrower, the list's second line holds both. */
+const PLATFORM_TABLE_MIN_WIDTH_PX = 600;
+const keyOf = (row: TableRow) => row.key;
 /** A service another variable can point at: one declared service export of an Environment the page can name. */
 export type VariableReferenceTarget = Readonly<{ environmentId: string; export: string; service: string;
   /** Where the export is published: Happier network or the joined network's name (DEPLOY-UI-LOGIC-B 10:25Z contract). */
@@ -230,13 +235,11 @@ export const DeploymentVariablesPanel = React.memo(
         && (row.binding.source.kind === 'value' || row.binding.source.kind === 'secret')).map(row => row.name) : [];
       return { buildUnsupported: [...new Set(never)], notSent: [...new Set(left)] };
     }, [props.providerTargetKind, props.providerTargetLinkId, providerVariables, rows]);
-    const providerOnly = React.useMemo(() => {
+    const tableRows = React.useMemo<readonly TableRow[]>(() => {
       const authored = new Set(rows.map(row => row.name));
-      return providerVariables?.filter(fact => !authored.has(fact.key)) ?? [];
+      return [...rows, ...(providerVariables ?? []).filter(fact => !authored.has(fact.key))
+        .map(fact => ({ key: `platform:${fact.key}`, name: fact.key, platformOnly: true as const }))];
     }, [providerVariables, rows]);
-    const providerOnlyModel = useHappierCollection<DeploymentTargetVariableMetadataV1>({
-      items: providerOnly, keyOf: providerKeyOf, openKey: null, onOpenChange: noop,
-    });
     const rotated = React.useMemo(() => rotatedSecrets(props.secretRevisions ?? null), [props.secretRevisions]);
     const variableOnlyRepair = props.secretScope?.affectedPurposes?.every(purpose => purpose === 'variable') ?? true;
     const revisionRefused = props.secretScope?.status === 'actionNeeded'
@@ -310,8 +313,8 @@ export const DeploymentVariablesPanel = React.memo(
     });
     const [outcome, setOutcome] =
       React.useState<DeploymentActionOutcome | null>(null);
-    const model = useHappierCollection<VariableRow>({
-      items: rows,
+    const model = useHappierCollection<TableRow>({
+      items: tableRows,
       keyOf,
       openKey: null,
       onOpenChange: noop,
@@ -386,7 +389,8 @@ export const DeploymentVariablesPanel = React.memo(
       && (draft.canResave || (draft.saving && !draft.dirty))
       ? { label, onPress: () => { void save([]); }, loading: draft.saving, disabled: draft.saving } : undefined;
 
-    const rowMenuFor = React.useCallback((row: VariableRow): CollectionRowActions => {
+    const rowMenuFor = React.useCallback((row: TableRow): CollectionRowActions => {
+      if (!isAuthored(row)) return NO_VARIABLE_ROW_ACTIONS;
       const source = row.binding.source;
       const entry = source.kind === 'secret' ? catalog.find(candidate => candidate.ref === source.ref) : undefined;
       const phases = editable ? phaseItems(row, '', railpack).filter(phase => !phase.checked) : [];
@@ -408,7 +412,7 @@ export const DeploymentVariablesPanel = React.memo(
       } };
     }, [catalog, draft.canResave, editable, manageSecret, props.environmentId, props.providerTargetLinkId, props.scope, railpack, remove, save, setPhase]);
 
-    const anatomy = React.useMemo<CollectionAnatomy<VariableRow>>(() => {
+    const anatomy = React.useMemo<CollectionAnatomy<TableRow>>(() => {
       const phaseControl = (row: VariableRow) => (
         <PhaseMenu
           row={row}
@@ -427,25 +431,26 @@ export const DeploymentVariablesPanel = React.memo(
           referenceTestID={`project-deployments.environment.variable.${row.name}.reference`}
         />
       );
-      const platform = (row: VariableRow) => row.provider?.present ? platformStatus(row.provider)
+      const platform = (row: TableRow) => !isAuthored(row) ? t('projects.deployments.providerVariablesOnlyThere')
+        : row.provider?.present ? platformStatus(row.provider)
         : notSent.includes(row.name) && !(row.phase === 'build' && buildUnsupported.includes(row.name)) ? t('projects.deployments.providerVariablesMissing') : null;
-      const providerStatus = (row: VariableRow) => {
+      const providerStatus = (row: TableRow) => {
         const status = platform(row);
         return status === null ? null : <ProviderVariableStatus name={row.name} status={status}
-          {...(editable && row.provider && platformDiffers(row.provider) ? { choice: draft.providerChoices.get(row.name) ?? null } : {})}
+          {...(editable && isAuthored(row) && row.provider && platformDiffers(row.provider) ? { choice: draft.providerChoices.get(row.name) ?? null } : {})}
           onChoose={choice => draft.chooseProviderVariable(row.name, choice)} />;
       };
       return {
         glyph: (row) => (
           <Icon
-            name={sourceIcon(row.binding.source.kind)}
+            name={isAuthored(row) ? sourceIcon(row.binding.source.kind) : 'cloud'}
             size={16}
             color={theme.colors.text.secondary}
           />
         ),
         title: (row) => row.name,
         // The list reads one row as the lab's `rowsp`: the name, then where it is used and its value.
-        byline: (row: VariableRow) => (
+        byline: (row) => !isAuthored(row) ? providerStatus(row) : (
               <View style={styles.byline}>
                 <Text
                   variant="meta"
@@ -466,7 +471,7 @@ export const DeploymentVariablesPanel = React.memo(
                 {
                   key: 'usedAt',
                   title: t('projects.deployments.columnUsedAt'),
-                  render: phaseControl,
+                  render: (row) => isAuthored(row) ? phaseControl(row) : null,
                   // The phase is the row's one decision: it stays after the name; Value from gives way first.
                   minWidth: 104,
                   priority: 5,
@@ -476,25 +481,35 @@ export const DeploymentVariablesPanel = React.memo(
                 {
                   key: 'valueFrom',
                   title: t('projects.deployments.columnValueFrom'),
-                  // What the platform holds stands with our value, in the same cell: the two are read against each other, and
-                  // the choice between them stays at every width the table stands at.
-                  render: (row) => props.providerTargetLinkId
-                    ? <View style={styles.valueAndPlatform}><View style={styles.platformPart}>{source(row)}</View>{providerStatus(row)}</View> : source(row),
+                  render: (row) => isAuthored(row) ? source(row) : null,
                   // Where a value comes from is the row's longest fact (a secret's name and revision): it gets the room.
-                  minWidth: 240,
+                  minWidth: props.providerTargetLinkId ? 120 : 240,
                   priority: props.providerTargetLinkId ? 6 : 4,
-                  control: Boolean(props.providerTargetLinkId),
                 },
+                // The platform's side stands beside ours at every width the table stands at: the two are read against each other.
+                ...(props.providerTargetLinkId ? [{
+                  key: 'platform',
+                  title: t('projects.deployments.providerVariablesColumn'),
+                  render: (row: TableRow) => {
+                    const status = providerStatus(row);
+                    return status === null ? null : <View style={styles.platformCell}>{status}</View>;
+                  },
+                  minWidth: 168,
+                  priority: 7,
+                  control: true,
+                }] : []),
               ],
-        accessibilityLabel: (row) =>
+        accessibilityLabel: (row) => !isAuthored(row) ? `${row.name}, ${platform(row)}` :
           [row.name, phaseLabel(row.phase), deploymentBindingSourceTitle(row.binding, props.environmentName, secretName),
             referenceRows.has(row.key) ? referenceStatusLabel(referenceRows.get(row.key)!) : null, platform(row)].filter(Boolean).join(', '),
         testID: (row) => `project-deployments.environment.variable.${row.name}`,
-        // A choice between the two values stands beneath them: its row grows, the others keep one line.
-        ...(props.providerTargetLinkId ? { tableRowHeight: 'content' as const } : {}),
+        // The platform's column narrows the names, and a name is what tells rows apart: a long one takes a second line.
+        // Its row grows, as one with a choice does; the others keep one line.
+        ...(props.providerTargetLinkId ? { tableRowHeight: 'content' as const, titleCell: { render: (row: TableRow) =>
+          <Text variant="label" style={styles.name}>{row.name}</Text> } } : {}),
         columnTitles: { title: t('projects.deployments.columnName') },
         // Names are short identifiers: the title column keeps what a name needs, not a sentence's room.
-        titleMinWidth: 160,
+        titleMinWidth: props.providerTargetLinkId ? 140 : 160,
       };
     }, [
       editable,
@@ -511,15 +526,6 @@ export const DeploymentVariablesPanel = React.memo(
       referenceRows,
       theme.colors.text.secondary,
     ]);
-
-    const providerOnlyAnatomy = React.useMemo<CollectionAnatomy<DeploymentTargetVariableMetadataV1>>(() => ({
-      glyph: () => null,
-      loadingGlyph: false,
-      title: fact => fact.key,
-      byline: fact => <ProviderVariableStatus name={fact.key} status={t('projects.deployments.providerVariablesOnlyThere')} onChoose={noop} />,
-      accessibilityLabel: fact => fact.key,
-      columnTitles: anatomy.columnTitles,
-    }), [anatomy.columnTitles]);
 
     // Bulk edit's one "Save N changes": its diff lands in the draft first, then this one write follows.
     const [saveQueued, setSaveQueued] = React.useState(false);
@@ -660,13 +666,6 @@ export const DeploymentVariablesPanel = React.memo(
             testID="project-deployments.environment.variables.provider.notSent"
             title={t('projects.deployments.providerVariablesNotSent')} details={notSent}
             action={sendAgain(t('projects.deployments.providerVariablesSend'))} /> : null}
-        {providerOnly.length > 0 ? <CoreCollectionScope>
-          <Collection<DeploymentTargetVariableMetadataV1> model={providerOnlyModel} anatomy={providerOnlyAnatomy}
-            testID="project-deployments.environment.variables.provider.unbound"
-            accessibilityLabel={t('projects.deployments.providerVariablesColumn')}
-            presentation="list" detail="none" scroll="page" minListWidth={TABLE_MIN_WIDTH_PX}
-            minDetailWidth={TABLE_MIN_WIDTH_PX} preferredListRatio={1} />
-        </CoreCollectionScope> : null}
         {rotatedShown ? (
           <AttentionBanner
             testID="project-deployments.environment.variables.rotated"
@@ -827,14 +826,14 @@ export const DeploymentVariablesPanel = React.memo(
           />
         ) : null}
         {mode === 'table' && editable && rows.some(row => row.provider && platformDiffers(row.provider)) ? (
-          <View testID="project-deployments.environment.variables.provider.choice" style={styles.sealed}>
+          <View testID="project-deployments.environment.variables.provider.choice" style={[styles.sealed, styles.choiceNote]}>
             <Icon name="info" size={14} color={theme.colors.text.tertiary} />
             <Text variant="meta" style={[styles.sealedText, { color: theme.colors.text.secondary }]}>
               {t('projects.deployments.providerVariablesChoiceBody')}
             </Text>
           </View>
         ) : null}
-        {mode === 'bulk' ? null : rows.length === 0 ? (
+        {mode === 'bulk' ? null : tableRows.length === 0 ? (
           adding ? null : (
             // An empty file invites the three ways in (lab d2 `addvar`), not a bare line.
             <SurfaceStateCard
@@ -856,7 +855,7 @@ export const DeploymentVariablesPanel = React.memo(
         ) : (
           <CoreCollectionScope>
             <VariableRowMenuContext.Provider value={rowMenuFor}>
-            <Collection<VariableRow>
+            <Collection<TableRow>
               testID="project-deployments.environment.variables.table"
               model={model}
               anatomy={anatomy}
@@ -865,10 +864,10 @@ export const DeploymentVariablesPanel = React.memo(
               presentation={props.phone ? 'list' : 'table'}
               detail="none"
               scroll="page"
-              minListWidth={TABLE_MIN_WIDTH_PX}
+              minListWidth={props.providerTargetLinkId ? PLATFORM_TABLE_MIN_WIDTH_PX : TABLE_MIN_WIDTH_PX}
               minDetailWidth={TABLE_MIN_WIDTH_PX}
               preferredListRatio={1}
-              selection={{ multiple: { store: selection } }}
+              selection={{ multiple: { store: selection, isItemSelectable: isAuthored } }}
               footer={<ListSelectionActionBar testID="project-deployments.environment.variables.selection"
                 actions={[{ id: 'remove', label: t('common.remove'), glyph: 'delete', disabled: !editable,
                   testID: 'project-deployments.environment.variables.remove-selected' }]}
@@ -998,9 +997,9 @@ function PhaseMenu(
 }
 
 /** Every ⋯ operation of a row; the list adds Select to the same menu (one ⋯ per row, as the service rows have). */
-const VariableRowMenuContext = React.createContext<((row: VariableRow) => CollectionRowActions) | null>(null);
+const VariableRowMenuContext = React.createContext<((row: TableRow) => CollectionRowActions) | null>(null);
 const NO_VARIABLE_ROW_ACTIONS: CollectionRowActions = {};
-function useVariableRowActions(row: VariableRow): CollectionRowActions {
+function useVariableRowActions(row: TableRow): CollectionRowActions {
   const menuFor = React.useContext(VariableRowMenuContext);
   return React.useMemo(() => menuFor?.(row) ?? NO_VARIABLE_ROW_ACTIONS, [menuFor, row]);
 }
@@ -1846,6 +1845,8 @@ const styles = StyleSheet.create((theme) => ({
     ...(Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as const) : {}),
   },
   mono: { ...Typography.mono() },
+  name: { color: theme.colors.text.primary, paddingVertical: theme.space.s4,
+    ...(Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as const) : {}) },
   addFields: { gap: theme.space.s8 },
   referenceNone: { color: theme.colors.text.secondary },
   sealed: {
@@ -1856,9 +1857,10 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.space.s12,
   },
   sealedText: { flex: 1 },
+  choiceNote: { paddingBottom: theme.space.s8 },
   byline: { flex: 1, minWidth: 0, gap: theme.space.s2 },
-  // One line while the value and the platform's word fit; otherwise the platform's word goes beneath the value.
-  valueAndPlatform: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8, rowGap: theme.space.s2, width: '100%', minWidth: 0, paddingVertical: theme.space.s6 },
+  // A row that grows for the choice keeps air above and below it.
+  platformCell: { width: '100%', minWidth: 0, paddingVertical: theme.space.s6 },
   platformPart: { flexShrink: 1, minWidth: 0, maxWidth: '100%', gap: theme.space.s4 },
   platformChoice: { alignSelf: 'flex-start', maxWidth: '100%', pointerEvents: 'auto' },
   bulk: { gap: theme.space.s12 },

@@ -24761,7 +24761,7 @@ const enProjects = {
       variablesConflictTitle: "Someone changed these variables",
       variablesConflictBody: "Your edits are kept here but weren’t saved. Discard them to see the current variables.",
       variablesReviewBody: "Nothing changes until this is approved. Changes apply on the next deploy.",
-      providerVariablesColumn: "At provider",
+      providerVariablesColumn: "Platform",
       providerVariablesUnavailable: "Couldn’t read provider variables",
       providerVariablesPartial: "Some variables need attention",
       providerVariablesNotSent: "Some saved variables aren’t on the platform yet",

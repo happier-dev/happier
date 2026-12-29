@@ -22332,7 +22332,7 @@ settingsSession: {
       variablesConflictTitle: "Qualcuno ha cambiato queste variabili",
       variablesConflictBody: "Le tue modifiche restano qui ma non sono state salvate. Scartale per vedere le variabili attuali.",
       variablesReviewBody: "Nulla cambia finché non viene approvato. Le modifiche si applicano al prossimo deploy.",
-      providerVariablesColumn: "Nel provider",
+      providerVariablesColumn: "Piattaforma",
       providerVariablesUnavailable: "Impossibile leggere le variabili del provider",
       providerVariablesPartial: "Alcune variabili richiedono attenzione",
       providerVariablesNotSent: "Alcune variabili salvate non sono ancora sulla piattaforma",

@@ -22209,7 +22209,7 @@ settingsSession: {
       variablesConflictTitle: "Quelqu’un a modifié ces variables",
       variablesConflictBody: "Vos modifications restent ici mais n’ont pas été enregistrées. Abandonnez-les pour voir les variables actuelles.",
       variablesReviewBody: "Rien ne change avant l’approbation. Les changements s’appliquent au prochain déploiement.",
-      providerVariablesColumn: "Chez le fournisseur",
+      providerVariablesColumn: "Plateforme",
       providerVariablesUnavailable: "Impossible de lire les variables du fournisseur",
       providerVariablesPartial: "Certaines variables demandent votre attention",
       providerVariablesNotSent: "Certaines variables enregistrées ne sont pas encore sur la plateforme",

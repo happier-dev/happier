@@ -22247,7 +22247,7 @@ settingsSession: {
       variablesConflictTitle: "誰かがこの変数を変更しました",
       variablesConflictBody: "編集内容はここに残っていますが保存されていません。破棄すると現在の変数が表示されます。",
       variablesReviewBody: "承認されるまで何も変わりません。変更は次回のデプロイで反映されます。",
-      providerVariablesColumn: "プロバイダー側",
+      providerVariablesColumn: "プラットフォーム",
       providerVariablesUnavailable: "プロバイダーの変数を読み取れませんでした",
       providerVariablesPartial: "確認が必要な変数があります",
       providerVariablesNotSent: "保存した変数の一部がまだプラットフォームにありません",

@@ -22276,7 +22276,7 @@ settingsSession: {
       variablesConflictTitle: "Кто-то изменил эти переменные",
       variablesConflictBody: "Ваши правки сохранены здесь, но не записаны. Отмените их, чтобы увидеть текущие переменные.",
       variablesReviewBody: "Ничего не изменится до одобрения. Изменения применятся при следующем деплое.",
-      providerVariablesColumn: "У провайдера",
+      providerVariablesColumn: "Платформа",
       providerVariablesUnavailable: "Не удалось прочитать переменные провайдера",
       providerVariablesPartial: "Некоторые переменные требуют внимания",
       providerVariablesNotSent: "Некоторых сохранённых переменных ещё нет на платформе",

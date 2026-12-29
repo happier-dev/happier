@@ -22146,7 +22146,7 @@ settingsSession: {
       variablesConflictTitle: "Ktoś zmienił te zmienne",
       variablesConflictBody: "Twoje zmiany są tu zachowane, ale niezapisane. Odrzuć je, aby zobaczyć bieżące zmienne.",
       variablesReviewBody: "Nic się nie zmieni, dopóki nie zostanie zatwierdzone. Zmiany obowiązują od następnego wdrożenia.",
-      providerVariablesColumn: "U dostawcy",
+      providerVariablesColumn: "Platforma",
       providerVariablesUnavailable: "Nie udało się odczytać zmiennych dostawcy",
       providerVariablesPartial: "Niektóre zmienne wymagają uwagi",
       providerVariablesNotSent: "Niektórych zapisanych zmiennych nie ma jeszcze na platformie",

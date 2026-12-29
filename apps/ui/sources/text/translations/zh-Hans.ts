@@ -21958,7 +21958,7 @@ settingsSession: {
       variablesConflictTitle: "有人更改了这些变量",
       variablesConflictBody: "你的修改仍保留在这里，但尚未保存。放弃修改即可查看当前变量。",
       variablesReviewBody: "批准之前不会有任何变化。更改将在下次部署时生效。",
-      providerVariablesColumn: "提供商端",
+      providerVariablesColumn: "平台",
       providerVariablesUnavailable: "无法读取提供商变量",
       providerVariablesPartial: "部分变量需要处理",
       providerVariablesNotSent: "部分已保存的变量尚未发送到平台",

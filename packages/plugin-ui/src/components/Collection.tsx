@@ -4421,7 +4421,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     <ListMultiSelectionProvider store={multipleStore}>
     <CollectionDrawsSelectionBarContext.Provider value={multipleStore}>
     <HappierCollectionLayoutContext.Provider value={layoutState}>
-      <View ref={rootRef} testID={props.testID} style={listOnPage && Platform.OS !== 'web' ? nativePageRootStyle : rootStyle}
+      <View ref={rootRef} testID={props.testID} style={listOnPage ? pageRootStyle : rootStyle}
         onLayout={pageScroll ? onPageViewportLayout : undefined}
         {...{ dataSet: { happierSelectionMode: multipleSnapshot.isSelectionMode ? 'true' : undefined } }}>
         {/* A page-sized collection scrolls the page's own header and footer with its items. */}
@@ -4981,11 +4981,11 @@ function SummaryTitle(props: Readonly<{ title: ReactNode }>): ReactElement | nul
 const NO_FIELDS: readonly never[] = Object.freeze([]);
 
 const rootStyle: HappierPortableStyle = { flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden' };
-// Web CSS sizes `flex: 1` to its content in a content-sized parent; Yoga gives it a zero basis, so a page collection in
-// a content-sized Stack (DBW Structure's Columns) measured 0 px high on iOS and Android. A content basis keeps both
-// filling a bounded parent and its rows' height in a content-sized one, as on web.
+// A page collection stands among the page's other blocks, so its height starts from its rows. `flex: 1` starts from
+// zero: Yoga measured it 0 px high in a content-sized Stack (DBW Structure's Columns), and on web two of them in one
+// column each got half of their joint height, which cut the longer one's rows off. In a bounded parent it still fills.
 const nativePageContentStyle: HappierPortableStyle = { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0, minHeight: 0 };
-const nativePageRootStyle: HappierPortableStyle = { ...nativePageContentStyle, overflow: 'hidden' };
+const pageRootStyle: HappierPortableStyle = { ...nativePageContentStyle, overflow: 'hidden' };
 /**
  * The search in a header row (lab `.cmd`): one readable measure at normal text size that scales with the reader's
  * text, narrowing with a tight row and never wider than it, so the page's trailing controls keep their place.
