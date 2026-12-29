@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -197,7 +198,6 @@ type StoredAccountServiceCredentialValidation =
   | Readonly<{ kind: 'cancelled' }>;
 
 async function validateStoredAccountServiceCredential(input: Readonly<{
-  service: CliAccountServiceSelection;
   requestOrigin: string;
   credential: Readonly<{ token: string }>;
   signal?: AbortSignal;
@@ -205,12 +205,20 @@ async function validateStoredAccountServiceCredential(input: Readonly<{
 }>): Promise<StoredAccountServiceCredentialValidation> {
   if (input.signal?.aborted) return { kind: 'cancelled' };
   try {
-    const response = await fetchWithCredentialRedirectRefusal(endpointUrl(input.requestOrigin, '/v1/account-directory/me'), {
+    const response = await fetchWithCredentialRedirectRefusal(endpointUrl(input.requestOrigin, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1), {
       headers: { Authorization: `Bearer ${input.credential.token}` },
       signal: input.signal,
     }, input.fetchImpl);
     if (response.ok) return { kind: 'valid' };
-    if (response.status === 401 || response.status === 403) return { kind: 'rejected' };
+    if (response.status === 401 || response.status === 403) {
+      const refusal: unknown = await response.json().catch(() => null);
+      if (input.signal?.aborted) return { kind: 'cancelled' };
+      const error = refusal && typeof refusal === 'object' && 'error' in refusal ? refusal.error : null;
+      // A gateway in front of the service can answer 401 or 403 too; only the service's own refusal ends the sign-in.
+      if (response.status === 401
+        ? error === ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidToken
+        : error === 'not-eligible' || error === 'provider-required') return { kind: 'rejected' };
+    }
     return { kind: 'account_service_unavailable' };
   } catch (error) {
     if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError) throw error;
@@ -688,7 +696,6 @@ export async function runCliAccountServiceSetupEntry(
         service, previous: storedCredential, credential: renewedCredential,
       })) return { kind: 'cancelled' };
       const validation = await validateStoredAccountServiceCredential({
-        service,
         requestOrigin,
         credential: renewedCredential,
         fetchImpl: accountServiceFetch,

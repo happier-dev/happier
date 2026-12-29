@@ -16,6 +16,7 @@ import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { expect, it, vi } from 'vitest';
 
+import { runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
 import { linkCliHomeToAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -37,7 +38,7 @@ const directoryHomePath = buildAccountDirectoryHomeHttpPathV1(homeServerIdentity
 const access = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-fixture', exp: 1 })).toString('base64url')}.fixture`;
 
 async function withCertificateGateway(
-  options: { action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
+  options: { action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
   run: (input: { origin: string; homeDir: string; otherOrigin: string; otherRequests: boolean[]; homeLinks: unknown[]; calls: { path: string; body: unknown }[]; tlsFailures: () => number }) => Promise<void>,
 ) {
   const [server, client, unrelatedClient] = await Promise.all([
@@ -91,6 +92,10 @@ async function withCertificateGateway(
     if (path === options.removeAfter) await unlink(savedKeyPath);
     const json = (payload: unknown) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
     if (!(request.socket as TLSSocket).authorized) return response.writeHead(403).end();
+    const refusal = options.refuse?.(path);
+    if (refusal) {
+      return response.writeHead(refusal.status, { 'Content-Type': 'application/json' }).end(refusal.body);
+    }
     switch (path) {
       case '/redirect': return response.writeHead(307, { location: otherOrigin }).end();
       case '/same-origin-307': return response.writeHead(307, { location: '/same-origin-308' }).end();
@@ -188,6 +193,60 @@ it.each(['login', 'provision'] as const)('uses the saved certificate files for a
     expect(output.mock.calls.flat().join('\n')).toContain(`Signed in to ${origin}.`);
     expect(calls.filter(call => call.path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1)).toHaveLength(1);
   });
+}, 60_000);
+
+it.each([
+  [ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, 401, '<html>Gateway denied</html>'],
+  [ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, 403, undefined],
+  ['/v1/account-directory/me', 401, undefined],
+  ['/v1/account-directory/me', 403, '{}'],
+] as const)('keeps the saved sign-in on an ambiguous %s %i and reuses it after recovery', async (refusedPath, status, body) => {
+  let denied = false;
+  await withCertificateGateway({ refuse: path => denied && path === refusedPath ? { status, ...(body === undefined ? {} : { body }) } : undefined },
+    async ({ origin, homeDir, calls }) => {
+      const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+      const entry = { endpoint: origin, stopAfter: 'sign_in' as const };
+      const promptInputFn = vi.fn(async () => 'yes');
+      await expect(runCliAccountServiceSetupEntry({ ...entry, promptInputFn })).resolves.toMatchObject({ kind: 'signed_in' });
+      const selected = await session.readSelection();
+      if (!selected) throw new Error('Expected the service to be selected');
+      const saved = await session.readCredential(selected);
+      expect(saved).toMatchObject({ refreshCredential: expect.any(String) });
+
+      denied = true;
+      await expect(runCliAccountServiceSetupEntry({ ...entry, promptInputFn })).resolves.toEqual({ kind: 'account_service_unavailable' });
+      await expect(session.readCredential(selected)).resolves.toEqual(saved);
+      expect(calls.filter(call => call.path === '/v1/auth/mtls')).toHaveLength(1);
+
+      denied = false;
+      reloadConfiguration();
+      await expect(runCliAccountServiceSetupEntry({ stopAfter: 'sign_in' })).resolves.toEqual({ kind: 'signed_in', endpoint: origin });
+      expect(calls.filter(call => call.path === '/v1/auth/mtls')).toHaveLength(1);
+    });
+}, 60_000);
+
+it.each([
+  [ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, 401, { error: 'invalid_refresh_credential' }],
+  ['/v1/account-directory/me', 401, { error: 'invalid_token' }],
+  ['/v1/account-directory/me', 403, { error: 'not-eligible' }],
+  ['/v1/account-directory/me', 403, { error: 'provider-required', provider: 'github' }],
+] as const)('clears the saved sign-in on a terminal %s %i refusal %j', async (refusedPath, status, body) => {
+  let denied = false;
+  await withCertificateGateway({ refuse: path => denied && path === refusedPath ? { status, body: JSON.stringify(body) } : undefined },
+    async ({ origin, homeDir }) => {
+      const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+      await expect(runCliAccountServiceSetupEntry({
+        endpoint: origin, stopAfter: 'sign_in', promptInputFn: async () => 'yes',
+      })).resolves.toMatchObject({ kind: 'signed_in' });
+      const selected = await session.readSelection();
+      if (!selected) throw new Error('Expected the service to be selected');
+      expect(await session.readCredential(selected)).not.toBeNull();
+
+      denied = true;
+      reloadConfiguration();
+      await expect(runCliAccountServiceSetupEntry({ stopAfter: 'sign_in' })).resolves.toMatchObject({ kind: 'cancelled' });
+      await expect(session.readCredential(selected)).resolves.toBeNull();
+    });
 }, 60_000);
 
 it('uses saved files for Account Service sign-in after the active Home is removed', async () => {

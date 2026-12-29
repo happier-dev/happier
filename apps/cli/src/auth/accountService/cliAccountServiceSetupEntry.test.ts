@@ -2534,7 +2534,7 @@ describe('production CLI Account Service approval continuation', () => {
       const url = String(urlInput);
       if (url.endsWith('/v1/account-directory/me')) {
         return new Headers(init?.headers).get('Authorization') === 'Bearer rejected-account-service-token'
-          ? new Response(null, { status: 401 })
+          ? Response.json({ error: 'invalid_token' }, { status: 401 })
           : Response.json(directoryAccountSummary());
       }
       if (url.endsWith('/v1/account-directory/homes')) {

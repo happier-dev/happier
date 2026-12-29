@@ -2,6 +2,7 @@ import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } fr
 import {
   ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1,
   ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
+  AccountRefreshCredentialErrorV1Schema,
   AccountRefreshCredentialResponseV1Schema,
 } from '@happier-dev/protocol/auth/refreshCredential';
 
@@ -44,11 +45,20 @@ export async function renewAccountServiceCredential(input: Readonly<{
           ? { refreshCredential: credential.refreshCredential } : {}),
         signal,
       }, input.fetchImpl);
-      return { status: received.status, data: received.ok ? await received.json() : null };
+      return {
+        ok: received.ok,
+        status: received.status,
+        data: received.ok || (received.status === 401 && credential.refreshCredential)
+          ? await received.json().catch(() => null) : null,
+      };
     }, input.signal);
-    if (response.status === 401 && credential.refreshCredential) return { kind: 'rejected' };
-    const parsed = AccountRefreshCredentialResponseV1Schema.safeParse(response.data);
     if (input.signal?.aborted) return { kind: 'cancelled' };
+    if (!response.ok) {
+      if (credential.refreshCredential && response.status === 401
+        && AccountRefreshCredentialErrorV1Schema.safeParse(response.data).success) return { kind: 'rejected' };
+      return credential.refreshCredential ? { kind: 'unavailable' } : ready(credential);
+    }
+    const parsed = AccountRefreshCredentialResponseV1Schema.safeParse(response.data);
     if (!parsed.success) return credential.refreshCredential
       ? { kind: 'unavailable' } : ready(credential);
     return ready({ ...credential, token: parsed.data.token, refreshCredential: parsed.data.refreshCredential });
