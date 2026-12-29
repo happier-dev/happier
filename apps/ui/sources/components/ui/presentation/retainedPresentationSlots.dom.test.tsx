@@ -103,8 +103,12 @@ it('a reopened pane never paints its retained body at a previous rectangle, and 
     paneX = 700;
     await render(true);
     expect(paintedAt(container)).toBeNull();
+    expect(control.closest('[inert]')).not.toBeNull();
+    expect(control.closest('[aria-hidden="true"]')).not.toBeNull();
     deliverLayout();
     expect(paintedAt(container)).toEqual({ x: 700, width: 300 });
+    expect(control.closest('[inert]')).toBeNull();
+    expect(control.closest('[aria-hidden="true"]')).toBeNull();
     paneX = 100;
     deliverLayout();
     expect(paintedAt(container)).toEqual({ x: 100, width: 300 });

@@ -433,7 +433,7 @@ const RetainedPresentationPortalSlot = React.memo(function RetainedPresentationP
     }), [anchorX, anchorY, chromeHeight, height, width, x, y]);
     return <Animated.View
         testID={`browser-presentation-portal-slot-${entry.slotId}`}
-        {...resolvePaneUnderlayAccessibilityProps(!visible, Platform.OS === 'web')}
+        {...resolvePaneUnderlayAccessibilityProps(!painted, Platform.OS === 'web')}
         {...(Platform.OS === 'web' && entry.accessibilityLabel ? { role: 'region' as const, 'aria-label': entry.accessibilityLabel } : null)}
         style={Platform.OS === 'web' ? resolvePortalSlotStyle(entry, origin) : [resolvePortalSlotStyle(entry, origin), animatedStyle]}
         pointerEvents={painted && overlay ? 'box-none' : painted && !entry.inputPassthrough ? 'auto' : 'none'}
