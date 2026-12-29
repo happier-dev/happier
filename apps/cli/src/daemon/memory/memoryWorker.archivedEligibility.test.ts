@@ -665,6 +665,25 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
     }
   });
 
+  it('qualifies the cold retained index with active inventory alone when archives are off', async () => {
+    const { calls } = mockSessionsHttp(({ archivedOnly, cursor }) => archivedOnly
+      ? { sessions: [], nextCursor: cursor ? null : 'archive-page-2', hasNext: !cursor }
+      : { sessions: [sessionRow('cold-active', { archivedAt: null })], nextCursor: null, hasNext: false });
+    const settings = { includeArchivedSessions: false };
+    const first = await startWorker(settings);
+    const tier1Path = first.getTier1DbPath()!;
+    await seedIndexedSession(tier1Path, 'cold-active');
+    await seedIndexedSession(tier1Path, 'cold-archived');
+    await first.stop();
+    calls.length = 0;
+
+    const reopened = await startWorker(settings);
+    expect(reopened.getSettings().includeArchivedSessions).toBe(false);
+    expect(await searchIndexedSessionIds(tier1Path)).toEqual(['cold-active']);
+    expect(calls.some(call => call.archivedOnly !== true)).toBe(true);
+    expect(calls.filter(call => call.archivedOnly === true)).toEqual([]);
+  });
+
   it('removes archived retained Sessions during access reconciliation when archive indexing is disabled', async () => {
     const { fetchSessionsPage } = mockSessionsHttp(({ archivedOnly }) => ({
       sessions: archivedOnly ? [sessionRow('missed-archive', { archivedAt: 9_000 })] : [],

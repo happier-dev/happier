@@ -1215,11 +1215,13 @@ export async function createMemoryIndexer(params: Readonly<{
       tier1.setIndexPolicyKeys(policyKeys);
     }
     if (inheritsQualification) indexesQualified = true;
+    let qualifiedRetainedAccess = false;
     if (!indexesQualified) {
       try {
         // Existing rows must be requalified before the daemon exposes its
         // opened index, including after an offline handoff or an older cache.
         await timeWebLatencyPhase('memory.startup.retainedAccess', () => reconcileRetainedSessionAccess(signal));
+        qualifiedRetainedAccess = true;
         indexesQualified = true;
       } catch (error) {
         signal?.throwIfAborted();
@@ -1244,7 +1246,10 @@ export async function createMemoryIndexer(params: Readonly<{
       logger.warn('[memoryWorker] Embeddings initialization failed; using keyword-search fallback', { message });
       publishSnapshot();
     });
-    if (!inheritsQualification) await timeWebLatencyPhase('memory.startup.archiveExclusion', () => applyArchivedEligibility(signal));
+    // Fresh qualification already removed archived rows when this policy excludes them.
+    if (!inheritsQualification && (!qualifiedRetainedAccess || archivedExclusionPending)) {
+      await timeWebLatencyPhase('memory.startup.archiveExclusion', () => applyArchivedEligibility(signal));
+    }
 
     effectiveSettings = settings;
     publicationAdmitted = true;
