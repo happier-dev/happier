@@ -2045,7 +2045,45 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
-    it('lets the person send again once Home shows the queued text even while the Send reply is outstanding', async () => {
+    it('takes a second Send while the first is outstanding just after a turn settles', async () => {
+        const now = Date.now();
+        updateSession({
+            active: true, activeAt: now, presence: 'online', thinking: false,
+            latestTurnStatus: 'completed', latestTurnStatusObservedAt: now,
+            agentStateVersion: 1, agentState: { controlledByUser: false },
+        });
+        const firstReply = deferred<void>();
+        homeSendResult = async localId => {
+            if (homeSends[0]?.localId === localId) await firstReply.promise;
+            return { status: 'accepted', localId };
+        };
+        mountedAgentInput = (await import('@/components/sessions/agentInput/AgentInput')).AgentInput;
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'First message after Allow once');
+            await screen.pressByTestIdAsync('session-composer-send');
+            const first = await expectHomeSend({ message: 'First message after Allow once' });
+
+            await changeText(screen, 'Second message after Allow once');
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(storage.getState().sessionPending.s1?.messages).toEqual(expect.arrayContaining([
+                expect.objectContaining({ text: 'Second message after Allow once', source: 'local_outbound' }),
+            ]));
+            expect(homeSends).toHaveLength(1);
+
+            await act(async () => { firstReply.resolve(); });
+            const second = await expectHomeSend({ message: 'Second message after Allow once' });
+            expect(second).not.toBe(first);
+            expect(homeSends.map(send => send.localId)).toEqual([first, second]);
+        } finally {
+            firstReply.resolve();
+            mountedAgentInput = undefined;
+            await screen.unmount();
+        }
+    });
+
+    it('continues ordered Sends once Home shows the queued text even while the Send reply is outstanding', async () => {
         updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
         const firstReply = deferred<void>();
         const secondReply = deferred<void>();
@@ -2058,7 +2096,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await changeText(screen, 'First queued message');
             await send(screen);
             const first = await expectHomeSend({ message: 'First queued message' });
-            expect(findAgentInput(screen).props.isSending).toBe(true);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
             await act(async () => {
                 storage.getState().applyPendingSnapshot('s1', { messages: [durablePendingRow(first, 'enqueue')], discarded: [] });
             });
@@ -2069,7 +2107,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await vi.waitFor(() => expect(homeSends).toHaveLength(2));
             expect(homeSends[1]?.input.message).toBe('Second queued message');
             await act(async () => { firstReply.resolve(); });
-            expect(findAgentInput(screen).props.isSending).toBe(true);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
             await act(async () => { secondReply.resolve(); });
             await waitForSubmittedDraft(screen);
         } finally {
