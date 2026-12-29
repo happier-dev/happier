@@ -8,7 +8,7 @@ import { WorkspaceDestinationRow } from '@/components/appShell/workspace/Workspa
 import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
+import { normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowRunComputerStart } from '@/components/workflows/presentation/useWorkflowRunComputerStart';
 import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
@@ -29,8 +29,8 @@ import { resolveEditedByLabel } from '@/components/workflows/run/workflowEditedB
 import { readQuietWorkflowRunRowSubtitle } from '@/components/workflows/run/workflowRunDetailPresentation';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createWorkflowRunListRowRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createWorkflowRunListRowRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
@@ -143,13 +143,44 @@ function useOpenedWorkflowRunResult(input: Readonly<{
     const detail = input.row?.detail;
     const value = status === 'failed' ? undefined : detail?.result;
     // getRun's strict schema admits result and finalOutputInvocationId as one pair.
-    const text = value === undefined ? null
-        : normalizeResultPreview(typeof value === 'string' ? value : JSON.stringify(value)).display.replace(/\s+/gu, ' ').trim();
+    const text = normalizeWorkflowRunResultPreview(value)?.display.replace(/\s+/gu, ' ').trim() ?? null;
     return { status, text, problem: status === 'failed' ? read?.problem ?? null : null, retry };
 }
 
 /** The Run arm of SessionItem: the same flat row anatomy, with an exact, demand-bound reader. */
 export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactElement | null {
+    const activeScope = useStorage((state) => props.accountLifetime === undefined ? state.profileScope : null);
+    const scope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
+    const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
+    const inScope = scope !== null && areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId);
+    const dataActive = props.dataActive !== false && inScope;
+    const live = useWorkflowRun(props.runId, { enabled: dataActive, scope });
+    const retained = React.useRef<Readonly<{ scopeKey: string | null; serverId: string; runId: string; row: WorkflowRunRow | null }> | null>(null);
+    if (dataActive || retained.current === null || retained.current.scopeKey !== scopeKey
+        || retained.current.serverId !== props.serverId || retained.current.runId !== props.runId) {
+        retained.current = { scopeKey, serverId: props.serverId, runId: props.runId,
+            row: inScope ? live ?? readExactWorkflowRun(getStorage().getState(), workflowRunStoreKey(props.runId, scope)) : null };
+    }
+    // A hidden surface retains its body, never another Account's body.
+    const row = inScope && retained.current.scopeKey === scopeKey ? retained.current.row : null;
+    const summary = row?.summary;
+    if (!row || !summary) return null;
+    const run = { row, summary, scope, scopeKey, dataActive };
+    if (props.fallbackName === undefined && isWorkflowRunNamedBySource(row)) {
+        return <WorkflowRunSourceName run={row} accountLifetime={props.accountLifetime}>{sourceTitle =>
+            <WorkflowRunRowContent {...props} {...run} fallbackName={sourceTitle ?? formatWorkflowRunDisplayName({ kind: 'unknown' })} />}</WorkflowRunSourceName>;
+    }
+    return <WorkflowRunRowContent {...props} {...run} />;
+}
+
+function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
+    row: WorkflowRunRow;
+    summary: NonNullable<WorkflowRunRow['summary']>;
+    scope: ServerAccountScope | null;
+    scopeKey: string | null;
+    dataActive: boolean;
+}>) {
+    const { row, summary, scope, scopeKey, dataActive } = props;
     const router = useRouter();
     const { theme } = useUnistyles();
     // The app's text size, as a Session row reads it (SessionItem): the window's own scale is 1 on web.
@@ -171,22 +202,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
         const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
         if (width !== null) setStatusWidthPx(current => current === width ? current : width);
     }, []);
-    const activeScope = useStorage((state) => props.accountLifetime === undefined ? state.profileScope : null);
-    const scope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
-    const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
-    const inScope = scope !== null && areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId);
-    const dataActive = props.dataActive !== false && inScope;
-    const live = useWorkflowRun(props.runId, { enabled: dataActive, scope });
-    const retained = React.useRef<Readonly<{ scopeKey: string | null; serverId: string; runId: string; row: WorkflowRunRow | null }> | null>(null);
-    if (dataActive || retained.current === null || retained.current.scopeKey !== scopeKey
-        || retained.current.serverId !== props.serverId || retained.current.runId !== props.runId) {
-        retained.current = { scopeKey, serverId: props.serverId, runId: props.runId,
-            row: inScope ? live ?? readExactWorkflowRun(getStorage().getState(), workflowRunStoreKey(props.runId, scope)) : null };
-    }
-    // A hidden surface retains its body, never another Account's body.
-    const row = inScope && retained.current.scopeKey === scopeKey ? retained.current.row : null;
-    const summary = row?.summary;
-    const runRoute = row ? createWorkflowRunListRowRoute(row, props.serverId, scope?.accountId) : createWorkflowRunRoute(props.runId, props.serverId);
+    const runRoute = createWorkflowRunListRowRoute(row, props.serverId, scope?.accountId);
     const cachedSourceProfile = useUser(props.sourceProfile === undefined && summary?.sourceSavedBy?.kind === 'person' ? summary.sourceSavedBy.accountId : '');
     const editedBy = resolveEditedByLabel({ savedBy: summary?.sourceSavedBy, viewerAccountId: scope?.accountId,
         viewerOwnSave: props.inTriggerHistory === true ? 'you' : 'omit',
@@ -210,11 +226,6 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     const result = useOpenedWorkflowRunResult({ runId: props.runId, scopeKey, enabled: resultEnabled, row, accountLifetime: props.accountLifetime });
     const readablePhone = useTouchCompactRow(props.density === 'minimal');
     const [hovered, setHovered] = React.useState(false);
-    if (!summary) return null;
-    if (props.fallbackName === undefined && isWorkflowRunNamedBySource(row)) {
-        return <WorkflowRunSourceName run={row} accountLifetime={props.accountLifetime}>{sourceTitle =>
-            <WorkflowRunItemBody {...props} fallbackName={sourceTitle ?? formatWorkflowRunDisplayName({ kind: 'unknown' })} />}</WorkflowRunSourceName>;
-    }
     const density = props.density ?? 'default';
     const rowDensity = resolveCollectionRowDensity(density);
     // The Run's glyph takes the row's own mark size (a Session row's agent mark), so in a folder both kinds of row share

@@ -125,8 +125,14 @@ async function initializeRun(triggerId?: string) {
         finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: resultText },
             producerInvocation: { recordId: 'chosen-output' } } }));
     const stored = { run: summary, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope };
-    const serve = (options: { summary?: WorkflowRunSummaryV1; refuse?: boolean; respondAfter?: Promise<void>; noResult?: boolean; withUsageProgress?: boolean } = {}) => {
+    const serve = (options: { summary?: WorkflowRunSummaryV1; refuse?: boolean; respondAfter?: Promise<void>; noResult?: boolean; resultValue?: null | boolean | number | string; withUsageProgress?: boolean } = {}) => {
         const run = options.summary ?? summary;
+        const selectedResultEnvelope = options.resultValue === undefined ? resultEnvelope
+            : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'final_result', accountId: run.ownerAccountId, runId: run.id },
+                finalResult: { kind: 'happier.workflow-final-result.v1', result: typeof options.resultValue === 'string'
+                        ? { kind: 'text', value: options.resultValue } : { kind: 'json', value: options.resultValue },
+                    producerInvocation: { recordId: 'chosen-output' } } }));
         const progressRows = options.withUsageProgress ? Array.from({ length: 1 }, (_, i) => {
             const sequence = String(i + 1);
             const index = createWorkflowInvocationIndexFixture({ id: `review-invocation-${i}`, runId: run.id,
@@ -145,7 +151,7 @@ async function initializeRun(triggerId?: string) {
             if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Missing Workflow operation');
             if (input.operation === 'get') return options.refuse
                 ? { status: 503, body: { error: 'content_unavailable' } }
-                : { body: { ...stored, run, ...(options.noResult ? { resultEnvelope: null } : {}) }, respondAfter: options.respondAfter };
+                : { body: { ...stored, run, resultEnvelope: options.noResult ? null : selectedResultEnvelope }, respondAfter: options.respondAfter };
             if (input.operation === 'run-key.census') return { body: keyCensus };
             if (input.operation === 'invocations.list') return { body: {
                 invocations: progressRows.map(row => row.index), parentRevision: run.revision,
@@ -614,6 +620,25 @@ describe('opened habit History result', () => {
             expect(stored()?.run.revision).toBe(newer.revision);
             expect(stored()?.usage).toBeUndefined();
         });
+    });
+
+    it.each([
+        { value: null, preview: null },
+        { value: false, preview: 'false' },
+        { value: 0, preview: '0' },
+        { value: 'null', preview: 'null' },
+    ])('shows meaningful final output in trigger history ($value)', async ({ value, preview }) => {
+        const { home, serve } = await initializeRun('timer');
+        serve({ resultValue: value });
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
+            includeResult inTriggerHistory density="minimal" fallbackName="Morning check" />);
+        await waitForHomeGovernance(() => {
+            expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')]?.result).toBe(value);
+            expect(screen.getTextContent()).not.toContain('common.loading');
+        });
+        const text = screen.getTextContent().split(/\s+/u);
+        if (preview === null) expect(text).not.toContain('null');
+        else expect(text).toContain(preview);
     });
 
     it('keeps the Run status line when the Run has no final output, never the editor\'s "no final output selected"', async () => {

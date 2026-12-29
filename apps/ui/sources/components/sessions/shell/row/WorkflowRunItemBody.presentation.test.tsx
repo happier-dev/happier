@@ -109,7 +109,7 @@ it('says on the row of a succeeded Run that its answer never reached the chat, u
     expect(screen.getTextContent()).not.toContain(t('workflows.list.answerUndelivered'));
 });
 
-it('names a Run that failed before it started by its Workflow, and leaves every other unread Run alone', async () => {
+it('names a Run that failed before it started from its Workflow with one Run reader', async () => {
     const definitionId = '10000000-0000-4000-8000-000000000009';
     const failed = createWorkflowRunSummaryFixture({ id: 'failed-before-start', state: 'failed', errorCode: 'pool_no_available_machine',
         sourceArtifactId: definitionId, availability: { inspectExecution: false } });
@@ -126,16 +126,44 @@ it('names a Run that failed before it started by its Workflow, and leaves every 
             revision: { headerVersion: 1, bodyVersion: 1 }, previewSteps: [] },
     } as never } });
     storage.getState().upsertWorkflowRuns([failed, started].map(run => workflowRunRowFromSummary(run, null)), RUN_SCOPE);
-    const read = async (runId: string) => {
-        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={runId} serverId="home" />);
-        return screen.getTextContent();
-    };
+    const subscriptions = await import('@/sync/domains/state/storageSubscriptions');
+    const key = workflowRunStoreKey(failed.id, RUN_SCOPE);
+    const subscribe = subscriptions.subscribeStoragePaths;
+    let deliveries = 0;
+    const spy = vi.spyOn(subscriptions, 'subscribeStoragePaths').mockImplementation((paths, listener) => {
+        const readsRun = paths.some(path => path[1] === 'workflowRunsById' && path[2] === key);
+        return subscribe(paths, event => {
+            if (readsRun && event.kind === 'state') deliveries += 1;
+            listener(event);
+        });
+    });
     try {
-        const named = await read(failed.id);
-        expect(named).toContain('Nightly check');
-        expect(named).not.toContain(t('workflows.run.untitled'));
-        expect(await read(started.id)).toContain(t('workflows.run.untitled'));
-    } finally { publishAppliedActiveServerSnapshot(applied, available); }
+        const named = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={failed.id} serverId="home" />);
+        expect(named.getTextContent()).toContain('Nightly check');
+        expect(named.getTextContent()).not.toContain(t('workflows.run.untitled'));
+        const unnamed = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={started.id} serverId="home" />);
+        expect(unnamed.getTextContent()).toContain(t('workflows.run.untitled'));
+
+        deliveries = 0;
+        await act(async () => {
+            storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...failed, revision: failed.revision + 1 }, null)], RUN_SCOPE);
+        });
+        expect(deliveries).toBe(1);
+
+        await act(async () => {
+            storage.setState(state => {
+                const artifact = state.artifacts[definitionId];
+                if (!artifact?.rawHeader) throw new Error('Expected the active Workflow header');
+                const title = 'Nightly checklist';
+                return { artifacts: { ...state.artifacts, [definitionId]: { ...artifact, title, headerVersion: 2,
+                    rawHeader: { ...artifact.rawHeader, metadata: { title } } } } };
+            });
+        });
+        expect(named.getTextContent()).toContain('Nightly checklist');
+    } finally {
+        spy.mockRestore();
+        publishAppliedActiveServerSnapshot(applied, available);
+    }
 });
 
 it('shows observed authored-step progress and trigger origin together on the Run context line', async () => {
