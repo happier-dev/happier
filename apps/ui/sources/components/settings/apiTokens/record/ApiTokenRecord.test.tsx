@@ -7,7 +7,7 @@ import { API_TOKEN_FULL_GRANT_V1, holdApiTokenGrantForProfileUpdateV1, materiali
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 
-import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import {
@@ -135,6 +135,35 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
     );
 }
 const oauth = { resource: 'https://home.example.test/mcp', scope: 'mcp' };
+
+it('shows a refused revocation in the uncertain-create recovery', async () => {
+    const { controller, requests } = await createApiTokenSettingsControllerHarness({
+        mode: 'plain', failure: 'network', revokeFailure: 'not-revoked',
+    });
+    try {
+        controller.setCreateDraft({ label: 'Release deploy', expiryPreset: '90d' });
+        await controller.createToken();
+        const { ApiTokenCreateModal } = await import('../ApiTokenCreateModal');
+        const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />);
+        const recovery = screen.findByTestId('settings-api-tokens-create-recovery');
+        expect(recovery).not.toBeNull();
+        const requestedId = controller.getState().recoveryTokenId;
+        expect(requestedId).not.toBeNull();
+
+        await pressTestInstanceAsync(
+            findTestInstanceByTypeContainingText(recovery!, 'Pressable', 'settingsApiTokens.revoke.confirm'),
+            'recovery revoke button',
+        );
+
+        await vi.waitFor(() => {
+            expect(requests.filter(({ path }) => path.endsWith('/revoke')).map(({ body }) => body)).toEqual([{ tokenId: requestedId }]);
+            expect(controller.getState().operationError).toBe('not_revoked');
+        });
+        expect(screen.getTextContent()).toContain('settingsApiTokens.errors.unavailable');
+    } finally {
+        controller.retire();
+    }
+});
 
 describe('a key’s record', () => {
     it.each([
