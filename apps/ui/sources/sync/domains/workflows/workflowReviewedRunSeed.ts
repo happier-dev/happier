@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows';
 
+import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
 import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -75,7 +76,7 @@ export function buildWorkflowReviewedRunSeed(params: Readonly<{
             ? {} : { description: params.acceptedContext.metadata.description }),
         ...(params.acceptedContext.metadata?.captureProvenance === undefined
             ? {} : { captureProvenance: params.acceptedContext.metadata.captureProvenance }),
-        project: workspaceTarget.project,
+        project: projectAcceptedWorkflowRunTarget(workspaceTarget.project),
         definition: prepared.definition,
         executionTarget,
         inputs: prepared.inputs!,

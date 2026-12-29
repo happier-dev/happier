@@ -3954,6 +3954,41 @@ describe('WorkflowEditorHostScreen composition', () => {
         });
     });
 
+    it('confirms one saved definition from a finished Review Run', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        const { buildReviewStepsWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/reviewAndConverge');
+        const { ReviewStartInputSchema } = await import('@happier-dev/protocol/reviews/reviewStart');
+        const review = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+            scope: 'repository', instructions: 'Review this repository.', reviewers: [{ kind: 'engine', engineId: 'claude' }],
+        }), { reviewId: 'review', roundOrdinal: 1 });
+        const project = { machineId: 'machine-1', directory: '/repo/project' };
+        const seedId = storeWorkflowReviewedRunSeed(buildWorkflowReviewedRunSeed({
+            run: createWorkflowRunSummaryFixture({ state: 'succeeded', finishedAt: '2026-09-08T10:01:00.000Z' }),
+            definition: review.definition,
+            acceptedContext: {
+                startedBy: 'user', source: { kind: 'inline' }, machineId: project.machineId, origin: { kind: 'direct' },
+                metadata: { title: 'Release review' }, inputs: review.inputs, executionTarget: { kind: 'session' },
+                materializedLeaves: [], frozenChildren: {},
+                workspaceTarget: { project: { ...project, checkoutRootPath: '/repo' } },
+            },
+        }));
+        const editor = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', reviewedRunSeedId: seedId }} />);
+        await editor.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.savePending).toBe(false));
+
+        expect(boundary.creates).toHaveLength(1);
+        const definitionId = boundary.creates[0]!.id;
+        expect(readBodyProps()?.saveStatus.kind).toBe('saved');
+        await editor.unmount();
+        await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />);
+        await vi.waitFor(() => {
+            expect(readBodyProps()?.draftStore.get().name).toBe('Release review');
+            expect(readBodyProps()?.projectTarget).toEqual(project);
+        });
+        expect(boundary.creates).toHaveLength(1);
+        expect(boundary.updates).toHaveLength(0);
+    });
+
     it('Copy retires the originating inline-trigger retarget while retaining personal-memory retry', async () => {
         const boundary = await serveMountedDraftActionHome();
         const { storeTriggerWorkflowSeed } = await import('../triggers/triggerWorkflowSeed');

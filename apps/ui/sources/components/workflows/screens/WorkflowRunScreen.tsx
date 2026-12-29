@@ -141,7 +141,7 @@ import {
     useWorkflowRunComposerModal,
     type WorkflowRunComposerModalProps,
 } from '../run/useWorkflowRunComposerModal';
-import { projectAcceptedWorkflowRunTarget } from '../run/projectAcceptedWorkflowRunTarget';
+import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { describeScheduledRepositoryRunRefusal, isPullRequestStartedWorkflowRun } from '../presentation/repositoryWorkflowPresentation';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';

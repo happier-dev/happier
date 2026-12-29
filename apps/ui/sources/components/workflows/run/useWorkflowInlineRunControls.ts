@@ -14,7 +14,7 @@ import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflo
 import { refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowRunNowController } from './useWorkflowRunNowController';
-import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
+import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';

@@ -4362,7 +4362,9 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByType(WorkflowEditorBody).props.draftStore.get()).toMatchObject({ name: 'Release review', blocks: DEFINITION.blocks });
         expect(screen.findByType(WorkflowEditorBody).props).toMatchObject({
             description: 'Accepted description',
-            projectTarget: ACCEPTED_CONTEXT.workspaceTarget.project,
+        });
+        expect(screen.findByType(WorkflowEditorBody).props.projectTarget).toEqual({
+            machineId: 'machine-1', directory: '/Users/me/project',
         });
         expect(readWorkflowReviewedRunSeed(route.params.reviewedRunSeedId)).toBeNull();
         expect(actionTransport.mock.calls.some(([id]) => id === 'workflow.definition.create')).toBe(false);

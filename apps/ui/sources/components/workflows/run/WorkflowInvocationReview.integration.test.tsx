@@ -1418,7 +1418,7 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         await vi.waitFor(() => expect(h.onOpenDraft).toHaveBeenCalled());
         expect(h.readProgress().review?.decision).toEqual({ kind: 'use_result', requestedFromContentRevision: '7', followUp: { kind: 'editing' } });
         expect(h.onOpenDraft).toHaveBeenCalledWith(expect.objectContaining({ inputs: {}, sourceRunId: runId,
-            project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' },
+            project: { machineId: 'machine-a', directory: '/repo' },
             definition: expect.objectContaining({ blocks: [expect.objectContaining({ document: { text: h.readProgress().result && (h.readProgress().result as { document: string }).document, references: [], attachments: [] } })] }) }));
         expect(h.onSettled.mock.invocationCallOrder[0]).toBeLessThan(h.onOpenDraft.mock.invocationCallOrder[0]!);
     });

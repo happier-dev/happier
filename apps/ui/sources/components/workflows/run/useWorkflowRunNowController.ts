@@ -42,7 +42,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
-import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
+import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { resolveWorkflowRunPoolMachine, resolveWorkflowRunPresetMachine, type WorkflowRunComputerPlacement, type WorkflowRunComputerRequest, type WorkflowRunComputers, type WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
 
 /**

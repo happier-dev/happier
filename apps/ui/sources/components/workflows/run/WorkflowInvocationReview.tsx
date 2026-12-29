@@ -21,7 +21,7 @@ import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows
 import { readPressFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { useWorkflowDraftComparison } from '../editor/WorkflowSaveStatus';
 import { repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
-import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
+import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildWorkflowPlanReviewSeed, deriveWorkflowPlanRunId, readWorkflowPlanResult,
