@@ -2693,6 +2693,7 @@ const ca: Shared_mcpPageTranslations.McpPageBase = {
       discard: 'Descarta les meves edicions',
     },
     copyInstallLink: 'Copia l’enllaç d’instal·lació',
+    installLinkWorkingFolder: 'Els enllaços d’instal·lació no poden incloure una carpeta de treball.',
     installLinkLabel: 'Enllaç d’instal·lació',
     duplicate: 'Duplica',
     fromPlugin: ({ plugin }) => `De ${plugin}`,

@@ -2712,6 +2712,7 @@ const fr: Shared_mcpPageTranslations.McpPageBase = {
       discard: 'Abandonner mes modifications',
     },
     copyInstallLink: 'Copier le lien d’installation',
+    installLinkWorkingFolder: 'Les liens d’installation ne peuvent pas inclure de dossier de travail.',
     installLinkLabel: 'Lien d’installation',
     duplicate: 'Dupliquer',
     fromPlugin: ({ plugin }) => `De ${plugin}`,

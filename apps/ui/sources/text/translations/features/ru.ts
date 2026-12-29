@@ -2679,6 +2679,7 @@ const ru: Shared_mcpPageTranslations.McpPageBase = {
       discard: 'Отбросить мои правки',
     },
     copyInstallLink: 'Копировать ссылку для установки',
+    installLinkWorkingFolder: 'Рабочую папку нельзя включить в ссылку для установки.',
     installLinkLabel: 'Ссылка для установки',
     duplicate: 'Дублировать',
     fromPlugin: ({ plugin }) => `Из ${plugin}`,

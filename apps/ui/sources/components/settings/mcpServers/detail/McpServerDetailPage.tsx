@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { canEncodeMcpServerInstallLinkV1 } from '@happier-dev/protocol/mcp/servers/import/parseMcpServerImportV1';
+import { readMcpServerInstallLinkRefusalV1 } from '@happier-dev/protocol/mcp/servers/import/parseMcpServerImportV1';
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { BUILT_IN_REGISTRY_SOURCES_V1, registrySourceSupportsKindV1 } from '@happier-dev/protocol/registries';
 
@@ -106,7 +106,9 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
         : t('items.failedToCopyToClipboard'),
     });
   });
-  const canReadInstallLink = detail.execution.ready && canEncodeMcpServerInstallLinkV1(server);
+  const installLinkRefusal = readMcpServerInstallLinkRefusalV1(server);
+  const hasInstallLinkWorkingFolder = installLinkRefusal === 'invalid-install-working-directory';
+  const canReadInstallLink = detail.execution.ready && installLinkRefusal === null;
   // Rare operations behind the header's ⋯. The install link is read lazily when pressed.
   const menuItems = React.useMemo((): readonly PageHeaderMenuAction[] => [
     {
@@ -115,15 +117,19 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
       title: t('capabilities.mcp.detail.duplicate'),
       onSelect: onDuplicate,
     },
-    ...(canReadInstallLink
+    ...(canReadInstallLink || hasInstallLinkWorkingFolder
       ? [{
           id: 'copyInstallLink',
           testID: 'mcp.server.copyInstallLink',
           title: t('capabilities.mcp.detail.copyInstallLink'),
+          ...(hasInstallLinkWorkingFolder ? {
+            disabled: true,
+            subtitle: t('capabilities.mcp.detail.installLinkWorkingFolder'),
+          } : {}),
           onSelect: copyInstallLink,
         }]
       : []),
-  ], [canReadInstallLink, copyInstallLink, onDuplicate]);
+  ], [canReadInstallLink, copyInstallLink, hasInstallLinkWorkingFolder, onDuplicate]);
   const missingKeys = React.useMemo(
     () => mcpServerMissingKeyNames(server, secretAvailability),
     [secretAvailability, server],

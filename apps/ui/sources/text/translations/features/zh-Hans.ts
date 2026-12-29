@@ -2622,6 +2622,7 @@ const zhHans: Shared_mcpPageTranslations.McpPageBase = {
       discard: '放弃我的修改',
     },
     copyInstallLink: '复制安装链接',
+    installLinkWorkingFolder: '安装链接不能包含工作文件夹。',
     installLinkLabel: '安装链接',
     duplicate: '复制副本',
     fromPlugin: ({ plugin }) => `来自 ${plugin}`,

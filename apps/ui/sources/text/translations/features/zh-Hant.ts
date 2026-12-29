@@ -2643,6 +2643,7 @@ const zhHant: Shared_mcpPageTranslations.McpPageBase = {
       discard: '捨棄我的修改',
     },
     copyInstallLink: '複製安裝連結',
+    installLinkWorkingFolder: '安裝連結不能包含工作資料夾。',
     installLinkLabel: '安裝連結',
     duplicate: '建立副本',
     fromPlugin: ({ plugin }) => `來自 ${plugin}`,

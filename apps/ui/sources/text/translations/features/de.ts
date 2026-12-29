@@ -2692,6 +2692,7 @@ const de: Shared_mcpPageTranslations.McpPageBase = {
       discard: 'Meine Änderungen verwerfen',
     },
     copyInstallLink: 'Installationslink kopieren',
+    installLinkWorkingFolder: 'Installationslinks können keinen Arbeitsordner enthalten.',
     installLinkLabel: 'Installationslink',
     duplicate: 'Duplizieren',
     fromPlugin: ({ plugin }) => `Von ${plugin}`,

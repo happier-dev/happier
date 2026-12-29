@@ -2658,6 +2658,7 @@ const ja: Shared_mcpPageTranslations.McpPageBase = {
       discard: '編集内容を破棄',
     },
     copyInstallLink: 'インストールリンクをコピー',
+    installLinkWorkingFolder: 'インストールリンクに作業フォルダーを含めることはできません。',
     installLinkLabel: 'インストールリンク',
     duplicate: '複製',
     fromPlugin: ({ plugin }) => `${plugin} 提供`,

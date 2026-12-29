@@ -118,6 +118,7 @@ export type McpPageTranslation = Readonly<{
       discard: string;
     }>;
     copyInstallLink: string;
+    installLinkWorkingFolder: string;
     installLinkLabel: string;
     duplicate: string;
     fromPlugin: (params: Readonly<{ plugin: string }>) => string;
@@ -354,6 +355,7 @@ const en: McpPageBase = {
       discard: 'Discard my edits',
     },
     copyInstallLink: 'Copy install link',
+    installLinkWorkingFolder: 'Install links can’t include a working folder.',
     installLinkLabel: 'Install link',
     duplicate: 'Duplicate',
     fromPlugin: ({ plugin }) => `From ${plugin}`,
