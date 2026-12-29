@@ -35,7 +35,7 @@ import type {
 } from './types';
 import { SocketRpcWorkflowProjectFilesCopyAdmissionV1Schema } from '@happier-dev/protocol/socketRpc';
 import { WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import { RPC_ADMISSION_PREDICATES, type RpcAdmissionPredicate } from './types';
+import { EXECUTION_RUN_PENDING_INPUT_ADMISSION, RPC_ADMISSION_PREDICATES, type RpcAdmissionPredicate } from './types';
 import type { Socket } from 'socket.io-client';
 import { readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema, SessionTransferRoutingV1Schema, SessionTransferRpcMethodV1Schema, SessionActionRpcOriginV1Schema, isSessionActionRpcMethodV1, SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -260,8 +260,6 @@ export class RpcTransportDisconnect extends Error {
         super('RPC target transport disconnected');
     }
 }
-
-export const EXECUTION_RUN_PENDING_INPUT_ADMISSION = "execution-run-pending-input";
 
 export class RpcHandlerManager {
     private handlers: RpcHandlerMap = new Map();

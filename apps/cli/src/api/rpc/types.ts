@@ -230,6 +230,9 @@ export type RpcHandlerMap = Map<string, RpcHandler>;
 
 export type RpcRequest = SocketRpcRequestPayload;
 
+/** Held with the Run start methods while a computer replaces its Session runner. */
+export const EXECUTION_RUN_PENDING_INPUT_ADMISSION = "execution-run-pending-input";
+
 /** Host-private labels, never arbitrary error text or a transported field. */
 export const RPC_ADMISSION_PREDICATES = [
     'machine_admission', 'machine_target', 'machine_home', 'machine_actor', 'machine_role',
