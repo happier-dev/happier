@@ -306,11 +306,11 @@ describe('browser sidecar product source owner', () => {
         }
     });
 
-    it.each(['daemon stop', 'engine exit before daemon stop', 'closeView', 'logout'] as const)(
+    it.each(['daemon stop', 'target destroyed before daemon stop', 'engine exit before daemon stop', 'closeView', 'logout'] as const)(
         'offers the page last visited after restart when appropriate: %s', async mode => {
             const view = { browserSessionId: 'session', viewId: 'view' };
-            const firstUrl = 'https://example.test/';
-            const lastUrl = 'https://example.test/sign-in';
+            const firstUrl = 'http://127.0.0.1:39145/';
+            const lastUrl = `${firstUrl}sign-in/`;
             const createStore = () => createBrowserProfileStore({
                 storageRootDirectory: profileRoot,
                 partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }),
@@ -325,8 +325,11 @@ describe('browser sidecar product source owner', () => {
             const child = Object.assign(new EventEmitter(), { pid: 42, stderr,
                 stdio: [null, null, stderr, new PassThrough(), new PassThrough()],
                 kill() { child.emit('exit', null, 'SIGTERM'); return true; } });
-            const endEngine = () => {
+            const destroyTarget = () => {
                 emit({ method: 'Target.targetDestroyed', params: { targetId: 'target' } });
+            };
+            const endEngine = () => {
+                destroyTarget();
                 disconnected.resolve(new BrowserSidecarCdpTransportError('cdp_transport_closed', 'closed'));
                 child.emit('exit', null, 'SIGTERM');
             };
@@ -343,9 +346,7 @@ describe('browser sidecar product source owner', () => {
                             dispatchPageCommand: async () => ({}),
                             dispatchBrowserCommand: async command => {
                                 if (command.method === 'Browser.close') endEngine();
-                                if (command.method === 'Target.closeTarget') {
-                                    emit({ method: 'Target.targetDestroyed', params: { targetId: 'target' } });
-                                }
+                                if (command.method === 'Target.closeTarget') destroyTarget();
                                 return { success: true };
                             },
                             subscribeCdpEvents: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -365,12 +366,25 @@ describe('browser sidecar product source owner', () => {
                     ...view, kind: 'openView', commandId: 'open', platform: 'web', focus: true,
                     target: { kind: 'externalUrl', targetId: 'site', url: firstUrl },
                 })).toMatchObject({ status: 'dispatched' });
+                // A same-tab link requests the new document without a Browser command.
+                emit({ method: 'Network.requestWillBeSent', sessionId: 'cdp', params: {
+                    frameId: 'main', loaderId: 'signed-in', requestId: 'signed-in', type: 'Document',
+                    request: { url: lastUrl, method: 'GET' },
+                } });
+                emit({ method: 'Network.responseReceived', sessionId: 'cdp', params: {
+                    frameId: 'main', loaderId: 'signed-in', requestId: 'signed-in', type: 'Document',
+                    response: { url: lastUrl, status: 200 },
+                } });
                 emit({ method: 'Page.frameNavigated', sessionId: 'cdp',
                     params: { frame: { id: 'main', loaderId: 'signed-in', url: lastUrl } } });
                 await navigation.promise;
                 expect(await profiles.readRetainedSessionPages()).toMatchObject([{ target: { url: firstUrl } }]);
 
-                if (mode === 'engine exit before daemon stop') {
+                if (mode === 'target destroyed before daemon stop') {
+                    // The flattened target can disappear before CDP and the child report exit.
+                    destroyTarget();
+                    expect(runtime.adapter.listViews?.(view.browserSessionId)).toEqual([]);
+                } else if (mode === 'engine exit before daemon stop') {
                     endEngine();
                 } else if (mode === 'closeView') {
                     expect(await runtime.adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'close' }))

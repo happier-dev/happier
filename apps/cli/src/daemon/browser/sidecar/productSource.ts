@@ -312,14 +312,16 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 stopping ??= (async () => {
                     const result = await session.promise?.catch(() => undefined);
                     const adapter = result?.ok ? result.adapter : undefined;
-                    const lostViews = adapter?.listTerminalViews?.(sessionId)
-                        .filter(view => view.events.some(event => event.kind === 'adapterUnavailable')) ?? [];
+                    const terminalViews = adapter?.listTerminalViews?.(sessionId) ?? [];
+                    const lostViews = terminalViews.filter(view => view.events.some(event => event.kind === 'adapterUnavailable'));
                     const endingViews = [...(adapter?.listViews?.(sessionId) ?? []), ...lostViews];
                     const retained = session.retainedPage;
-                    // A headless engine can destroy its target before CDP closes.
-                    const headlessEngineExited = session.presentation === 'headless' && result?.ok && result.isProcessAlive?.() === false;
+                    // A headless target can disappear before either CDP or the process reports exit.
+                    // An acknowledged Close already forgets the page through retainOpenPage.
+                    const headlessPageEnded = session.presentation === 'headless' && result?.ok
+                        && (result.isProcessAlive?.() === false || terminalViews.some(view => view.viewId === retained?.viewId));
                     const leftPage = retained && (readOpenPage(sessionId, retained.commandId, retained.viewId)
-                        ?? (headlessEngineExited || lostViews.some(view => view.viewId === retained.viewId) ? retained : null));
+                        ?? (headlessPageEnded || lostViews.some(view => view.viewId === retained.viewId) ? retained : null));
                     const retire = () => {
                         session.terminalViews = [...terminalViewsForSession(sessionId).filter(view => view.viewId !== leftPage?.viewId),
                             ...(leftPage ? [reopenableView(leftPage)] : [])];
