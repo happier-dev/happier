@@ -3025,6 +3025,27 @@ it.each([
     const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.designSystem.facts')).not.toBeNull());
     expect(screen.getTextContent().includes(version)).toBe(stated);
+    expect(screen.findByTestId('store.payload.preview') !== null).toBe(stated);
+});
+
+it('opens a pinned Git Design System as a preview without offering a copy', async () => {
+    const { ArtifactReadOnlyPreview } = await import('@/components/artifacts/ArtifactReadOnlyPreview');
+    const { answer, sourceId } = await setup('git-design-preview', 'workflow', undefined, undefined, ['designSystem']);
+    const ref = { kind: 'gitTree', repo: 'happier-dev/designs', path: 'warm', commit: pinnedDesignCommit, treeSha: pinnedDesignCommit };
+    const tokensCss = ':root { --color-store-coral: #d34b61; }';
+    const version = pinnedDesignCommit;
+    answer(`/v1/community-index/listings/warm/versions/${version}`, { body: { fetchedAt: 1,
+        summary: { sourceId, kind: 'designSystem', itemId: 'warm', title: 'Warm', version },
+        payload: { kind: 'designSystem', state: 'ready', itemId: 'warm', ref, files: [],
+            designMarkdown: '# Warm', tokensCss } } });
+    const reference = { type: 'registryItem', kind: 'designSystem', sourceId, itemId: 'warm', version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.designSystem.facts')).not.toBeNull());
+    await waitForHomeGovernance(() => {
+        const [preview] = screen.findAllByType(ArtifactReadOnlyPreview);
+        expect(preview?.props.artifact.body).toContain('"--sc-color-store-coral":"#d34b61"');
+    });
+    expect(screen.findByTestId('store.designSystem:primary')).toBeNull();
 });
 
 it.each([true, false])('R6 Add reaches the existing install Action and preserves permission consent (%s)', async accepted => {

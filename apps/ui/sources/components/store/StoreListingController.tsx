@@ -49,7 +49,7 @@ import { StorePluginThemeListingController } from './StorePluginThemeListingCont
 import { StoreThemeListing } from './StoreThemeListing';
 import { StoreStarterListing, type StoreStarterListingState } from './StoreStarterListing';
 import { StorePayloadPreview } from './catalog/StorePayloadPreviewView';
-import { isStoreArtifactPayload, isStoreExactDocumentPayload, openStoreCrewCopy } from './catalog/storePayloadPreview';
+import { isStoreArtifactPayload, isStoreExactDocumentPayload, isStorePreviewPayload, openStoreCrewCopy } from './catalog/storePayloadPreview';
 import { StoreListingFacts, type StoreListingFactRow } from './StoreListingFacts';
 import { StoreListingGallery } from './StoreListingGallery';
 import { storeReportMenuAction } from './community/showStoreReportSheet';
@@ -244,7 +244,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                 {...(packAdded && engagement.like ? { accessory: <StoreListingLikeButton like={engagement.like}
                     likes={item.summary.adoption?.likes ?? null} /> } : {})} /> : null}
             {galleryLeads ? gallery : null}
-            {content ? content.render(item, recipient) : item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
+            {content ? content.render(item, recipient) : item.payload.kind === 'asset' || isStorePreviewPayload(item.payload)
                 ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
                     exact={isStoreExactDocumentPayload(item.payload)} published={publicContents}
                     exactLabel={publicContents ? undefined : t('tools.agentTeamView.content')} /></View> : null}

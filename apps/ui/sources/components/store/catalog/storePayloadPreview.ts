@@ -30,7 +30,15 @@ export function isStoreArtifactPayload(
   );
 }
 
+type StorePreviewPayload = StoreArtifactPayload | StoreExactDocumentPayload |
+  Extract<RegistryItemPayloadV1, { kind: 'designSystem'; state: 'ready' }>;
+
 type StoreExactDocumentPayload = Extract<RegistryItemPayloadV1, { kind: Wave2CommunityArtifactKindV1 | 'theme' }>;
+
+export function isStorePreviewPayload(payload: RegistryItemPayloadV1): payload is StorePreviewPayload {
+  return isStoreArtifactPayload(payload) || isStoreExactDocumentPayload(payload) ||
+    (payload.kind === 'designSystem' && payload.state === 'ready');
+}
 
 export function isStoreExactDocumentPayload(payload: RegistryItemPayloadV1): payload is StoreExactDocumentPayload {
   return payload.kind === 'theme' || isWave2CommunityArtifactKindV1(payload.kind);
@@ -77,11 +85,10 @@ export function readStoreBundleText(document: Readonly<{ header: unknown; body: 
 }
 
 /**
- * One reading of a frozen Store payload for review: the Publish sheet before the copy leaves, and the listing detail
- * after. It opens only the bytes in hand (no network) through each kind's own viewer input owner.
+ * Open the bytes in hand through each kind's viewer input owner, for Publish review and Store listing details.
  */
 export async function openStorePayloadPreview(
-  payload: StoreArtifactPayload | StoreExactDocumentPayload,
+  payload: StorePreviewPayload,
   title: string,
 ): Promise<StorePayloadPreview | null> {
   if (payload.kind === 'promptBundle') {
@@ -93,6 +100,14 @@ export async function openStorePayloadPreview(
     return { artifact: null, exactText: [...files, metadata].join('\n\n') };
   }
   if (isStoreExactDocumentPayload(payload)) return { artifact: null, exactText: JSON.stringify(payload, null, 2) };
+  if (payload.kind === 'designSystem' && payload.state === 'ready') {
+    const { openGitDesignSystemPreviewV1 } = await import('@happier-dev/plugins-design/published-content');
+    const { header, body } = openGitDesignSystemPreviewV1(payload);
+    return {
+      artifact: previewArtifact(`store-preview:designSystem:${payload.ref.commit}:${payload.itemId}`, title, header, body),
+      exactText: payload.designMarkdown,
+    };
+  }
   const id = `store-preview:${payload.kind}:${payload.version}`;
   if (payload.kind === 'workflow') {
     // Member links stay on their frozen keys; the viewer draws them as nested steps and never opens them.
