@@ -5,6 +5,8 @@ import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSett
 import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import { isAxiosError } from 'axios';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -162,6 +164,28 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             ...(source.openMcpRequestAuth ? { openMcpRequestAuth: source.openMcpRequestAuth } : {}),
             ...(source.readAgentExecutionContext ? { readAgentExecutionContext: source.readAgentExecutionContext } : {}) });
     };
+    const createScopedReviewProviderReader = (
+        signIns: WorkflowRunSignInsV1,
+        accountId: string,
+        isCurrent: (signal?: AbortSignal) => Promise<boolean>,
+    ): NonNullable<AccountSettingsSnapshotResolver['readScopedRunProvider']> => async (ref, signal) => {
+        signal?.throwIfAborted();
+        if (!await isCurrent(signal)) throw authorizationChanged('requester_not_current');
+        const selected = selectWorkflowStepProviderV1(signIns,
+            ref && createPersonalSessionModelSelection(ref, 0), { machineId, own: false });
+        if (!selected) return null;
+        if (!selected.ok) throw createExecutionRunCodedError(selected.code, describeWorkflowStepProviderRefusalV1(selected));
+        const scopeKey = runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
+            () => resolveAccountSettingsScopeKeyForAccount(accountId));
+        const grants = listSelectedProviderSessionGrantsV1(selected.provider);
+        return {
+            // Provider authorization inspects the bound references; only the grant map carries their values.
+            snapshot: projectSelectedProviderSnapshot({
+                ...selected.provider, credentials: grants.map(({ ref }) => ({ ref, value: '' })),
+            }, { scopeKey, ownerAccountId: accountId, withoutAccountSignIn: true }),
+            grantedSecrets: new Map(grants.map(({ ref, name }) => [ref, selected.keys[name]!])),
+        };
+    };
     const forInvocation = (ingress?: RpcHandlerContext): AccountSettingsSnapshotResolver => {
         const carriedAuthorization = ingress?.localActionContext?.externalActionExecutionAuthorization;
         const authorization = readRunRequesterAuthorization(ingress);
@@ -186,24 +210,8 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
         if (!requester || !ingress) {
             const reviewSignIns = readRequesterReviewKey(authorization)?.runSignIns;
             if (binding?.machineId === machineId && reviewSignIns) {
-                const readScopedRunProvider: NonNullable<AccountSettingsSnapshotResolver['readScopedRunProvider']> = async (ref, signal) => {
-                    signal?.throwIfAborted();
-                    if (disposed || !input.isOwnerCurrent()) throw authorizationChanged('requester_not_current');
-                    const selected = selectWorkflowStepProviderV1(reviewSignIns,
-                        ref && createPersonalSessionModelSelection(ref, 0), { machineId, own: false });
-                    if (!selected) return null;
-                    if (!selected.ok) throw createExecutionRunCodedError(selected.code, describeWorkflowStepProviderRefusalV1(selected));
-                    const scopeKey = runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
-                        () => resolveAccountSettingsScopeKeyForAccount(binding.accountId));
-                    const grants = listSelectedProviderSessionGrantsV1(selected.provider);
-                    return {
-                        // Provider authorization inspects the bound references; only the grant map carries their values.
-                        snapshot: projectSelectedProviderSnapshot({
-                            ...selected.provider, credentials: grants.map(({ ref }) => ({ ref, value: '' })),
-                        }, { scopeKey, ownerAccountId: binding.accountId, withoutAccountSignIn: true }),
-                        grantedSecrets: new Map(grants.map(({ ref, name }) => [ref, selected.keys[name]!])),
-                    };
-                };
+                const readScopedRunProvider = createScopedReviewProviderReader(reviewSignIns, binding.accountId,
+                    async () => !disposed && input.isOwnerCurrent());
                 return Object.assign(() => refuseRequester(), { readScopedRunProvider });
             }
             if (binding || admission && admission.actorAccountId !== admission.custodianAccountId) return refuseRequester;
@@ -282,6 +290,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                     }
                     return null;
                 };
+                const reviewSignIns = custody.authorization.binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && custody.runSignIns;
                 return {
                     read: hasPrivateSettings ? createRequesterSnapshotReader({ serverHttpBaseUrl: requester.serverHttpBaseUrl,
                         savedSecretOperationContext: custody.savedSecretOperationContext,
@@ -289,7 +298,11 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                         readAdmittedSnapshot: () => snapshot,
                         readAgentExecutionContext: readAgentContext,
                         openMcpRequestAuth: input.bindMcpRequestAuth?.(custody),
-                    }) : Object.assign(readWithoutPrivateSettings, { readAgentExecutionContext: readAgentContext }),
+                    }) : Object.assign(readWithoutPrivateSettings, {
+                        readAgentExecutionContext: readAgentContext,
+                        ...(reviewSignIns ? { readScopedRunProvider: createScopedReviewProviderReader(
+                            reviewSignIns, requesterBinding.accountId, current) } : {}),
+                    }),
                     authorization: retained.authorization,
                     release: async () => { snapshot = null; await retained.dispose(); },
                 };
