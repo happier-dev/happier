@@ -8,7 +8,7 @@ vi.mock('react-native', async () => {
         share: async (content: { url: string }) => {
             await sharing.observed(content.url);
             if (sharing.failed) throw new Error('native_share_failed');
-            return { action: 'sharedAction' };
+            return { action: sharing.dismissed ? 'dismissedAction' : 'sharedAction' };
         },
     } }), Platform: platform };
 });
@@ -17,7 +17,7 @@ const fs = await vi.hoisted(async () => {
     const { createExpoFileSystemFileMock } = await import('@/dev/testkit/mocks/expoFileSystem');
     return createExpoFileSystemFileMock();
 });
-const sharing = vi.hoisted(() => ({ available: true, failed: false, observed: vi.fn() }));
+const sharing = vi.hoisted(() => ({ available: true, failed: false, dismissed: false, observed: vi.fn() }));
 vi.mock('expo-file-system', () => fs.module);
 vi.mock('expo-sharing', () => ({
     isAvailableAsync: async () => sharing.available,
@@ -43,6 +43,7 @@ afterEach(() => {
     sharing.observed.mockReset();
     sharing.available = true;
     sharing.failed = false;
+    sharing.dismissed = false;
     platform.OS = 'ios';
 });
 
@@ -77,6 +78,20 @@ describe('native voice diagnostic export custody', () => {
         await result.target.cleanup();
         expect(fs.files.size).toBe(0);
     });
+    it('returns cancellation and removes the cache file when the iOS share sheet is dismissed', async () => {
+        sharing.dismissed = true;
+        const result = await createVoiceDiagnosticArtifactExportTarget({ name: 'diagnostic.wav', sizeBytes: 1 });
+        if (!result.ok) throw new Error(result.error);
+        await result.target.destination.writeBytes(new Uint8Array([9]));
+        await result.target.destination.close();
+        try {
+            await expect(result.target.complete('diagnostic.wav')).resolves.toBe('cancelled');
+        } finally {
+            await result.target.cleanup();
+        }
+        expect(fs.files.size).toBe(0);
+    });
+
     it('preserves the unavailable error and cleans an unshared iOS file', async () => {
         sharing.available = false;
         const result = await createVoiceDiagnosticArtifactExportTarget({ name: 'diagnostic.wav', sizeBytes: 1 });

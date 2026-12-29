@@ -333,8 +333,7 @@ export function createBundledRealtimeProviderRuntime(
           ...(typeof metadata.reservedSeconds === 'number' ? { reservedSeconds: metadata.reservedSeconds } : {}) }
       : null;
   };
-  /** The call whose limit was said: connecting again after a lost connection does not say it twice. */
-  let limitSaidForAttempt: number | null = null;
+  let noticesForAttempt: { attemptId: number; warningDelivered: boolean } | null = null;
   let hostedLeaseWarningTimer: ReturnType<typeof setTimeout> | null = null;
   let hostedLeaseExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   const clearHostedLeaseNotices = (): void => {
@@ -351,29 +350,27 @@ export function createBundledRealtimeProviderRuntime(
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) return;
     const admission = { controlSessionId, attemptId, providerId,
       ...(lease.reservedSeconds === undefined ? {} : { reservedSeconds: lease.reservedSeconds }) };
-    if (limitSaidForAttempt !== attemptId) {
-      limitSaidForAttempt = attemptId;
+    if (noticesForAttempt?.attemptId !== attemptId) {
+      noticesForAttempt = { attemptId, warningDelivered: false };
       host.presentHostedLeaseNotice({
         ...admission,
         phase: 'started',
         remainingMs,
       });
     }
-    const warningDelayMs = remainingMs - 60_000;
-    if (warningDelayMs <= 0) {
-      host.presentHostedLeaseNotice({
-        ...admission,
-        phase: 'expiring',
-        remainingMs,
-      });
-    } else {
-      hostedLeaseWarningTimer = setTimeout(() => {
+    const notices = noticesForAttempt;
+    if (!notices.warningDelivered) {
+      const warn = () => {
+        notices.warningDelivered = true;
         host.presentHostedLeaseNotice({
           ...admission,
           phase: 'expiring',
           remainingMs: Math.max(0, lease.expiresAtMs - Date.now()),
         });
-      }, warningDelayMs);
+      };
+      const warningDelayMs = remainingMs - 60_000;
+      if (warningDelayMs <= 0) warn();
+      else hostedLeaseWarningTimer = setTimeout(warn, warningDelayMs);
     }
     hostedLeaseExpiryTimer = setTimeout(() => {
       if (lease.reservedSeconds !== undefined && runtime?.getOwnedControlSessionId() === controlSessionId) {

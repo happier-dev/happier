@@ -526,6 +526,47 @@ describe('VoiceHistoryScreen', () => {
     expect(screen.findByTestId('voice-history-row-kept')).not.toBeNull();
   });
 
+  it('leaves a cold collection unfiltered when the Search Action is disabled', async () => {
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const discoverHistorySession = vi.fn();
+    const consumer = createVoiceHistoryConsumer(createDeps([], { discoverHistorySession }));
+    const { VoiceHistoryScreen } = await import('./VoiceHistoryScreen');
+    account.replaceSettings(settingsParse({ ...account.settings, actionsSettingsV1: { v: 1,
+      actions: { 'ui.voice_global.history.search': { disabledSurfaces: ['ui'] } } } }));
+    const screen = await renderScreen(<VoiceHistoryScreen consumer={consumer} saveExportArtifact={vi.fn()} />);
+
+    await act(async () => { screen.findByTestId('voice-history-search')!.props.onChangeText('Archive'); });
+
+    expect(screen.findByTestId('voice-history-action-message')).not.toBeNull();
+    expect(discoverHistorySession).not.toHaveBeenCalled();
+  });
+
+
+  it('keeps older pages accessible when the current history query has no matches', async () => {
+    const messages = [
+      voiceMessage({ id: 'recent', role: 'user', text: 'Recent update', createdAt: 200, source: OPENAI_SOURCE }),
+    ];
+    const consumer = createVoiceHistoryConsumer(createDeps(messages, {
+      loadOlderMessages: async () => {
+        messages.push(voiceMessage({ id: 'archived', role: 'assistant', text: 'Archived answer', createdAt: 100, source: OPENAI_SOURCE }));
+        return { loaded: 1, hasMore: false, status: 'no_more' as const };
+      },
+    }));
+    const { VoiceHistoryScreen } = await import('./VoiceHistoryScreen');
+    const screen = await renderRequestedHistory(<VoiceHistoryScreen consumer={consumer} saveExportArtifact={vi.fn()} />);
+    await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('voice-history-transcript')).not.toBeNull());
+    await screen.pressByTestIdAsync('voice-history-transcript');
+
+    await act(async () => { screen.changeTextByTestId('voice-history-search', 'Archived'); });
+    expect(screen.findByTestId('voice-history-row-recent')).toBeNull();
+    await screen.pressByTestIdAsync('voice-history-load-older');
+
+    expect(screen.findByTestId('voice-history-search')?.props.value).toBe('Archived');
+    expect(screen.findByTestId('voice-history-row-archived')).not.toBeNull();
+    expect(screen.findByTestId('voice-history-row-recent')).toBeNull();
+  });
+
+
   it('loads canonical rows in chronology, searches loaded text, and pages older history', async () => {
     const discovery = createDeferred<string | null>();
     const messages: Message[] = [

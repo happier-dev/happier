@@ -573,6 +573,27 @@ describe('DictationSettingsSection', () => {
     expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0])).toEqual(readLocalConversationVoiceSettings(dictationVoice));
   });
 
+  it('offers the saved language override only on the engines that use it', async () => {
+    const { DictationSettingsSection } = await import('./DictationSettingsSection');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const voice = { ...voiceSettingsDefaults, dictation: { ...voiceSettingsDefaults.dictation, language: 'fr-FR' } };
+    const renderEngine = (sttBinding: 'hosted' | 'same_as_local') => <DictationSettingsSection
+      voice={{ ...voice, dictation: { ...voice.dictation, sttBinding } }}
+      setVoice={vi.fn()}
+      executionMachineId={null}
+      localAvailability={localAvailability}
+    />;
+    let tree!: ReturnType<typeof create>;
+    await act(async () => { tree = create(renderEngine('hosted')); });
+    registerStandardCleanupTarget(tree);
+    const languageMenu = () => tree.root.findAllByType(DropdownMenu).find(node =>
+      Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === 'automatic'));
+    expect(languageMenu()).toBeUndefined();
+
+    await act(async () => { tree.update(renderEngine('same_as_local')); });
+    expect(languageMenu()?.props.selectedId).toBe('fr-FR');
+  });
+
   it('presents an unset Dictation language as Automatic, never as nothing chosen', async () => {
     const { DictationSettingsSection } = await import('./DictationSettingsSection');
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');

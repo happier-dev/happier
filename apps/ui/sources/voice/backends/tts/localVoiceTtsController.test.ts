@@ -693,15 +693,13 @@ describe('localVoiceTtsController', () => {
             // Download failure belongs to the client transport, not the daemon error union.
             daemonStreamStartRpc.mockRejectedValueOnce(new Error('daemon_voice_inference_download_failed'));
         } else {
-            machineRpc.mockImplementationOnce(async request => {
-                expect(request.method).toBe('daemon.voiceInference.tts.stream.start');
-                await daemonStreamStartRpc(request.payload);
-                return DaemonVoiceInferenceTtsStreamStartResponseSchema.parse({ ok: false,
-                    errorCode: code, error: `daemon_voice_inference_${code}` });
-            });
+            daemonStreamStartRpc.mockResolvedValueOnce(DaemonVoiceInferenceTtsStreamStartResponseSchema.parse({
+                ok: false, errorCode: code, error: `daemon_voice_inference_${code}`,
+            }));
         }
+        const onSpeaking = vi.fn();
         const onTtsFailed = vi.fn();
-        await createLocalVoiceTtsController().speak(neuralRequest({ onTtsFailed }));
+        await createLocalVoiceTtsController().speak(neuralRequest({ onSpeaking, onTtsFailed }));
         expect(daemonStreamStartRpc).toHaveBeenCalledOnce();
         expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'tts-machine', method: 'daemon.voiceInference.tts.stream.start',
@@ -709,7 +707,9 @@ describe('localVoiceTtsController', () => {
         expect(nativeSynthesize).not.toHaveBeenCalled();
         expect(expoSpeechSpeak).not.toHaveBeenCalled();
         expect(encodedAudio.start).not.toHaveBeenCalled();
-        expect(onTtsFailed).toHaveBeenCalledWith(expect.objectContaining({
+        expect(speechSynthesizeRpc).not.toHaveBeenCalled();
+        expect(onSpeaking).not.toHaveBeenCalled();
+        expect(onTtsFailed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             kind: 'tts_failed', reason: `daemon_voice_inference_${code}`,
         }));
         if (code === 'machine_unreachable' || code === 'model_not_installed') {
@@ -732,11 +732,9 @@ describe('localVoiceTtsController', () => {
                 ...readLocalConversationVoiceSettings(voice), tts: neuralRequest().tts,
             }),
         }, settings));
-        machineRpc.mockImplementationOnce(async request => {
-            expect(request.method).toBe('daemon.voiceInference.tts.stream.start');
-            return DaemonVoiceInferenceTtsStreamStartResponseSchema.parse({ ok: false,
-                errorCode: 'model_not_installed', error: 'daemon_voice_inference_model_not_installed' });
-        });
+        daemonStreamStartRpc.mockResolvedValueOnce(DaemonVoiceInferenceTtsStreamStartResponseSchema.parse({
+            ok: false, errorCode: 'model_not_installed', error: 'daemon_voice_inference_model_not_installed',
+        }));
 
         const result = await invokeVoiceSettingsOperation('tts_test', 'conversation', {
             isCurrent: () => true,
@@ -797,18 +795,18 @@ describe('localVoiceTtsController', () => {
     });
 
     it('does not fall back to other TTS providers when daemon synthesis is cancelled', async () => {
-        machineRpc.mockImplementationOnce(async request => {
-            expect(request.method).toBe('daemon.voiceInference.tts.stream.start');
-            await daemonStreamStartRpc(request.payload);
-            return DaemonVoiceInferenceTtsStreamStartResponseSchema.parse({ ok: false,
-                errorCode: 'cancelled', error: 'daemon_voice_inference_cancelled' });
-        });
+        daemonStreamStartRpc.mockResolvedValueOnce(DaemonVoiceInferenceTtsStreamStartResponseSchema.parse({
+            ok: false, errorCode: 'cancelled', error: 'daemon_voice_inference_cancelled',
+        }));
         const onTtsFailed = vi.fn();
-        await expect(createLocalVoiceTtsController().speak(neuralRequest({ onTtsFailed }))).resolves.toBeUndefined();
+        const onSpeaking = vi.fn();
+        await expect(createLocalVoiceTtsController().speak(neuralRequest({ onSpeaking, onTtsFailed }))).resolves.toBeUndefined();
         expect(daemonStreamStartRpc).toHaveBeenCalledOnce();
         expect(nativeSynthesize).not.toHaveBeenCalled();
         expect(expoSpeechSpeak).not.toHaveBeenCalled();
         expect(encodedAudio.start).not.toHaveBeenCalled();
+        expect(speechSynthesizeRpc).not.toHaveBeenCalled();
+        expect(onSpeaking).not.toHaveBeenCalled();
         expect(onTtsFailed).not.toHaveBeenCalled();
     });
 });

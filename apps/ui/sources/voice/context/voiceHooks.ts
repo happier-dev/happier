@@ -679,14 +679,13 @@ export const voiceHooks = {
     const storedMessages = readStoredSessionMessagesForAddress(storage.getState(), address, {
       activeServerId: address.serverId,
     });
-    const recentMessages = Array.isArray(messages) && messages.length > 0 ? messages : storedMessages;
+    const recentMessages = [...storedMessages, ...(messages ?? [])];
     const formatterPrefs = getVoiceContextPrefs(address);
     if (sink.announceAssistantText) {
       // Ready may carry only its event, with the completed response already
       // materialized by an earlier Messages batch. Speak that known response;
       // never ask the target to execute a confirmation check.
-      const completion = summarizeAssistantMessagesForVoiceHuman(
-        [...storedMessages, ...(messages ?? [])], formatterPrefs);
+      const completion = summarizeAssistantMessagesForVoiceHuman(recentMessages, formatterPrefs);
       announceAssistantText(sink, sessionId, completion);
       return;
     }

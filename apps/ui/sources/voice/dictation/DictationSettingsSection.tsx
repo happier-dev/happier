@@ -527,7 +527,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
       </SettingAnchor>
       </SettingAnchor>
 
-      <ItemGroup title={t('settingsVoice.pages.dictation.languageTitle')}>
+      {pipelineStt.providerId !== 'hosted' ? <ItemGroup title={t('settingsVoice.pages.dictation.languageTitle')}>
         <SettingAnchor setting={VOICE_DICTATION_SETTINGS.settings.language}>
           <DropdownMenu
             open={openMenu === 'language'}
@@ -587,7 +587,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
             }}
           />
         </SettingAnchor>
-      </ItemGroup>
+      </ItemGroup> : null}
 
       <ItemGroup title={t('settingsVoice.pages.dictation.relatedTitle')}>
         <Item

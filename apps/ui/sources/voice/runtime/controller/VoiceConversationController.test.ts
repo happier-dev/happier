@@ -18,6 +18,7 @@ import { createXaiVoiceRuntimeEnvironment, XaiVoiceWebSocket } from '@/dev/testk
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { log } from '@/log';
+import { t } from '@/text';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceRealtimeProtocolAdapter } from '@/voice/runtime/protocol/VoiceRealtimeProtocolAdapter';
 import { createRealtimeToolBarrier } from '@/voice/tools/realtimeToolBarrier';
@@ -648,8 +649,16 @@ describe('VoiceConversationController', () => {
     });
   });
 
-  it('admits actual OpenAI client authority before acquiring media and creating its offer', async () => {
+  it.each([
+    ['coral', 'Coral'],
+    ['studio-voice', t('voicePresence.customVoice')],
+  ])('admits actual OpenAI client authority before acquiring media and names %s', async (voiceId, displayName) => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
+    const voice = environment.persistedAccountSettings.voiceSettingsV1;
+    const providerId = environment.entry.providerId;
+    await environment.configureVoice({ ...voice, providers: { ...voice.providers,
+      [providerId]: { schemaVersion: 1, config: { ...readVoiceProviderSettingsConfig(voice, providerId), voice: voiceId } },
+    } });
     const browser = installVoiceWebRtcBrowserBoundary();
     const composed = await environment.createRuntime(browser);
     try {
@@ -667,7 +676,9 @@ describe('VoiceConversationController', () => {
       const offerOrder = browser.peer.createOffer.mock.invocationCallOrder[0]!;
       expect(mintOrder).toBeLessThan(captureOrder);
       expect(captureOrder).toBeLessThan(offerOrder);
-      expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
+        status: 'connected', inUseVoice: { value: voiceId, displayName },
+      });
     } finally {
       await composed.runtime.dispose();
       composed.hostLease.revoke();
@@ -1984,17 +1995,26 @@ describe('VoiceConversationController', () => {
     }
   });
 
-  it('routes a terminal WebRTC event-queue loss through the shared reconnect owner', async () => {
+  it('reconnects after a terminal WebRTC event-queue loss with the voice admitted for the call', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
+    const voice = environment.persistedAccountSettings.voiceSettingsV1;
+    const providerId = environment.entry.providerId;
+    const chooseVoice = (value: string) => environment.configureVoice({ ...voice, providers: { ...voice.providers,
+      [providerId]: { schemaVersion: 1, config: { ...readVoiceProviderSettingsConfig(voice, providerId), voice: value } },
+    } });
+    await chooseVoice('coral');
     const browser = installVoiceWebRtcBrowserBoundary();
     const composed = await environment.createRuntime(browser);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const starting = composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
       await Promise.race([browser.peerCreated().then(peer => peer.remoteDescriptionSet), starting]);
       expect(browser.peer.setRemoteDescription).toHaveBeenCalled();
       browser.peer.channel.open();
       await starting;
+      const mint = environment.providerFetch.mock.calls.find(([url]) => String(url).endsWith('/client_secrets'));
+      expect(await new Response(mint?.[1]?.body).json()).toMatchObject({ session: { audio: { output: { voice: 'coral' } } } });
+      await chooseVoice('sage');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const firstPeer = browser.peer;
       const attemptId = composed.controller?.getOwnedAttemptId();
       firstPeer.channel.close();
@@ -2011,7 +2031,7 @@ describe('VoiceConversationController', () => {
       expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'connected', reconnecting: false });
       expect(composed.controller?.getOwnedAttemptId()).toBe(attemptId);
       expect(composed.controller?.getActiveControlSessionId()).toBe(composed.controlSessionId);
-      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected', inUseVoice: { value: 'coral' } });
       expect(firstPeer.close).toHaveBeenCalledTimes(1);
       expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(1);
     } finally {
@@ -2815,6 +2835,34 @@ describe('VoiceConversationController', () => {
       composed.hostLease.revoke();
       await environment.dispose();
       browser.restore();
+    }
+  });
+
+  it.each(['stop', 'fail', 'replace'] as const)('retires the closed voice approval observer on %s', async (boundary) => {
+    const { recordActiveVoiceSpokenRequestObserved } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledgers: import('@/sync/ops/actions/voiceActionApprovalAuthority').VoiceSpokenDecisionLedger[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter(),
+      machine: createMachineFixture().machine,
+      createConnection: async () => createConnectionFixture('sdk_handle').connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      createToolBarrier: ({ decisionLedger }) => {
+        ledgers.push(decisionLedger);
+        return { run: async () => ({ status: 'submitted' }), cancel: () => {}, dispose: () => {} };
+      },
+    });
+
+    try {
+      await controller.start({ controlSessionId: 'old-approval-call' });
+      if (boundary === 'stop') await controller.stop();
+      if (boundary === 'fail') await controller.fail('provider_error');
+      await controller.start({ controlSessionId: 'new-approval-call' });
+
+      recordActiveVoiceSpokenRequestObserved('approval:only-for-new-call');
+      expect(ledgers.map(ledger => ledger.hasObservedRequest('approval:only-for-new-call'))).toEqual([false, true]);
+    } finally {
+      await controller.stop();
     }
   });
 

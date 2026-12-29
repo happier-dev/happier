@@ -87,6 +87,29 @@ describe('speakKokoroText', () => {
     expect(completed).toBe(true);
   });
 
+  it('cancels the prefetched sentence when playback fails', async () => {
+    const prefetch = createDeferred<void>();
+    const error = new Error('device playback failed');
+    const pending = createDeferred<Awaited<ReturnType<typeof native.synthesizeToWavFile>>>();
+    const synthesize = native.synthesizeToWavFile.getMockImplementation()!;
+    native.synthesizeToWavFile.mockImplementationOnce(synthesize).mockImplementationOnce(() => {
+      prefetch.resolve();
+      return pending.promise;
+    });
+    playback.start.mockImplementationOnce(async () => {
+      await prefetch.promise;
+      throw error;
+    });
+
+    try {
+      await expect(speakKokoroText({ text: 'Hello. Goodbye.', assetSetId: packId, voiceId: 'af_heart', speed: 1,
+        timeoutMs: 15_000, registerPlaybackStopper: () => () => {} })).rejects.toBe(error);
+      expect(native.cancel).toHaveBeenCalledWith({ jobId: native.synthesizeToWavFile.mock.calls[1][0].jobId });
+    } finally {
+      pending.reject(error);
+    }
+  });
+
   it('does not report playback start when synthesis fails before producing audio', async () => {
     native.synthesizeToWavFile.mockRejectedValueOnce(new Error('kokoro_synthesis_failed'));
     const onPlaybackStarted = vi.fn();

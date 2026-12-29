@@ -1782,9 +1782,9 @@ describe('createBundledRealtimeProviderRuntime', () => {
     expect(vi.mocked(host.presentHostedLeaseNotice).mock.calls.filter(([notice]) => notice.phase === 'started')).toEqual([[
       expect.objectContaining({ controlSessionId: 'voice-global', providerId: 'realtime_example', phase: 'started' }),
     ]]);
-    expect(host.presentHostedLeaseNotice).toHaveBeenCalledWith(expect.objectContaining({
-      phase: 'expiring',
-    }));
+    expect(vi.mocked(host.presentHostedLeaseNotice).mock.calls.filter(([notice]) => notice.phase === 'expiring')).toEqual([[
+      expect.objectContaining({ phase: 'expiring' }),
+    ]]);
     await vi.waitFor(() => expect(host.presentHostedLeaseNotice).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'expired' }),
     ));

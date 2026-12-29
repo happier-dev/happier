@@ -22,8 +22,7 @@ export async function exportVoiceDiagnosticArtifact(input: Readonly<{
     if (!result.ok) throw new Error('voice_diagnostics_export_failed');
     throwIfAborted(input.signal);
     if (await input.isCurrent?.() === false) return 'cancelled';
-    await target.target.complete(result.name);
-    return 'completed';
+    return await target.target.complete(result.name);
   } finally {
     await target.target.cleanup();
   }

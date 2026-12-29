@@ -426,6 +426,67 @@ describe('DaemonSpeechStreamTunnelTransport', () => {
     })).rejects.toThrow('daemon_voice_inference_substream_aborted:application_dispatch_failed');
   });
 
+  it('settles an unanswered chunk when the stream is cancelled', async () => {
+    const { createDaemonSpeechStreamTunnelTransport } = await import('./DaemonSpeechStreamTunnelTransport');
+    const sent = createDeferred<void>();
+    let generation = 2;
+    const listeners = new Set<(event: { substreamId: string; frame: PeerTcpTunnelFrame }) => void>();
+    const detach = vi.fn();
+    const transport = createDaemonSpeechStreamTunnelTransport({
+      tunnelId: 'tun_voice',
+      stream: {
+        sendFrame: vi.fn(),
+        sendSubstreamDataFrame: async () => { sent.resolve(); },
+        onSubstreamFrame: listener => {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); detach(); };
+        },
+      },
+      controlTransport: {
+        startWithContentMode: async payload => ({ response: { ...startResponse(payload), generation: ++generation }, contentMode: 'plain' }),
+        finish: vi.fn(),
+        cancel: async ({ streamId, generation }) => ({ ok: true, streamId, generation }),
+      },
+      responseTimeoutMs: 200,
+    });
+    const start = () => transport.start({
+      requestId: 'request-1', packId: null, language: null,
+      format: { sampleRateHz: 16_000, channelCount: 1, bitsPerSample: 16, ffmpegCodec: 'pcm_s16le' },
+    });
+    const adapter = createDaemonSpeechStreamCarrierAdapter({
+      routeKind: 'loopback_direct',
+      binaryCapable: true,
+    });
+    const sendChunk = (generation: number) => transport.chunk({
+      streamId: 'stream-1', generation, seq: 0, compatibilityTransport: null,
+      carrierFrame: adapter.encodeInputAppendFrame({
+        streamId: 'stream-1', generation, seq: 0, pcm16Bytes: new Uint8Array([0, 0]),
+      }),
+    });
+    const acknowledge = (generation: number) => {
+      for (const listener of listeners) listener({
+        substreamId: `daemon.voiceInference.stt.stream-1.${generation}`,
+        frame: { v: 1, kind: 'data', tunnelId: 'tun_voice', direction: 'daemon_to_client', sequence: 0,
+          payload: new TextEncoder().encode(JSON.stringify({ ok: true, streamId: 'stream-1', generation, ackSeq: 0, events: [] })),
+        },
+      });
+    };
+
+    await start();
+    const chunk = sendChunk(3);
+    await sent.promise;
+    await transport.cancel({ streamId: 'stream-1', generation: 3 });
+    await expect(chunk).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+    expect(detach).toHaveBeenCalledOnce();
+
+    await start();
+    const next = sendChunk(4);
+    acknowledge(3);
+    acknowledge(4);
+    await expect(next).resolves.toMatchObject({ ok: true, generation: 4, ackSeq: 0 });
+    await transport.cancel({ streamId: 'stream-1', generation: 4 });
+  });
+
   it('resolves binary substream chunks with daemon-to-client partial and endpoint events', async () => {
     const transportMod = await loadModule('./DaemonSpeechStreamTunnelTransport');
     const createTransport = transportMod.createDaemonSpeechStreamTunnelTransport;

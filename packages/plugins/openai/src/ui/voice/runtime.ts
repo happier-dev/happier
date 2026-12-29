@@ -112,6 +112,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     }),
     safeMetadata: Object.freeze({
       model: preparation.model,
+      reuseProviderConfigOnReconnect: true,
       ...(preparation.admission.kind === 'custom' ? {} : { authExpiresAtMs: preparation.admission.auth.expiresAtMs }),
       ...(preparation.admission.kind !== 'hosted' ? {} : {
         billingMode: 'happier', expiresAtMs: preparation.admission.auth.expiresAtMs,

@@ -243,8 +243,11 @@ export function createDaemonSpeechStreamTunnelTransport(
   };
 
   const retire = () => {
-    detachListeners();
+    for (const waiter of pendingWaiters.values()) {
+      waiter.resolve({ ok: false, errorCode: 'cancelled', error: 'daemon_voice_inference_stream_cancelled' });
+    }
     pendingWaiters.clear();
+    detachListeners();
     terminalDisconnect = undefined;
     terminalFailure = null;
     started?.key?.bytes.fill(0);

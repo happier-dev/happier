@@ -80,7 +80,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { readSessionVoicePreferenceV1, readSessionVoiceSettingFieldV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { resolveSessionVoicePreference } from '@/voice/settings/resolveSessionVoicePreference';
 import { createVoiceSettingsCatalogClient } from '@/voice/credentials/bundledConversationClient';
-import { fetchVoiceSettingsCatalog, type VoiceCatalogRow } from '@/voice/settings/panels/realtime/voiceCatalog';
+import { fetchVoiceSettingsCatalog, readDeclaredVoiceSettingsCatalog } from '@/voice/settings/panels/realtime/voiceCatalog';
 import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import {
   projectExternalConversationVoiceDescriptor,
@@ -590,9 +590,9 @@ export function createExternalProtocol(
       ? work.voicePreference : undefined);
     const field = readSessionVoiceSettingFieldV1(declaration, preference?.settingFieldPath);
     const config = deepFreeze(parsed.data);
-    const client = field && isProviderConfigRecord(config)
+    let catalog = field ? readDeclaredVoiceSettingsCatalog(declaration) : null;
+    const client = field && !catalog && isProviderConfigRecord(config)
       ? createVoiceSettingsCatalogClient(providerId, () => config) : null;
-    let catalog: readonly VoiceCatalogRow[] | null = null;
     if (client) {
       try { catalog = await fetchVoiceSettingsCatalog(client, signal); }
       catch (error) { if (signal.aborted) throw error; }
@@ -660,7 +660,7 @@ export function createExternalProtocol(
     async prepare(prepareInput) {
       const capturedSnapshot = providerConfigByAttemptId.get(prepareInput.attemptId);
       providerConfigByAttemptId.delete(prepareInput.attemptId);
-      const read = prepareInput.reason === 'initial' && capturedSnapshot
+      const read = capturedSnapshot
         ? { kind: 'ready' as const, snapshot: capturedSnapshot }
         : await readProviderConfig(prepareInput.request, prepareInput.signal);
       if (read.kind === 'declined') return read;
@@ -761,6 +761,12 @@ export function createExternalProtocol(
           }));
           signal.throwIfAborted();
           if (!snapshot.isCurrent()) return { kind: 'declined' as const, code: 'voice_account_operation_cancelled' };
+          if (prepared.kind === 'prepared') {
+            const metadata = prepared.session.safeMetadata;
+            if (metadata && isProviderConfigRecord(metadata) && metadata.reuseProviderConfigOnReconnect === true) {
+              providerConfigByAttemptId.set(prepareInput.attemptId, snapshot);
+            }
+          }
           const preparedInstructionsFor = declaration.execution?.kind !== 'experimental_agent_session_realtime'
             ? attemptPreparationByAttemptId.get(prepareInput.attemptId)?.preparedInstructionsFor : undefined;
           return prepared.kind === 'prepared'

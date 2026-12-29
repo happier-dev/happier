@@ -499,7 +499,6 @@ export function createVoiceConversationController(
   };
 
   const releaseTerminalOwnership = (attempt: Attempt): void => {
-    attempt.unregisterDecisionLedger();
     attempt.abortController.abort();
     if (current === attempt) current = null;
   };
@@ -547,6 +546,7 @@ export function createVoiceConversationController(
     attempt: Attempt,
     reason: VoiceConnectionCloseReason,
   ): Promise<void> => {
+    attempt.unregisterDecisionLedger();
     void attempt.heldInput?.cancel().catch(() => undefined);
     disposeToolBarrier(attempt);
     clearInputOrigins(attempt);

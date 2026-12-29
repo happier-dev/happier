@@ -148,6 +148,7 @@ async function transcribeWithRegisteredSpeechProvider(input: Readonly<{
   try {
     return await input.runtime.transcribeRecordedAudio(input.providerId, {
       uri: input.params.uri,
+      webBlob: input.params.webBlob,
       providerConfig,
       ...(input.params.capturePurpose ? { capturePurpose: input.params.capturePurpose } : {}),
       // The attempt already captured its daemon; the registered speech upload
