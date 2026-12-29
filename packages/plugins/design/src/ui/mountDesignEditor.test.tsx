@@ -4170,6 +4170,16 @@ describe('Studio tools on a brand-new Work', () => {
         expect([...studio.host.querySelectorAll('[role=status]')].map(item => item.textContent)).toContain('Keep at least one format.');
     });
 
+    it.each([['a social format at its own pixel size', socialWork(), '1×', '1080 × 1350'],
+        ['a page at double its size', createPricingWork(), '2×', '2880 × 1800'],
+    ])('Export starts %s', async (_name, work, scale, size) => {
+        const studio = await mountBlank(openedAs(work));
+        await act(async () => studio.button('Export / Code').click());
+        await act(async () => studio.button('Image').click());
+        expect(studio.host.querySelector('[role=radiogroup][aria-label="Image scale"] [aria-checked=true]')?.textContent).toBe(scale);
+        expect(studio.host.querySelector('.dce-xp')?.textContent).toContain(size);
+    });
+
     it('keeps the formats bar off a Work without social sizes, and off frames that don\'t follow them', async () => {
         const web = await mountBlank(openedAs(createPricingWork()));
         expect(web.host.querySelector('[role=group][aria-label=Formats]')).toBeNull();

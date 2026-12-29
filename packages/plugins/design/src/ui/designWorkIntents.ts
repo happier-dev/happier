@@ -6,7 +6,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 
-import { DESIGN_FRAME_PRESETS } from '../artifacts/designFramePresets.js';
+import { DESIGN_FRAME_PRESETS, isDesignFramePreset } from '../artifacts/designFramePresets.js';
 import type { DesignLintResultV1 } from '../artifacts/designLint.js';
 import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
@@ -70,7 +70,7 @@ export function designAddedViewport(size: DesignViewportSize): DesignViewportsCh
     if (!valid) return null;
     // A size that came with one frame becomes a size for all.
     const own = work.viewports.find((viewport) => viewport.frameOnly && viewport.width === valid.width && viewport.height === valid.height);
-    if (own) return work.viewports.map((viewport) => viewport === own ? { ...designViewportSize(own), ...(isPreset(own.id) ? {} : valid) } : viewport);
+    if (own) return work.viewports.map((viewport) => viewport === own ? { ...designViewportSize(own), ...(isDesignFramePreset(own.id) ? {} : valid) } : viewport);
     let id = `vp-${valid.width}x${valid.height}`;
     for (let n = 2; work.viewports.some((viewport) => viewport.id === id); n++) id = `vp-${valid.width}x${valid.height}-${n}`;
     return [...work.viewports, { id, ...valid }];
@@ -82,7 +82,7 @@ export function designEditedViewport(id: string, size: DesignViewportSize): Desi
   return (work) => {
     const valid = validSize(size);
     const current = work.viewports.find((viewport) => viewport.id === id);
-    if (!valid || !current || isPreset(id)) return null;
+    if (!valid || !current || isDesignFramePreset(id)) return null;
     if (current.name === valid.name && current.width === valid.width && current.height === valid.height) return null;
     return work.viewports.map((viewport) => viewport.id === id ? { ...viewport, ...valid } : viewport);
   };
@@ -91,10 +91,6 @@ export function designEditedViewport(id: string, size: DesignViewportSize): Desi
 /** Turn a size on or off: the change behind each Formats row. */
 export function designToggledViewport(id: string): DesignViewportsChange {
   return (work) => designToggledViewports(work, id);
-}
-
-function isPreset(id: string) {
-  return DESIGN_FRAME_PRESETS.some((preset) => preset.id === id);
 }
 
 /** A preset's name in the App language; a Work stores the preset's own `name`. */
@@ -148,7 +144,7 @@ export function designToggledViewports(
   const current = work.viewports.find(viewport => viewport.id === id);
   if (current) {
     const { used, on, kept } = viewportUse(work, id);
-    if (!on && isPreset(id)) return work.viewports.map(viewport => viewport === current ? designViewportSize(viewport) : viewport);
+    if (!on && isDesignFramePreset(id)) return work.viewports.map(viewport => viewport === current ? designViewportSize(viewport) : viewport);
     if (kept || intent === 'enable') return null;
     return used
       ? work.viewports.map(viewport => viewport === current ? { ...viewport, frameOnly: true as const } : viewport)

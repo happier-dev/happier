@@ -6,6 +6,7 @@ import { designPngArchive, saveDesignFile } from './designDownload.js';
 import {
   DESIGN_CODE_EXPORT_FORMATS, DESIGN_RASTER_SCALES, DESIGN_TOKEN_EXPORT_FORMATS, designExportFormatFacts, type DesignRasterScale,
 } from '../../artifacts/designExport.js';
+import { isDesignFramePreset } from '../../artifacts/designFramePresets.js';
 import type { DesignLintChecksV1, DesignLintIssueV1 } from '../../artifacts/designLint.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
@@ -374,7 +375,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
 }) {
   const [pane, setPane] = useState<ExportPane>('Code');
   const [format, setFormat] = useState<ImageFormat>('png');
-  const [scale, setScale] = useState<DesignRasterScale>(2);
+  const [scale, setScale] = useState<DesignRasterScale>(() => isDesignFramePreset(placement.viewport.id) ? 1 : 2);
   const [quality, setQuality] = useState(90);
   const [transparentChoice, setTransparent] = useState(false);
   const [imageScope, setImageScope] = useState<ImageScope>('size');

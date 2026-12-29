@@ -15,6 +15,10 @@ export const DESIGN_FRAME_PRESETS = [
     { id: 'social-youtube-thumb', name: 'YouTube thumbnail', use: 'Video cover', width: 1280, height: 720 },
 ] as const satisfies readonly DesignFramePreset[];
 
+export function isDesignFramePreset(id: string): boolean {
+    return DESIGN_FRAME_PRESETS.some(preset => preset.id === id);
+}
+
 export function designPresetSafeZone(id: string): SafeZone | undefined {
     return DESIGN_FRAME_PRESETS.find((preset): preset is Extract<typeof DESIGN_FRAME_PRESETS[number], { safeZone: SafeZone }> =>
         preset.id === id && 'safeZone' in preset)?.safeZone;
