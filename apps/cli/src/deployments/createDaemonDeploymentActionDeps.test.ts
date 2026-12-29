@@ -4611,9 +4611,9 @@ describe('installed deployment storage and target composition', () => {
             return artifact ? { status: 200, data: artifact } : { status: 404, data: {} };
         });
         const writes = vi.fn();
-        vi.spyOn(axios, 'post').mockImplementation(async (url, body: { artifactIds: string[] }) => {
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
             if (new URL(url).pathname === '/v1/artifacts/read') return { status: 200, data: {
-                items: body.artifactIds.map(artifactId => ({ artifactId, ok: true, artifact: document(artifactId), recipientCensus: null })),
+                items: z.object({ artifactIds: z.array(z.string()) }).parse(body).artifactIds.map(artifactId => ({ artifactId, ok: true, artifact: document(artifactId), recipientCensus: null })),
             } };
             writes(url);
             throw new Error('Unexpected write');

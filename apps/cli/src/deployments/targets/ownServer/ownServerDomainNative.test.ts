@@ -708,7 +708,8 @@ it.each([
             const signal = new AbortController().signal;
             await machineNativeEffectAdmission.run({ operation: { operationId: 'cutover', kind: 'deploy', signal },
                 keys: [{ kind: 'dockerEngine', dockerEndpoint: 's0-docker-engine' }] }, async context => {
-                const routes = await readRoutes(request, { installationId: placement.installationId, affectedServices: ['web'], context, signal,
+                const routes = await readRoutes(request, { installationId: placement.installationId, affectedServices: ['web'],
+                    environmentOwner: environment.environment.owner, context, signal,
                     docker: { engineId: 's0-docker-engine', async run(args, nativeSignal, inputBytes) {
                         nativeSignal?.throwIfAborted();
                         // The shared Docker executable has no network writer.
