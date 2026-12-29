@@ -132,7 +132,7 @@ export type MachineSummaryStripProps = Readonly<{
  * The single owner of a machine's resource summary (MPG-20). Values, tone and lines are plan 20's: CPU is
  * percent in use, memory and disk are what is free (bars and rings fill by what is used, R9), a metric in
  * trouble takes its word or figure in tone, calm is ink. Unmeasured values show nothing, never "0"; a held
- * summary dims one step when stale. The strip keeps its height whatever it holds, so rows never move.
+ * summary keeps full strength when stale, the freshness line beside it says so. The strip keeps its height whatever it holds, so rows never move.
  */
 export const MachineSummaryStrip = React.memo(function MachineSummaryStrip(props: MachineSummaryStripProps) {
     const { theme } = useUnistyles();
@@ -150,13 +150,11 @@ export const MachineSummaryStrip = React.memo(function MachineSummaryStrip(props
     if (props.availability?.kind === 'monitoring_off') {
         return <Text testID={props.testID} numberOfLines={1} style={styles.label}>{t('machineVitals.monitoring.modes.off')}</Text>;
     }
-    // A failed watch or read keeps its values, one step dimmer: the freshness line says why (M-15).
-    const stale = props.availability?.kind === 'reporting' && (props.availability.freshness === 'stale' || props.availability.readStatus !== undefined);
-    if (props.layout === 'fact') return <MachineMemoryFact instruments={instruments} metric={props.metrics[0] === 'disk' ? 'disk' : 'memory'} stale={stale} testID={props.testID} />;
+    if (props.layout === 'fact') return <MachineMemoryFact instruments={instruments} metric={props.metrics[0] === 'disk' ? 'disk' : 'memory'} testID={props.testID} />;
     if (props.layout === 'columns' || props.layout === 'labelled-columns' || props.layout === 'readings') {
         return <MachineSummaryColumns instruments={instruments} metrics={props.metrics} summary={summary} shape={props.columns}
             labelled={props.layout === 'labelled-columns'} readings={props.layout === 'readings'} style={props.style}
-            readingFacts={props.readingFacts} stale={stale} testID={props.testID} />;
+            readingFacts={props.readingFacts} testID={props.testID} />;
     }
     // Held in a const so the narrowing reaches the instruments drawn below.
     const layout = props.layout;
@@ -176,7 +174,7 @@ export const MachineSummaryStrip = React.memo(function MachineSummaryStrip(props
             accessibilityLabel={accessibilityLabel}
             onLayout={props.layout === 'under' ? onLayout : undefined}
             style={[props.layout === 'tiles' ? styles.tiles : styles.row, props.layout === 'tiles' && props.fill ? styles.tilesFill : null, props.layout === 'inline' ? styles.inlineRow : null,
-                props.layout === 'under' ? styles.underRow : null, stale ? styles.stale : null]}
+                props.layout === 'under' ? styles.underRow : null]}
         >
             {shown.map(metric => (
                 <MachineSummaryInstrumentView
@@ -457,7 +455,6 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
     style: MachineSummaryStyle;
     readingFacts?: MachineSummaryStripProps['readingFacts'];
     shape?: MachineSummaryColumnsShape;
-    stale: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
@@ -470,7 +467,7 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
     const thresholds = props.readingFacts?.thresholds;
     return (
         <View testID={props.testID} accessible accessibilityLabel={describeMachineSummary(props.instruments, shown)}
-            style={[props.readings ? styles.readings : styles.columns, sized && !props.readings ? styles.sizeColumns : null, props.stale ? styles.stale : null]}>
+            style={[props.readings ? styles.readings : styles.columns, sized && !props.readings ? styles.sizeColumns : null]}>
             {shown.map(metric => {
                 const instrument = props.instruments?.[metric] ?? null;
                 const tone = instrument?.tone ?? 'calm';
@@ -559,7 +556,6 @@ export const MachineReportingColumnCaptions = React.memo(function MachineReporti
 const MachineMemoryFact = React.memo(function MachineMemoryFact(props: Readonly<{
     instruments: Readonly<Record<MachineSummaryMetric, MachineSummaryInstrument>> | null;
     metric: 'memory' | 'disk';
-    stale: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
@@ -571,7 +567,7 @@ const MachineMemoryFact = React.memo(function MachineMemoryFact(props: Readonly<
         : memory.tone === 'crit' ? theme.colors.state.attention.textForeground : theme.colors.text.secondary;
     const body = (
         <Text testID={props.testID} numberOfLines={1} accessible accessibilityLabel={memory.exact ?? undefined}
-            style={[stylesheet.fact, { color }, props.stale ? stylesheet.stale : null]}>
+            style={[stylesheet.fact, { color }]}>
             {label}
         </Text>
     );
@@ -678,9 +674,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     tilesFill: {
         flexGrow: 1,
-    },
-    stale: {
-        opacity: 0.55,
     },
     // The columns keep their width beside a long name: the name shortens first.
     columns: {
