@@ -481,12 +481,12 @@ export function McpServerMachinesAndDetails(
           : detail.onMachines.some(machine => machine.online === null) ? t('common.unknown') : undefined}
         emptyLabel={detail.folderScopeLabel ?? t('capabilities.mcp.detail.onNowhere')}
         defaultExpanded={rows.length > 0 && rows.length <= 6}
-        sectionAction={{
+        sectionAction={rows.length > 0 ? {
           label: t('capabilities.mcp.detail.test'),
           icon: 'play',
           busy: running,
           onPress: detail.testMachines,
-        }}
+        } : undefined}
       />
       {hasDetails ? (
         <ItemGroup header="none">

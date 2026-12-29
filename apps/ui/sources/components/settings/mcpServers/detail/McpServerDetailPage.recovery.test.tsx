@@ -264,6 +264,7 @@ describe('saved MCP detail recovery wiring', () => {
       const detail = current.tree.findByType(McpServerWhereAndTools).props.detail;
       expect(detail.reach.status).toBe('ready');
       expect(detail.onMachines).toEqual([]);
+      expect(current.tree.findByTestId('mcp.server.machines:action')).toBeNull();
       expect(current.tree.getTextContent()).not.toContain(t('capabilities.mcp.detail.onNowhere'));
       expect(current.tree.getTextContent()).not.toContain(t('capabilities.where.availableNowhere'));
       const machineScope = current.tree.findByTestId('mcp.server.machines:none');
