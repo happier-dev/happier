@@ -1338,30 +1338,43 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
     });
     it('interrupts actual speaking through the surface handler and ignores an absent control Session', async () => {
         const { lifecycle, speaking, sent, acknowledgeOutputCleared } = await createHarness();
-        const { createVoiceSurfaceActionHandlers } = await import('@/components/voice/surface/createVoiceSurfaceActionHandlers');
+        const { useVoiceAttemptControl } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { renderHook } = await import('@/dev/testkit');
+        const hook = await renderHook(() => useVoiceAttemptControl({ kind: 'global' }));
         try {
             expect(lifecycle.getSnapshot().status).toBe('connected');
             const quiescentMode = lifecycle.getSnapshot().mode;
-            speaking();
+            await act(async () => { speaking(); });
             await vi.waitFor(() => expect(lifecycle.getSnapshot().mode).toBe('speaking'));
             const sentBeforeInterrupt = sent().length;
-            await createVoiceSurfaceActionHandlers({ snapSessionId: null }).onBargeIn();
+            const speakingSnapshot = lifecycle.getSnapshot();
+            await act(async () => {
+                setVoiceSessionLifecycleController(null);
+                setVoiceSessionSnapshot({ ...speakingSnapshot, sessionId: null });
+            });
+            expect(hook.getCurrent().canBargeIn).toBe(false);
+            await act(async () => { await hook.getCurrent().onBargeIn(); });
             expect(lifecycle.getSnapshot().mode).toBe('speaking');
             expect(sent().slice(sentBeforeInterrupt)).toEqual([]);
-            setVoiceSessionLifecycleController(null);
-            await createVoiceSurfaceActionHandlers({ snapSessionId: 'session-original' }).onBargeIn();
+            await act(async () => setVoiceSessionSnapshot(speakingSnapshot));
+            expect(hook.getCurrent().canBargeIn).toBe(true);
+            await act(async () => { await hook.getCurrent().onBargeIn(); });
             await Promise.resolve();
             expect(lifecycle.getSnapshot().mode).toBe('speaking');
             expect(sent().slice(sentBeforeInterrupt)).toEqual([]);
-            setVoiceSessionLifecycleController(lifecycle);
-            await createVoiceSurfaceActionHandlers({ snapSessionId: 'session-original' }).onBargeIn();
+            await act(async () => setVoiceSessionLifecycleController(lifecycle));
+            await act(async () => { await hook.getCurrent().onBargeIn(); });
             await vi.waitFor(() => expect(sent().slice(sentBeforeInterrupt)).toEqual([
                 { type: 'response.cancel' }, { type: 'output_audio_buffer.clear' },
             ]));
             expect(lifecycle.getSnapshot().mode).toBe('speaking');
-            acknowledgeOutputCleared();
+            await act(async () => { acknowledgeOutputCleared(); });
             await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: quiescentMode }));
-        } finally { setVoiceSessionLifecycleController(lifecycle); await lifecycle.dispose(); }
+        } finally {
+            setVoiceSessionLifecycleController(lifecycle);
+            await hook.unmount();
+            await lifecycle.dispose();
+        }
     });
     it.each(['ended', 'history', 'recovery', 'companion'] as const)('opens $0 through the real default Action and the mounted workspace', async scenario => {
         const { lifecycle, serverId, providerId, rejectCredentials } = await createHarness();
