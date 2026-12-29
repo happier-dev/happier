@@ -215,7 +215,9 @@ function lifecycleSentence(
 function formatVerificationTraffic(
   count: number, window: Readonly<{ since: number; until: number }>, locale: string, nowMs: number, text: Translate,
 ) {
-  return text('plugins.telemetry.exceptions.verification.observedTraffic', '{count} observed requests · {from} to {to}')
+  return (count === 1
+    ? text('plugins.telemetry.exceptions.verification.observedTraffic.one', '{count} observed request · {from} to {to}')
+    : text('plugins.telemetry.exceptions.verification.observedTraffic', '{count} observed requests · {from} to {to}'))
     .replace('{count}', formatCount(locale, count, 'plain'))
     .replace('{from}', formatTimestamp(locale, window.since, 'absolute', nowMs))
     .replace('{to}', formatTimestamp(locale, window.until, 'absolute', nowMs));

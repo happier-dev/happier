@@ -120,6 +120,7 @@
   "plugins.telemetry.exceptions.verification.inconclusive": "Verificación de la corrección no concluyente",
   "plugins.telemetry.exceptions.verification.noTraffic": "No se han observado solicitudes para {version} desde que se resolvió la incidencia.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} solicitudes observadas · de {from} a {to}",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one": "{count} solicitud observada · de {from} a {to}",
   "plugins.telemetry.exceptions.verification.recurred": "La incidencia volvió a producirse después de resolverse",
   "plugins.telemetry.exceptions.verification.verified": "Sin recurrencias desde {version}",
   "plugins.telemetry.exceptions.waterfall": "Cronología de la solicitud",

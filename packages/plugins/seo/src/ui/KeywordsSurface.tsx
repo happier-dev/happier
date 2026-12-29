@@ -39,7 +39,7 @@ import {
 } from './keywordModel.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoReadFailure } from './SeoReadFailure.js';
-import { formatDay, type SeoAgentIntent } from './model.js';
+import { clicksText, formatDay, impressionsText, type SeoAgentIntent } from './model.js';
 import { SOURCE_NAMES } from './sources.js';
 import { useSeoWords } from './useSeoWords.js';
 import type { SeoWords } from './words.js';
@@ -199,14 +199,15 @@ type Tracking = Awaited<ReturnType<typeof readPlacedSiteKeywordTracking>>;
 const formatChange = (value: number | null | undefined, locale: string) => value == null ? ''
   : ` (${value > 0 ? '+' : ''}${formatSeoNumber(Math.round(value * 10) / 10, locale)})`;
 
-function keywordDetails(term: KeywordTracking['terms'][number], { text, locale }: SeoWords) {
+function keywordDetails(term: KeywordTracking['terms'][number], words: SeoWords) {
+  const { text, locale } = words;
   const { current, delta } = term;
   if (!current) return term.coverage === 'pending' ? text('plugins.seo.ui.awaitingSearchData', 'waiting for search data') : text('plugins.seo.ui.notObserved', 'not seen in search yet');
   const metrics = [
     current.position === null ? null
       : `${text('plugins.seo.ui.position3', 'position {value}', { value: formatSeoNumber(Number(current.position.toFixed(1)), locale) })}${formatChange(delta?.position, locale)}`,
-    `${text('plugins.seo.ui.clicks2', '{count} clicks', { count: formatSeoNumber(current.clicks, locale) })}${formatChange(delta?.clicks, locale)}`,
-    `${text('plugins.seo.ui.impressions2', '{count} impressions', { count: formatSeoNumber(current.impressions, locale) })}${formatChange(delta?.impressions, locale)}`,
+    `${clicksText(current.clicks, words)}${formatChange(delta?.clicks, locale)}`,
+    `${impressionsText(current.impressions, words)}${formatChange(delta?.impressions, locale)}`,
   ].filter(Boolean).join(', ');
   return term.coverage === 'omitted' ? `${metrics} · ${text('plugins.seo.ui.priorPeriodNotObserved', 'not seen in the 28 days before')}` : metrics;
 }

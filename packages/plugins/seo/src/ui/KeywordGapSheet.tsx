@@ -11,6 +11,7 @@ import { normalizeKeyword, type SeoKeywordList } from './keywordModel.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
 import { MarketFields, missingNote, useResearchMarket } from './MarketFields.js';
 import { useDataForSeoAccount, useDataForSeoResearch } from './useDataForSeoResearch.js';
+import { SECTION_AIR } from './parts.js';
 import { formatSeoNumber } from './seoIntlCache.js';
 import type { SeoFailure } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
@@ -109,7 +110,7 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
           <ItemGroup title={text('plugins.seo.ui.keywordOpportunities', 'Keyword opportunities')}>
             {lists.length > 1 || !selected ? (
               <ContentInset>
-                <Stack gap="small">
+                <Stack gap="small" style={SECTION_AIR}>
                   {lists.length > 1 ? <Select label={text('plugins.seo.ui.addToKeywordList', 'Add to keyword list')} presentation="field"
                     options={lists.map(list => ({ value: list.id, label: list.name }))}
                     value={selected?.id ?? ''} disabled={busy} onChange={value => setListId(String(value))} /> : null}

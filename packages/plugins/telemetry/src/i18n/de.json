@@ -120,6 +120,7 @@
   "plugins.telemetry.exceptions.verification.inconclusive": "Fehlerbehebung nicht eindeutig bestätigt",
   "plugins.telemetry.exceptions.verification.noTraffic": "Seit der Behebung wurden keine Anfragen für {version} beobachtet.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} beobachtete Anfragen · {from} bis {to}",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one": "{count} beobachtete Anfrage · {from} bis {to}",
   "plugins.telemetry.exceptions.verification.recurred": "Das Problem ist nach der Behebung erneut aufgetreten",
   "plugins.telemetry.exceptions.verification.verified": "Seit {version} nicht erneut aufgetreten",
   "plugins.telemetry.exceptions.waterfall": "Zeitlicher Ablauf der Anfrage",

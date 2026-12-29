@@ -117,6 +117,9 @@ export function measureText(
   return '—';
 }
 
+/** Whether a count is said as one: "1 visit", not "1 visits". */
+export const isOne = (measure: SeoMeasure): boolean => measure.kind === 'measured' && measure.value === 1;
+
 export const formatCount = (value: number, locale?: string): string => formatSeoNumber(Math.round(value), locale);
 
 /** A rate that only exists when both sides were measured and the base is not zero. */

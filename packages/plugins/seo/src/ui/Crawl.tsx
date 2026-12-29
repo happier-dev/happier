@@ -53,6 +53,7 @@ export function SeoLinkGraph(
       description={
         props.pages === null
           ? text('plugins.seo.ui.crawlTheSiteToCheck', 'Crawl the site to check its links.')
+          : props.pages === 1 ? text('plugins.seo.ui.readFromThe1PageAlready', 'Read from the one page already crawled. Checking links costs no new requests.')
           : text('plugins.seo.ui.readFromThePagesAlready', 'Read from the {count} pages already crawled. Checking links costs no new requests.', { count: formatSeoNumber(props.pages, words.locale) })
       }
       testID="seo-link-graph"

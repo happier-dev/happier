@@ -120,6 +120,7 @@
   "plugins.telemetry.exceptions.verification.inconclusive": "La verificació de la correcció no és concloent",
   "plugins.telemetry.exceptions.verification.noTraffic": "No s’ha observat cap petició per a {version} des que es va resoldre.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} peticions observades · de {from} a {to}",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one": "{count} petició observada · de {from} a {to}",
   "plugins.telemetry.exceptions.verification.recurred": "La incidència ha reaparegut després de resoldre-la",
   "plugins.telemetry.exceptions.verification.verified": "No ha reaparegut des de {version}",
   "plugins.telemetry.exceptions.waterfall": "Cronologia de la petició",

@@ -120,6 +120,7 @@
   "plugins.telemetry.exceptions.verification.inconclusive": "Verifica della correzione non conclusiva",
   "plugins.telemetry.exceptions.verification.noTraffic": "Nessuna richiesta rilevata per {version} dopo la risoluzione.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} richieste rilevate · da {from} a {to}",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one": "{count} richiesta rilevata · da {from} a {to}",
   "plugins.telemetry.exceptions.verification.recurred": "Il problema si è ripresentato dopo la risoluzione",
   "plugins.telemetry.exceptions.verification.verified": "Nessuna ricomparsa dalla versione {version}",
   "plugins.telemetry.exceptions.waterfall": "Cronologia della richiesta",

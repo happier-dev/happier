@@ -4,7 +4,7 @@
  */
 import { crawlerPurposes } from '../robots.js';
 import { seoCrawlGroup, type SeoFindingGroup } from '../checkRegistry.js';
-import type { SeoIssue } from './model.js';
+import { pagesText, type SeoIssue } from './model.js';
 import { formatSeoTime, formatSeoDate } from './seoIntlCache.js';
 import { ENGLISH_WORDS, type SeoWords } from './words.js';
 
@@ -309,13 +309,15 @@ export function indexNowReceipts(
 /** One host's receipt in words, and whether the person can retry it. 202 means accepted for processing, not indexed. */
 export function receiptLine(
   host: SeoIndexNowHost,
-  { text }: SeoWords = ENGLISH_WORDS,
+  words: SeoWords = ENGLISH_WORDS,
 ): Readonly<{
   text: string;
   tone: 'neutral' | 'warning' | 'danger';
   retry: boolean;
 }> {
-  const pages = text('plugins.seo.ui.ofPages2', '{part} of {total} pages', { part: host.submitted, total: host.total });
+  const { text } = words;
+  const pages = host.total === 1 ? text('plugins.seo.ui.of1Page2', '{part} of 1 page', { part: host.submitted })
+    : text('plugins.seo.ui.ofPages2', '{part} of {total} pages', { part: host.submitted, total: host.total });
   switch (host.code) {
     case 'indexnow_key_mismatch':
       return { text: text('plugins.seo.ui.thePublishedIndexnowKeyDoes', 'The published IndexNow key does not match the site setting.'), tone: 'danger', retry: true };
@@ -327,7 +329,7 @@ export function receiptLine(
   switch (host.status) {
     case 'accepted':
       return {
-        text: `${text('plugins.seo.ui.pages2', '{count} pages', { count: host.total })} · ${host.httpStatus === 200 ? '200 OK' : text('plugins.seo.ui.acceptedForProcessing', 'Accepted for processing')}`,
+        text: `${pagesText(host.total, words)} · ${host.httpStatus === 200 ? '200 OK' : text('plugins.seo.ui.acceptedForProcessing', 'Accepted for processing')}`,
         tone: 'neutral',
         retry: false,
       };

@@ -120,6 +120,7 @@
   "plugins.telemetry.exceptions.verification.inconclusive": "Проверка исправления не дала однозначного результата",
   "plugins.telemetry.exceptions.verification.noTraffic": "После исправления не зарегистрировано запросов для версии {version}.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "Зарегистрировано запросов: {count} · с {from} по {to}",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one": "Зарегистрировано запросов: {count} · с {from} по {to}",
   "plugins.telemetry.exceptions.verification.recurred": "Проблема повторилась после исправления",
   "plugins.telemetry.exceptions.verification.verified": "Проблема не повторялась с версии {version}",
   "plugins.telemetry.exceptions.waterfall": "Хронология запроса",

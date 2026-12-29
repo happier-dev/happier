@@ -1150,7 +1150,7 @@ describe('the site surface', () => {
       if (localId !== SEO_ACTION_IDS.crawlDiff) return boundary.executeAction(call);
       const { crawlId, after } = call.input as { crawlId: string; after?: string };
       return json({ crawlId, previousCrawlId: 'earlier', banners: [], nextCursor: after ? null : 'next',
-        counts: { critical: after ? 1 : 0, warning: 0, info: 0 },
+        counts: { critical: after ? 1 : 0, warning: after ? 0 : 1, info: 0 },
         changes: after ? [{ code: 'became_noindex', severity: 'Critical', url: 'https://fathom.dev/later-regression',
           previous: null, current: null }] : [] });
     });
@@ -1174,10 +1174,10 @@ describe('the site surface', () => {
       (action as { localId?: string }).localId === SEO_ACTION_IDS.crawlDiff);
     await vi.waitFor(() => expect(diffRequests()).toHaveLength(1));
     expect(mounted.text()).not.toContain('/later-regression');
-    expect(mounted.text()).toContain('0 critical, 0 warnings, 0 info in the pages loaded so far.');
+    expect(mounted.text()).toContain('0 critical, 1 warning, 0 info in the pages loaded so far.');
     await mounted.pressByName('Load more changes');
     await settle(mounted, '/later-regression');
-    expect(mounted.text()).toContain('1 critical, 0 warnings, 0 info.');
+    expect(mounted.text()).toContain('1 critical, 1 warning, 0 info.');
     expect(mounted.text()).toContain('/later-regression');
     expect(diffRequests()).toHaveLength(2);
   });
@@ -3480,8 +3480,9 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     { scenario: 'when the Social Action catalog returns unknown_action', goal: null,
       discoveryRefusal: 'invalid_parameters' },
     { scenario: 'with a Site goal and Social', goal: 'subscription' },
+    { scenario: 'with a Site goal and one visit', goal: 'subscription', one: true },
     { scenario: 'with a Site goal and a temporary Social navigation failure', goal: 'subscription', outage: true },
-  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, discoveryRefusal, outage }) => {
+  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, discoveryRefusal, outage, one }) => {
     const boundary = handlers(false, []);
     let socialUnavailable = outage;
     const openSurface = vi.fn(async () => {
@@ -3508,11 +3509,11 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         return json({
           ok: true, result: { rows: [
             { channel: 'ai_referrals', entries: 17 },
-            { channel: 'social_referrals', entries: 5 },
+            { channel: 'social_referrals', entries: one ? 1 : 5 },
           ], ...(attribution ? { attribution: {
             since: 0, until: 1, observedEntries: 5,
-            posts: [{ postKey: publicationKey, siteClicks: 3, cohortLandings: 2,
-              goals: attribution.goalEvents.map(event => ({ event, count: 0 })) }],
+            posts: [{ postKey: publicationKey, siteClicks: one ? 1 : 3, cohortLandings: 2,
+              goals: attribution.goalEvents.map(event => ({ event, count: one ? 1 : 0 })) }],
           } } : {}) },
         });
       }
@@ -3522,8 +3523,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
     await vi.waitFor(() => {
-      expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toContain('17');
-      expect(mounted!.byTestId('seo-referrals-social')?.textContent).toContain('5');
+      expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toContain('17visits');
+      expect(mounted!.byTestId('seo-referrals-social')?.textContent).toMatch(one ? /1visit(?!s)/u : /5visits/u);
     });
     expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—');
     const analyticsCalls = executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'));
@@ -3539,7 +3540,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       .toHaveLength(0);
     expect(openSurface).not.toHaveBeenCalled();
     if (!goal) expect(mounted.text()).toContain('Choose a goal');
-    const postLine = goal ? '3 visits · 0 conversions' : '3 visits';
+    const postLine = one ? '1 visit · 1 conversionOpen post' : goal ? '3 visits · 0 conversions' : '3 visits';
     const destination = expect.objectContaining({ view: { pluginId: 'happier.social', localId: 'posts' }, input: { publicationKey } });
     expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain(postLine);
     await mounted.pressByName('Open post');
@@ -3794,18 +3795,20 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const prior = { windowStart: '2026-10-11', windowEnd: '2026-11-07' };
     const list = { id: 'list-1', name: 'Site terms', terms: [
       { id: 'term-1', keyword: 'growth', priority: 1, source: 'manual' as const },
+      { id: 'term-2', keyword: 'retention', priority: 1, source: 'manual' as const },
     ] };
     const site = { ...SITES[0]!, gscProperty: property, keywordAttachments: [
       { listId: list.id, targets: [{ termId: 'term-1', targetUrl: 'https://fathom.dev/pricing' }] },
     ] };
-    const query = (window: typeof current, clicks: number, impressions: number, position: number): GrowthRow => ({
-      kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'query', window), 'growth'),
-      value: { ...window, property, dimension: 'query', key: 'growth', clicks, impressions, position, ctr: clicks / impressions },
+    const query = (window: typeof current, clicks: number, impressions: number, position: number, key = 'growth'): GrowthRow => ({
+      kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'query', window), key),
+      value: { ...window, property, dimension: 'query', key, clicks, impressions, position, ctr: clicks / impressions },
     });
     const retained: GrowthRow[] = [
       { kind: 'site', id: growthGscSyncStateRowId(property), value: { ...current, property, syncedAt: NOW } },
       query(prior, 234, 2_320, 11),
       query(current, 1_234, 9_600, 8.5),
+      query(current, 1, 1, 4, 'retention'),
     ];
     type Placement = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
     const providerFetch = vi.fn(() => { throw new Error('Viewing retained evidence must not contact the provider'); });
@@ -3846,6 +3849,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         expect(mounted!.text()).toContain('Search Console: 8 nov. – 5 déc. compared with 11 oct. – 7 nov.');
         expect(mounted!.text()).toContain('Google: position 8,5 (-2,5)');
         expect(mounted!.text()).toContain('1\u202f234 clicks (+1\u202f000), 9\u202f600 impressions (+7\u202f280)');
+        expect(mounted!.text()).toMatch(/1 click(?!s).*, 1 impression(?!s)/u);
         expect(mounted!.text()).toContain('Competing pages appear after the next Search Console sync.');
       });
       expect(mounted.text()).not.toContain('2026-1');

@@ -109,7 +109,8 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
               icon="list"
               detail={String(list.terms)}
               selected={props.keywords!.selectedId === list.id}
-              accessibilityLabel={text('plugins.seo.ui.keywords2', '{name}, {count} keywords', { name: list.name, count: list.terms })}
+              accessibilityLabel={list.terms === 1 ? text('plugins.seo.ui.1Keyword', '{name}, 1 keyword', { name: list.name })
+                : text('plugins.seo.ui.keywords2', '{name}, {count} keywords', { name: list.name, count: list.terms })}
               onPress={() => props.keywords!.onSelect(list.id)}
             />
           ))}

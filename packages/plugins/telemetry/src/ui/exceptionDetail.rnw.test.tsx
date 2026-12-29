@@ -558,6 +558,10 @@ describe('the Happier exception detail', () => {
     await expect(page.getByText('No recurrence since v1.42')).resolves.toBeDefined();
     expect(document.body.textContent).toContain('1,284 observed requests');
 
+    await mount({ ...own, detailData: { ...fixed, fingerprint, v: 1, fixVerification: { status: 'verified', requestCount: 1,
+      window: { since: record.resolution.atMs, until: NOW } } } } as JsonValue, okRead);
+    expect(document.body.textContent).toContain('1 observed request ·');
+
     const unavailable = await mount({ ...shared, detailData: {
       ...fixed, v: 1, fixVerification: { status: 'inconclusive', reason: 'history_unavailable' },
     } } as JsonValue, okRead);

@@ -3,7 +3,7 @@
  * the site's attached lists with this site's target pages, and Search & add keywords with AI, whose result can be
  * undone exactly. Typed props only; the surfaces read and write through `seo/keywords/list|save`.
  */
-import { SECTION_INSET } from './parts.js';
+import { SECTION_AIR, SECTION_INSET } from './parts.js';
 import { useSeoWords } from './useSeoWords.js';
 import * as React from 'react';
 import {
@@ -64,7 +64,7 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
       testID="seo-keywords-ai"
     >
       <ContentInset>
-        <Stack gap="medium">
+        <Stack gap="medium" style={SECTION_AIR}>
           <TextField
             label={text('plugins.seo.ui.whatToLookFor', 'What to look for')}
             value={props.prompt}

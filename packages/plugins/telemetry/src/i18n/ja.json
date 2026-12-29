@@ -120,6 +120,7 @@
   "plugins.telemetry.exceptions.verification.inconclusive": "修正を検証できませんでした",
   "plugins.telemetry.exceptions.verification.noTraffic": "解決後、バージョン {version} でリクエストは観測されていません。",
   "plugins.telemetry.exceptions.verification.observedTraffic": "観測されたリクエスト {count} 件 · {from}～{to}",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one": "観測されたリクエスト {count} 件 · {from}～{to}",
   "plugins.telemetry.exceptions.verification.recurred": "解決後にイシューが再発しました",
   "plugins.telemetry.exceptions.verification.verified": "バージョン {version} 以降、再発なし",
   "plugins.telemetry.exceptions.waterfall": "リクエストのタイムライン",

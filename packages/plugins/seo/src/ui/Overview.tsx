@@ -348,7 +348,8 @@ export function SeoDeployPopoverBody(
               tone={marker.critical > 0 ? 'danger' : 'neutral'}
               value={String(marker.critical)}
             />
-            <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.criticalIssues', 'critical issues')} />
+            <Text variant="meta" tone="secondary" value={marker.critical === 1
+              ? text('plugins.seo.ui.criticalIssue', 'critical issue') : text('plugins.seo.ui.criticalIssues', 'critical issues')} />
           </Stack>
         ) : null}
         {marker.impressionsChange ? (
@@ -727,7 +728,8 @@ function HealthSection(
         <Item
           title={
             running.done !== null && running.total !== null
-              ? text('plugins.seo.ui.ofPages', '{label} · {done} of {total} pages', { label: running.label, done: running.done, total: running.total })
+              ? running.total === 1 ? text('plugins.seo.ui.of1Page', '{label} · {done} of 1 page', { label: running.label, done: running.done })
+                : text('plugins.seo.ui.ofPages', '{label} · {done} of {total} pages', { label: running.label, done: running.done, total: running.total })
               : `${running.label}…`
           }
           busy

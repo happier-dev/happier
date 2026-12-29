@@ -83,6 +83,12 @@ export function formatMoment(
 export const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
 export const pagesText = (count: number, { text, locale }: SeoWords) =>
   count === 1 ? text('plugins.seo.ui.1Page', '1 page') : text('plugins.seo.ui.pages2', '{count} pages', { count: formatSeoNumber(count, locale) });
+export const clicksText = (count: number, { text, locale }: SeoWords) => count === 1
+  ? text('plugins.seo.ui.click2', '{count} click', { count: formatSeoNumber(count, locale) })
+  : text('plugins.seo.ui.clicks2', '{count} clicks', { count: formatSeoNumber(count, locale) });
+export const impressionsText = (count: number, { text, locale }: SeoWords, shown = formatSeoNumber(count, locale)) => Math.abs(count) === 1
+  ? text('plugins.seo.ui.impression2', '{count} impression', { count: shown })
+  : text('plugins.seo.ui.impressions2', '{count} impressions', { count: shown });
 
 /** A page as a path when it is on the site, so rows read `/pricing` rather than the whole URL. */
 export function pagePath(url: string, baseUrl?: string): string {
@@ -781,7 +787,7 @@ export function queryRow(row: SeoReport['queries'][number], metric?: SeoKeywordM
 export function searchPageRow(row: SeoReport['pages'][number], baseUrl?: string,
   { text, locale }: SeoWords = ENGLISH_WORDS): SeoPageRow {
   return { id: row.key, path: pagePath(row.key, baseUrl),
-    detail: text('plugins.seo.ui.impressions2', '{count} impressions', { count: formatCompact(row.impressions, locale) }),
+    detail: impressionsText(row.impressions, { text, locale }, formatCompact(row.impressions, locale)),
     fact: text('plugins.seo.ui.ctr', '{percent}% CTR', { percent: oneDecimal(row.ctr * 100, locale) }) };
 }
 

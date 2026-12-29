@@ -13,6 +13,7 @@ import { useSeoReadRecovery } from './historyReads.js';
 import { chartDays, type SeoAgentIntent, type SeoReport } from './model.js';
 import { SeoReferrals, type SeoReferralColumn, type SeoReferralPost } from './Referrals.js';
 import {
+  isOne,
   measured,
   optionalFailure,
   unknown,
@@ -160,13 +161,16 @@ export function SeoSiteReferrals(
       ? unknown('analytics', 'notInstalled')
       : unknown('analytics', 'noData');
 
+  const clicks = sum(google, bing);
+  const visitsUnit = (total: SeoMeasure) => isOne(total)
+    ? text('plugins.seo.ui.visit2', 'visit') : text('plugins.seo.ui.visits2', 'visits');
   const columns: readonly SeoReferralColumn[] = [
     {
       id: 'organic',
       title: text('plugins.seo.ui.organicSearch', 'Organic search'),
       line: text('plugins.seo.ui.clicksFromSearchResults', 'Clicks from search results'),
-      total: sum(google, bing),
-      unit: text('plugins.seo.ui.clicks3', 'clicks'),
+      total: clicks,
+      unit: isOne(clicks) ? text('plugins.seo.ui.click3', 'click') : text('plugins.seo.ui.clicks3', 'clicks'),
       rows: [
         { name: 'Google', value: google },
         { name: 'Bing', value: bing },
@@ -178,7 +182,7 @@ export function SeoSiteReferrals(
       title: text('plugins.seo.ui.aiReferrals', 'AI referrals'),
       line: text('plugins.seo.ui.visitsFromAiAnswersAnd', 'Visits from AI answers and assistants'),
       total: analytics('ai'),
-      unit: text('plugins.seo.ui.visits2', 'visits'),
+      unit: visitsUnit(analytics('ai')),
       rows: [],
       signups,
     },
@@ -187,7 +191,7 @@ export function SeoSiteReferrals(
       title: text('plugins.seo.ui.socialReferrals', 'Social referrals'),
       line: text('plugins.seo.ui.visitsFromPostsAndProfiles', 'Visits from posts and profiles'),
       total: analytics('social'),
-      unit: text('plugins.seo.ui.visits2', 'visits'),
+      unit: visitsUnit(analytics('social')),
       rows: [],
       signups,
     },

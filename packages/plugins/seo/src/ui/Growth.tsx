@@ -264,6 +264,9 @@ function CloseToPageOne(props: GrowthWithReport) {
     }),
     [onOptimize, props.onReadKeyword, props.keywordBusy, text],
   );
+  const total = props.view.closeToPageOneTotal;
+  const searchLabel = total === 1 ? text('plugins.seo.ui.search1Query', 'Search 1 query')
+    : text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: total });
   return (
     <Collection
       testID="seo-close-to-page-one"
@@ -278,8 +281,8 @@ function CloseToPageOne(props: GrowthWithReport) {
       useRowActions={useRowActions}
       header={filterHeader(filter)}
       search={{
-        label: text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: props.view.closeToPageOneTotal }),
-        placeholder: text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: props.view.closeToPageOneTotal }),
+        label: searchLabel,
+        placeholder: searchLabel,
         value: props.search,
         onValueChange: props.onSearchChange,
         conditions: filter,
@@ -476,6 +479,8 @@ function Playbooks(props: SeoPlaybooksProps) {
     }),
     [onInstall, onRun, props.installing, props.loading, text],
   );
+  const searchLabel = props.total === 1 ? text('plugins.seo.ui.search1Playbook', 'Search 1 playbook')
+    : text('plugins.seo.ui.searchPlaybooks', 'Search {count} playbooks', { count: props.total });
   return (
     <Stack gap="small" testID="seo-playbooks">
       <ItemGroup
@@ -528,8 +533,8 @@ function Playbooks(props: SeoPlaybooksProps) {
         minDetailWidth={320}
         preferredListRatio={1}
         search={{
-          label: text('plugins.seo.ui.searchPlaybooks', 'Search {count} playbooks', { count: props.total }),
-          placeholder: text('plugins.seo.ui.searchPlaybooks', 'Search {count} playbooks', { count: props.total }),
+          label: searchLabel,
+          placeholder: searchLabel,
           value: props.search,
           onValueChange: props.onSearchChange,
           width: 'fill',

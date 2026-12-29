@@ -125,7 +125,9 @@ export function AiMentionsSheet({ domain, onClose }: Readonly<{
         {measured?.kind === 'mentions' ? (
           <ItemGroup title={text('plugins.seo.ui.aiMentions', 'AI mentions')}
             description={measured.successfulRuns
-              ? text('plugins.seo.ui.mentionedForMeasuredQuestions', 'Mentioned for {mentioned} of {measured} measured questions.',
+              ? measured.successfulRuns === 1
+                ? text('plugins.seo.ui.mentionedFor1MeasuredQuestion', 'Mentioned for {mentioned} of 1 measured question.', { mentioned: measured.mentionedRuns })
+                : text('plugins.seo.ui.mentionedForMeasuredQuestions', 'Mentioned for {mentioned} of {measured} measured questions.',
                 { mentioned: measured.mentionedRuns, measured: measured.successfulRuns })
               : text('plugins.seo.ui.noQuestionCouldBeMeasured', 'No question could be measured.')}>
             {measured.runs.map(row => row.status === 'measured' ? (

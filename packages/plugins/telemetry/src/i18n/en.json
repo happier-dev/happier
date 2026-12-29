@@ -120,6 +120,7 @@
   "plugins.telemetry.exceptions.verification.inconclusive": "Fix verification inconclusive",
   "plugins.telemetry.exceptions.verification.noTraffic": "No requests observed for {version} since resolution.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} observed requests · {from} to {to}",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one": "{count} observed request · {from} to {to}",
   "plugins.telemetry.exceptions.verification.recurred": "The issue recurred after resolution",
   "plugins.telemetry.exceptions.verification.verified": "No recurrence since {version}",
   "plugins.telemetry.exceptions.waterfall": "Request timeline",

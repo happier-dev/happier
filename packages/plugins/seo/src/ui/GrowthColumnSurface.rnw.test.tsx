@@ -119,7 +119,7 @@ it('updates the Keywords navigation when the Account library changes', async () 
   });
   const button = () => Array.from(document.querySelectorAll('[role=button],button'))
     .find(element => element.getAttribute('aria-label')?.includes('Winter'));
-  expect(button()?.getAttribute('aria-label')).toContain('1 keywords');
+  expect(button()?.getAttribute('aria-label')).toMatch(/1 keyword$/u);
   terms = [...terms, 'launch'];
   await act(async () => { for (const notify of listeners) notify({ kind: 'collection', collectionId: keywordLists.id }); });
   expect(button()?.getAttribute('aria-label')).toContain('2 keywords');

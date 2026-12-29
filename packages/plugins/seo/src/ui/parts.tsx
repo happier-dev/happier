@@ -15,8 +15,11 @@ import {
 } from '@happier-dev/plugin-ui';
 import type { SeoSeverity, SeoStateWord } from './model.js';
 
-/** Content that isn't a row lines up with its section's title. */
-export const SECTION_INSET = { paddingHorizontal: 16 } as const;
+/** Content that isn't a row stands off its section's rule and off the rows around it, as a row does by itself. */
+export const SECTION_AIR = { paddingVertical: 12 } as const;
+
+/** The same content lined up with its section's title. */
+export const SECTION_INSET = { paddingHorizontal: 16, ...SECTION_AIR } as const;
 
 /** A list's filters open from its search field; a condition the list itself fixes is not counted as chosen. */
 export function filterHeader(filter: CollectionFilter): NonNullable<CollectionProps<unknown>['header']> {

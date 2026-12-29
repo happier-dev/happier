@@ -120,6 +120,7 @@
   "plugins.telemetry.exceptions.verification.inconclusive": "修正驗證結果未定",
   "plugins.telemetry.exceptions.verification.noTraffic": "自問題解決以來，未觀察到 {version} 的任何請求。",
   "plugins.telemetry.exceptions.verification.observedTraffic": "觀察到 {count} 筆請求 · {from} 至 {to}",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one": "觀察到 {count} 筆請求 · {from} 至 {to}",
   "plugins.telemetry.exceptions.verification.recurred": "問題在解決後再次發生",
   "plugins.telemetry.exceptions.verification.verified": "自 {version} 起未再發生",
   "plugins.telemetry.exceptions.waterfall": "請求時間軸",

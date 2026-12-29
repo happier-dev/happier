@@ -75,7 +75,8 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
       } } : {})}
       social={social === null ? null : {
         rows: SOCIAL_VIEWS.map((view) => ({ ...view, title: socialTitles[view.id],
-          ...(view.id === 'queue' && social.needYou ? { attention: text('plugins.seo.ui.needYou', '{count} need you', { count: social.needYou }) } : {}) })),
+          ...(view.id === 'queue' && social.needYou ? { attention: social.needYou === 1 ? text('plugins.seo.ui.1NeedsYou', '1 needs you')
+            : text('plugins.seo.ui.needYou', '{count} need you', { count: social.needYou }) } : {}) })),
         selectedId: null,
         onSelect: (view) => void host.openSurface(socialPostsView, undefined, { subPath: view }).catch(() => undefined),
       }}

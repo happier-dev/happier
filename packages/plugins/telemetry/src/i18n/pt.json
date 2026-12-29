@@ -120,6 +120,7 @@
   "plugins.telemetry.exceptions.verification.inconclusive": "Verificação da correção inconclusiva",
   "plugins.telemetry.exceptions.verification.noTraffic": "Nenhuma requisição observada na versão {version} desde a resolução.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} requisições observadas · de {from} a {to}",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one": "{count} requisição observada · de {from} a {to}",
   "plugins.telemetry.exceptions.verification.recurred": "A issue voltou a ocorrer após a resolução",
   "plugins.telemetry.exceptions.verification.verified": "Nenhuma recorrência desde a versão {version}",
   "plugins.telemetry.exceptions.waterfall": "Linha do tempo da requisição",

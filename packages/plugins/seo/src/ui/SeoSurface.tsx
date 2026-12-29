@@ -50,6 +50,7 @@ import {
   shareTags,
   projectSearchCardHistory,
   pagePath,
+  impressionsText,
   pagesText,
   queryRow,
   searchPageRow,
@@ -157,7 +158,7 @@ function DeploySearchImpact({ crawlId, read, syncedAt, hasGoogle, hasBing, bingS
                 <Row key={change.url} gap="small" wrap>
                   <Text variant="label" value={pagePath(change.url)} />
                   <Text variant="meta" value={change.impressionsDelta === null ? text('plugins.seo.ui.outsideTheReportedTopPages', 'Outside the reported top pages')
-                    : text('plugins.seo.ui.impressions2', '{count} impressions', { count: `−${formatSeoNumber(Math.abs(change.impressionsDelta), words.locale)}` })} />
+                    : impressionsText(change.impressionsDelta, words, `−${formatSeoNumber(Math.abs(change.impressionsDelta), words.locale)}`)} />
                 </Row>
               ))}
             </Stack>}
@@ -888,11 +889,16 @@ export function SeoSiteSurface(
               !diff.banners.includes('detail_pruned') &&
               !diff.banners.includes('first_crawl')
                 ? diffPaging.hasMore
-                  ? text('plugins.seo.ui.criticalWarningsInfoSoFar', '{critical} critical, {warning} warnings, {info} info in the pages loaded so far. There are more to load.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
-                  : text('plugins.seo.ui.criticalWarningsInfo', '{critical} critical, {warning} warnings, {info} info.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
+                  ? diff.counts.warning === 1
+                    ? text('plugins.seo.ui.criticalWarningInfoSoFar', '{critical} critical, 1 warning, {info} info in the pages loaded so far. There are more to load.', { critical: diff.counts.critical, info: diff.counts.info })
+                    : text('plugins.seo.ui.criticalWarningsInfoSoFar', '{critical} critical, {warning} warnings, {info} info in the pages loaded so far. There are more to load.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
+                  : diff.counts.warning === 1
+                    ? text('plugins.seo.ui.criticalWarningInfo', '{critical} critical, 1 warning, {info} info.', { critical: diff.counts.critical, info: diff.counts.info })
+                    : text('plugins.seo.ui.criticalWarningsInfo', '{critical} critical, {warning} warnings, {info} info.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
                 : null,
             provenance: diff
               ? text('plugins.seo.ui.crawl2', 'Crawl {id}', { id: diff.crawlId })
+              : counts.warning === 1 ? text('plugins.seo.ui.criticalWarning', '{critical} critical, 1 warning', { critical: counts.critical })
               : text('plugins.seo.ui.criticalWarnings', '{critical} critical, {warning} warnings', { critical: counts.critical, warning: counts.warning }),
             onInvestigate: diff ? () => openAgent(fixCriticalIntent({ name: header.name }, { crawlId: diff.crawlId }, words)) : undefined,
             onRecrawl: crawlNow,

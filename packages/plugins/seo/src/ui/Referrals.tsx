@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import type { SeoFailure } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
 import { SECTION_INSET } from './parts.js';
-import { inSentence } from './words.js';
+import { inSentence, type SeoWords } from './words.js';
 import {
   Action,
   Button,
@@ -20,6 +20,7 @@ import {
 import {
   sourceSetup,
   formatPercent,
+  isOne,
   measureText,
   rate,
   type SeoMeasure,
@@ -63,11 +64,18 @@ export type SeoReferralsProps = Readonly<{
   bots?: ReactNode;
 }>;
 
+function goalLabel(goalEvent: string | null | undefined, one: boolean, { text }: SeoWords) {
+  if (goalEvent) return one ? text('plugins.seo.ui.conversion', 'Conversion') : text('plugins.seo.ui.conversions', 'Conversions');
+  return one ? text('plugins.seo.ui.signUp', 'Sign-up') : text('plugins.seo.ui.signUps', 'Sign-ups');
+}
+
+const goalsText = (count: SeoMeasure, goalEvent: string | null | undefined, words: SeoWords) =>
+  `${measureText(count, words)} ${inSentence(goalLabel(goalEvent, isOne(count), words), words.locale)}`;
+
 function Column(
-  props: Readonly<{ column: SeoReferralColumn; conversionLabel: string }>,
+  props: Readonly<{ column: SeoReferralColumn; goalEvent: string | null | undefined }>,
 ) {
   const words = useSeoWords();
-  const { text } = words;
   const { column } = props;
   const conversion = rate(column.signups, column.total);
   return (
@@ -108,8 +116,8 @@ function Column(
         tone="secondary"
         value={
           column.signups.kind === 'measured'
-            ? `${measureText(column.signups, words)} ${inSentence(props.conversionLabel, words.locale)}${conversion.kind === 'measured' ? ` · ${formatPercent(conversion.value, words.locale)}` : ''}`
-            : `${props.conversionLabel} ${measureText(column.signups, words)}`
+            ? `${goalsText(column.signups, props.goalEvent, words)}${conversion.kind === 'measured' ? ` · ${formatPercent(conversion.value, words.locale)}` : ''}`
+            : `${goalLabel(props.goalEvent, false, words)} ${measureText(column.signups, words)}`
         }
       />
     </Stack>
@@ -119,7 +127,6 @@ function Column(
 export function SeoReferrals(props: SeoReferralsProps) {
   const words = useSeoWords();
   const { text } = words;
-  const conversionLabel = props.goalEvent ? text('plugins.seo.ui.conversions', 'Conversions') : text('plugins.seo.ui.signUps', 'Sign-ups');
   return (
     <Stack gap="large" testID="seo-referrals">
       <ItemGroup
@@ -133,7 +140,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
             <Column
               key={column.id}
               column={column}
-              conversionLabel={conversionLabel}
+              goalEvent={props.goalEvent}
             />
           ))}
         </Row>
@@ -183,8 +190,10 @@ export function SeoReferrals(props: SeoReferralsProps) {
                 post.targetKey
                   ? [
                       post.when,
-                      text('plugins.seo.ui.visits', '{count} visits', { count: measureText(post.visits, words) }),
-                      post.signups && `${measureText(post.signups, words)} ${inSentence(conversionLabel, words.locale)}`,
+                      isOne(post.visits)
+                        ? text('plugins.seo.ui.visit', '{count} visit', { count: measureText(post.visits, words) })
+                        : text('plugins.seo.ui.visits', '{count} visits', { count: measureText(post.visits, words) }),
+                      post.signups && goalsText(post.signups, props.goalEvent, words),
                     ]
                       .filter(Boolean)
                       .join(' · ')

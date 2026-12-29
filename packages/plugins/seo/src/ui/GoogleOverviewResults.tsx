@@ -18,7 +18,8 @@ type SeoWords = ReturnType<typeof useSeoWords>;
 function counts({ text, locale }: SeoWords, { cited, successful, total }: Pick<OverviewRun, 'cited' | 'successful' | 'total'>) {
   if (!successful) return text('plugins.seo.ui.noQuestionCouldBeMeasured', 'No question could be measured.');
   const count = (value: number) => formatSeoNumber(value, locale);
-  const cites = text('plugins.seo.ui.overviewCitedFor', 'Cited for {cited} of {measured} measured queries.', { cited: count(cited), measured: count(successful) });
+  const cites = successful === 1 ? text('plugins.seo.ui.overviewCitedFor1', 'Cited for {cited} of 1 measured query.', { cited: count(cited) })
+    : text('plugins.seo.ui.overviewCitedFor', 'Cited for {cited} of {measured} measured queries.', { cited: count(cited), measured: count(successful) });
   return total > successful
     ? `${cites} ${text('plugins.seo.ui.overviewNotMeasured', 'Not measured: {count}.', { count: count(total - successful) })}` : cites;
 }

@@ -155,7 +155,7 @@ function BotVisits(props: Readonly<{
     : source === 'traces' ? text('plugins.seo.ui.botsFromTraces', "Counted from the app's request traces, as far back as the computer keeps them.")
     : text('plugins.seo.ui.botsFromScript', "Only bots that run the page's script are counted. Most AI crawlers don't, so they are missing here. To see them too, keep the app's request traces on a computer: turn on Requests and queries in its Telemetry settings.");
   return (
-    <Stack gap="medium" style={{ ...SECTION_INSET, paddingVertical: theme.spacing.medium }}>
+    <Stack gap="medium" style={SECTION_INSET}>
       <Stack gap="small" align="flex-start" testID="seo-bots-source">
         <Text variant={tracesOff ? 'body' : 'meta'} tone={tracesOff ? 'neutral' : 'secondary'} value={sourceDescription} />
         {(source === 'script' || tracesOff) && props.onOpenTelemetry ? (

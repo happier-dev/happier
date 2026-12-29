@@ -1,6 +1,7 @@
 /**
  * Learning shows deploy takeaways and the Home's Always-On offer for scheduled work.
  */
+import { SECTION_AIR } from './parts.js';
 import { useSeoWords } from './useSeoWords.js';
 import { ENGLISH_WORDS, type SeoWords } from './words.js';
 import { useState, type ReactNode } from 'react';
@@ -95,7 +96,7 @@ function AlwaysOnNote(
       testID="seo-learning-always-on"
     >
       <ContentInset>
-        <Stack gap="xsmall">
+        <Stack gap="xsmall" style={SECTION_AIR}>
           <Text variant="meta" tone="secondary" value={offerLine} />
           {hosted?.status === 'available' && props.seatLine ? (
             <Text variant="meta" tone="secondary" value={props.seatLine} testID="seo-learning-seat-line" />
@@ -148,7 +149,7 @@ export function SeoLearning(props: SeoLearningProps) {
         testID="seo-learning-result"
       >
         <ContentInset>
-          <Stack gap="small">
+          <Stack gap="small" style={SECTION_AIR}>
             {props.reviewAction}
             {result === null ? null : result.kind === 'none' ? (
               props.takeaways ? null : <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noRunYet', 'No run yet.')} />
@@ -165,6 +166,7 @@ export function SeoLearning(props: SeoLearningProps) {
                   value={
                     result.insufficientSample
                       ? text('plugins.seo.ui.tooFewSamplesYet', 'Too few samples yet')
+                      : result.changedPages === 1 ? text('plugins.seo.ui.1ChangedPageCompared', '1 changed page compared')
                       : text('plugins.seo.ui.changedPagesCompared', '{count} changed pages compared', { count: result.changedPages })
                   }
                 />
@@ -172,7 +174,9 @@ export function SeoLearning(props: SeoLearningProps) {
                   <Text
                     variant="meta"
                     tone="secondary"
-                    value={text('plugins.seo.ui.pagesChangedButTooFew', "{count} pages changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.", { count: result.changedPages })}
+                    value={result.changedPages === 1
+                      ? text('plugins.seo.ui.1PageChangedButTooFew', "1 page changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.")
+                      : text('plugins.seo.ui.pagesChangedButTooFew', "{count} pages changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.", { count: result.changedPages })}
                   />
                 ) : null}
               </Stack>
