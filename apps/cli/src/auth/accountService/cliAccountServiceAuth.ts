@@ -578,7 +578,7 @@ export async function executeCliOAuthSignIn(input: Readonly<{
     if (admittedOAuthMode === 'keyed' || homeProvisioningRequired) {
       // A keyless automatic login can discover a new Account only after the browser
       // returns. Use the Home's decision for that identity before asking for consent.
-      const canProvision = admittedOAuthMode === 'keyless' && callback.provisioningModes !== undefined
+      const canProvision = admittedOAuthMode === 'keyless' && 'provisioningModes' in callback
         ? callback.provisioningModes.split(',').includes('plain')
         : input.method.action === 'provision';
       if (!canProvision) return { kind: 'signup-disabled' };
