@@ -12410,7 +12410,8 @@ and scheduled scans use it for admission and AC edges. The sampler reads their d
 canonical resources policy; **On** and **Off** keep-awake modes need no AC facts.
 On macOS, the one Darwin reader runs `pmset -g batt` once per wall-clock minute
 while a power-dependent policy needs it, reusing that result across summary/live
-reads. Overview shares the same power reader on each selected tick.
+reads. An explicit AC check also refreshes this shared observation. Overview
+shares the same power reader on each selected tick.
 With no Overview or power-dependent policy, idle, summary and Processes reads
 spawn no battery tool. A failed power read
 leaves the power fact unknown. Linux's base reader spawns zero processes. Its optional NVIDIA

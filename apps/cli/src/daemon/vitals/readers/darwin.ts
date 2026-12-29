@@ -20,7 +20,10 @@ export function createDarwinMachineVitalsReader(options: NativeMachineVitalsRead
     const tool = async (command: string, args: string[]) => {
         try { return String((await run(command, args, { encoding: 'utf8', signal: options.signal })).stdout); } catch { return ''; }
     };
-    const readPowerFacts = async () => parseDarwinBatteryFacts(await tool('/usr/bin/pmset', ['-g', 'batt']));
+    const readPowerFacts = async () => {
+        powerFacts = parseDarwinBatteryFacts(await tool('/usr/bin/pmset', ['-g', 'batt']));
+        return powerFacts;
+    };
     return {
         readDisk: core.readDisk,
         readOnAC: async () => (await readPowerFacts()).onAC ?? null,
@@ -51,7 +54,7 @@ export function createDarwinMachineVitalsReader(options: NativeMachineVitalsRead
             ]);
             if (names !== undefined) hardwarePorts ??= parseDarwinHardwarePorts(names);
             if (result.state !== 'reporting') return result;
-            if (readPower) powerMinute = minute;
+            if (battery !== undefined) powerMinute = minute;
             const sample = result.sample;
             const memory = input.overview && sample.memory.reported ? sample.memory : undefined;
             const disk = input.overviewExtras && sample.disk.reported ? sample.disk : undefined;
@@ -59,7 +62,6 @@ export function createDarwinMachineVitalsReader(options: NativeMachineVitalsRead
                 const composition = parseDarwinVmStat(vmStat, memory.usedBytes);
                 if (composition) memory.composition = composition;
             }
-            if (battery !== undefined) powerFacts = battery;
             if (readOverview) overviewFacts = {
                 observedAt: input.monotonicMs,
                 thermal: parseDarwinThermal(thermal ?? ''), gpu: parseDarwinGpu(gpu ?? ''),
