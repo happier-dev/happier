@@ -5,7 +5,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import axios from 'axios';
+import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST as deepSecManifest } from '@happier-dev/plugins-review-deepsec/manifest';
 import tweetnacl from 'tweetnacl';
@@ -92,7 +92,9 @@ import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '@happi
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { bindRequesterReviewRunPorts, createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { rebindRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -2058,7 +2060,9 @@ describe('ExecutionRunManager (review intent)', () => {
     const receipts = new Map<string, ReviewCommentPreparedRecordV1['structural']>();
     let sequence = 0;
     const { REVIEW_COMMENT_PRINCIPAL_HEADER_V1 } = await import('@happier-dev/protocol/reviews/comments/actions');
-    const guest = (headers: { Authorization?: unknown } | undefined) => headers?.Authorization === `Bearer ${token}`;
+    const guest = (headers: AxiosRequestConfig['headers']) =>
+      (headers instanceof AxiosHeaders ? headers.get('Authorization') : headers?.Authorization) === `Bearer ${token}`;
+    const accountEncryptionCurrentness = createAccountEncryptionCurrentnessFixture({ mode });
     const parsePrincipal = (value: unknown) =>
       ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8')));
     // Exercise the real transport and content codec against a two-Account Home boundary.
@@ -2069,7 +2073,7 @@ describe('ExecutionRunManager (review intent)', () => {
       if (path === '/v1/reviews/comments') return { status: 200, data: { items: guest(opts?.headers) ? [...rows.values()] : [], cursor: null } };
       if (!guest(opts?.headers)) return previousGet(url, opts);
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
-      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: accountEncryptionCurrentness };
       if (path === `/v1/artifacts/${reviewId}`) return { status: 200, data: artifact };
       if (path.startsWith('/v1/reviews/comments/')) return { status: 200, data: { comment: rows.get(path.split('/').at(-1)!) } };
       return previousGet(url, opts);
@@ -2111,26 +2115,28 @@ describe('ExecutionRunManager (review intent)', () => {
     });
     const snapshot = { ...getActiveAccountSettingsSnapshot()!, scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
     const role = resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } })!;
-    const createAuthorization = (bringKey = true) => {
-      const verified = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-follow-up', binding: {
-        accountId, custodianAccountId: managerFixtureAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
-        accountEncryptionMode: mode, machineId, installationId, serverIdentityId: 'srv_manager_fixture', actionId: 'execution.run.action',
-        requestId: 'guest-follow-up', requestEnvelopeDigest: 'A'.repeat(43),
-        target: sessionId ? { kind: 'session', sessionId } : { kind: 'machine', machineId },
-      } });
-      const projection = {};
-      const authorization = { ...verified, requesterAccountProjection: projection };
-      const transport: RequesterAccountActionTransportContext = { authorization, credentials, serverHttpBaseUrl, reviewRunKey: bringKey ? reviewRunKey : undefined,
-        isCurrent: async () => true, resolveEncryption: async () => null };
-      Object.assign(projection, { [requesterActionContext]: {
-        ...transport, retain: () => async () => {}, savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
-          credentials, snapshot, serverHttpBaseUrl, isCurrent: async () => true,
-        }),
-      } });
-      return authorization;
+    const isCurrent = async () => true;
+    const serverIdentityId = 'srv_manager_fixture';
+    const verified = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-follow-up', binding: {
+      accountId, custodianAccountId: managerFixtureAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: mode, machineId, installationId, serverIdentityId, actionId: 'execution.run.action',
+      requestId: 'guest-follow-up', requestEnvelopeDigest: 'A'.repeat(43),
+      target: sessionId ? { kind: 'session', sessionId } : { kind: 'machine', machineId },
+    } });
+    const projected = await projectRequesterAccountActionAuthorization({
+      authorization: verified, serverIdentityId,
+      bootstrap: { credentials, attribution, serverHttpBaseUrl, isCurrent },
+      ...(mode === 'e2ee' ? { accountMaterialWithheld: true } : {}),
+    });
+    if (!projected) throw new Error('Expected the guest Review requester projection');
+    const requesterContext: RequesterAccountActionContext = {
+      authorization: projected, credentials, serverHttpBaseUrl, accountEncryptionCurrentness,
+      savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl, isCurrent }),
+      accountSettingsContext: null, isCurrent, resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
+      subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
     };
-    const ports = () => bindRequesterReviewRunPorts({ authorization: createAuthorization() })!;
-    const authorization = createAuthorization();
+    const authorization = rebindRequesterAccountActionContext(projected, projected, { ...requesterContext, reviewRunKey });
+    const ports = () => bindRequesterReviewRunPorts({ authorization })!;
     const accountFixture = createReviewManagerAccountFixture();
     const manager = createExecutionRunManager({ ...accountFixture,
       resolveAccountSettingsSnapshot: Object.assign(accountFixture.resolveAccountSettingsSnapshot, {
@@ -2159,7 +2165,10 @@ describe('ExecutionRunManager (review intent)', () => {
       expect(first).toHaveLength(1);
       const { executionRunAction } = createExecutionRunRpcActionDeps({
         manager, context: { sessionId, serverId, machineId, cwd: defaultExecutionRunManagerTestCwd, runtimeAccountId: managerFixtureAccountId,
-          projectLaunchContext: { ...(sessionId === null ? { ingress: { callerInputAuthorization: createAuthorization(false) } } : {}),
+          projectLaunchContext: { ...(sessionId === null ? { ingress: {
+            signal: new AbortController().signal,
+            callerInputAuthorization: rebindRequesterAccountActionContext(projected, projected, requesterContext),
+          } } : {}),
             isCurrent: () => true, resolveRuntime: async () => null },
           resolveAgentStartContext: async () => ({ initiator: 'user', caller: { kind: 'host' },
             baseline: { machineId, directory: defaultExecutionRunManagerTestCwd }, roles: { reviewer: role },
@@ -2169,9 +2178,13 @@ describe('ExecutionRunManager (review intent)', () => {
         isExecutionRunsEnabled: () => true,
       });
       const request = { runId, actionId: 'review.follow_up', input: { findingIds: ['f1'], messageMarkdown: 'Why does this matter?' } };
+      const caller: RpcActionExecutorContext = {
+        surface: 'rpc', authority: 'present_user', callerInputAuthorization: authorization,
+        externalActionExecutionAuthorization: authorization,
+      };
       const followUp = await executionRunAction!(sessionId, request, {
         authority: 'present_user', requesterWorkAttributionV1: attribution, externalActionExecutionAuthorization: authorization,
-        runtimeAccountContext: { callerInputAuthorization: authorization },
+        runtimeAccountContext: caller,
       });
       expect(followUp, JSON.stringify(followUp)).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
       const replyRunId = (followUp as { result: { runId: string } }).result.runId;

@@ -16,6 +16,7 @@ import { Modal } from '@/modal';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { Encryption } from '@/sync/encryption/encryption';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { buildLocalOutboundPendingUserMessage } from '@/sync/domains/messages/outgoingUserMessage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storage';
@@ -239,9 +240,10 @@ describe('pending transcript local delivery custody', () => {
             id: 'durable', localId: 'durable', createdAt: 1, updatedAt: 1, source: 'server_pending',
             pendingDeliveryStatus: 'server_queued', text: 'first', rawRecord: null,
         };
-        const saving: PendingMessage = {
-            ...queued, id: 'saving', localId: 'saving', text: 'second', source: 'local_outbound', deliveryStatus: 'saving',
-        };
+        const saving = buildLocalOutboundPendingUserMessage({
+            localId: 'saving', createdAt: 1, updatedAt: 1, text: 'second',
+            rawRecord: { role: 'user', content: { type: 'text', text: 'second' }, meta: {} },
+        });
         const serverId = getActiveServerSnapshot().serverId;
         const render = (second: PendingMessage) => <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
             <PendingMessagesTranscriptBlock sessionId={sessionId} serverId={serverId}
@@ -254,7 +256,7 @@ describe('pending transcript local delivery custody', () => {
         expect(getBinding().getItem('saving')).toBeNull();
         expect(getBinding().resolve('durable', { anchorId: 'saving', placement: 'after' }).status).toBe('refused');
 
-        await screen.update(render({ ...saving, source: 'server_pending', deliveryStatus: 'accepted' }));
+        await screen.update(render({ ...saving, source: 'server_pending', pendingDeliveryStatus: 'server_queued' }));
         expect(screen.findHostByTestId('pendingMessages.reorder:saving')).not.toBeNull();
         expect(getBinding().getItem('saving')).toMatchObject({ localId: 'saving' });
         expect(getBinding().resolve('durable', { anchorId: 'saving', placement: 'after' }).status).toBe('allowed');

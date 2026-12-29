@@ -172,7 +172,7 @@ describe('createCliReportBoardDigestAction', () => {
         if (!projectedGuest) throw new Error('Expected limited guest custody');
         const guestAuthorization = rebindRequesterAccountActionContext(projectedGuest, projectedGuest, {
           authorization: projectedGuest, credentials: requesterCredentials, serverHttpBaseUrl, isCurrent,
-          savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials,
+          savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot: null,
             settingsWithheld: true, accountMaterialWithheld: true, serverHttpBaseUrl, isCurrent }),
           accountSettingsContext: null, accountEncryptionCurrentness: encryptedCurrentness,
           resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
