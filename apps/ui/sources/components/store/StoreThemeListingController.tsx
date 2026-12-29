@@ -85,7 +85,9 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
             setSettled(null);
             setFailed({ message: failure.error, restriction: status });
         } else {
-            setFailed({ message: failure.error, ...(status?.state === 'not_found' ? { gone: true } : {}) });
+            const gone = status?.state === 'not_found';
+            if (gone) setSettled(null);
+            setFailed({ message: failure.error, ...(gone ? { gone: true } : {}) });
         }
     }, []);
     const [busy, setBusy] = React.useState<StoreThemeListingViewProps['busy']>(null);

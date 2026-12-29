@@ -113,10 +113,13 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
             setState(previous => {
                 const sameAuthority = previous.scopeKey === scopeKey && previous.searchQuery === searchQuery && (Object.is(previous.revision, revision)
                     || (actionId === 'registries.sources.list' && previous.inputKey === inputKey));
+                const status = error instanceof RegistryActionFailure ? error.status : null;
+                // An item its catalog restricted or removed is no longer last-known data; an outage keeps it.
+                const withdrawn = actionId === REGISTRY_ITEMS_READ_ACTION_ID_V1
+                    && (status?.state === 'restricted' || status?.state === 'not_found');
                 return { scopeKey, revision: sameAuthority ? previous.revision : revision, inputKey: sameAuthority ? previous.inputKey : inputKey,
-                    searchQuery, value: sameAuthority ? previous.value : null, loading: false,
-                    error: error instanceof Error ? error.message : 'registry_unavailable',
-                    status: error instanceof RegistryActionFailure ? error.status : null };
+                    searchQuery, value: sameAuthority && !withdrawn ? previous.value : null, loading: false,
+                    error: error instanceof Error ? error.message : 'registry_unavailable', status };
             });
         };
         const retained = previous.scopeKey === scopeKey && previous.searchQuery === searchQuery

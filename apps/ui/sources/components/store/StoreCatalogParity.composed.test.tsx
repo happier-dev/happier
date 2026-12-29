@@ -2160,6 +2160,50 @@ it.each(['asset', 'theme'] as const)('says a withdrawn %s listing left the Store
     expect(unreachable.findByTestId('store.listing.removed')).toBeNull();
 });
 
+it.each([
+    ['asset', 'restricted'], ['asset', 'removed'], ['asset', 'offline'],
+    ['theme', 'restricted'], ['theme', 'removed'], ['theme', 'offline'],
+] as const)('replaces an open %s listing once its refresh finds it %s, and shows it again when it is back', async (kind, outcome) => {
+    const { serve, sourceId } = await setup(`${kind}-refresh-${outcome}`, kind);
+    const itemId = kind === 'theme' ? 'aurora' : 'hello';
+    const path = `/v1/community-index/listings/${itemId}`;
+    let available = true;
+    serve(async requested => {
+        if (requested === `${path}/engagement`) return Response.json({ liked: false, following: false });
+        if (requested === `${path}/like`) {
+            available = false;
+            return Response.json({ recorded: true });
+        }
+        if (requested.split('?')[0] !== `${path}/versions/2`) return null;
+        if (available) return Response.json(kind === 'theme' ? communityThemeListing(sourceId) : engagementListing(sourceId).body);
+        return outcome === 'restricted' ? Response.json({ status: 'restricted', reason: 'Under review' }, { status: 403 })
+            : outcome === 'removed' ? Response.json({ error: 'not_found' }, { status: 404 })
+                : Response.json({ error: 'unavailable' }, { status: 503 });
+    });
+    const reference = { type: 'registryItem', kind, sourceId, itemId, version: '2' } as const;
+    const listing = () => <StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />;
+    const screen = await renderScreen(listing());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
+    expect(screen.findByTestId('store.listing.byline')).not.toBeNull();
+    await screen.pressByTestIdAsync('store.listing.like');
+    if (outcome === 'offline') {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
+        await flushHookEffects();
+        expect(screen.findByTestId('store.listing.byline')).not.toBeNull();
+        return;
+    }
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`store.listing.${outcome}`)).not.toBeNull());
+    expect(screen.findByTestId('store.listing.like')).toBeNull();
+    expect(screen.findByTestId('store.listing.byline')).toBeNull();
+    expect(screen.findByTestId(`store.${kind}:primary`)).toBeNull();
+    await screen.unmount();
+
+    available = true;
+    const reopened = await renderScreen(listing());
+    await waitForHomeGovernance(() => expect(reopened.findByTestId('store.listing.byline')).not.toBeNull());
+    expect(reopened.findByTestId(`store.listing.${outcome}`)).toBeNull();
+});
+
 it('reports a live Community listing to its own Home from the listing’s menu', async () => {
     const { answer, sourceId } = await setup('asset-report', 'asset');
     answer('/v1/community-index/listings/hello/versions/2', { body: { fetchedAt: 1,
