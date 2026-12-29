@@ -153,6 +153,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
         await onConnect();
         expect(acceptor).toHaveBeenCalledOnce();
         expect(fixture.onPeerTcpTunnelRelayEnvelope).toHaveBeenCalledOnce();
+        if (!runtime) throw new Error('Expected the enabled Machine sync runtime to be active');
         await retireMachineSyncRuntimeAttempt(runtime);
         runtime = undefined;
         expect(stopAcceptor).toHaveBeenCalledOnce();

@@ -89,10 +89,10 @@ describe('handoff finite payload transport', () => {
         });
         const input = {
           request: claim, sourceExportStore, lifecycle, credentials, readMachineEncryptionMode: () => encryptionMode,
-          context: { machineAdmission: { actorAccountId, ...claim.exporter, role: 'manage' as const, encryptionMode },
+          context: { machineAdmission: { actorAccountId, ...claim.exporter, role: 'manage', encryptionMode },
             authorization: HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, signal: new AbortController().signal },
           readExpectedReceiverEndpoint: async () => { throw new Error('No receiver lookup is needed'); },
-        };
+        } satisfies Parameters<typeof prepareSessionHandoffFiniteSourceExport>[0];
         const prepared = prepareSessionHandoffFiniteSourceExport(input);
         if (exporter === 'encrypted Full') {
           await expect(prepared).rejects.toMatchObject({ code: 'handoff_export_forbidden' });

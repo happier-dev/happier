@@ -561,7 +561,10 @@ describe('ApiMachineClient machine admission transport', () => {
       withScmRuntime: targetKind === 'folder',
       withTargetChildRuntime: true, projectRowsFromHttp: true, targetCredentials: chosenCredentials,
       ...(copyToOwnComputer ? { targetMachineRpcContent: { mode: 'e2ee' as const, cipher: {
-        encryptRaw: async value => targetMachineCodec.encodeRpc(value),
+        encryptRaw: async value => {
+          if (targetMachineCodec.mode !== 'e2ee') throw new Error('Expected encrypted target Machine RPC content');
+          return targetMachineCodec.encodeRpc(value);
+        },
         decryptRaw: async ciphertext => targetMachineCodec.decodeRpc(ciphertext),
       } } } : {}),
       ...(encryptedGuest ? { credentials: sourceCredentials } : {}),
