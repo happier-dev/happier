@@ -334,6 +334,36 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('shares the only skipped tab of a group once another page is open there, as its notice says', async () => {
+    const ext = await connectExtension();
+    try {
+      const original = await ext.open();
+      const groupId = ext.mock.tabs.get(10)!.groupId;
+      await ext.mock.sendPopupMessage({ kind: 'popup_disconnect' });
+      ext.mock.tabs.set(77, { ...borrowed(77), groupId });
+      ext.mock.emitTabUpdated(77, { groupId });
+      await vi.waitFor(async () => expect(await ext.mock.sendPopupMessage({ kind: 'popup_status' }))
+        .toMatchObject({ groups: [{ skippedTabs: [{ tabId: 77, reason: 'daemon_unavailable' }] }] }));
+      await ext.mock.sendPopupMessage({ kind: 'popup_connect' });
+      ext.mock.emitNativeMessage({ kind: 'bridge_ready' });
+      const besideAnother = (await ext.popup()).notices[0]!.body;
+      await ext.bridge.closeTab({ ...original, requester: ext.requester });
+      const alone = (await ext.popup()).notices[0]!.body;
+      expect(alone).toContain('open another page');
+      expect(alone).not.toBe(besideAnother);
+
+      ext.bridge.setDragInAuthorizer(async () => ({ allowed: true }));
+      ext.mock.tabs.set(78, borrowed(78));
+      await ext.dragIn(78, groupId);
+      expect((await ext.popup()).notices[0]!.body).toBe(besideAnother);
+      ext.mock.tabs.get(77)!.groupId = -1;
+      ext.mock.emitTabUpdated(77, { groupId: -1 });
+      await ext.dragIn(77, groupId);
+      expect(ext.controller.getAttachedTabs().has(77)).toBe(true);
+      expect((await ext.popup()).notices).toEqual([]);
+    } finally { ext.dispose(); }
+  });
+
   it('releases the view even when Chrome leaves a failed-to-close owned page open', async () => {
     const ext = await connectExtension();
     try {

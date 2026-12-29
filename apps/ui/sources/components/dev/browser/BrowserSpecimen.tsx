@@ -195,8 +195,9 @@ function TabGroupsSpecimen(props: Readonly<{ state: 'working' | 'paused' | 'skip
     const groups = props.state === 'empty' || props.state === 'coldOffline' || notInstalled ? [] : [
         { ...auth!, lastStep: { kind: 'click' as const, target: 'Sign in', at: nowMs },
             ...(props.state === 'paused' ? { pausedTabCount: 1 } : {}),
-            ...(props.state === 'skipped' ? { skippedTabs: [{ tabId: 9, title: 'Settings', reason: 'browser_page' as const }] } : {}) },
-        { ...billing!, lastStep: { kind: 'scroll' as const, at: nowMs - 8 * 60_000 } },
+            ...(props.state === 'skipped' ? { skippedTabs: [{ tabId: 9, title: 'Settings', reason: 'browser_page' as const }, { tabId: 10, title: 'Help center', reason: 'daemon_unavailable' as const }] } : {}) },
+        { ...billing!, lastStep: { kind: 'scroll' as const, at: nowMs - 8 * 60_000 },
+            ...(props.state === 'skipped' ? { tabCount: 1, skippedTabs: [{ tabId: 11, title: 'Invoices', reason: 'daemon_unavailable' as const }] } : {}) },
     ];
     return <ItemList>
         <BrowserTabGroupsView presentation={presentBrowserBridgeStatus(status, null, NOOP)} underPageHead={props.underPageHead} automationAvailable={!offline} machineName="MacBook Pro" groups={groups}
@@ -483,7 +484,7 @@ const FRAMES: readonly Frame[] = [
     { id: 'CGn', title: 'Chrome · not connected, no picture', render: () => <SpecimenShell kind="streamed" controller="agent" stream="unavailable" chrome="extension_disconnected" /> },
     { id: 'TG', title: 'Tab groups', render: () => <TabGroupsSpecimen state="working" /> },
     { id: 'TGp', title: 'Tab groups · paused', render: () => <TabGroupsSpecimen state="paused" /> },
-    { id: 'TGs', title: 'Tab groups · a tab skipped', render: () => <TabGroupsSpecimen state="skipped" /> },
+    { id: 'TGs', title: 'Tab groups · tabs skipped, for each reason', render: () => <TabGroupsSpecimen state="skipped" /> },
     { id: 'TGe', title: 'Tab groups · none yet', render: () => <TabGroupsSpecimen state="empty" /> },
     { id: 'TGo', title: 'Tab groups · Chrome away, last pictures', render: () => <TabGroupsSpecimen state="offline" /> },
     { id: 'TGx', title: 'Tab groups · Chrome away', render: () => <TabGroupsSpecimen state="coldOffline" /> },

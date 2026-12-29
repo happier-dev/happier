@@ -68,16 +68,21 @@ function presentNotices(status, groups) {
       groupKey: paused.key,
     });
   }
-  for (const skipped of (status.groups ?? []).flatMap((group) => group.skippedTabs ?? [])) {
+  for (const { skipped, alone } of (status.groups ?? []).flatMap((group) => (
+    (group.skippedTabs ?? []).map((tab) => ({ skipped: tab, alone: group.tabCount === 1 }))
+  ))) {
     const ownPage = skipped.reason === 'browser_page';
     const unavailable = skipped.reason === 'daemon_unavailable';
     notices.push({
       tone: 'error',
       title: ownPage ? `Can’t control the ${skipped.title} tab` : `Happier left the ${skipped.title} tab alone`,
       body: ownPage
-        ? 'Chrome keeps its own pages off-limits to extensions. The agent skipped it.'
+        ? 'Your browser keeps its own pages off-limits to extensions. The agent skipped it.'
         : unavailable
-          ? 'To share this tab, drag it out of the group and back in while connected.'
+          // A group ends with its last tab, so a lone one has no group left to be dragged back into.
+          ? alone
+            ? 'To share this tab, open another page in its group first. Then drag this tab out of the group and back in.'
+            : 'To share this tab, drag it out of the group and back in while connected.'
           : 'This session isn’t allowed to control your tabs. The agent skipped it.',
       actionLabel: 'Show tab',
       tabId: skipped.tabId,

@@ -30,7 +30,7 @@ export function presentChromeTabEnd(input: Readonly<{
         disabled: input.opening === true,
     } : undefined;
     switch (end) {
-        case 'offline': return { title: t('browserPresence.chromeEnd.offlineTitle'), action,
+        case 'offline': return { title: t('browserPresence.tabGroups.offlineTitle'), action,
             detail: machineName ? t('browserPresence.chromeEnd.offlineDetail', { machine: machineName })
                 : t('browserPresence.chromeEnd.offlineDetailUnnamed') };
         case 'tabClosed': return { title: t('browserPresence.chromeEnd.tabClosed'), action,

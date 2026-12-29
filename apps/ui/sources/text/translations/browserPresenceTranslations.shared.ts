@@ -83,12 +83,12 @@ export type BrowserPresenceTranslations = Readonly<{
         trackpadMode: string;
         resetZoom: string;
     }>;
-    /** A Chrome tab the agent worked in ended: what happened and the way back. */
+    /** A tab of the person's own browser the agent worked in ended: what happened and the way back. */
     chromeEnd: Readonly<{
         reopen: string;
         useManaged: string;
         useManagedShort: string;
-        offlineTitle: string;
+        /** One line of a phone's footer: what to do, without the extension's part. */
         offlineDetail: (params: Readonly<{ machine: string }>) => string;
         offlineDetailUnnamed: string;
         tabClosed: string;
@@ -122,6 +122,8 @@ export type BrowserPresenceTranslations = Readonly<{
         waiting: string;
         skipped: (params: Readonly<{ tab: string }>) => string;
         skippedUnavailable: string;
+        /** The skipped tab is all its group has: dragged out, the group would end with it. */
+        skippedUnavailableAlone: string;
         lastStep: (params: Readonly<{ time: string }>) => string;
         lastSeen: (params: Readonly<{ time: string }>) => string;
         note: string;
@@ -227,7 +229,7 @@ export const browserPresenceTranslationsEnglish = { en: {
             stoppedTitle: 'This browser stopped',
             openPageHere: "Open page here",
             lastFrame: ({ time }) => `Last frame · ${time}`,
-            tabClosedLastFrame: ({ time }) => `Tab closed in Chrome · last frame ${time}`,
+            tabClosedLastFrame: ({ time }) => `Tab closed · last frame ${time}`,
             setupTitle: ({ agent }) => `${agent}’s browser isn’t set up yet`,
             unavailableTitle: ({ agent }) => `Can’t show ${agent}’s browser here`,
             unavailableBody: ({ agent }) => `${agent} keeps browsing; its actions still appear in the chat.`,
@@ -243,15 +245,14 @@ export const browserPresenceTranslationsEnglish = { en: {
             reopen: 'Reopen in group',
             useManaged: 'Use managed browser',
             useManagedShort: 'Use managed',
-            offlineTitle: 'Chrome isn’t connected',
-            offlineDetail: ({ machine }) => `Open Chrome on ${machine}`,
-            offlineDetailUnnamed: 'Open Chrome',
-            tabClosed: 'Tab closed in Chrome',
+            offlineDetail: ({ machine }) => `Open your browser on ${machine}`,
+            offlineDetailUnnamed: 'Open your browser',
+            tabClosed: 'Tab closed',
             tabClosedDetail: 'The agent can’t use this page until you reopen it',
-            takenBackTitle: 'You took this tab back in Chrome',
+            takenBackTitle: 'You took this tab back in your browser',
             takenBackDetail: 'Hand it back from the Happier extension',
             stoppedTitle: 'Happier no longer controls this tab',
-            stoppedDetail: 'It left the tab group, or Chrome let go of it',
+            stoppedDetail: 'It left the tab group, or your browser let go of it',
             openFailed: 'Couldn’t open the page there.',
         },
         tabGroups: {
@@ -265,10 +266,10 @@ export const browserPresenceTranslationsEnglish = { en: {
             reconnect: 'Open your browser and press the Happier extension.',
             offlineTitle: 'Browser isn’t connected',
             offlineBody: ({ machine }) => `Open your browser on ${machine} and press the Happier extension.`,
-            pageDescription: ({ machine }) => `Agents can work in tabs of your own Chrome on ${machine}, with your sign-ins.`,
+            pageDescription: ({ machine }) => `Agents can work in tabs of your own browser on ${machine}, with your sign-ins.`,
             offlineLastSeen: ({ machine }) => `Open your browser on ${machine}. These are the last pictures it sent.`,
             skippedTitle: ({ tab }) => `Can’t control the ${tab} tab`,
-            skippedPage: 'Chrome keeps its own pages off-limits. The agent skipped it.',
+            skippedPage: 'Your browser keeps its own pages off-limits. The agent skipped it.',
             skippedPolicy: 'This session’s rules keep the page out. The agent skipped it.',
             working: 'Working',
             paused: 'Paused',
@@ -276,9 +277,10 @@ export const browserPresenceTranslationsEnglish = { en: {
             waiting: 'waiting for you',
             skipped: ({ tab }) => `skipped ${tab}`,
             skippedUnavailable: 'To share this tab, drag it out of the group and back in while connected.',
+            skippedUnavailableAlone: 'To share this tab, open another page in its group first. Then drag this tab out of the group and back in.',
             lastStep: ({ time }) => `last step ${time}`,
             lastSeen: ({ time }) => `last seen ${time}`,
-            note: 'Happier sees only the tabs in these groups. Add or remove tabs from Chrome on your computer.',
+            note: 'Happier sees only the tabs in these groups. Add or remove tabs in the browser on your computer.',
             loadFailed: 'Couldn’t load tab groups',
             tabCount: ({ count }) => `${count} ${count === 1 ? 'tab' : 'tabs'}`,
             skippedCount: ({ count }) => count === 1 ? '1 tab skipped' : `${count} tabs skipped`,

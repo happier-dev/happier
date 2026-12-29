@@ -116,6 +116,29 @@ describe('BrowserTabGroupsPage', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['protected page first', 'dragged tab first'])('names every skipped tab that needs the person, whatever came before it (%s)', async order => {
+        const skippedTabs = [{ tabId: 7, title: 'Settings', reason: 'browser_page' }, { tabId: 8, title: 'Help', reason: 'daemon_unavailable' }];
+        const { screen } = await renderPage([connected([
+            { ...auth, skippedTabs: order === 'protected page first' ? skippedTabs : [...skippedTabs].reverse() },
+            { ...billing, skippedTabs: [{ tabId: 9, title: 'Invoices', reason: 'daemon_unavailable' }] },
+        ])]);
+        try {
+            const text = screen.getTextContent();
+            for (const tab of ['Settings', 'Help', 'Invoices']) expect(text).toContain(t('browserPresence.tabGroups.skippedTitle', { tab }));
+            expect(text).toContain(t('browserPresence.tabGroups.skippedPage'));
+            expect(text.split(t('browserPresence.tabGroups.skippedUnavailable'))).toHaveLength(3);
+        } finally { await screen.unmount(); }
+    });
+
+    it('asks for another page first when the skipped tab is all its group has', async () => {
+        const { screen } = await renderPage([connected([{ ...auth, tabCount: 1,
+            skippedTabs: [{ tabId: 7, title: 'Help', reason: 'daemon_unavailable' }] }])]);
+        try {
+            expect(screen.getTextContent()).toContain(t('browserPresence.tabGroups.skippedUnavailableAlone'));
+            expect(screen.getTextContent()).not.toContain(t('browserPresence.tabGroups.skippedUnavailable'));
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the Session route on its Machine while offline and follows a real handoff', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
