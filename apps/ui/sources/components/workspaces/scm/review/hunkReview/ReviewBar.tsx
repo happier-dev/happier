@@ -151,7 +151,7 @@ export function ReviewBar(props: ReviewBarProps) {
           size="normal"
           title={props.keepLabel ?? t('hunkReview.keep')}
           disabled={Boolean(props.keepDisabledReason)}
-          accessibilityHint={props.keepDisabledReason ?? undefined}
+          disabledReason={props.keepDisabledReason ?? undefined}
           onPress={() => {
             hapticsSelection();
             props.onKeep?.();

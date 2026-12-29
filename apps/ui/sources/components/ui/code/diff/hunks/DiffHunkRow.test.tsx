@@ -198,6 +198,32 @@ describe('DiffHunkRow on the shared hunk contract', () => {
     expect(String(keepButton.props.accessibilityLabel)).toContain('hunkReview.markReviewedA11y');
     expect(screen.getTextContent()).toContain('walkthrough.markReviewed');
   });
+  it('reveals the Keep refusal from the unavailable change control', async () => {
+    const keep = vi.fn();
+    const { DiffHunkRow } = await import('./DiffHunkRow');
+    const screen = await renderScreen(
+      <DiffHunkRow
+        hunk={{
+          index: 0, hunkIndex: 0, key: 'change', oldStart: 1, oldLines: 1,
+          newStart: 1, newLines: 1, sectionHeading: '', rangeStart: 1, rangeEnd: 1,
+          rangeSide: 'new', firstChangeLineId: 'line', revealLineId: 'line', changeLineIds: ['line'],
+        }}
+        review={{
+          currentIndex: 0,
+          actions: { keep, discard: vi.fn() },
+          disabledReason: (_hunk, action) =>
+            action === 'keep' ? 'Keep needs the original machine' : 'Discard needs the original machine',
+        }}
+      />,
+    );
+
+    await act(async () => screen.findByTestId('diff-hunk-keep-0')?.props.onPress?.());
+
+    expect(keep).not.toHaveBeenCalled();
+    expect(screen.findByTestId('diff-hunk-keep-0-tooltip')?.props.label)
+      .toBe('Keep needs the original machine');
+  });
+
   it('says why Discard is unavailable on any change whose buttons are showing, not only the current one', async () => {
     const screen = await render({
       currentIndex: 1,

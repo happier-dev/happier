@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { ReviewBar } from './ReviewBar';
@@ -22,6 +23,18 @@ describe('ReviewBar (phone review, lab rvp)', () => {
         await screen.update(<ReviewBar current={2} total={3} onKeep={keep} />);
         expect(screen.tree.findAllByProps({ testID: 'review-bar-discard' })).toHaveLength(0);
         expect(screen.tree.findByProps({ testID: 'review-bar-keep' }).props.disabled).toBe(false);
+    });
+    it('reveals the Keep refusal from the unavailable phone control', async () => {
+        const keep = vi.fn();
+        const screen = await renderScreen(<ReviewBar current={2} total={3} onPrevious={() => {}} onNext={() => {}}
+            onKeep={keep} onDiscard={() => {}} keepDisabledReason="Keep needs the original machine"
+            discardDisabledReason="Discard needs the original machine" />);
+
+        await act(async () => screen.findByTestId('review-bar-keep')?.props.onPress?.());
+
+        expect(keep).not.toHaveBeenCalled();
+        expect(screen.findByTestId('review-bar-keep-tooltip')?.props.label)
+            .toBe('Keep needs the original machine');
     });
     it('P2: the completion names the file Next file opens', async () => {
         const next = vi.fn();

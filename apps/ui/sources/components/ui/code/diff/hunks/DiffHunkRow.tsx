@@ -251,7 +251,7 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
               }
               disabled={busy || keepReason !== null}
               accessibilityLabel={keepWords.accessibilityLabel({ n, total, range })}
-              accessibilityHint={keepReason ?? undefined}
+              disabledReason={keepReason ?? undefined}
               onPress={() => keep(hunk)}
             />
           ) : null}
