@@ -69,7 +69,7 @@ export async function resolveManagedGuestCliRelease(params: Readonly<{
   githubRepo?: string;
   githubToken?: string;
   userAgent?: string;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: Parameters<typeof fetchGitHubReleases>[0]['fetchImpl'];
   signal?: AbortSignal;
 }>): Promise<Readonly<{ versionId: string }>> {
   assertReleaseLine(params.line);

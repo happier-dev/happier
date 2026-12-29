@@ -15,7 +15,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerContributions';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
-import { createOutboundFetch, type ResolveAddresses } from '@/app/net/outboundIdentityFetch';
+import { createOutboundFetch, type OutboundIdentityFetch, type ResolveAddresses } from '@/app/net/outboundIdentityFetch';
 
 import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { createPrivateBrokerSessions } from './privateBrokerSessions';
@@ -78,7 +78,7 @@ type BrokerJobSettings = Readonly<{
     restoredAt?: number;
     proofLifetimeMs: number;
     hostedContributions: readonly HostedBrokerContribution[];
-    runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) => Promise<unknown> | undefined;
+    runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => Promise<unknown> | undefined;
 }> & BrokerEntryKeyring;
 
 /** Match a lifecycle request to the exact press recorded at consumption. */

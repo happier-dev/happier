@@ -26,7 +26,7 @@ export async function openHostedManagedSsh(input: Readonly<{
     identities: readonly Readonly<{ trustedHostKey: string; privateKey: string; publicKey?: string }>[];
     channel: PublicReleaseRingLabel;
     signal: AbortSignal;
-    homeFetchImpl?: typeof fetch;
+    homeFetchImpl?: Parameters<typeof createOpenSshRemoteCliTransport>[0]['homeFetchImpl'];
 }>) {
     const { carrier, channel, signal } = input;
     const scan = buildSshKeyscanInvocation({ host: carrier.address, port: carrier.port, keyType: 'ed25519' });

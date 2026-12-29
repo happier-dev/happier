@@ -21,9 +21,9 @@ type RemoteText = (command: string, timeoutMs?: number | null) => Promise<Readon
 type ManagedGuestCliHomeTransport = Readonly<{
   signal?: AbortSignal;
   /** Scoped transport for the selected Home only. */
-  homeFetchImpl?: typeof fetch;
+  homeFetchImpl?: (input: string | URL, init?: RequestInit) => Promise<Response>;
   /** Default HTTP transport, including public releases. */
-  fetchImpl?: typeof fetch;
+  fetchImpl?: Parameters<typeof resolveManagedGuestCliRelease>[0]['fetchImpl'];
 }>;
 declare const __HAPPIER_CONTROLLER_BUILD_ORIGIN__: 'official' | undefined;
 

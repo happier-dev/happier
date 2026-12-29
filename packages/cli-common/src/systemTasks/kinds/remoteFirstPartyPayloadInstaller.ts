@@ -68,7 +68,7 @@ export interface RemoteFirstPartyCommandResult {
 }
 
 export interface RemoteFirstPartyInstallDeps {
-  homeFetchImpl?: typeof fetch;
+  homeFetchImpl?: Parameters<typeof readManagedGuestCliInstallIdentity>[0]['homeFetchImpl'];
   resolveRemoteReleaseTarget: (params: Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     knownHostsMode?: 'app' | 'system';

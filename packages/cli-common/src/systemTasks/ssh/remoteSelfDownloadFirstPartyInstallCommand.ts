@@ -85,7 +85,7 @@ export function throwIfGuestCliLibatomicMissing(result: Readonly<{ status: numbe
   }
 }
 
-type FetchImpl = typeof fetch;
+type FetchImpl = NonNullable<Parameters<typeof fetchGitHubReleaseByTag>[0]['fetchImpl']>;
 type VerifyMinisignImpl = typeof verifyMinisign;
 
 const REMOTE_DOWNLOAD_FUNCTION = 'if command -v curl >/dev/null 2>&1; then download() { curl -fsSL "$1" -o "$2"; }; elif command -v wget >/dev/null 2>&1; then download() { wget -qO "$2" "$1"; }; else echo "missing required command: curl or wget" >&2; exit 127; fi';

@@ -1,6 +1,6 @@
 import { fetchWithCredentialRedirectRefusal } from './httpRedirects.js';
 
-type FetchImpl = typeof fetch;
+type FetchImpl = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
 /** Public failure facts only; request headers and upstream prose never cross this seam. */
 export type GitHubReleaseFailure =
@@ -262,7 +262,8 @@ async function fetchGitHubReleaseJson(params: Readonly<{
   try {
     if (fetchImpl) {
       const response = token
-        ? await fetchWithCredentialRedirectRefusal(params.url, { headers, signal: params.signal }, fetchImpl)
+        ? await fetchWithCredentialRedirectRefusal(params.url, { headers, signal: params.signal },
+          (target, init) => fetchImpl(typeof target === 'string' || target instanceof URL ? target : target.url, init))
         : await fetchImpl(params.url, { headers, signal: params.signal });
       if (!response.ok) {
         throw responseError(params.context, response);

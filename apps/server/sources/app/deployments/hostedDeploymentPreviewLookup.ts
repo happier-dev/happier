@@ -4,6 +4,7 @@ import type { DeploymentNativePreviewLinkCompletedV1 } from '@happier-dev/protoc
 import { DeploymentTargetFindPreviewResultV1Schema, type DeploymentTargetFindPreviewInputV1,
     type DeploymentTargetFindPreviewResultV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
+import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import { createHostedDeploymentHttp } from '@/app/workers/hostedDeploymentTargetRead';
 import { platformTargetSupportsRole, readPlatformDeploymentTarget, runPlatformTargetRole,
     type PlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
@@ -19,7 +20,7 @@ export type HostedNativePreviewCandidate = Readonly<{
 async function lookupHostedNativePreviewCandidate(
     candidate: HostedNativePreviewCandidate,
     signal: AbortSignal,
-    fetchProvider: typeof fetch | undefined,
+    fetchProvider: OutboundIdentityFetch['fetch'] | undefined,
 ): Promise<DeploymentNativePreviewLinkCompletedV1> {
     signal.throwIfAborted();
     try {
@@ -45,7 +46,7 @@ async function lookupHostedNativePreviewCandidate(
 export async function lookupHostedNativePreviewCandidates(
     candidates: readonly HostedNativePreviewCandidate[],
     signal: AbortSignal,
-    fetchProvider?: typeof fetch,
+    fetchProvider?: OutboundIdentityFetch['fetch'],
 ): Promise<DeploymentNativePreviewLinkCompletedV1[]> {
     if (candidates.length === 0) return [];
     const lookupResults = new Array<DeploymentNativePreviewLinkCompletedV1>(candidates.length);
@@ -90,7 +91,7 @@ export type HostedApiFindPreviewInput = Readonly<{
 async function findHostedApiPreviewDeployment(
     input: HostedApiFindPreviewInput,
     signal: AbortSignal,
-    fetchProvider: typeof fetch = globalThis.fetch,
+    fetchProvider: OutboundIdentityFetch['fetch'] = globalThis.fetch,
 ): Promise<DeploymentTargetFindPreviewResultV1> {
     signal.throwIfAborted();
     if (!(await platformTargetSupportsRole(input.target, 'findPreview'))) {

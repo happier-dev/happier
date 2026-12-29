@@ -8,6 +8,7 @@ import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { openMadeComputerCredentialInTx } from '@/app/machines/managed/madeComputerCredential';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { emitHostedWorkerSecretAudit, isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import { readHomeComputerKeyInTx } from '@/app/sandboxes/homeComputeProviders';
 import type { HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import { renewHostedMachineSignIn } from './hostedMachineSignIn';
@@ -51,7 +52,7 @@ type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuff
 type Materialize = PluginInvocationContext['services']['connectedAccounts']['materialize'];
 
 export function createManagedMachineProviderEffectContext(input: Policy & Readonly<{
-    pluginId: string; localId: string; signal: AbortSignal; fetch: typeof fetch; materialize: Materialize;
+    pluginId: string; localId: string; signal: AbortSignal; fetch: OutboundIdentityFetch['fetch']; materialize: Materialize;
     /** The host identity a new server is made with, for the create call only. */
     guestHostPrivateKey?: string;
 }>): PluginInvocationContext {
@@ -108,7 +109,7 @@ type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonl
 
 export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
-    signal: AbortSignal; fetch: typeof fetch; guestHostPrivateKey?: string;
+    signal: AbortSignal; fetch: OutboundIdentityFetch['fetch']; guestHostPrivateKey?: string;
 }>) {
     const context = createManagedMachineProviderEffectContext({
         ...input, materialize: (...args) => materialize(...args),
@@ -282,7 +283,7 @@ type HostedGuest = Readonly<{
 
 type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
-    choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: typeof fetch;
+    choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: OutboundIdentityFetch['fetch'];
     brokerDeadlineAt?: number;
     homeCompute?: Readonly<{ homeId: string; connectionId: string }>;
     retainedResult?: AcquireResultV1;

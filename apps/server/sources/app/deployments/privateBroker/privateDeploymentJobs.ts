@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
+import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { platformTargetSupportsRole, readPlatformDeploymentContributionKey, readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
 import { brokerDeploymentCancelRequestV1, brokerDeploymentEffectAction, brokerDeploymentEffectInputV1, brokerDeploymentEffectResultV1, projectHostedDeploymentLifecycleOperands } from '../hostedDeploymentOperationContract';
@@ -39,7 +40,7 @@ type DeploymentJobSettings = Parameters<typeof admitBrokerPress>[0]['settings'] 
 
 export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof connectPrivateBrokerStore>>, settings: DeploymentJobSettings) {
     const originalJobs = new WeakMap<FastifyRequest, BrokerJobV1>();
-    const press = (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) => {
+    const press = (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => {
         if (job.press.request.actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1) {
             return readTarget(job, request, reply, fetchProvider);
         }
@@ -65,7 +66,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
 
     return { press, unwrapStop };
 
-    async function deploy(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) {
+    async function deploy(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
         const input = brokerDeploymentEffectInputV1.safeParse(job.input);
         if (!input.success || job.press.request.entries.length !== 1) return reply.code(403).send(brokerUnavailable());
         const { target, role, operands } = input.data;
@@ -110,7 +111,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         return reply.code(result.ok ? 200 : 409).send(result);
     }
 
-    async function observe(job: BrokerJobV1, reply: FastifyReply, fetchProvider: typeof fetch) {
+    async function observe(job: BrokerJobV1, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
         const accepted = await readAcceptedEffect(job);
         if (!accepted.ok) return reply.code(403).send(accepted);
         const [entry] = await store.readEntries([accepted.entryDigest]);
@@ -119,7 +120,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         return reply.code(result.ok ? 200 : 409).send(result);
     }
 
-    async function cancel(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) {
+    async function cancel(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
         const parsed = DeploymentHostedStopIntentV1Schema.safeParse(job.input);
         const original = originalJobs.get(request);
         if (!parsed.success || !original || parsed.data.originalOperationId !== original.press.request.operationId) {
@@ -170,7 +171,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
 
     async function runLifecycle(
         accepted: Extract<Awaited<ReturnType<typeof readAcceptedEffect>>, { ok: true }>,
-        entry: BrokerEntryRow, role: 'observe' | 'cancel', signal: AbortSignal, fetchProvider: typeof fetch,
+        entry: BrokerEntryRow, role: 'observe' | 'cancel', signal: AbortSignal, fetchProvider: OutboundIdentityFetch['fetch'],
     ) {
         const { effect, operationId, providerDeploymentId } = accepted;
         const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, providerSecret).catch(() => null);
@@ -188,7 +189,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         }
     }
 
-    async function readTarget(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) {
+    async function readTarget(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
         const input = DeploymentHostedBrokerTargetReadV1Schema.safeParse(job.input);
         if (!input.success || job.press.request.entries.length !== 1) return reply.code(403).send(brokerUnavailable());
         const { selection } = input.data;
@@ -229,7 +230,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         }
     }
 
-    async function readPreviews(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) {
+    async function readPreviews(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
         const input = DeploymentNativePreviewBrokerInputV1Schema.safeParse(job.input);
         if (!input.success) return reply.code(403).send(brokerUnavailable());
         const authority = await admitBrokerPress({
