@@ -119,7 +119,7 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
             const stableHealth = prior && prior.status === health.status && prior.freshness === health.freshness
                 && prior.reason === health.reason && prior.expectedDown === health.expectedDown && prior.since === health.since ? prior : Object.freeze(health);
             const configuration = facts ? facts.configuration ? { ports: facts.configuration.ports,
-                replicas: facts.configuration.replicas,
+                ...(facts.configuration.replicas === null ? {} : { replicas: facts.configuration.replicas }),
                 ...(facts.configuration.copiesUnavailable ? { copiesUnavailable: facts.configuration.copiesUnavailable } : {}) } : null : undefined;
             const capabilities = handle.kind === 'adopted' || handle.kind === 'infrastructure' ? handle.capabilities : {
                 exec: Boolean(handle.executeServiceCommand),
