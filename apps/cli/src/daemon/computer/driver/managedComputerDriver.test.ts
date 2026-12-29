@@ -86,7 +86,9 @@ describe('native primary-display and macOS contract', () => {
       const result = await input;
       await interruption;
       expect(directions).toEqual(takeOver ? ['right'] : ['right', 'up']);
-      expect(result).toMatchObject(takeOver ? { status: 'interrupted', completion: 'known' } : { status: 'dispatched' });
+      expect(result).toMatchObject(takeOver
+        ? { status: 'interrupted', completion: 'known', inputResult: { status: 'dispatched' } }
+        : { status: 'dispatched' });
       expect(result).not.toHaveProperty('code');
     } finally { release.resolve(); await source.close(); }
   });
@@ -974,7 +976,7 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
       await vi.waitFor(() => expect(finish).toBeDefined());
       controller.abort();
       finish?.(captureResult());
-      expect(await pending).toEqual({ status: 'interrupted', completion: 'known' });
+      expect(await pending).toEqual({ status: 'interrupted', completion: 'known', inputResult: null });
       expect(native.tools.filter(tool => tool.name === 'type_text' || tool.name === 'press_key')).toHaveLength(0);
     } finally { await driver.close(); }
   });

@@ -190,7 +190,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     }
   };
   const input: ManagedComputerDriver['input'] = async (target, captureId, operation, context) => {
-    if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
+    if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known', inputResult: null };
     const stale = operation.kind === 'element' ? 'computer_element_stale' : 'stale_capture';
     let admitted = false;
     try {
@@ -236,7 +236,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
         if (current.x !== geometry.originX || current.y !== geometry.originY || current.width !== geometry.nativeWidth || current.height !== geometry.nativeHeight)
           return { status: 'failed', code: 'stale_capture' };
       }
-      if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
+      if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known', inputResult: null };
       binding = undefined;
       admitted = true;
       const result = await run(args);

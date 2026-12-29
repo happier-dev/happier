@@ -180,7 +180,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     const targetLabel = clicked?.label;
     const outcome = await control.execute<ComputerDriverInputResult>({ requestedBy, signal,
       async effect(abortSignal) {
-        if (abortSignal.aborted) return { status: 'interrupted', completion: 'known' } as const;
+        if (abortSignal.aborted) return { status: 'interrupted', completion: 'known', inputResult: null } as const;
         if (requestedBy === 'agent') {
           // Keyboard focus is not exposed by the pinned native accessibility contract.
           inputActivity = { kind: operation.kind, ...(targetLabel ? { targetLabel } : {}) };
@@ -189,7 +189,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
         }
         try {
           const native = await getDriver();
-          if (abortSignal.aborted) return { status: 'interrupted', completion: 'known' } as const;
+          if (abortSignal.aborted) return { status: 'interrupted', completion: 'known', inputResult: null } as const;
           // Atomic native input is drained; AbortSignal must never discard its physical settlement.
           return await native.input(input.target, captureId, operation, { signal: abortSignal });
         } finally { if (requestedBy === 'agent') { inputActivity = undefined; activeTarget = undefined; publishStatus(); } }
@@ -198,9 +198,12 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     });
     if (!outcome.ok) return { ...identity, status: 'failed', code: outcome.errorCode };
     const presentation = targetLabel ? { targetLabel } : {};
-    if (outcome.interrupted) return { ...identity, ...presentation, status: 'interrupted', completion: outcome.completion,
-      ...(outcome.value.status === 'interrupted' && outcome.value.code ? { code: outcome.value.code } : {}) };
-    return { ...identity, ...presentation, ...outcome.value };
+    const settlement = outcome.value;
+    if (outcome.interrupted && settlement.status !== 'interrupted') return {
+      ...identity, ...presentation, status: 'interrupted', completion: outcome.completion, inputResult: settlement,
+      ...(settlement.status === 'failed' ? { code: settlement.code } : {}),
+    };
+    return { ...identity, ...presentation, ...settlement };
   }
 
   const adapter: MachineLiveStreamCaptureAdapter = {

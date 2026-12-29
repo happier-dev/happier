@@ -452,6 +452,94 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       await source.close();
     }
   });
+  it('reports takeover before native input without making a native call', async () => {
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'get_window_state') return observation();
+      throw new Error(`Unexpected native method ${name}`);
+    });
+    const source = createComputerCaptureSource({ sessionId: 'before-input', target, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      const clicking = source.input(capture.captureId, { kind: 'click', x: 30, y: 15 }, 'agent');
+      const takeover = source.interrupt();
+      expect(ComputerActionResultV1Schema.parse(await clicking)).toMatchObject({
+        status: 'interrupted', completion: 'known', inputResult: null,
+      });
+      await takeover;
+      expect(native.tools.filter(tool => tool.name === 'click')).toHaveLength(0);
+    } finally { await source.close(); }
+  });
+
+  it.each([
+    ['during', { effect: 'confirmed', evidence: [{ kind: 'window_change' }] }, { status: 'verified', property: 'window_change' }],
+    ['after', { effect: 'unverifiable' }, { status: 'dispatched' }],
+    ['during', { effect: 'refused', code: 'capture_expired' }, { status: 'failed', code: 'capture_expired' }],
+  ] as const)('retains the native click settlement when takeover arrives %s delivery (%j)', async (timing, reply, expected) => {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const source = createComputerCaptureSource({ sessionId: 'settled-input', target, executablePath: '/managed/cua-driver' });
+    let takeover: ReturnType<typeof source.interrupt> | undefined;
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'get_window_state') return observation();
+      if (name !== 'click') throw new Error(`Unexpected native method ${name}`);
+      entered.resolve(undefined);
+      await release.promise;
+      return { structuredContent: reply };
+    });
+    try {
+      const capture = await source.observe();
+      const operation = { kind: 'click', x: 30, y: 15 } as const;
+      const clicking = source.input(capture.captureId, operation, 'agent');
+      await entered.promise;
+      if (timing === 'after') {
+        release.resolve(undefined);
+        // Let the native boundary return its reply before taking control while the source drains.
+        await release.promise;
+      }
+      takeover = source.interrupt();
+      release.resolve(undefined);
+      const result = ComputerActionResultV1Schema.parse(await clicking);
+      expect(result).toMatchObject({ status: 'interrupted', completion: 'known', inputResult: expected });
+      if (expected.status === 'failed') expect(result).toMatchObject({ code: expected.code });
+      await takeover;
+      expect(await source.input(capture.captureId, operation, 'agent')).toMatchObject({ status: 'failed', code: 'human_interrupted' });
+      expect(native.tools.filter(tool => tool.name === 'click')).toHaveLength(1);
+    } finally { release.resolve(undefined); await takeover; await source.close(); }
+  });
+
+  it('reports the second native typing settlement and drops the third piece on takeover', async () => {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const pieces: unknown[] = [];
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'get_window_state') return observation();
+      if (name !== 'type_text') throw new Error(`Unexpected native method ${name}`);
+      pieces.push(args.text);
+      if (pieces.length === 2) {
+        entered.resolve(undefined);
+        await release.promise;
+        return { structuredContent: { effect: 'confirmed', evidence: [{ kind: 'value_readback' }] } };
+      }
+      return { structuredContent: { effect: 'unverifiable' } };
+    });
+    const source = createComputerCaptureSource({ sessionId: 'interrupted-group', target, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      const first = 'a'.repeat(24);
+      const second = 'b'.repeat(24);
+      const typing = source.input(capture.captureId, { kind: 'type', text: first + second + 'c' }, 'agent');
+      await entered.promise;
+      const takeover = source.interrupt();
+      release.resolve(undefined);
+      expect(ComputerActionResultV1Schema.parse(await typing)).toMatchObject({
+        status: 'interrupted', completion: 'known', code: 'text_partially_typed',
+        inputResult: { status: 'verified', property: 'value_readback' },
+      });
+      await takeover;
+      expect(pieces).toEqual([first, second]);
+    } finally { release.resolve(undefined); await source.close(); }
+  });
+
   it('streams actual agent activity and takeover settlement without using image cadence', async () => {
     const captured = deferred<ReturnType<typeof observation>>();
     const dispatched = deferred<void>();
@@ -494,7 +582,8 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       const interrupt = source.interrupt();
       expect(statuses().at(-1)).toMatchObject({ controller: 'human', stopping: true });
       dispatched.resolve(undefined);
-      await input;
+      expect(ComputerActionResultV1Schema.parse(await input)).toMatchObject({ status: 'interrupted', completion: 'unknown' });
+      expect(await input).not.toHaveProperty('inputResult');
       await interrupt;
       expect(statuses().at(-1)).toMatchObject({ controller: 'human', stopping: false, uncertain: true });
       expect(statuses().at(-1)?.activity).toBeUndefined();

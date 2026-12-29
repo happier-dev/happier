@@ -212,16 +212,29 @@ export const ComputerOpenSettingsResponseV1Schema = lazyZodSchema(() => z.discri
 
 const IdentityShape = { target: ComputerTargetV1Schema, sourceId: IdSchema, provider: z.optional(ComputerProviderIdV1Schema) };
 const InputPresentationShape = { ...IdentityShape, targetLabel: TargetLabelSchema };
-const FailedResultSchema = lazyZodSchema(() => z.strictObject({ ...IdentityShape, status: z.literal('failed'), code: IdSchema }));
+const DispatchedInputResultSchema = lazyZodSchema(() => z.strictObject({ status: z.literal('dispatched') }));
+const VerifiedInputResultSchema = lazyZodSchema(() => z.strictObject({ status: z.literal('verified'), property: IdSchema }));
+const FailedInputResultSchema = lazyZodSchema(() => z.strictObject({ status: z.literal('failed'), code: IdSchema }));
+const InterruptedInputResultSchema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('interrupted'), completion: z.enum(['known', 'unknown']), code: z.optional(IdSchema),
+  // null means no input started. For an interrupted group, this describes its last settled native step.
+  inputResult: z.optional(z.nullable(z.discriminatedUnion('status', [
+    DispatchedInputResultSchema, VerifiedInputResultSchema, FailedInputResultSchema,
+  ]))),
+}));
+export const ComputerInputResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  DispatchedInputResultSchema, VerifiedInputResultSchema, FailedInputResultSchema, InterruptedInputResultSchema,
+]));
+const FailedResultSchema = lazyZodSchema(() => z.extend(FailedInputResultSchema, IdentityShape));
 const TargetSelectionRequiredResultSchema = lazyZodSchema(() => z.strictObject({ status: z.literal('target_selection_required'),
   approvalDisplay: ComputerApprovalDisplayV1Schema }));
 
 export const ComputerActionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   TargetSelectionRequiredResultSchema,
-  z.strictObject({ ...InputPresentationShape, status: z.literal('dispatched') }),
-  z.strictObject({ ...InputPresentationShape, status: z.literal('verified'), property: IdSchema }),
-  z.extend(FailedResultSchema, { targetLabel: TargetLabelSchema }),
-  z.strictObject({ ...InputPresentationShape, status: z.literal('interrupted'), completion: z.enum(['known', 'unknown']), code: z.optional(IdSchema) }),
+  z.extend(DispatchedInputResultSchema, InputPresentationShape),
+  z.extend(VerifiedInputResultSchema, InputPresentationShape),
+  z.extend(FailedInputResultSchema, InputPresentationShape),
+  z.extend(InterruptedInputResultSchema, InputPresentationShape),
 ]));
 export type ComputerActionResultV1 = z.infer<typeof ComputerActionResultV1Schema>;
 

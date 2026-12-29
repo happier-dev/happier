@@ -16890,12 +16890,15 @@ metadata remain valid; new prepared editions and fixed/public UI renderers
 retain the floor qualifier. No new disclosure permission or published field
 control is introduced.
 
-Unreleased 0.3 Computer interrupted input results may carry optional `code`,
-retaining the native refusal independently of completion certainty. The result
-and its target identity remain closed; omission remains valid. Matching Protocol,
-daemon and UI source reload together: older strict development readers reject
-the added field. This diagnostic adds no authority, retry, persisted format,
-wire epoch or adapter. The inspected `../0.2` frontier
+Unreleased 0.3 Computer interrupted input results may carry optional `code`
+and `inputResult`. The latter is `null` if no native step started, or a
+`dispatched`, `verified`, or `failed` receipt for the settled native step.
+In a stopped group, the receipt describes the last settled step. Unknown
+delivery omits the receipt. Older results that omit it remain readable.
+The result, its target identity and the nested receipt remain closed. Matching
+Protocol, daemon, and UI source reload together because earlier strict
+development readers reject the added field. Takeover still stops the group.
+The inspected `../0.2` frontier
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no Computer protocol or daemon
 counterpart at these paths.
 

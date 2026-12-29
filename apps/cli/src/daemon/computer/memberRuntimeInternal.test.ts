@@ -111,7 +111,7 @@ describe('member Computer private child', () => {
       // A subsequent request traverses the same ordered pipe after cancellation.
       await driver.checkPermissions();
       releaseInput();
-      expect(await effect).toMatchObject({ status: 'interrupted', completion: 'known' });
+      expect(await effect).toMatchObject({ status: 'interrupted', completion: 'known', inputResult: null });
       expect(native.tools.some(tool => tool.name === 'type_text')).toBe(false);
       const viewerPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
       const capture = captureResult();

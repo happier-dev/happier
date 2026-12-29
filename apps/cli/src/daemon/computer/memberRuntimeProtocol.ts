@@ -5,7 +5,7 @@ import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
   ComputerAccessibilityNodeV1Schema, ComputerCaptureGeometryV1Schema, ComputerGrantStatusV1Schema,
-  ComputerInputOperationV1Schema, ComputerProviderIdV1Schema, ComputerTargetV1Schema, ComputerTargetsListResponseV1Schema,
+  ComputerInputOperationV1Schema, ComputerInputResultV1Schema, ComputerProviderIdV1Schema, ComputerTargetV1Schema, ComputerTargetsListResponseV1Schema,
   ComputerClipboardOperationV1Schema, ComputerClipboardResultV1Schema, type ComputerNativeGeometryV1,
 } from '@happier-dev/protocol/computer/v1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -46,11 +46,6 @@ const frameSchema = z.strictObject({
 const captureSchema = z.extend(frameSchema, { captureId: id, accessibility: z.strictObject({
   nodes: z.array(ComputerAccessibilityNodeV1Schema), complete: z.boolean(), degradedReason: z.optional(z.string()),
 }) });
-const inputResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('dispatched') }), z.strictObject({ status: z.literal('verified'), property: z.string() }),
-  z.strictObject({ status: z.literal('failed'), code: z.string() }),
-  z.strictObject({ status: z.literal('interrupted'), completion: z.enum(['known', 'unknown']), code: z.optional(z.string()) }),
-]);
 export const memberComputerUnavailable = () => new PluginError({ code: 'computer_display_unavailable', message: 'Member desktop is unavailable' });
 type RequestOperation = MemberComputerRequest extends infer R ? R extends MemberComputerRequest ? Omit<R, 'id'> : never : never;
 
@@ -155,8 +150,8 @@ export function createMemberComputerRuntimeChannel(pipes: Readonly<{
           return { ...frame, png: Buffer.from(pngBase64, 'base64') };
         },
         async input(target, captureId, operation, context) {
-          if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
-          return inputResultSchema.parse(await request({ kind: 'input', driverId, target, captureId, operation }, context?.signal));
+          if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known', inputResult: null };
+          return ComputerInputResultV1Schema.parse(await request({ kind: 'input', driverId, target, captureId, operation }, context?.signal));
         },
         async clipboard(target, operation, context) {
           return ComputerClipboardResultV1Schema.parse(await request({ kind: 'clipboard', driverId, target, operation }, context?.signal));
