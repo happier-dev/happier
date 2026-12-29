@@ -3592,6 +3592,23 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method: RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, payload: {} },
         ]);
     });
+    it.each(['owner', 'editor'] as const)('checks saved history again for the %s without disconnecting Home', async role => {
+        if (role === 'editor') shareWithGuest();
+        runState = liveRun();
+        publishMarker('succeeded');
+        getReply = async () => ({ ok: false, error: 'Run target unavailable', errorCode: 'execution_run_target_unavailable' });
+        await mount({ serverId }); await loaded();
+        expect(info().run.status).toBe('succeeded');
+        expect(composer()).toHaveLength(0);
+
+        getReply = async () => wireResult();
+        await screen.pressByTestIdAsync('session-run-details-history-retry');
+        await vi.waitFor(() => {
+            expect(info().run.status).toBe('running');
+            expect(composer()).toHaveLength(1);
+        });
+    });
+
     it('restores a Run and its editor’s composer after Home reconnects without a new transcript event', async () => {
         shareWithGuest();
         runState = liveRun();

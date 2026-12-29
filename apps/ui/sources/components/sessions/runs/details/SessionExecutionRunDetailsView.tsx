@@ -1516,9 +1516,21 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     />
                 ) : null}
                 {fallbackReason ? (
-                    <Text testID="session-run-details-read-only-reason" style={{ color: theme.colors.text.secondary }}>
-                        {fallbackReason}
-                    </Text>
+                    <>
+                        <Text testID="session-run-details-read-only-reason" style={{ color: theme.colors.text.secondary }}>
+                            {fallbackReason}
+                        </Text>
+                        {state.source === 'transcript_fallback' && props.sessionId !== null && !props.sessionRemoved && session?.active !== false ? (
+                            <RoundButton
+                                testID="session-run-details-history-retry"
+                                size="small"
+                                display="secondary"
+                                style={{ alignSelf: 'flex-start' }}
+                                title={t('surfaceState.checkAgain')}
+                                onPress={() => load()}
+                            />
+                        ) : null}
+                    </>
                 ) : null}
                 {usageLimitRecovery ? (
                     <SessionUsageLimitRecoveryCard

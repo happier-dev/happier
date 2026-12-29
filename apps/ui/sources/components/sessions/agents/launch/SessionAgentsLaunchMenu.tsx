@@ -139,7 +139,7 @@ export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
                 });
             }
         }
-        result.push({
+        if (launcher.intents.length > 0) result.push({
             id: 'run-workflow',
             testID: 'session-agents-launch:run-workflow',
             title: t('agentStart.menu.runWorkflowTitle'),
@@ -165,7 +165,7 @@ export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
                 icon: <Icon name="users" size={16} color={iconColor} />,
             });
         }
-        if (canRun) {
+        if (canRun && launcher.intents.length > 0) {
             result.push({
                 id: 'advanced',
                 testID: 'session-agents-launch:advanced',

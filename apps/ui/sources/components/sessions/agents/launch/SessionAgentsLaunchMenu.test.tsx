@@ -202,6 +202,30 @@ describe('SessionAgentsLaunchMenu — Second opinion and Run a workflow ›', ()
         act(() => tree?.unmount());
     });
 
+    it('offers the Session Agent conversation but no Advanced choices to an editor', () => {
+        const start = { ...launcher(), intents: [] } as SessionAgentLauncher;
+        let tree: renderer.ReactTestRenderer | undefined;
+        act(() => { tree = renderer.create(<SessionAgentsLaunchMenu launcher={start} />); });
+        try {
+            expect(readMenu(tree!).props.items.map(item => item.id)).toContain('conversation');
+            expect(readMenu(tree!).props.items.map(item => item.id)).not.toContain('advanced');
+        } finally {
+            act(() => tree?.unmount());
+        }
+    });
+
+    it('does not offer an origin-Session Workflow start to a viewer', () => {
+        let tree: renderer.ReactTestRenderer | undefined;
+        act(() => { tree = renderer.create(<SessionAgentsLaunchMenu launcher={{
+            ...launcher(), intents: [], unavailableReason: 'sharedSession',
+        }} onAddTrigger={() => {}} />); });
+        try {
+            expect(readMenu(tree!).props.items.map(item => item.id)).not.toContain('run-workflow');
+        } finally {
+            act(() => tree?.unmount());
+        }
+    });
+
     it('offers no Second opinion where no Agent here can review', () => {
         let tree: renderer.ReactTestRenderer | undefined;
         act(() => {
