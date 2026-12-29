@@ -34,14 +34,13 @@ describe('Store directory states', () => {
         expect(state.props.subtitle).toBeTruthy();
     });
 
-    it('keeps every catalog failure as a line above the directory empty state', async () => {
+    it('shows the catalog failure line in place of the directory empty state', async () => {
         const screen = await render({ sourceFailures: [
             { sourceId: 'a', message: 'A failed', onRetry: () => {} }, { sourceId: 'b', message: 'B failed', onRetry: () => {} },
         ] });
-        expect(screen.findByTestId('store.kind.bot.empty')).toBeTruthy();
+        expect(screen.findByTestId('store.kind.bot.empty')).toBeNull();
         expect(screen.findAllByType(SurfaceStateCard)[0]!.props.size).toBe('line');
-        // The line says why the page is empty: the page state does not also say no catalog is added.
-        expect(screen.findAllByType(EmptyState)[0]!.props.subtitle).toBeUndefined();
+        expect(screen.findByTestId('store.kind.bot.failure.retry')).not.toBeNull();
     });
 
     it('lets a section keep its own empty state instead of the page state', async () => {

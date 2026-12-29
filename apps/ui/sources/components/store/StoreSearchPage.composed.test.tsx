@@ -194,7 +194,7 @@ it('keeps a cold failed Skills read distinct from empty and retries the existing
     const raw = 'Scoped RPC socket disconnected during Machine preparation';
     const screen = await renderScreen(<Directory kind="skill" rows={[]} groups={[]} query="" sourceTitle={() => 'skills.sh'}
         list={{ loading: false, hasNextPage: false, error: raw, status: { state: 'needs_machine' }, refresh: retry }} />);
-    expect(screen.findAllByTestId('store.kind.skill.empty').length).toBeGreaterThan(0);
+    expect(screen.findAllByTestId('store.kind.skill.empty')).toHaveLength(0);
     const notice = screen.root.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'store.kind.skill.failure');
     expect(notice).toBeDefined();
     expect(screen.getTextContent()).not.toContain(raw);
@@ -482,7 +482,6 @@ it('leaves a kind page\'s query and rows still when Discover re-renders without 
 it.each(['starter', 'plugin'] as const)('keeps a failed %s catalog distinct from a successful empty search and retries its owner', async kind => {
     const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
     const { MarketplaceIndexSourceSnapshotV1Schema, deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
-    const { RegistrySourcesUnavailable } = await import('@/components/capabilities/add/RegistrySourcesUnavailable');
     const serverUrl = `https://store-${kind}-search-failure.test`;
     const sourceUrl = `https://${kind}-search.test/catalog.json`;
     const sourceId = kind === 'plugin' ? deriveMarketplaceSourceId(sourceUrl) : `user:${kind}-search`;
@@ -520,12 +519,9 @@ it.each(['starter', 'plugin'] as const)('keeps a failed %s catalog distinct from
     }
     const screen = await renderScreen(<Page />);
     await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.kind.search.failure').length).toBeGreaterThan(0));
-    expect(screen.findAllByTestId('store.kind.search.empty').length).toBeGreaterThan(0);
-    const sourceFailure = screen.findAllByType(RegistrySourcesUnavailable).flatMap(node => node.props.failures)
-        .find((failure: { key: string }) => failure.key === sourceId);
-    expect(sourceFailure).toBeDefined();
+    expect(screen.findAllByTestId('store.kind.search.empty')).toHaveLength(0);
     failed = false;
-    await act(async () => { await sourceFailure.onRetry(); });
+    await screen.pressByTestIdAsync('store.kind.search.failure.retry');
     await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.kind.search.empty').length).toBeGreaterThan(0));
     expect(screen.findAllByTestId('store.kind.search.failure')).toHaveLength(0);
 });

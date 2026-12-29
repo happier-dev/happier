@@ -1326,7 +1326,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
         }))}
       />
       </View>}
-      {empty && props.showEmptyState === false ? null : empty && props.query ? (
+      {empty && (failures.length > 0 || props.showEmptyState === false) ? null : empty && props.query ? (
         // The same inline no-match state Installed uses: what found nothing, and the way to clear it.
         <EmptyState
           testID={`store.kind.${props.kind}.empty`}
@@ -1338,14 +1338,12 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
       ) : empty && section ? props.emptyState : empty && isInvitedStoreKind(props.kind) && Object.keys(directoryState.state?.filters ?? {}).length === 0 ? (
         <StoreKindInvitation kind={props.kind} />
       ) : empty ? (
-        // Nothing around it: the page's own state, not a line waiting for rows that aren't there. Under an outage line
-        // the line says why it is empty, so the state does not also say no catalog has been added.
         <EmptyState
           testID={`store.kind.${props.kind}.empty`}
           layout="page"
           scene="noPlugins"
           title={t('capabilities.store.emptyTitle')}
-          {...(failures.length === 0 ? { subtitle: t('capabilities.store.emptyBody') } : {})}
+          subtitle={t('capabilities.store.emptyBody')}
         />
       ) : (
         <CoreCollectionScope renderPageScroller={passThroughScroller}>
