@@ -25292,6 +25292,7 @@ const ja: WorkflowTriggersCopy = {
         consent: ({ title }) => `Happier Cloud が「${title}」の保存済みクエリとデータベースの認証情報を読み取り、スケジュールに従ってこのデータビューを実行することを許可します。`,
         sourceConsent: ({ title }) => `Happier Cloud が「${title}」の保存済み分析クエリを読み取り、スケジュールに従ってこのデータビューを実行することを許可します。`,
         cloudReadableLogin: 'このデータビュー用にクラウドから読み取れるデータベースの認証情報を保存してから、再試行してください。',
+        scheduleSavedNotRunning: "このスケジュールは保存されましたが、まだ動作していません。再試行してオンにしてください。",
         moveSearchConsoleToBroker: "Search Console をプライベートサービスに移動",
         resumeSearchConsole: "Search Console を再認証して再開",
     },

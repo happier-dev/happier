@@ -627,6 +627,7 @@ export const en = {
         consent: ({ title }: { title: string }) => `Allow Happier Cloud to read the saved query and database login for “${title}” and run this Data View on schedule.`,
         sourceConsent: ({ title }: { title: string }) => `Allow Happier Cloud to read the saved analytics query for “${title}” and run this Data View on schedule.`,
         cloudReadableLogin: 'Save a Cloud-readable database login for this Data View, then try again.',
+        scheduleSavedNotRunning: "This schedule is saved, but it isn’t running yet. Retry to turn it on.",
     },
     custody: {
         rowTitle: "Unattended access",

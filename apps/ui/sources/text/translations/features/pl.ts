@@ -25384,6 +25384,7 @@ const pl: WorkflowTriggersCopy = {
         consent: ({ title }) => `Zezwól Happier Cloud na odczyt zapisanego zapytania i danych logowania do bazy dla „${title}” oraz uruchamianie tego widoku zgodnie z harmonogramem.`,
         sourceConsent: ({ title }) => `Zezwól Happier Cloud na odczyt zapisanego zapytania analitycznego dla „${title}” oraz uruchamianie tego widoku zgodnie z harmonogramem.`,
         cloudReadableLogin: 'Zapisz dla tego widoku dane logowania do bazy dostępne w chmurze i spróbuj ponownie.',
+        scheduleSavedNotRunning: "Ten harmonogram jest zapisany, ale jeszcze nie działa. Spróbuj ponownie, aby go włączyć.",
         moveSearchConsoleToBroker: "Przenieś Search Console do prywatnej usługi",
         resumeSearchConsole: "Ponownie autoryzuj Search Console i wznów",
     },

@@ -586,6 +586,46 @@ describe('Run a workflow trigger inputs', () => {
             kind: 'schedule', schedule: { kind: 'interval', everyMs: 2_073_600_000, scheduleExpr: null },
         });
     });
+
+    it('offers only Retry for a hosted schedule the Home already saved', async () => {
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const { formatTriggerSummary } = await import('./formatTriggerSummary');
+        const { formatOnceScheduleInstant } = await import('./triggerSchedule');
+        const { readScheduleWhen } = await import('./sessionTriggerForm');
+        const edited = { kind: 'interval', everyMs: 3_600_000, scheduleExpr: null, timezone: null } as const;
+        const saved = { ...edited, everyMs: 1_800_000 };
+        const startsAt = Date.now() - 3_600_000;
+        const retry = vi.fn<() => Promise<void | false>>().mockResolvedValueOnce(false).mockResolvedValueOnce(undefined);
+        const create = vi.fn<ExistingTriggerSubmit>().mockResolvedValue(false);
+        const close = vi.fn();
+        const anchorRef = React.createRef<View>();
+        const prefix = 'hosted-create';
+        const editor = (committedSchedule?: React.ComponentProps<typeof TriggerPopover>['committedSchedule']) =>
+            <TriggerPopover testID={prefix} anchorRef={anchorRef} onRequestClose={close} whenKinds={['schedule']}
+                sessionId={null} showThen={false} initial={null} initialWhen={readScheduleWhen(edited)}
+                workflowOptions={[]} onSubmit={create} committedSchedule={committedSchedule} />;
+        const screen = await renderScreen(editor());
+        const period = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === `${prefix}-period`);
+        expect(period()).toBeDefined();
+        await screen.pressByTestIdAsync(`${prefix}-submit`);
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(close).not.toHaveBeenCalled();
+        expect(period()).toBeDefined();
+
+        await screen.update(editor({ schedule: saved, startsAt, retry }));
+        expect(period()).toBeUndefined();
+        expect(screen.findByTestId(`${prefix}-committed-schedule`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain(formatTriggerSummary({ kind: 'schedule', schedule: saved }));
+        expect(screen.getTextContent()).toContain(formatOnceScheduleInstant(startsAt));
+        await screen.pressByTestIdAsync(`${prefix}-submit`);
+        expect(retry).toHaveBeenCalledTimes(1);
+        expect(close).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync(`${prefix}-submit`);
+        expect(retry).toHaveBeenCalledTimes(2);
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(create).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['expression', 'interval'] as const)('edits a retained %s schedule through its mounted control', async kind => {
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');

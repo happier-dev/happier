@@ -24866,6 +24866,7 @@ const de: WorkflowTriggersCopy = {
         consent: ({ title }) => `Erlaube Happier Cloud, die gespeicherte Abfrage und den Datenbankzugang für „${title}“ zu lesen und diese Datenansicht nach Zeitplan auszuführen.`,
         sourceConsent: ({ title }) => `Erlaube Happier Cloud, die gespeicherte Analyseabfrage für „${title}“ zu lesen und diese Datenansicht nach Zeitplan auszuführen.`,
         cloudReadableLogin: 'Speichere für diese Datenansicht einen Datenbankzugang, den die Cloud lesen kann, und versuche es erneut.',
+        scheduleSavedNotRunning: "Dieser Zeitplan ist gespeichert, läuft aber noch nicht. Versuche es erneut, um ihn einzuschalten.",
         moveSearchConsoleToBroker: "Search Console zum privaten Broker verschieben",
         resumeSearchConsole: "Search Console neu autorisieren und fortsetzen",
     },

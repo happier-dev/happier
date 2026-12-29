@@ -25395,6 +25395,7 @@ const ru: WorkflowTriggersCopy = {
         consent: ({ title }) => `Разрешите Happier Cloud читать сохранённый запрос и данные для входа в базу для «${title}» и запускать это представление по расписанию.`,
         sourceConsent: ({ title }) => `Разрешите Happier Cloud читать сохранённый аналитический запрос для «${title}» и запускать это представление по расписанию.`,
         cloudReadableLogin: 'Сохраните для этого представления данные для входа в базу, доступные облаку, и повторите попытку.',
+        scheduleSavedNotRunning: "Это расписание сохранено, но ещё не работает. Повторите попытку, чтобы включить его.",
         moveSearchConsoleToBroker: "Перенести Search Console в закрытый сервис",
         resumeSearchConsole: "Снова авторизовать Search Console и продолжить",
     },

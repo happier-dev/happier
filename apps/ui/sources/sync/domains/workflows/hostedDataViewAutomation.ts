@@ -262,6 +262,11 @@ export function newHostedDataViewAutomationDraft(artifactId: string, delivery?: 
 }
 type HostedDataViewAutomationDraft = ReturnType<typeof newHostedDataViewAutomationDraft>;
 
+export function readCommittedHostedDataViewSchedule(draft: HostedDataViewAutomationDraft | null): ReviewedSchedule | null {
+    const arm = draft?.arm;
+    return arm ? { schedule: arm.schedule, startsAt: arm.startsAt } : null;
+}
+
 async function requestViewEnrollment(draft: HostedDataViewAutomationDraft, view: SavedAnalyticsViewV1, automationId: string,
     operation: ViewOperation, reviewReplacement = false): Promise<Enrollment | null> {
     let enrollment = draft.enrollment ?? readHostedDataViewBrokerArm(operation.accountLifetime, automationId)?.enrollment;
@@ -364,6 +369,12 @@ async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationD
     return true;
 }
 
+async function armCommittedHostedSchedule(draft: HostedDataViewAutomationDraft, operation: ViewOperation, arm: ArmIntent, enrollment: Enrollment) {
+    retainHostedDataViewBrokerEnrollment(operation.accountLifetime, draft.artifactId, arm, enrollment);
+    await writeHostedDataViewBroker(enrollment, arm, operation, draft.pending);
+    return true;
+}
+
 async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operation: ViewOperation, identity: TriggerIdentity,
     { schedule, startsAt }: ReviewedSchedule, expectedTriggerRevision: number, resolveTriggerSet: () => Promise<WorkflowTriggerWriteResult['set']>,
     resume?: HostedScheduleResume) {
@@ -409,14 +420,12 @@ async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operati
         if (schedule.kind !== 'once' && trigger.nextRunAt !== startsAt) brokerRefusal('data_view_rearm_required');
         draft.arm = arm;
     }
-    retainHostedDataViewBrokerEnrollment(operation.accountLifetime, draft.artifactId, draft.arm, enrollment);
-    await writeHostedDataViewBroker(enrollment, draft.arm, operation, draft.pending);
-    return true;
+    return await armCommittedHostedSchedule(draft, operation, draft.arm, enrollment);
 }
 
 export async function saveHostedDataViewAutomation(
     draft: HostedDataViewAutomationDraft,
-    trigger: ScheduleTrigger,
+    trigger: ScheduleTrigger | 'retry_committed',
     accountLifetime: ServerAccountScopeLifetime,
 ): Promise<boolean> {
     const operation = new AbortController();
@@ -424,6 +433,11 @@ export async function saveHostedDataViewAutomation(
     const signal = operation.signal;
     try {
         const scope = { accountLifetime, signal };
+        if (trigger === 'retry_committed') {
+            const { arm, enrollment } = draft;
+            if (!arm || !enrollment) brokerRefusal('data_view_rearm_required');
+            return await armCommittedHostedSchedule(draft, scope, arm, enrollment);
+        }
         const identity = deriveWorkflowObservationTriggerIdentityV1(accountLifetime.scope.accountId, draft.actionRequestId);
         const { delivery } = draft;
         const requiresArm = delivery && await requiresHostedDataViewDeliveryArm(scope);
@@ -465,9 +479,7 @@ export async function renewHostedDataViewAutomation(
 ): Promise<boolean> {
     requireInstalledDataViewBrokerClient(operation);
     if (draft.arm && draft.enrollment) {
-        retainHostedDataViewBrokerEnrollment(operation.accountLifetime, draft.artifactId, draft.arm, draft.enrollment);
-        await writeHostedDataViewBroker(draft.enrollment, draft.arm, operation, draft.pending);
-        return true;
+        return await armCommittedHostedSchedule(draft, operation, draft.arm, draft.enrollment);
     }
     const definition = await reviewHostedDataViewTriggerSet(target.automationId, operation);
     const scheduleTrigger = target.triggerId === undefined && definition.triggers.length === 1 ? definition.triggers[0]

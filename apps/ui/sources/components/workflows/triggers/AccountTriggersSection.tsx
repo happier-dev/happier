@@ -56,7 +56,7 @@ import {
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, readCommittedHostedDataViewSchedule, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -758,6 +758,12 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const [view, setView] = React.useState<HostedDataViewSelection | null>(props.initialDataView ?? null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
+    // Once the Home holds the schedule, only that exact save can be retried, for the Account that made it.
+    const [committed, setCommitted] = React.useState<Readonly<{
+        saved: NonNullable<ReturnType<typeof readCommittedHostedDataViewSchedule>>;
+        draft: ReturnType<typeof newHostedDataViewAutomationDraft>;
+        lifetime: ServerAccountScopeLifetime;
+    }> | null>(null);
     const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, () => fireAndForget(sync.refreshAutomations()));
     const canChooseProvisioning = () => offersProvisioning() && brokerAvailable && !cloud && project?.sessionPlacement?.kind === 'preset';
     // A computer from the Home starts a Run's Sessions without the person's Before triggers. The answer is
@@ -806,7 +812,17 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 || (delivery.destination !== null && delivery.credential !== null
                     && (delivery.outcome === 'digest' || delivery.condition !== null)))
                 : props.onAddWorkflowSchedule !== undefined || project !== null}
-            setRows={(when) => <>
+            lockWhileSubmitting={cloud}
+            committedSchedule={committed ? {
+                ...committed.saved,
+                retry: async () => {
+                    if (!committed.lifetime.isCurrent()) return false;
+                    if (!await saveHostedDataViewAutomation(committed.draft, 'retry_committed', committed.lifetime)) return false;
+                    fireAndForget(sync.refreshAutomations());
+                },
+            } : undefined}
+            setRows={(when) => committed ? <Item testID="workflows-column-new-trigger-committed-view" mode="info"
+                title={t('workflows.triggers.hosted.view')} detail={view?.title} showChevron={false} /> : <>
                 {deploymentSchedule ? <EnvironmentTriggerController testID="workflows-column-new-trigger-runs-on"
                     environment={deploymentSchedule} /> : <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
@@ -859,8 +875,15 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                         cloudDraft.current = newHostedDataViewAutomationDraft(view.artifactId, condition && outcome === 'alert'
                             ? { kind: 'alert', condition, destination, selection } : { kind: 'digest', destination, selection });
                     }
-                    cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId);
-                    if (!await saveHostedDataViewAutomation(cloudDraft.current, write.trigger, lifetime)) return false;
+                    const draft = cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId);
+                    let created = false;
+                    try {
+                        created = await saveHostedDataViewAutomation(draft, write.trigger, lifetime);
+                    } finally {
+                        const saved = created ? null : readCommittedHostedDataViewSchedule(draft);
+                        if (saved) setCommitted({ saved, draft, lifetime });
+                    }
+                    if (!created) return false;
                     fireAndForget(sync.refreshAutomations());
                     return;
                 }

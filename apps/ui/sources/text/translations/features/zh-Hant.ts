@@ -25253,6 +25253,7 @@ const zhHant: WorkflowTriggersCopy = {
         consent: ({ title }) => `允許 Happier Cloud 讀取「${title}」已儲存的查詢和資料庫登入憑證，並按排程執行此資料檢視。`,
         sourceConsent: ({ title }) => `允許 Happier Cloud 讀取「${title}」已儲存的分析查詢，並按排程執行此資料檢視。`,
         cloudReadableLogin: '請為此資料檢視儲存雲端可讀取的資料庫登入憑證，然後重試。',
+        scheduleSavedNotRunning: "此排程已儲存，但尚未執行。請重試以啟用。",
         moveSearchConsoleToBroker: "將 Search Console 移至私密服務",
         resumeSearchConsole: "重新授權並恢復 Search Console",
     },

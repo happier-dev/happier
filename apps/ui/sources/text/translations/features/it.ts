@@ -25356,6 +25356,7 @@ const it: WorkflowTriggersCopy = {
         consent: ({ title }) => `Consenti a Happier Cloud di leggere la query salvata e le credenziali del database di «${title}» e di eseguire questa vista dati secondo la pianificazione.`,
         sourceConsent: ({ title }) => `Consenti a Happier Cloud di leggere la query di analisi salvata di «${title}» e di eseguire questa vista dati secondo la pianificazione.`,
         cloudReadableLogin: 'Salva per questa vista dati le credenziali del database leggibili dal cloud, poi riprova.',
+        scheduleSavedNotRunning: "Questa pianificazione è salvata, ma non è ancora attiva. Riprova per attivarla.",
         moveSearchConsoleToBroker: "Sposta Search Console nel servizio privato",
         resumeSearchConsole: "Autorizza di nuovo Search Console e riprendi",
     },

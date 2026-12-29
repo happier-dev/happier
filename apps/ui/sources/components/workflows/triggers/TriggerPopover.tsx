@@ -1,7 +1,7 @@
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -9,6 +9,7 @@ import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { AutomationScheduleTriggerInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
@@ -91,7 +92,7 @@ import {
     type TriggerWhenValue,
 } from './sessionTriggerForm';
 import { createWorkflowTriggerStartWhen, readWorkflowTriggerStartId } from './workflowTriggerStarts';
-import { formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule } from './triggerSchedule';
+import { formatOnceScheduleInstant, formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule } from './triggerSchedule';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
@@ -172,6 +173,17 @@ type TriggerPopoverBaseProps = Readonly<{
     onOpenFile?: () => void;
     /** The owning editor controls this saved schedule; this surface still presents its placement. */
     readOnly?: Readonly<{ notice: string }>;
+    /**
+     * The Home already saved this new schedule but it isn't running yet. The form gives way to the saved
+     * schedule, and submitting retries that one instead of saving another.
+     */
+    committedSchedule?: Readonly<{
+        schedule: AutomationScheduleTriggerInput['schedule'];
+        startsAt: number;
+        retry: () => Promise<void | false>;
+    }>;
+    /** What is being created is read once, at submit: an edit made while it saves would be lost, so the form is locked. */
+    lockWhileSubmitting?: boolean;
     /** A pushed host editor shares this shell and preserves the trigger draft underneath it. */
     pushedPage?: TriggerPopoverPushedPage;
     /** Reviewed legacy edit: opening never writes; the disclosure stays above the rows. */
@@ -599,7 +611,9 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     // Saved forms may omit the private definition. Retain their When until the user
     // changes it; only a changed When needs to build a replacement definition.
     const whenUnchanged = when === savedWhen;
-    const complete = !props.readOnly && !refused && props.pushedPage === undefined && (whenUnchanged || props.manual || displayedTrigger !== null) && (!needsTarget || (target !== null && !promptDestination.deleted)) && unavailableWhen === undefined
+    const committedSchedule = props.committedSchedule;
+    const locked = props.lockWhileSubmitting === true && pending && !committedSchedule;
+    const complete = committedSchedule !== undefined || !props.readOnly && !refused && props.pushedPage === undefined && (whenUnchanged || props.manual || displayedTrigger !== null) && (!needsTarget || (target !== null && !promptDestination.deleted)) && unavailableWhen === undefined
         && (observationOnly || props.hostComplete !== false) && (!needsTarget || then.kind !== 'runWorkflow'
             || (workflow.status === 'ready' && !inputFields.some((field) => field.blocking)))
         && (inlineDefinition === null || !inputFields.some((field) => field.blocking));
@@ -622,6 +636,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
 
     const submit = (context?: ActionExecutorContext) => {
         if (!complete) return;
+        if (committedSchedule) return run(committedSchedule.retry);
         if (observationOnly && whenUnchanged) {
             props.onRequestClose();
             return;
@@ -656,7 +671,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         && when.once?.scheduledAt === savedWhen.once?.scheduledAt && when.once?.date === savedWhen.once?.date
         && when.once?.time === savedWhen.once?.time && when.once?.relative === savedWhen.once?.relative;
     // A refused trigger has no schedule to edit, so there is no occurrence to promise.
-    const preview = useProposedScheduleOccurrence(enabled && props.submitRefusal === undefined && !scheduleUnchanged && props.pushedPage === undefined
+    const preview = useProposedScheduleOccurrence(enabled && !committedSchedule && props.submitRefusal === undefined && !scheduleUnchanged && props.pushedPage === undefined
         && displayedTrigger?.kind === 'schedule' ? displayedTrigger.schedule : null, props.accountLifetime);
     const nextRunAt = enabled && scheduleUnchanged ? props.savedNextRunAt ?? null
         : preview?.status === 'ready' ? preview.nextRunAt : null;
@@ -667,11 +682,13 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         && displayedTrigger?.kind === 'schedule' && displayedTrigger.schedule.kind === 'cron' ? scheduleError : null;
     const previewSubtitle = preview?.status === 'failed' ? preview.message
         : preview?.status === 'loading' ? t('common.loading') : cronError === null ? scheduleError : null;
-    const subtitle = nextRunAt === null ? previewSubtitle ?? props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
+    // A saved schedule that isn't running has no occurrence to promise; its rows name its start time.
+    const subtitle = committedSchedule ? undefined : nextRunAt === null ? previewSubtitle ?? props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
         time: formatNextScheduledRunTime(nextRunAt, enabled, nowMs, scheduleUnchanged ? presentScheduleHold(props.savedScheduleHold, nextRunAt, nowMs) : null),
     });
     const failureMessage = props.submitRefusal ?? (failure === null ? null : failure.code === 'legacy_conversion_unsupported'
-        ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${refusedPreset
+        // The saved schedule's own notice says what happened; only the reason is new.
+        || committedSchedule ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${refusedPreset
             ? t('workflows.triggers.custody.refusals.presetManagedByOtherMemberNamed', { preset: refusedPreset.name }) : failure.message}`);
     const commandScope = props.currentUiContextCommandScope;
     const commands = useCurrentUiContextLocalCommands(commandScope === undefined ? [] : [{
@@ -751,14 +768,14 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 <>
                                     <RoundButton size="small" display="inverted"
                                         testID={`${props.testID}-cancel`}
-                                        title={t('workflows.triggers.popover.cancel')}
+                                        title={t(committedSchedule ? 'common.close' : 'workflows.triggers.popover.cancel')}
                                         onPress={props.onRequestClose}
                                     />
                                     <View style={styles.footEnd}>
                                         <RoundButton
                                             testID={`${props.testID}-submit`}
                                             size="small"
-                                            title={props.submitLabel ?? t('workflows.triggers.popover.addTrigger')}
+                                            title={committedSchedule ? t('common.retry') : props.submitLabel ?? t('workflows.triggers.popover.addTrigger')}
                                             disabled={!complete}
                                             loading={pending}
                                             onPress={handleSubmit}
@@ -793,7 +810,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                             )}
                         </View></RoundButtonSizeScope>}>
                     <ListPresentationProvider value="page" pageInsets="contained">
-                    <View testID={props.testID} style={styles.surface}>
+                    <View testID={props.testID} style={styles.surface} pointerEvents={locked ? 'none' : undefined}
+                        {...(Platform.OS === 'web' && locked ? { inert: true } : {})}>
                         {/* The popover is a configuration page (07 §3 Sections): its title is the
                             summary, its description the next occurrence, and Done is its one primary,
                             beside the title (lab T1). */}
@@ -808,7 +826,17 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                             {...(isNew || presentation === 'sheet' || failureMessage !== null ? {} : { action: completion, actionLayout: 'trailing' as const })}
                         >
                             {props.submitNotice ? <Item mode="info" title={props.submitNotice} titleLines={0} showChevron={false} /> : null}
-                            {props.readOnly ? <>
+                            {committedSchedule ? <>
+                                <Item testID={`${props.testID}-committed`} mode="info" title={t('workflows.triggers.hosted.scheduleSavedNotRunning')} titleLines={0} showChevron={false} />
+                                <Item testID={`${props.testID}-committed-schedule`} mode="info" title={t('workflows.triggers.popover.when')}
+                                    subtitle={committedSchedule.schedule.kind === 'cron' ? committedSchedule.schedule.timezone ?? undefined : undefined}
+                                    detail={formatTriggerSummary({ kind: 'schedule', schedule: committedSchedule.schedule })} wrapDetail showChevron={false} />
+                                {/* A one-time schedule's When row already is its start time. */}
+                                {committedSchedule.schedule.kind === 'once' ? null : <Item testID={`${props.testID}-committed-start`} mode="info"
+                                    title={t('settingsNotifications.quietHours.startTime')}
+                                    detail={formatOnceScheduleInstant(committedSchedule.startsAt)} wrapDetail showChevron={false} />}
+                                {typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}
+                            </> : props.readOnly ? <>
                                 <Item testID={`${props.testID}-read-only`} mode="info" title={props.readOnly.notice} titleLines={0} showChevron={false} />
                                 {typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}
                             </> : props.submitRefusal === undefined ? <>

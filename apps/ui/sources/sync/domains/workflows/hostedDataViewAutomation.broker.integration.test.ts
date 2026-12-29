@@ -27,7 +27,7 @@ vi.mock('socket.io-client', async importOriginal =>
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 
-it('refuses a stale Home schedule before arming and accepts a fresh retry at the real Broker', async () => {
+it('keeps a stale schedule editable and retries only the committed schedule at the real Broker', async () => {
     const accountId = 'installed-account';
     const homeId = `srv_${'d'.repeat(32)}`;
     const serverUrl = 'https://data-view-authoring.test';
@@ -97,8 +97,15 @@ it('refuses a stale Home schedule before arming and accepts a fresh retry at the
         });
         broker = listener;
         const brokerResponses: number[] = [];
+        const attemptedArms: Array<{ automationId: string; triggerId: string; triggerRevision: number; startsAt: number }> = [];
         home.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: async input => {
-            expect(SignedPrivateBrokerDataViewArmV1Schema.parse(input).request).toMatchObject({ operation: 'dataView.arm', startsAt });
+            const { request } = SignedPrivateBrokerDataViewArmV1Schema.parse(input);
+            if (request.operation !== 'dataView.arm') throw new Error('Expected the schedule arm');
+            const { automationId, triggerId, triggerRevision, startsAt: signedStart } = request;
+            attemptedArms.push({ automationId, triggerId, triggerRevision, startsAt: signedStart });
+            if (attemptedArms.length === 1) {
+                return { status: 503, body: { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' } };
+            }
             const response = await listener.app.inject({
                 method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
                 payload: JSON.stringify(input), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -107,7 +114,8 @@ it('refuses a stale Home schedule before arming and accepts a fresh retry at the
             return { status: response.statusCode, body: response.json() };
         } });
 
-        const { newHostedDataViewAutomationDraft, saveHostedDataViewAutomation } = await import('./hostedDataViewAutomation');
+        const { newHostedDataViewAutomationDraft, readCommittedHostedDataViewSchedule, saveHostedDataViewAutomation } =
+            await import('./hostedDataViewAutomation');
         const draft = newHostedDataViewAutomationDraft(artifactId);
         draft.enrollment = enrollment;
         // The schedule step follows completed consent and source publication.
@@ -122,12 +130,22 @@ it('refuses a stale Home schedule before arming and accepts a fresh retry at the
         await expect(saveHostedDataViewAutomation(draft, trigger, accountLifetime)).rejects.toMatchObject({
             rawCode: 'hosted_data_view_schedule_start_past',
         });
-        expect(brokerResponses).toEqual([]);
+        expect(attemptedArms).toEqual([]);
         expect(automations.creates).toHaveLength(0);
+        expect(readCommittedHostedDataViewSchedule(draft)).toBeNull();
 
-        startsAt = Date.now() + schedule.everyMs;
-        draft.reviewedSchedule = { schedule, startsAt };
-        await expect(saveHostedDataViewAutomation(draft, trigger, accountLifetime)).resolves.toBe(true);
+        const editedSchedule = { ...schedule, everyMs: 2 * schedule.everyMs };
+        startsAt = Date.now() + editedSchedule.everyMs;
+        draft.reviewedSchedule = { schedule: editedSchedule, startsAt };
+        await expect(saveHostedDataViewAutomation(draft, { ...trigger, schedule: editedSchedule }, accountLifetime))
+            .rejects.toMatchObject({ rawCode: 'broker_operation_unavailable' });
+        expect(automations.creates).toHaveLength(1);
+        expect(readCommittedHostedDataViewSchedule(draft)).toEqual({ schedule: editedSchedule, startsAt });
+
+        await expect(saveHostedDataViewAutomation(draft, 'retry_committed', accountLifetime)).resolves.toBe(true);
+        expect(attemptedArms).toHaveLength(2);
+        expect(attemptedArms[0]).toMatchObject({ startsAt });
+        expect(attemptedArms[1]).toEqual(attemptedArms[0]);
         expect(brokerResponses).toEqual([200]);
         expect(automations.creates).toHaveLength(1);
     } finally {

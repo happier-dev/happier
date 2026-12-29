@@ -25232,6 +25232,7 @@ const zhHans: WorkflowTriggersCopy = {
         consent: ({ title }) => `允许 Happier Cloud 读取“${title}”的已保存查询和数据库登录凭据，并按计划运行此数据视图。`,
         sourceConsent: ({ title }) => `允许 Happier Cloud 读取“${title}”的已保存分析查询，并按计划运行此数据视图。`,
         cloudReadableLogin: '为此数据视图保存云端可读取的数据库登录凭据，然后重试。',
+        scheduleSavedNotRunning: "此计划已保存，但尚未运行。请重试以启用。",
         moveSearchConsoleToBroker: "将 Search Console 移至私密服务",
         resumeSearchConsole: "重新授权并恢复 Search Console",
     },

@@ -25295,6 +25295,7 @@ const es: WorkflowTriggersCopy = {
         consent: ({ title }) => `Permite que Happier Cloud lea la consulta guardada y las credenciales de la base de datos de «${title}» y ejecute esta vista según el horario.`,
         sourceConsent: ({ title }) => `Permite que Happier Cloud lea la consulta de análisis guardada de «${title}» y ejecute esta vista según el horario.`,
         cloudReadableLogin: 'Guarda para esta vista unas credenciales de base de datos que la nube pueda leer y vuelve a intentarlo.',
+        scheduleSavedNotRunning: "Este horario está guardado, pero aún no está activo. Reintenta para activarlo.",
         moveSearchConsoleToBroker: "Mover Search Console al servicio privado",
         resumeSearchConsole: "Volver a autorizar Search Console y reanudar",
     },

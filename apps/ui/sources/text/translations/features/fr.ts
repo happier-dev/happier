@@ -25433,6 +25433,7 @@ const fr: WorkflowTriggersCopy = {
         consent: ({ title }) => `Autorisez Happier Cloud à lire la requête enregistrée et les identifiants de base de données de « ${title} » et à exécuter cette vue selon le calendrier.`,
         sourceConsent: ({ title }) => `Autorisez Happier Cloud à lire la requête d’analyse enregistrée pour « ${title} » et à exécuter cette vue selon le calendrier.`,
         cloudReadableLogin: 'Enregistrez pour cette vue des identifiants de base de données que le cloud peut lire, puis réessayez.',
+        scheduleSavedNotRunning: "Cette planification est enregistrée, mais elle n’est pas encore active. Réessayez pour l’activer.",
         moveSearchConsoleToBroker: "Déplacer Search Console vers le service privé",
         resumeSearchConsole: "Autoriser de nouveau Search Console et reprendre",
     },
