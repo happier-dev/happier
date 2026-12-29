@@ -105,7 +105,6 @@ import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/conne
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
 import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
-import { ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle } from '@/components/approvals/resolveApprovalRequestTitle';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { formatApprovalStatusLabel, readApprovalArtifactDisplayStatus } from '@/components/approvals/approvalStatusLabel';
@@ -1698,8 +1697,8 @@ function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeo
         const known = readKnownApprovalInstance(ref, state, published);
         if (!known) return null;
         const title = known.subject;
-        const status = ApprovalRequestV2StatusSchema.safeParse(readApprovalArtifactDisplayStatus(artifact));
-        return status.success ? `${title} · ${formatApprovalStatusLabel(status.data)}` : title;
+        const status = readApprovalArtifactDisplayStatus(artifact);
+        return status ? `${title} · ${formatApprovalStatusLabel(status)}` : title;
     }
     if (ref.kind === 'workflowRun' && ref.params.runId) {
         if (readWorkflowRunTarget(ref.params)?.kind !== 'managed') return fallbackTitle ?? t('workflows.run.title');

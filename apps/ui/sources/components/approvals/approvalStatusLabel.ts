@@ -1,6 +1,6 @@
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
-import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2StatusSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
@@ -98,6 +98,6 @@ export function readApprovalArtifactDisplayStatus(artifact: Pick<DecryptedArtifa
     const parsed = typeof artifact.body === 'string'
         ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
     if (parsed) return parsed.family === 'built_in' ? resolveApprovalDisplayStatus(parsed.request) : resolveTargetApprovalDisplayStatus(parsed.request);
-    const status = artifact.header?.approvalStatus;
-    return typeof status === 'string' && !BODY_DECIDED_APPROVAL_STATUSES.has(status) ? status : null;
+    const status = ApprovalRequestV2StatusSchema.safeParse(artifact.header?.approvalStatus);
+    return status.success && !BODY_DECIDED_APPROVAL_STATUSES.has(status.data) ? status.data : null;
 }
