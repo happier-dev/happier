@@ -80,7 +80,7 @@ export type DesignFillControls = Readonly<{
   media?: DesignParameterMedia;
   canCreatePerRow?: boolean;
   onAddFormat?(frameId: string, viewport: DesignWorkV1['viewports'][number]): Promise<void>;
-  onSendToSocial?(formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']): Promise<void>;
+  onSendToSocial?(source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']): Promise<void>;
   onAskAgent?(frameId: string): void;
   onCreate(request: DesignFillCreateRequest): Promise<DesignFillBatch | void>;
 }>;
@@ -1470,7 +1470,7 @@ export function DesignFill(props: {
             ...(result.media ? { assets: result.media.assets } : {}) },
         };
       });
-      return controls.onSendToSocial!(formats, { ...values });
+      return controls.onSendToSocial!(work, formats, { ...values });
     };
     void send().catch(async error => {
       setSocialError(await refusalText(error, say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.')));

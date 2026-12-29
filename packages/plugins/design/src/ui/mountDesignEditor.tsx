@@ -2640,8 +2640,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(media ? { media: { assets: media.assets, fontFaces: media.fontFaces } } : {}),
       onCreate: createFromTemplate,
       ...(addFormat ? { onAddFormat: addFillFormat } : {}),
-      ...(!input.readOnly && openSurface ? { onSendToSocial: async (formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
-        await sendFormatsToSocial(await exportBasis(), formats, values);
+      ...(!input.readOnly && openSurface ? { onSendToSocial: async (source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
+        const saved = await exportBasis();
+        if (source !== saved.scene.work && !pluginJsonValuesEqual(source, saved.scene.work)) {
+          throw new PluginError({ code: 'stale_renderer', message: say('plugins.design.ui.theSelectedFrameIsUnavailable', 'The selected frame is unavailable.') });
+        }
+        await sendFormatsToSocial(saved, formats, values);
       } } : {}),
       canCreatePerRow: true,
       ...(input.hostApi ? { onAskAgent: (frameId: string) => {

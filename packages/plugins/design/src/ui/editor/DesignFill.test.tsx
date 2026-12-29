@@ -20,7 +20,7 @@ import {
   FILL_TEMPLATE_HERO,
   FILL_TEMPLATE_MEDIA,
 } from '../../testkit/fillTemplate.js';
-import { mountDesignEditor } from '../mountDesignEditor.js';
+import { mountDesignEditor, type DesignEditorMountInput } from '../mountDesignEditor.js';
 
 const emptyDiscussions = {
   v: 1,
@@ -34,7 +34,8 @@ const revision = { headerVersion: 1, bodyVersion: 4 };
 /** The Studio on the launch kit, with `template/apply` and the page's open-created-Work hook as the host boundary. */
 async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work: ReturnType<typeof createFillTemplate>) => void,
   actions?: { dispatch(id: string, input: JsonValue): Promise<JsonValue>; social?: boolean; templateApply?: boolean;
-    initialSelection?: { frameId: string; layerId: string }; artifactId?: string }) {
+    initialSelection?: { frameId: string; layerId: string }; artifactId?: string;
+    refresh?: Pick<DesignEditorMountInput, 'watchRevision' | 'reopen'> }) {
   const work = createFillTemplate();
   configure?.(work);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -104,6 +105,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
       },
       onStatus,
       onCreatedWork,
+      ...actions?.refresh,
     });
   });
   const press = async (name: string) => {
@@ -1175,6 +1177,51 @@ describe('Design Fill', () => {
         altText: descriptions[index] })),
     } }, expect.anything());
     expect(kit.applied).toEqual([]);
+  });
+
+  it('refuses to send Fill descriptions from before a queued peer refresh', async () => {
+    const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    const refreshing = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    let notify: ((value: typeof revision) => void) | undefined;
+    let latest = createFillTemplate();
+    const kit = await mountKit('studio', work => {
+      latest = structuredClone(work);
+      latest.frames.og!.frameRevision++;
+      latest.frames.og!.layerTree = importDesignHtml('<h1 data-design-param="headline">Launch</h1><p>Peer headline</p>');
+    }, {
+      social: true,
+      refresh: {
+        watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; },
+        reopen: async () => {
+          refreshing.resolve();
+          await resumed.promise;
+          return { artifactId: 'kit', revision: next, title: 'Launch kit', work: latest, canEdit: true,
+            media: { snapshot: '', assets: FILL_TEMPLATE_MEDIA.assets, mimeByAssetId: new Map(), fontFaces: [] } };
+        },
+      },
+      async dispatch(id, value) {
+        if (id === DESIGN_ACTION_IDS.lint) return { checks: { contrast: 'passed', safeZone: 'passed',
+          imageResolution: 'passed', altText: 'passed' }, issues: [], summary: { errors: 0, warnings: 0 } };
+        if (id === DESIGN_ACTION_IDS.screenshot) return { artifactRef: { serverId: 'home', artifactId: 'capture', revision: next },
+          digest: 'c'.repeat(64), byteSize: 64, mime: 'image/png',
+          ...(value as Record<string, JsonValue>) };
+        throw new Error(id);
+      },
+    });
+    await kit.press('Fill');
+    await act(async () => { notify!(next); await refreshing.promise; });
+    await kit.press('Send to Social');
+    await act(async () => { resumed.resolve(); });
+    expect(kit.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.screenshot)).toEqual([]);
+    expect(kit.openSurface).not.toHaveBeenCalled();
+    await kit.press('Send to Social');
+    await vi.waitFor(() => expect(kit.openSurface).toHaveBeenCalledOnce());
+    expect(kit.openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
+      draftId: expect.any(String), media: expect.arrayContaining([
+        expect.objectContaining({ altText: expect.stringContaining('Peer headline') }),
+      ]),
+    } }, expect.anything());
   });
 
   it.each(['studio', 'touch'] as const)('Bulk (%s): resolves each visible row’s images from its own applied media', async chrome => {
