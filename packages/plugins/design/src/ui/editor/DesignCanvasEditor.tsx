@@ -311,6 +311,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Agent edit proposals waiting for a person. */
   proposals?: readonly DesignProposalReviewItem[];
   initialProposalId?: string;
+  onReviewProposalChange?: (ref: DesignProposalReviewItem['ref'] | undefined) => void;
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
   onAskForAnotherChange?: (proposal: DesignProposalReviewItem, text: string) => Promise<DesignCommentSubmissionResult | undefined>;
   onRefineLatest?: (proposal: DesignProposalReviewItem) => Promise<boolean>;
@@ -733,6 +734,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     if (props.initialProposalId) setReviewId(props.initialProposalId);
   }, [props.initialProposalId]);
   const reviewing = reviewId ? props.proposals?.find((proposal) => proposal.id === reviewId) ?? null : null;
+  const reviewedRef = reviewing?.ref;
+  const { onReviewProposalChange } = props;
+  useLayoutEffect(() => { onReviewProposalChange?.(reviewedRef); }, [onReviewProposalChange, reviewedRef]);
   // Leaving the review returns the keyboard to the chip that opened it.
   const proposalChipRef = useRef<HTMLButtonElement>(null);
   const reviewed = useRef(false);

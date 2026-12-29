@@ -212,6 +212,34 @@ it('accepts the second proposal that came while the design was closed, and hands
     expect(result.round).toEqual(round);
 });
 
+it('closes an earlier held proposal when a colleague declines it', async () => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const comment = prepareCanvasDiscussionMutationV1({ target: target(), localId: 'note', content: { v: 1, parts: [{ t: 'text', text: 'Too long' }] } }, ref.serverId);
+    const { firstMessage: { messageRef: parentMessageRef } } = await home.executeNative(comment.actionId, comment.input) as { firstMessage: { messageRef: JsonValue } };
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('First idea'), target: target(), parentMessageRef } as Invocation) as { message: { messageRef: ProposalRef } };
+    let listed!: () => void;
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit: true, onStatus: vi.fn(),
+        executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        watchDiscussions: async (_id, listener) => { listed = listener; return { dispose() {} }; },
+    }); });
+    await act(async () => view.chip()!.click());
+    await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Still open'), target: target(), parentMessageRef } as Invocation);
+    await act(async () => listed());
+    expect(view.review()).toContain('Why First idea');
+    expect(view.button('Accept')).toBeDefined();
+    await home.decideProposal({ proposalRef: first.message.messageRef, decision: 'decline' });
+    await act(async () => listed());
+    expect(view.button('Accept')).toBeUndefined();
+    expect(view.button('Decline')).toBeUndefined();
+    await act(async () => view.chip()!.click());
+    expect(view.review()).toContain('Why Still open');
+    expect(view.button('Accept')).toBeDefined();
+});
+
+
 it.each(['proposal', 'comment'] as const)('offers the newest proposal under a comment when the last reply is a %s', async last => {
     const home = await createDesignMixFixture({ proposalSessionId: 'side-chat' });
     onTestFinished(home.dispose);

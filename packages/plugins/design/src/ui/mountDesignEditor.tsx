@@ -738,6 +738,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     projectDiscussion(discussion);
   }
 
+  let reviewedProposal: DesignProposalReviewItem['ref'] | undefined;
+  function holdReviewedProposal(ref: DesignProposalReviewItem['ref'] | undefined) {
+    reviewedProposal = ref;
+  }
+
   let readingChanges = false;
   let changedAgain = false;
   /** Refresh the loaded active pages when the host reports a change. */
@@ -754,11 +759,26 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (loadingPage) { changedAgain = true; return; }
       const threads = await loadDiscussions(undefined, true);
       if (!root || observationSignal.aborted || !threads) return;
-      const named = initialProposal;
-      if (named && input.initialProposalRef && selectedThread?.discussion.discussionId !== named.discussion.discussionId
+      const named = input.initialProposalRef ? initialProposal : undefined;
+      const held = reviewedProposal;
+      const refreshes: Promise<void>[] = [];
+      if (named && selectedThread?.discussion.discussionId !== named.discussion.discussionId
           && !threads.some(thread => thread.first.discussionId === named.discussion.discussionId && thread.first.id === named.messageId)) {
-        await refreshInitialProposal();
+        const refresh = refreshInitialProposal();
+        if (refresh) refreshes.push(refresh);
       }
+      if (held && !pluginJsonValuesEqual(held, named)
+          && selectedThread?.discussion.discussionId !== held.discussion.discussionId) {
+        const discussion = discussions.get(held.discussion.discussionId);
+        const row = discussion?.messages.get(held.messageId)?.row;
+        const listed = threads.find(thread => thread.first.discussionId === held.discussion.discussionId);
+        // The list supplies the root and newest open reply. An earlier open reply needs its own disposition.
+        if (discussion && row && listed?.first.id !== row.id && listed?.newestOpenProposal?.id !== row.id
+            && discussion.projection.proposals.some(proposal => proposal.ref.messageId === held.messageId)) {
+          refreshes.push(refreshEditedMessages(discussion, [row.seq], observationSignal));
+        }
+      }
+      await Promise.all(refreshes);
     } catch {
       // The next change, or opening Comments, reads them again.
     } finally {
@@ -3092,7 +3112,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             } : {}),
           } : {})}
           {...(input.expressionHost ? { expressionHost: input.expressionHost } : {})}
-          {...(artifact ? { readCommentTarget: nodeRef } : {})}
+          {...(artifact ? { readCommentTarget: nodeRef, onReviewProposalChange: holdReviewedProposal } : {})}
           {...(artifact || linkReviewDemand.openLinkReview ? {
             onComment: async (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown,
               itemEncryptionMode: 'plain' | 'e2ee' | undefined, linkReplyTo: string | undefined, localId: string, commentTarget?: CanvasNodeRefV1) => {
