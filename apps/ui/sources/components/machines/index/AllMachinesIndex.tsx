@@ -460,13 +460,14 @@ function AllMachinesIndexBody() {
     // dashboard (plan 60 AGW-19), a sheetless section whose cards keep the table's edges (lab `rw` D) and do not repeat
     // what Needs you says; a fleet with no machine has nothing to bind it to.
     const fleetFirst = React.useMemo(() => presetMachineKey(items.find(item => item.kind === 'machine')), [items]);
+    const fleetThisComputer = React.useMemo(() => presetMachineKey(items.find(item => item.thisComputer)), [items]);
     const fleetOnline = React.useMemo(() => demandKeys.map(({ serverId, machineId }) => JSON.stringify([serverId, machineId])).join('\n'), [demandKeys]);
     const fleetPresenceLoaded = viewModel.visibleMachineGroups.every(group => group.status === 'idle');
     const fleet = React.useMemo(() => {
         const onlineKeys = fleetOnline ? fleetOnline.split('\n') : [];
         return { firstOnline: parsePresetMachineKey(onlineKeys[0] ?? null), first: parsePresetMachineKey(fleetFirst),
-            onlineKeys, presenceLoaded: fleetPresenceLoaded };
-    }, [fleetFirst, fleetOnline, fleetPresenceLoaded]);
+            thisComputer: parsePresetMachineKey(fleetThisComputer), onlineKeys, presenceLoaded: fleetPresenceLoaded };
+    }, [fleetFirst, fleetOnline, fleetPresenceLoaded, fleetThisComputer]);
     // Where no machine list stands beside the page (a phone), the collection's configuration (Defaults, the archive,
     // pools, presets) follows the machines it governs, before the person's widgets (lab m-defaults Ap).
     const hasMachines = items.length > 0;

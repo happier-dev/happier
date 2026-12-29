@@ -1,6 +1,5 @@
 import * as React from 'react';
 
-import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { WidgetArea } from '@/components/widgets/area/WidgetArea';
 import { WidgetAreaPresetLine } from '@/components/widgets/area/WidgetAreaPresetLine';
 import { WidgetAreaLayoutBar, type WidgetAreaLayoutLabels } from '@/components/widgets/area/WidgetAreaLayoutBar';
@@ -10,13 +9,12 @@ import {
   type WidgetAreaPort,
 } from '@/components/widgets/area/useWidgetAreaLayout';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
-import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import type { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
-import { selectMachinesPresetMachine, type MachinesWidgetPresetMachine } from './machinesWidgetPresets';
+import { selectMachinesPresetMachine, type MachinesWidgetPresetFleet } from './machinesWidgetPresets';
 import { useMachinesWidgetAreaBinding } from './useMachinesWidgetAreaBinding';
 
 /**
@@ -26,27 +24,23 @@ import { useMachinesWidgetAreaBinding } from './useMachinesWidgetAreaBinding';
  */
 export function MachinesDashboardArea(props: Readonly<{
   /** The fleet as the page lists it (its first online machine, its first machine): binds the preset's group. */
-  fleet: Readonly<{ firstOnline: MachinesWidgetPresetMachine | null; first: MachinesWidgetPresetMachine | null; onlineKeys: readonly string[]; presenceLoaded: boolean }>;
+  fleet: MachinesWidgetPresetFleet & Readonly<{ presenceLoaded: boolean }>;
   /** The same visible Homes and attention census that the page presents. */
   attention: Pick<ReturnType<typeof useMachineAttention>, 'firstUrgent' | 'firstReportingMachineKey'>;
 }>) {
   const language = usePreferredLanguage();
   const viewer = useActiveServerAccountScope();
-  const { serverId } = useActiveServerSnapshot();
-  const thisComputer = useThisComputerMachineId();
   const urgentHome = props.attention.firstUrgent?.serverId;
   const urgentMachine = props.attention.firstUrgent?.machineId;
   const { firstReportingMachineKey } = props.attention;
   const pinnedMachine = React.useMemo(
     () => selectMachinesPresetMachine({
-      serverId: serverId ?? null,
       presenceLoaded: props.fleet.presenceLoaded,
       needsYou: urgentMachine ? [{ serverId: urgentHome, machineId: urgentMachine }] : [],
-      thisComputerMachineId: thisComputer ?? null,
       reportingMachineKeys: firstReportingMachineKey ? [firstReportingMachineKey] : [],
       fleet: props.fleet,
     }),
-    [firstReportingMachineKey, props.fleet, serverId, thisComputer, urgentHome, urgentMachine],
+    [firstReportingMachineKey, props.fleet, urgentHome, urgentMachine],
   );
   const names = React.useMemo(
     () => ({
