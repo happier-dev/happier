@@ -93,7 +93,7 @@ describe('voice diagnostics client', () => {
     await expect(exportArtifact()).resolves.toMatchObject({ status: 'completed' });
     expect(anchor.download).toBe('selected-diagnostic.wav');
     expect(click).toHaveBeenCalledOnce();
-    expect(new Uint8Array(await blob.mock.calls[0]![0].arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+    expect(new Uint8Array(await (blob.mock.calls[0]![0] as Blob).arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
     expect(requests.map(({ method }) => method.split(':')[1])).toEqual([
       'daemon.voiceDiagnostics.artifact.download.init',
       'daemon.voiceDiagnostics.artifact.download.chunk',

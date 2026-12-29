@@ -262,7 +262,7 @@ describe('agent catalog voice tools', () => {
   it('returns the remembered eligible Agent when the catalog is limited to one choice', async () => {
     const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
     const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
-    const scope = { machineId: 'm1', serverId: catalogHomeId, catalogOnly: true };
+    const scope = { machineId: 'm1', serverId: catalogHomeId, catalogOnly: true } as const;
     const catalog = await listAgentBackendsForVoiceTool(scope);
     const remembered = catalog.items.find((item, index) => index > 0 && item.enabled && item.agentTarget);
     expect(remembered?.agentTarget).toBeDefined();

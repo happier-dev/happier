@@ -1715,8 +1715,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       },
       hideModal() {}, hideAllModals() {}, updateCustomModalProps() {},
     });
-    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: accountConnection.credentials },
-      React.createElement(VoiceSessionRuntime), React.createElement(VoicePrivacySettingsScreen)));
+    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: accountConnection.credentials,
+      children: React.createElement(React.Fragment, null,
+        React.createElement(VoiceSessionRuntime), React.createElement(VoicePrivacySettingsScreen)) }));
     const lifecycle = getVoiceSessionLifecycleController();
     const withdraw = 'settings.voice.privacy.withdrawHostedProcessing';
     try {
@@ -1773,8 +1774,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       import('@/dev/testkit/harness/actionHomesHttpHarness'),
     ]);
     const disposeActionLoader = await installRealActionExecutorModuleLoader();
-    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: accountConnection.credentials },
-      React.createElement(VoicePrivacySettingsScreen)));
+    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: accountConnection.credentials,
+      children: React.createElement(VoicePrivacySettingsScreen) }));
     try {
       expect(storage.getState().settings.voice.privacy.hostedProcessingAcceptedV1).toBe(true);
       await screen.pressByTestIdAsync('settings.voice.privacy.withdrawHostedProcessing');

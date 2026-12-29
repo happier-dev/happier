@@ -638,7 +638,7 @@ describe('Voice streaming through retained initialization, execution transport a
         }
     });
 
-    it('starts a clean turn after the answer to a tool call is cancelled, without a second effect', async () => {
+    it('keeps the finished Action after the answer to its tool call is cancelled, without a second effect', async () => {
         const f = await createSharedPictureFixture('unsupported', true);
         const turn = new AbortController();
         try {
@@ -661,7 +661,10 @@ describe('Voice streaming through retained initialization, execution transport a
             const request = f.daemon.bodies[2]!;
             expect(JSON.stringify(request)).toContain('Something else.');
             expect(JSON.stringify(request)).toContain('QUEUED_BEFORE_CANCEL');
-            expect(request.input.filter(item => String(item.type).startsWith('function_call'))).toEqual([]);
+            // The finished Action stays known; it isn't asked for again.
+            expect(request.input.filter(item => String(item.type).startsWith('function_call'))).toMatchObject([
+                { type: 'function_call', call_id: 'call_target' }, { type: 'function_call_output', call_id: 'call_target' },
+            ]);
             // A repeated call would have chosen the Session again.
             expect((await readTarget()).primaryActionSessionAddress).toBeNull();
         } finally {

@@ -5,7 +5,7 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderSettingsView } from '@/dev/testkit';
-import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
+import { settingsDefaults, settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { voiceSettingsDefaults, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { storage } from '@/sync/domains/state/storageStore';
 import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -371,9 +371,9 @@ describe('VoiceExecutionMachineSection', () => {
     const scopeKey = accountSettingsScopeKeySuffix(scope);
     useVoiceTargetStore.getState().rememberAutoTargetMachine(scope, 'stale-machine');
     const voice = localVoice('local_conversation');
-    account.replaceSettings({ ...account.settings, voice,
+    account.replaceSettings({ ...account.settings, voice, actionsSettingsV1: settingsParse({
       actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
-    });
+    }).actionsSettingsV1 });
     const screen = await renderSettingsView(
       <AuthProvider initialCredentials={account.credentials}>
         <VoiceExecutionMachineSection voice={voice} />
