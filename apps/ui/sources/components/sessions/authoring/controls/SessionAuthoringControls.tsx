@@ -676,14 +676,19 @@ export function useSessionAuthoringFieldSummary(params: Readonly<{
     values: WorkflowSessionAuthoringSelection;
     facts?: SessionAuthoringControlFacts;
     metadata?: Metadata | null;
+    /** The fields are ones the person set: one with no single value to say (tools, sign-ins) reads by its title. */
+    namesOthers?: boolean;
 }>): readonly string[] {
     const facts = params.facts ?? EMPTY_FACTS;
     const { agentId, controls } = useResolvedSessionAuthoringControls(params.values, facts, params.metadata);
     return React.useMemo(() => params.fields.flatMap((field) => {
         const control = resolveSessionAuthoringFieldControl({ field, values: params.values, controls, facts, agentId });
-        if (control.kind !== 'options') return [];
+        if (control.kind !== 'options') {
+            const title = params.namesOthers === true ? resolveSessionAuthoringFieldTitle(field) : null;
+            return title === null ? [] : [title];
+        }
         return [resolveSessionAuthoringOptionLabel(control.options, control.selectedOptionId, control.unselectedLabel)];
-    }), [agentId, controls, facts, params.fields, params.values]);
+    }), [agentId, controls, facts, params.fields, params.namesOthers, params.values]);
 }
 
 const EMPTY_FACTS: SessionAuthoringControlFacts = {};

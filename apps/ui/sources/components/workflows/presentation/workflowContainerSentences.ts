@@ -1,8 +1,10 @@
 import { workflowInputToFieldHint, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowFailurePolicy, type WorkflowMaxIterationsV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+
 import { t } from '@/text';
 
-import { formatWorkflowConditionSentence } from './workflowConditionPresentation';
+import { formatWorkflowConditionSentence, resolveWorkflowConditionHeadline } from './workflowConditionPresentation';
 import { formatWorkflowFieldLabel, formatWorkflowValueReference } from './workflowValuePresentation';
 
 type LoopBlock = Extract<WorkflowBlock, Readonly<{ kind: 'loop' }>>;
@@ -52,6 +54,25 @@ export function formatWorkflowRoundLimit(draft: LoopContext, maxIterations: Work
         return t('workflows.loop.atMostRoundsInput', { name });
     }
     return Number.isFinite(maxIterations) ? t('workflows.loop.atMostRounds', { count: maxIterations }) : null;
+}
+
+/**
+ * When a loop that decides after each round ends: its stop rule, then its round guard ("Repeats until ….
+ * At most 4 rounds."). The List says the rule whole; a map or a sentence passes the condition's headline.
+ * A counted loop or one over items says this in its own sentence.
+ */
+export function formatWorkflowLoopTurn(
+    draft: LoopContext,
+    block: LoopBlock,
+    condition: (stopWhen: WorkflowCondition) => string = (stopWhen) => resolveWorkflowConditionHeadline(draft, stopWhen).sentence,
+): string | null {
+    const repetition = block.repetition;
+    if (repetition.kind !== 'until' && repetition.kind !== 'evaluate') return null;
+    const rule = repetition.kind === 'until'
+        ? t('workflows.loop.repeatsUntil', { condition: condition(repetition.stopWhen) })
+        : t('workflows.loop.repeatsUntilDecided');
+    const limit = formatWorkflowRoundLimit(draft, repetition.maxIterations);
+    return limit === null ? rule : `${rule} ${limit}`;
 }
 
 export function failurePolicyLabel(policy: WorkflowFailurePolicy): string {

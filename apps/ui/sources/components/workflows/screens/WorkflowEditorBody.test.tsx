@@ -3138,6 +3138,9 @@ describe('workflow editor body', () => {
         // Save is the save line's own action; Add ends the document, as on a wide page.
         expect(screen.findHostByTestId('workflow-editor-save')).not.toBeNull();
         expect(screen.findHostByTestId('workflow-editor-add-root')).not.toBeNull();
+        // The steps come first on a phone: with Where chosen, How and where it runs rests as its sentence.
+        expect(screen.findByTestId('workflow-editor-where-chips')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-how-where-toggle');
         // Where it runs and the Agent are chosen in place in How and where it runs (owner 25, owner 2026-11-15):
         // the Where owner's chips and the shared engine chips, never a detour through Workflow settings.
         const whereRow = screen.findByTestId('workflow-editor-where-chips');
@@ -5570,6 +5573,41 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             canvasProjection.mockRestore();
             inputProjection.mockRestore();
         }
+    });
+
+    it('starts a phone with the steps: a missing Where stays open and every other setting folds to one line', async () => {
+        viewport.window = { width: 390, height: 844 };
+        paneState.detailsAvailable = false;
+        const harness = await loadHarness();
+        const draft = { ...buildDraft(harness), inputs: [{ name: 'goal', valueType: 'string' as const, required: true }] };
+        const props = { draft, inspectorGroupDisclosure: new Map(), onChangeInspectorGroup: () => {}, onRunNow: () => {}, currentWorkflowRef: null,
+            triggersSection: <></>, triggersSummary: 'Every night', onChangeProjectTarget: () => {}, projectMachines: [] };
+        const missing = await renderBody(harness, { ...props, projectTarget: null });
+        expect(missing.findByTestId('workflow-editor-when-body')).toBeNull();
+        expect(missing.findByTestId('workflow-editor-how-where-where')).not.toBeNull();
+        expect(missing.findByTestId('workflow-editor-how-where-each-step')).toBeNull();
+        // The folded line says what is set in there.
+        expect(String(missing.findByTestId('workflow-editor-how-where-rest-summary')?.props.children)).toContain('workflows.canvas.inputs 1');
+        await missing.unmount();
+        // With Where chosen a new workflow's card rests closed too, and its sentence keeps the trace.
+        const chosen = await renderBody(harness, { ...props, projectTarget: { machineId: 'machine-1', directory: '/work' } });
+        expect(chosen.findByTestId('workflow-editor-how-where-where')).toBeNull();
+        expect(String(chosen.findByTestId('workflow-editor-how-where-summary')?.props.children)).toContain('workflows.canvas.inputs 1');
+        await chosen.unmount();
+        // What a suite was told not to do is said on the closed line.
+        const suite = await renderBody(harness, { ...props, draft: { ...draft, purpose: 'suite' as const, automaticLocatorRepair: false }, projectTarget: null });
+        expect(String(suite.findByTestId('workflow-editor-how-where-rest-summary')?.props.children)).toContain('workflowSuites.settings.repair: common.off');
+        await suite.unmount();
+        // The person's own choice still wins: the folded settings open in place.
+        const open = await renderBody(harness, { ...props, projectTarget: null, inspectorGroupDisclosure: new Map([['card:howWhere', true]]) });
+        expect(open.findByTestId('workflow-editor-how-where-each-step')).not.toBeNull();
+        await open.unmount();
+        viewport.window = { width: 1440, height: 1000 };
+        paneState.detailsAvailable = true;
+        const wide = await renderBody(harness, { ...props, projectTarget: null });
+        expect(wide.findByTestId('workflow-editor-how-where-each-step')).not.toBeNull();
+        expect(wide.findByTestId('workflow-editor-how-where-rest')).toBeNull();
+        await wide.unmount();
     });
 
     it('shows a phone one page with one level of tabs, Input | Step | Settings | Output', async () => {

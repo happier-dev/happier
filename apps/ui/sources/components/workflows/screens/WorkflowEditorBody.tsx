@@ -1281,7 +1281,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     /**
      * The page's first cards (owner 2026-11-15): open for a new workflow, closed once it is saved, and
      * otherwise as the person left them (the editor view state's disclosure, like settings groups). A
-     * Where the workflow still needs keeps its card open.
+     * Where the workflow still needs keeps its card open. A phone starts with the steps: its cards rest closed
+     * for a new workflow too, and a card kept open for Where folds its other settings to one line.
      */
     const [localCardDisclosure, setLocalCardDisclosure] = React.useState<ReadonlyMap<string, boolean>>(NO_DISCLOSURE);
     const cardDisclosure = props.onChangeInspectorGroup === undefined ? localCardDisclosure : props.inspectorGroupDisclosure ?? NO_DISCLOSURE;
@@ -1291,13 +1292,17 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         else setLocalCardDisclosure((current) => new Map(current).set(cardId, expanded));
     }, [onChangeInspectorGroup]);
     const newWorkflow = props.currentWorkflowRef === null || props.currentWorkflowRef === undefined;
+    // Read once: a page that opened wide keeps its cards, and what is being typed in them, when it narrows.
+    const [startsWithSteps] = React.useState(phoneNavigation);
+    const openAtRest = newWorkflow && !startsWithSteps;
     const whenExpanded = resolveWorkflowInspectorGroupExpanded({
-        attention: false, recorded: cardDisclosure.get(WORKFLOW_WHEN_CARD_ID), initialValueSet: newWorkflow,
+        attention: false, recorded: cardDisclosure.get(WORKFLOW_WHEN_CARD_ID), initialValueSet: openAtRest,
     });
-    const howWhereExpanded = resolveWorkflowInspectorGroupExpanded({
-        attention: documentEditable && projectUnresolved && props.onChangeProjectTarget !== undefined,
-        recorded: cardDisclosure.get(WORKFLOW_HOW_WHERE_CARD_ID), initialValueSet: newWorkflow,
+    const whereMissing = documentEditable && projectUnresolved && props.onChangeProjectTarget !== undefined;
+    const howWhereChosen = resolveWorkflowInspectorGroupExpanded({
+        attention: false, recorded: cardDisclosure.get(WORKFLOW_HOW_WHERE_CARD_ID), initialValueSet: openAtRest,
     });
+    const howWhereExpanded = whereMissing || howWhereChosen;
     // A closed Steps card opens before its Where picker.
     const pendingWherePickerRef = React.useRef(false);
     React.useEffect(() => {
@@ -2205,7 +2210,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             )}
             <WorkflowHowAndWhereCard
                 {...howAndWhereCardProps}
-                expanded={howWhereExpanded}
+                expanded={phoneNavigation && whereMissing ? howWhereChosen : howWhereExpanded}
+                whereStaysOpen={phoneNavigation && whereMissing}
                 onExpandedChange={(expanded) => setCardExpanded(WORKFLOW_HOW_WHERE_CARD_ID, expanded)}
             />
         </View>

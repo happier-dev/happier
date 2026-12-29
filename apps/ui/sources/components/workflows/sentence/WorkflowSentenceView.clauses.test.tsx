@@ -4,11 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { WorkflowSentenceView } from './WorkflowSentenceView';
+import { projectWorkflowSentenceLines } from './workflowSentenceLines';
 
 afterEach(standardCleanup);
 
@@ -118,6 +120,32 @@ describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
     expect(onSelectBlock).toHaveBeenLastCalledWith('selected-digest');
     await screen.pressByTestIdAsync('s-sentence-step:default-digest');
     expect(onSelectBlock).toHaveBeenLastCalledWith('default-digest');
+    await screen.unmount();
+  });
+
+  it('indents both branches alike under their If, each lead word on the line of what it leads', () => {
+    const holds = (value: boolean) => ({ kind: 'exists', value: { kind: 'literal', value } });
+    const { blocks, inputs } = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'if', id: 'outer', when: holds(true),
+        then: [step('ask'), { kind: 'if', id: 'inner', when: holds(false), then: [step('tell')], otherwise: [step('mark')] }],
+        otherwise: [step('stop')] },
+      step('last'),
+    ] });
+    const lines = projectWorkflowSentenceLines(blocks, { blocks, inputs })
+      .map(line => [line.depth, ...line.parts.map(part => part.kind === 'word' ? 'word' : part.block.id)]);
+    expect(lines).toEqual([[0, 'outer'], [1, 'ask'], [1, 'inner'], [2, 'tell'], [2, 'mark'], [1, 'stop'], [0, 'last']]);
+  });
+
+  it('says when a loop ends and its round limit, beside the loop', async () => {
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'loop', id: 'rounds', body: [step('work')],
+      repetition: { kind: 'until', maxIterations: 4, stopWhen: { kind: 'compare', operator: 'eq',
+        left: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] }, right: { kind: 'literal', value: 'done' } } },
+    }] });
+    const screen = await renderScreen(<Sentence onSelectBlock={vi.fn()} draft={{ ...draft, onRunFailure: undefined, alwaysAtEnd: undefined, ...definition }} />);
+    const text = screen.getTextContent();
+    expect(text).toContain(t('workflows.loop.atMostRounds', { count: 4 }));
+    expect(text.indexOf('done')).toBeLessThan(text.indexOf('do work'));
     await screen.unmount();
   });
 

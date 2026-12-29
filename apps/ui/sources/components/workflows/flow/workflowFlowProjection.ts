@@ -10,7 +10,7 @@ import {
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
-import { formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
+import { formatWorkflowLoopSentence, formatWorkflowLoopTurn } from '../presentation/workflowContainerSentences';
 import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { buildHappierWorkMap, type HappierWorkMap, type HappierWorkMapPlaced } from '@happier-dev/plugin-ui/presentation';
 
@@ -69,12 +69,21 @@ export function projectWorkflowFlow(
     & Readonly<{ cardNames?: boolean }> = {},
 ): WorkflowFlowProjection {
   const promptNamed = new Set<string>();
-  const repeatDetails = new Map<string, string>();
+  /** What the List says under a block's name: when a loop ends, or when a step runs only sometimes. */
+  const blockDetails = new Map<string, string>();
   const labels: WorkMapProjectionLabelsV1 = {
     block: (block, fallbackLabel, nodeId) => {
       const reference = workflowBlockReferenceLabel(block, fallbackLabel);
       if (cardNames !== true) return reference;
-      if (block.kind === 'loop' && nodeId === block.id) repeatDetails.set(nodeId, formatWorkflowLoopSentence(definition, block));
+      if (nodeId === block.id) {
+        const details = [
+          ...(block.kind === 'loop' ? [formatWorkflowLoopTurn(definition, block) ?? formatWorkflowLoopSentence(definition, block)] : []),
+          ...('onlyWhen' in block && block.onlyWhen !== undefined ? [t('workflows.page.inspector.onlyWhenSentence', {
+            condition: resolveWorkflowConditionHeadline(definition, block.onlyWhen).sentence,
+          })] : []),
+        ];
+        if (details.length > 0) blockDetails.set(nodeId, details.join(' · '));
+      }
       const name = workflowBlockCardName(block, fallbackLabel);
       if (name !== reference) promptNamed.add(nodeId);
       return name;
@@ -105,7 +114,10 @@ export function projectWorkflowFlow(
   } : {};
   const nodes = projectWorkMapV1(definition, labels, { frozenChildren, blockLabels, ...options })
     .map(node => {
-      const detail = repeatDetails.get(node.nodeId) ?? closingLists[node.kind];
+      const own = blockDetails.get(node.nodeId);
+      // A group's lane count stays beside when it runs.
+      const detail = own === undefined ? closingLists[node.kind]
+        : node.labelDetail === undefined ? own : `${node.labelDetail} · ${own}`;
       return declareFlowNode({ ...node, observed: false,
       ...(promptNamed.has(node.nodeId) ? { labelLines: 1 as const } : {}),
         ...(detail === undefined ? {} : { labelDetail: detail }) });

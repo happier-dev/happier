@@ -27,7 +27,7 @@ import {
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockConditionContext, WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
 import { resolveWorkflowConditionProse } from '../presentation/workflowConditionPresentation';
-import { failurePolicyLabel, formatWorkflowLoopSentence, formatWorkflowRoundLimit } from '../presentation/workflowContainerSentences';
+import { failurePolicyLabel, formatWorkflowLoopSentence, formatWorkflowLoopTurn } from '../presentation/workflowContainerSentences';
 import { WorkflowConditionEditor } from './WorkflowConditionEditor';
 import { WorkflowContainerBody, WorkflowContainerLane, WorkflowContainerOptionsControl, WorkflowSpineSegment } from './WorkflowContainerBody';
 import { WorkflowFailurePolicyControl, WorkflowMaxConcurrentControl } from './WorkflowGroupEditor';
@@ -341,10 +341,7 @@ export function WorkflowLoopEditor(props: Readonly<{
     // The stop rule reads whole where the round ends, one sentence with every arm (owner 2026-11-15).
     const stopHeadline = stopWhen === null ? null : resolveWorkflowConditionProse(props.draft, stopWhen);
     const unnamed = resolveWorkflowUnnamedHeading(block);
-    const roundRule = repetition.kind === 'until' ? t('workflows.loop.repeatsUntil', { condition: stopHeadline?.sentence ?? '' })
-        : repetition.kind === 'evaluate' ? t('workflows.loop.repeatsUntilDecided') : null;
-    const roundLimit = repetition.kind === 'until' || repetition.kind === 'evaluate' ? formatWorkflowRoundLimit(props.draft, repetition.maxIterations) : null;
-    const turnSentence = roundRule === null ? null : roundLimit === null ? roundRule : `${roundRule} ${roundLimit}`;
+    const turnSentence = formatWorkflowLoopTurn(props.draft, block, () => stopHeadline?.sentence ?? '');
     const turn = turnSentence === null ? null : (
         <View testID={`${idPrefix}-turn`} style={grid.laneTurn}>
             <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
@@ -395,7 +392,7 @@ export function WorkflowLoopEditor(props: Readonly<{
 
             <WorkflowContainerBody>
                 {/* Each round is a lane that forks off the flow and joins back (lab round 1106 F1). */}
-                <WorkflowContainerLane label={roundRule === null ? t('workflows.editor.loopBody') : t('workflows.loop.eachRound')}
+                <WorkflowContainerLane label={turnSentence === null ? t('workflows.editor.loopBody') : t('workflows.loop.eachRound')}
                     labelTestID={`${idPrefix}-body-label`} footer={repetition.kind === 'until' ? turn : undefined}>
                     {props.renderBody()}
                 </WorkflowContainerLane>
