@@ -2590,13 +2590,13 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
     let definitionBinding: AutomationTriggerDefinitionBindingV1 | undefined;
     if (triggerDefinitionEnvelope !== undefined && isWorkflowRun && automationId !== null
         && cause.kind === "trigger" && (cause.triggerKind === "pluginEvent" || cause.triggerKind === "sessionLifecycle")) {
-        definitionBinding = {
-            v: 1, automationId, triggerId: cause.triggerId, triggerKind: cause.triggerKind,
-            triggerRevision: cause.triggerRevision,
-            ...(cause.triggerKind === "pluginEvent" ? {
+        const trigger = { v: 1 as const, automationId, triggerId: cause.triggerId, triggerRevision: cause.triggerRevision };
+        definitionBinding = cause.triggerKind === "pluginEvent"
+            ? {
+                ...trigger, triggerKind: cause.triggerKind,
                 eventRef: cause.evidence.eventRef, sourceSelectorId: cause.evidence.sourceSelectorId,
-            } : {}),
-        };
+            }
+            : { ...trigger, triggerKind: cause.triggerKind };
     }
     if (causeCarriesOccurrenceEvidence(cause)) {
         const isExemptVerifiedWebhookDelivery = cause.kind === "trigger"
