@@ -160,15 +160,6 @@ async function readActiveTeamPage(scope: ServerAccountScope, input: TeamsListInp
     return activeTeamPage(snapshot);
 }
 
-function isUnsupportedTeamSearch(page: Page | undefined): boolean {
-    return page?.failure?.code === 'invalid_team_input';
-}
-
-function matchingTeamNames(rows: readonly DirectoryCandidateRow[], query: string): readonly DirectoryCandidateRow[] {
-    const needle = query.toLowerCase();
-    return rows.filter(row => row.principal.displayName.toLowerCase().includes(needle));
-}
-
 /** Binds one query to the directory engine's snapshots, continuation and retry. */
 function usePagedActiveTeams(scope: ServerAccountScope | null, input: TeamsListInputV1) {
     const queryKey = teamDirectoryQueryKeyV1(input);
@@ -547,10 +538,7 @@ export function useSessionAccessDirectory(input: Readonly<{
     const { page: sharedTeamPage, read: readTeamPage, loadMore: continueTeams } = teamInventory;
     const searchInput = React.useMemo(() => ({ ...ACTIVE_TEAMS, query: teamQuery }), [teamQuery]);
     const search = usePagedActiveTeams(teamQuery && allowsTeams ? activeTeamScope : null, searchInput);
-    // Earlier strict 0.3 readers reject the optional field. Browse the already
-    // observed member directory, using its cursor until its full answer is known.
-    const usesInventory = !teamQuery || isUnsupportedTeamSearch(search.page);
-    const teamSource = usesInventory ? teamInventory : search;
+    const teamSource = teamQuery ? search : teamInventory;
 
     const publishGroupPage = React.useCallback((page: GroupDirectoryPage) => {
         groupPageRef.current = page;
@@ -807,9 +795,7 @@ export function useSessionAccessDirectory(input: Readonly<{
             try { return await readActiveTeamPage(activeTeamScope, input, signal); }
             catch { return undefined; }
         };
-        let page = await read(name ? { ...ACTIVE_TEAMS, query: name } : ACTIVE_TEAMS);
-        const useInventory = !!name && isUnsupportedTeamSearch(page);
-        if (useInventory) page = await read(ACTIVE_TEAMS);
+        const page = await read(name ? { ...ACTIVE_TEAMS, query: name } : ACTIVE_TEAMS);
 
         if (!page || page.failed || page.nextCursor !== null) reportIncomplete?.();
         if (!page || signal.aborted || currentScope.current !== scopeKey) {
@@ -821,8 +807,7 @@ export function useSessionAccessDirectory(input: Readonly<{
             reportIncomplete?.();
             return [];
         }
-        const rows = useInventory ? matchingTeamNames(page.rows, name) : page.rows;
-        return applyOperations(withTeamSignInRefusals(rows, refusals));
+        return applyOperations(withTeamSignInRefusals(page.rows, refusals));
     }, [activeTeamScope, applyOperations, resolveTeamRefusals, scopeKey]);
 
     const loadMore = React.useCallback((kind: SessionAccessDirectoryKind) => {
@@ -916,7 +901,7 @@ export function useSessionAccessDirectory(input: Readonly<{
 
     const listedTeams = sharedTeamPage?.teamContexts ?? EMPTY_TEAM_CONTEXTS;
     const searchTeams = search.page?.teamContexts ?? EMPTY_TEAM_CONTEXTS;
-    const displayedTeams = usesInventory ? listedTeams : searchTeams;
+    const displayedTeams = teamQuery ? searchTeams : listedTeams;
     const teamRefusals = React.useMemo(() => teamSignInRefusals(displayedTeams, groupPage), [displayedTeams, groupPage, teamSignInRefusals]);
     const sections = React.useMemo(() => {
         if (!enabled) return [];
@@ -978,7 +963,7 @@ export function useSessionAccessDirectory(input: Readonly<{
         built.push({
             kind: 'team',
             title: t('session.access.teams'),
-            candidates: applyOperations(withTeamSignInRefusals(usesInventory && teamQuery ? matchingTeamNames(teamPage.rows, teamQuery) : teamPage.rows, teamRefusals)),
+            candidates: applyOperations(withTeamSignInRefusals(teamPage.rows, teamRefusals)),
             resolved: !teamQuery && teamSource.page !== undefined,
             status: teamPage.failed ? 'error' : teamSource.loadingMore || teamSource.status === 'refreshing'
                 ? 'refreshing' : teamSource.page ? 'idle' : 'loading',
@@ -1024,7 +1009,7 @@ export function useSessionAccessDirectory(input: Readonly<{
             resolveCandidates: resolveGroups,
         });
         return built.filter((section) => principalKinds.includes(section.kind));
-    }, [applyOperations, availability, contextTeamKey, teamRefusals, contextTeams, enabled, groupDisplayNamesKey, groupPage, listedTeams, openedGroupDisplayNames, operationsKey, pages, principalKinds, resolveAccount, resolveGroups, resolveTeams, resolveTeamMember, revision, scopeKey, sharedTeamPage, teamSource, teamQuery, usesInventory, teamAddress, teamGroups.hasMore, teamGroups.rows, teamGroups.status, teamMemberQuery, teamMembers.hasMore, teamMembers.rows, teamMembers.status, viewer, viewerPresentationKey]);
+    }, [applyOperations, availability, contextTeamKey, teamRefusals, contextTeams, enabled, groupDisplayNamesKey, groupPage, listedTeams, openedGroupDisplayNames, operationsKey, pages, principalKinds, resolveAccount, resolveGroups, resolveTeams, resolveTeamMember, revision, scopeKey, sharedTeamPage, teamSource, teamQuery, teamAddress, teamGroups.hasMore, teamGroups.rows, teamGroups.status, teamMemberQuery, teamMembers.hasMore, teamMembers.rows, teamMembers.status, viewer, viewerPresentationKey]);
 
     // A read lost to an outage is asked again when the Home reconnects; a settled refusal is not.
     const recoverable = sections.filter((section) => section.status === 'error' && section.error?.retryable !== false

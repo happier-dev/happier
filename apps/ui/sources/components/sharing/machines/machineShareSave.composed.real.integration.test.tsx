@@ -60,7 +60,7 @@ describe('Machine sharing save result through the real route and SQLite', () => 
     }, 180_000);
     afterAll(async () => { if (database) await database.close(); });
 
-    it.each(['current', 'earlier strict'] as const)('finds a Team from the second Home page in the share sheet on a %s Home', async version => {
+    it('finds a Team from the second Home page in the share sheet', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const teams = Array.from({ length: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 + 1 }, (_, index) => ({
             id: randomUUID(), name: index < TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 ? `Ahead ${index}` : 'Yellow Horizon',
@@ -90,8 +90,6 @@ describe('Machine sharing save result through the real route and SQLite', () => 
             if (request.path !== '/v1/teams/list') return undefined;
             const searched = request.body != null && Object.hasOwn(request.body, 'query');
             if (searched) {
-                // Model the earlier Home's closed input at the network boundary.
-                if (version === 'earlier strict') return Response.json({ error: 'invalid_team_input' }, { status: 400 });
                 teamSearches += 1;
                 await delayedTeamSearch;
             }
@@ -128,32 +126,17 @@ describe('Machine sharing save result through the real route and SQLite', () => 
                 await act(async () => { searchField().props.onChangeText('Yellow Horizon'); });
                 const person = `team-share-candidate-account:${matchAccountId}`;
                 await vi.waitFor(() => expect(screen.findByTestId(person)).not.toBeNull());
-                if (version === 'current') {
-                    await screen.pressByTestIdAsync('team-share-invite');
-                    await vi.waitFor(() => expect(teamSearches).toBe(1));
-                    expect(screen.findByTestId(person)).not.toBeNull();
-                    expect(screen.findByTestId(target)).toBeNull();
-                    expect(added).toEqual([]);
-                    expect(browser.window.document.querySelector('[data-happier-live-region="true"]')?.textContent ?? '')
-                        .not.toContain(t('shareSheet.noMatchingPeople', { query: 'Yellow Horizon' }));
-                    await act(async () => { releaseTeamSearch(); });
-                } else {
-                    await vi.waitFor(() => expect(screen.findByTestId('team-share-browse:team')).not.toBeNull());
-                    await screen.pressByTestIdAsync('team-share-invite');
-                    await vi.waitFor(() => expect(screen.findByTestId(person)).not.toBeNull());
-                    expect(added).toEqual([]);
-                    const browse = screen.findByTestId('team-share-browse:team');
-                    expect(browse).not.toBeNull();
-                    await screen.pressByTestIdAsync('team-share-browse:team');
-                    const more = 'team-share-editor:list:pagination:more';
-                    await vi.waitFor(() => expect(screen.findByTestId(more)).not.toBeNull());
-                    expect(screen.findByTestId(target)).toBeNull();
-                    expect(screen.getTextContent()).not.toContain(t('common.noMatches'));
-                    await screen.pressByTestIdAsync(more);
-                }
+                await screen.pressByTestIdAsync('team-share-invite');
+                await vi.waitFor(() => expect(teamSearches).toBe(1));
+                expect(screen.findByTestId(person)).not.toBeNull();
+                expect(screen.findByTestId(target)).toBeNull();
+                expect(added).toEqual([]);
+                expect(browser.window.document.querySelector('[data-happier-live-region="true"]')?.textContent ?? '')
+                    .not.toContain(t('shareSheet.noMatchingPeople', { query: 'Yellow Horizon' }));
+                await act(async () => { releaseTeamSearch(); });
                 await vi.waitFor(() => expect(screen.findByTestId(target)).not.toBeNull());
                 expect(added).toEqual([]);
-                if (version === 'current') expect(teamSearches).toBe(1);
+                expect(teamSearches).toBe(1);
             } finally {
                 await screen.unmount();
             }
