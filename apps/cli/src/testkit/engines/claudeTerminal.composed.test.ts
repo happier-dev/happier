@@ -1,5 +1,15 @@
 import { createTmuxTerminalHostAdapter } from '@/integrations/tmux/adapter';
 import { randomUUID } from 'node:crypto';
+import { watch } from 'node:fs';
+import { createServer } from 'node:http';
+import { on, once } from 'node:events';
+import { configuration } from '@/configuration';
+import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
+import { createRunnerAgentDaemonFacets } from '@/agent/runtime/session/process/runnerAgentDaemonFacets';
+import { AgentRuntimeDaemonServiceRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -549,6 +559,147 @@ it('starts the terminal with Claude’s continuation selector and native options
     expect(argv.slice(firstOption, firstOption + nativeArgs.length)).toEqual(nativeArgs);
   } finally { await session.dispose(); }
 }));
+
+it('records Claude terminal answers in order when the retained runner loses its daemon follow connection', () =>
+  withTerminal(async engine => {
+    const authority = { ...await createAgentRuntimeDaemonServiceAuthorityFixture({
+      happyHomeDir: engine.cwd,
+      runner: { pid: process.pid, processStartTimeMs: 23_346,
+        processCommandHash: hashProcessCommand('happier runner'), snapshotIdentity: 'snapshot:runner-a' },
+    }), sessionId: 'engine-session' };
+    const readSource = (providerSessionId: string) => ({
+      source: { kind: 'claudeConfig' as const, configDir: join(engine.cwd, '.claude'), projectId: '-workspace' },
+      env: { CLAUDE_CONFIG_DIR: join(engine.cwd, '.claude') },
+      providerSessionId, projection: 'terminal' as const,
+      maxBytes: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxSerializedBytes,
+      maxItems: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
+    });
+    const stateFile = join(engine.cwd, 'daemon.state.json');
+    const previousStateFile = configuration.daemonStateFile;
+    const startDaemon = async () => {
+      const idleFollow = Promise.withResolvers<void>();
+      let nativeId: string | undefined;
+      let tail: string | undefined;
+      let initialReplay = false;
+      let closing: Promise<void> | undefined;
+      const server = createServer(async (request, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const { operation } = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+        const reply = (result: unknown) => response.writeHead(200, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ ok: true, result }));
+        if (operation.kind === 'voice.authority.snapshot') {
+          return reply({ kind: operation.kind, agentSourceCustody: authority.retainedAgent.sourceCustody, providers: [] });
+        }
+        if (operation.kind === 'external_session.follow.close') {
+          return reply({ kind: 'external_session.follow.closed', followId: operation.followId });
+        }
+        if (operation.kind === 'external_session.follow.open' && operation.target.kind === 'providerSession') {
+          nativeId = operation.target.providerSessionId;
+          const source = readSource(nativeId);
+          const baseline = await pageClaudeExternalSessionTranscript({ ...source, direction: 'newer' });
+          tail = operation.cursor ?? baseline.tailCursor ?? undefined;
+          if (!tail) return response.writeHead(400).end();
+          initialReplay = operation.replay === 'fresh' && !operation.cursor && baseline.items.length > 0;
+          if (initialReplay) {
+            return reply({ kind: 'external_session.follow.event', followId: operation.followId, eventId: randomUUID(),
+              event: { kind: 'data', phase: 'initial_replay', providerSessionId: nativeId, source: source.source,
+                items: baseline.items.map(mapPluginExternalTerminalSourceItem), fromCursor: null, nextCursor: tail },
+            });
+          }
+          return reply({ kind: operation.kind, followId: operation.followId, result: { status: 'following', startingCursor: tail } });
+        }
+        if (operation.kind !== 'external_session.follow.next' || !nativeId || !tail) return response.writeHead(400).end();
+        if (initialReplay) {
+          initialReplay = false;
+          return reply({ kind: 'external_session.follow.open', followId: operation.followId,
+            result: { status: 'following', startingCursor: tail } });
+        }
+        const source = readSource(nativeId);
+        const cursor = tail;
+        const watcher = watch(join(source.source.configDir, 'projects', source.source.projectId, nativeId + '.jsonl'), { persistent: false });
+        const lifetime = new AbortController();
+        response.once('close', () => lifetime.abort());
+        try {
+          const changes = on(watcher, 'change', { signal: lifetime.signal, close: ['close'] });
+          try {
+            do {
+              const next = await readAfterClaudeExternalSessionTranscript({ ...source, cursor });
+              const nextCursor = next.nextCursor;
+              if (nextCursor && next.items.length) {
+                tail = nextCursor;
+                return reply({ kind: 'external_session.follow.event', followId: operation.followId, eventId: randomUUID(),
+                  event: { kind: 'data', providerSessionId: nativeId, source: source.source,
+                    items: next.items.map(mapPluginExternalTerminalSourceItem), fromCursor: cursor, nextCursor },
+                });
+              }
+              idleFollow.resolve();
+            } while (!(await changes.next()).done);
+          } finally {
+            await changes.return?.();
+          }
+        } catch (error) {
+          if (!lifetime.signal.aborted) throw error;
+        } finally {
+          watcher.close();
+        }
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+      return { port: address.port, idleFollow: idleFollow.promise, close: () => closing ??= new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }) };
+    };
+    const incumbent = await startDaemon();
+    const successor = await startDaemon();
+    const publishReady = async (httpPort: number, capability: string) => {
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort, capability });
+      writeJsonAtomicSync(stateFile, { pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture' });
+    };
+    Object.assign(configuration, { daemonStateFile: stateFile });
+    let cleanupSession: (() => Promise<void>) | undefined;
+    let facets: Awaited<ReturnType<typeof createRunnerAgentDaemonFacets>> | undefined;
+    try {
+      await publishReady(incumbent.port, 'A'.repeat(43));
+      facets = await createRunnerAgentDaemonFacets({ authority });
+      const session = await openSession({ ...engine, sessionPlan: { ...engine.sessionPlan,
+        externalSessionHostOperations: facets.externalSessionHostOperations },
+      }, 'ordinary input before replacement');
+      cleanupSession = () => session.dispose();
+      await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text.split("\n").at(-1))).toEqual(['ordinary input before replacement']));
+      await engine.vendor.say('first answer before replacement');
+      await engine.vendor.finishTurn();
+      await vi.waitFor(() => {
+        expect(session.shown()).toContain('first answer before replacement');
+        expect(session.working).toBe(false);
+      });
+      await incumbent.idleFollow;
+      await incumbent.close();
+      // Keep the successor unpublished until the old connection has failed.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await publishReady(successor.port, 'B'.repeat(43));
+      await session.send('ordinary input after replacement');
+      await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text.split("\n").at(-1)))
+        .toEqual(['ordinary input before replacement', 'ordinary input after replacement']));
+      await engine.vendor.say('second answer after replacement');
+      await engine.vendor.finishTurn();
+      await vi.waitFor(() => {
+        expect(session.shown()).toContain('second answer after replacement');
+        expect(session.working).toBe(false);
+      });
+    } finally {
+      try {
+        await cleanupSession?.();
+      } finally {
+        await facets?.dispose();
+        Object.assign(configuration, { daemonStateFile: previousStateFile });
+        await Promise.all([incumbent.close(), successor.close()]);
+      }
+    }
+  }), 20_000);
 
 const poolSelection = {
   kind: 'group', serviceId: 'happier.agent.claude/claude-subscription', groupId: 'team-pool',

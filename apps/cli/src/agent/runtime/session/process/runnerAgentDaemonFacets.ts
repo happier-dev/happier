@@ -557,6 +557,12 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
               await replacement.provisional.close().catch(() => undefined);
               return false;
             }
+            // The old follow can still be open if only its request socket was lost.
+            void exchange.send({
+              kind: 'external_session.follow.close',
+              requestId: randomUUID(),
+              followId: exchange.candidate.followId,
+            }).catch(() => undefined);
             exchange = replacement;
             currentCursor = reopened.result.result.startingCursor;
             lastDeliveredEventId = undefined;

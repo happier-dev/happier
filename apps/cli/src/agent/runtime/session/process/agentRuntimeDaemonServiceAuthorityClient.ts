@@ -1185,9 +1185,16 @@ async function dispatchAtAuthority(
   const operation = request.operation;
   if ('witness' in operation && operation.kind !== 'turn.admission.authorize') await runningTurnAdmissions.get(input.authority.path);
   const isTurnPreparation = isTurnPreparationOperation(operation);
+  const isStatefulFollow = operation.kind === 'external_session.follow.open' || operation.kind === 'external_session.follow.next';
   const waitForAttachment = allowAttachmentWait && input.signal && !executionRunSnapshotId
-    && (isTurnPreparation
+    && (isTurnPreparation || isStatefulFollow
       || (operation.kind === 'plugin_services.managed_provider.read_shared_gateway_access_v1' && !operation.outage));
+  const continueAtReplacement = (replacement: AgentRuntimeDaemonServiceAuthorityDocumentV2) => {
+    // The runner owns the accepted cursor and must issue a new open. Follow IDs
+    // and acknowledgements have meaning only on the daemon that issued them.
+    if (isStatefulFollow) throw createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError();
+    return dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
+  };
 
   try {
     const response = await readDaemonControlHttpResponse({
@@ -1224,7 +1231,7 @@ async function dispatchAtAuthority(
         && 'errorCode' in settledCandidate && settledCandidate.errorCode === 'daemon_shutting_down';
       if (daemonShuttingDown && waitForAttachment && signal) {
         const replacement = await waitForReplacementRunnerAuthority(input.authority, authority, signal);
-        if (replacement) return await dispatchAtAuthority(input, replacement.authority, signal, timeoutSignal, false);
+        if (replacement) return await continueAtReplacement(replacement.authority);
       }
       if (await didCurrentRunnerAuthorityRotate({
         expected: input.authority,
@@ -1298,12 +1305,16 @@ async function dispatchAtAuthority(
       throw error;
     }
     const connectionCode = readNormalizedConnectionErrorCode(error);
-    // A turn waiting on preparation has not reached the provider, even if the
-    // old daemon handled the request before losing its response.
+    if (!signal?.aborted && isStatefulFollow && connectionCode !== null
+      && connectionCode !== 'ECONNREFUSED' && isDaemonControlConnectionLost(connectionCode)) {
+      // The listener may still be alive. Reopen from the accepted cursor.
+      throw createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError();
+    }
+    // Turn preparation has no provider effect and can wait through any lost connection.
     if (waitForAttachment && signal && !signal.aborted
       && (connectionCode === 'ECONNREFUSED' || (isTurnPreparation && isDaemonControlConnectionLost(connectionCode)))) {
       const replacement = await waitForReplacementRunnerAuthority(input.authority, authority, signal);
-      if (replacement) return dispatchAtAuthority(input, replacement.authority, signal, timeoutSignal, false);
+      if (replacement) return continueAtReplacement(replacement.authority);
       return unavailableResponse(undefined, projectActionFailureCauseV1(error, 'agent_runtime.daemon_connect'));
     }
     if (await didCurrentRunnerAuthorityRotate({

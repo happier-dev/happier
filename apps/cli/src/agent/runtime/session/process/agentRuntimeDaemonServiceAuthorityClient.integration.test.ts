@@ -12,6 +12,8 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ProviderBoundModelRefSchema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createRunnerAgentDaemonFacetService } from '@/daemon/agentRuntime/runnerAgentDaemonFacetService';
+import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
 import { notifyDaemonConnectedServiceRuntimeAuthFailure, recoverExecutionRunConnectedServiceRuntimeFailure } from '@/daemon/controlClient';
 import { isValidConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -70,6 +72,9 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { createRunnerManagedProviderConsumerAccess } from './runnerManagedProviderConsumerAccess';
 import { managedProviderBootstrap } from './runnerManagedProviderBootstrap.testkit';
+import { createRunnerAgentDaemonFacets } from './runnerAgentDaemonFacets';
+import { RunnerAgentDaemonFacetOperationV1Schema } from './agentRuntimeDaemonFacetProtocol';
+import { AgentRuntimeDaemonServiceRequestV1Schema } from './agentRuntimeDaemonServiceProtocol';
 
 const sessionChanges = createSessionLiveWorkProducer({
   readSessions: () => [],
@@ -1628,6 +1633,185 @@ describe('current Agent runtime daemon service authority client', () => {
       broken.closeAllConnections();
       if (broken.listening) await new Promise<void>(resolve => broken.close(() => resolve()));
       Object.assign(configuration, previous);
+    }
+  });
+
+  it.each([
+    { outage: 'disconnect', title: 'the daemon losing its listener' },
+    { outage: 'shutdown', title: 'an explicit daemon shutdown refusal' },
+    { outage: 'socket', title: 'one socket dropping on the same daemon' },
+    { outage: 'twice', title: 'two socket drops followed by a successor daemon' },
+  ] as const)('continues a retained External Session transcript across $title', async ({ outage }) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-follow-'));
+    roots.push(happyHomeDir);
+    const authority = await createTestAuthority({
+      happyHomeDir,
+      runner: {
+        pid: process.pid,
+        processStartTimeMs: 23_346,
+        processCommandHash: hashProcessCommand('happier runner --existing-session session-1'),
+        snapshotIdentity: 'snapshot:runner-a',
+      },
+    });
+    const restartReady = Promise.withResolvers<void>();
+    const finalAcknowledgement = Promise.withResolvers<void>();
+    const opens: { daemon: 'incumbent' | 'successor'; id: string; cursor: string | undefined }[] = [];
+    let droppedSockets = 0;
+    const startDaemon = async (daemon: 'incumbent' | 'successor') => {
+      const owner = createExternalSessionHostOperationOwner();
+      const subscriptions = new Map<string, {
+        emit(): Promise<void>;
+        delivered: Promise<void>;
+        dispose: () => Promise<void>;
+      }>();
+      await owner.install({
+        followOperation: {
+          async execute({ options, listener }) {
+            const cursor = options.cursor ?? 'initial';
+            const delivered = Promise.withResolvers<void>();
+            const dispose = vi.fn(async () => {});
+            subscriptions.set(cursor, {
+              delivered: delivered.promise,
+              dispose,
+              async emit() {
+                const beforeOutage = cursor === 'initial';
+                const id = beforeOutage ? 'before-outage' : 'after-outage';
+                await listener({
+                  kind: 'data',
+                  items: [{ id, kind: 'agent', data: {
+                    role: 'agent', content: { type: 'codex', data: { type: 'message', message: id } },
+                  } }],
+                  fromCursor: cursor,
+                  nextCursor: beforeOutage ? 'first-answer' : 'second-answer',
+                });
+                delivered.resolve();
+                if (!beforeOutage) finalAcknowledgement.resolve();
+              },
+            });
+            return { status: 'following', startingCursor: cursor, subscription: { dispose } };
+          },
+        },
+      });
+      const service = createRunnerAgentDaemonFacetService({
+        externalSessionHostOperationOwner: owner,
+        machineId: 'machine-1',
+        authorizeCurrent: async () => true,
+        authorizeActiveTurn: async () => false,
+        snapshotVoiceAuthority: async () => ({ agentSourceCustody: authority.retainedAgent.sourceCustody, providers: [] }),
+        waitVoiceAuthorityRetired: async () => {},
+      });
+      let closing: Promise<void> | undefined;
+      const server = createServer(async (request, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+        const operation = RunnerAgentDaemonFacetOperationV1Schema.parse(body.operation);
+        if (operation.kind === 'external_session.follow.open') {
+          opens.push({ daemon, id: operation.followId, cursor: operation.cursor });
+        }
+        const onIncumbent = daemon === 'incumbent';
+        const firstAcknowledgement = onIncumbent && operation.kind === 'external_session.follow.next'
+          && operation.followId === opens[0]?.id && operation.acknowledgeEventId !== undefined;
+        if (outage === 'shutdown' && firstAcknowledgement) {
+          response.writeHead(503, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ errorCode: 'daemon_shutting_down' }));
+          restartReady.resolve();
+          return;
+        }
+
+        const lifetime = new AbortController();
+        // Mirror the control route's cancellation of a request whose reply socket closes.
+        response.once('close', () => {
+          if (!response.writableFinished) lifetime.abort();
+        });
+        try {
+          const pending = service.dispatch({ ...authority, operation, signal: lifetime.signal });
+          if (operation.kind === 'external_session.follow.next') {
+            if (firstAcknowledgement || (onIncumbent && outage === 'twice' && droppedSockets === 1)) {
+              void pending.catch(() => undefined);
+              if (firstAcknowledgement) await subscriptions.get('initial')?.delivered;
+              droppedSockets += 1;
+              const shuttingDown = outage === 'disconnect' || (outage === 'twice' && droppedSockets === 2);
+              if (shuttingDown) void close();
+              request.socket.destroy();
+              if (shuttingDown) restartReady.resolve();
+              return;
+            }
+            if (!operation.acknowledgeEventId) {
+              const cursor = opens.find(open => open.id === operation.followId)?.cursor ?? 'initial';
+              void subscriptions.get(cursor)?.emit().catch(() => undefined);
+            }
+          }
+          const result = await pending;
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ ok: true, result }));
+        } catch {
+          if (!lifetime.signal.aborted) response.writeHead(500).end();
+        }
+      });
+      const close = () => closing ??= new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+      return { port: address.port, close, service, subscriptions };
+    };
+
+    const incumbent = await startDaemon('incumbent');
+    const successor = outage === 'socket' ? undefined : await startDaemon('successor');
+    const previousDaemonStateFile = configuration.daemonStateFile;
+    const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
+    Object.assign(configuration, { daemonStateFile });
+    const publishReadyDaemon = async (httpPort: number, capability: string) => {
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort, capability });
+      writeJsonAtomicSync(daemonStateFile, {
+        pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+      });
+    };
+    const observed: string[] = [];
+    let facets: Awaited<ReturnType<typeof createRunnerAgentDaemonFacets>> | undefined;
+    try {
+      await publishReadyDaemon(incumbent.port, 'A'.repeat(43));
+      facets = await createRunnerAgentDaemonFacets({ authority });
+      const follow = await facets.externalSessionHostOperations.bindSession(authority.sessionId)
+        .executeFollow({
+          ref: { agentId: authority.retainedAgent.agentId, sourceId: 'default', remoteSessionId: 'native-session' },
+          source: { kind: 'syntheticSource', value: 'test' },
+          options: { cursor: 'initial' },
+          listener: async event => {
+            if (event.kind === 'data') observed.push(...event.items.map(item => item.id));
+            if (event.kind === 'terminated') observed.push(event.reason);
+          },
+        });
+      expect(follow.status).toBe('following');
+      if (successor) {
+        await restartReady.promise;
+        // Let the runner encounter the failed incumbent before publishing the replacement.
+        await new Promise(resolve => setTimeout(resolve, 100));
+        await publishReadyDaemon(successor.port, 'B'.repeat(43));
+      }
+      await vi.waitFor(() => expect(observed).toEqual(['before-outage', 'after-outage']));
+      await finalAcknowledgement.promise;
+      expect(opens.map(({ id: _id, ...open }) => open)).toEqual([
+        { daemon: 'incumbent', cursor: 'initial' },
+        ...(outage === 'twice' ? [{ daemon: 'incumbent', cursor: 'first-answer' }] : []),
+        { daemon: successor ? 'successor' : 'incumbent', cursor: 'first-answer' },
+      ]);
+      expect(new Set(opens.map(open => open.id)).size).toBe(opens.length);
+      expect(droppedSockets).toBe(outage === 'twice' ? 2 : outage === 'shutdown' ? 0 : 1);
+      if (outage === 'socket') {
+        await vi.waitFor(() => expect(incumbent.subscriptions.get('initial')?.dispose).toHaveBeenCalledOnce());
+      }
+    } finally {
+      try {
+        await facets?.dispose();
+      } finally {
+        Object.assign(configuration, { daemonStateFile: previousDaemonStateFile });
+        await Promise.all([incumbent.close(), successor?.close(), incumbent.service.dispose(), successor?.service.dispose()]);
+      }
     }
   });
 
