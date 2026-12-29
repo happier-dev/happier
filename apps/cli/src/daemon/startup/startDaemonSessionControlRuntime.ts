@@ -9,6 +9,7 @@ import { createSessionGrantConnectedAccounts } from '../connectedServices/sessio
 import { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
+import { createScopedSessionFollowTransport } from '../agentRuntime/createScopedSessionFollowTransport';
 import { createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { createSessionAttachFile } from '../sessionAttachFile';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
@@ -15135,6 +15136,14 @@ export async function startDaemonSessionControlRuntime(
           serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, machineId: params.machineId,
           installationId: installation.installationId, signal, rulesCache: requester.sessionFollowRuleCache,
           runRoutes: requester.sessionFollowRunRoutes,
+          ...(requester.sessionFollowRuleCache.scope === 'scoped_session' && machine ? {
+            scopedFollow: createScopedSessionFollowTransport({
+              accountId: bootstrap.attribution.accountId,
+              home: { token: params.credentials.token, serverId: bootstrap.attribution.serverId, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl },
+              machineAdmissionTransport: (request, options) => machine.enqueueSessionPendingByMachine(request, options),
+              signal,
+            }),
+          } : {}),
           dispatchReceiverRange: async (range, sourcePublisher) => {
             await dispatchSessionFollowOccurrence({ ...range, ...(sourcePublisher ? { sourcePublisher } : {}) });
           },

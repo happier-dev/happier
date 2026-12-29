@@ -26,6 +26,9 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyRecipientResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -38,7 +41,7 @@ import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
@@ -207,6 +210,95 @@ function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<Re
   };
   return { act, start };
 }
+
+it.each(['e2ee', 'plain'] as const)('queues a completed Follow once for a guest after a shared daemon restart (%s)', async mode => {
+  const shared = await shareComputer('echo-user-text', undefined, mode === 'plain' ? { mode } : undefined);
+  const { fixture, guest, machine } = shared;
+  const baseUrl = fixture.server.baseUrl;
+  const token = guest.auth.token;
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const { start, act } = guestCalls(execute, shared);
+    const destinationSessionId = await start();
+    const sourceSessionId = await start();
+    await openSession(destinationSessionId);
+    await openSession(sourceSessionId);
+    const edge = {
+      receiver: { kind: 'session', sessionId: destinationSessionId },
+      source: { kind: 'session', sessionId: sourceSessionId },
+    };
+    const attached = SetSessionFollowSourceResponseSchema.parse(await act('follow.set', {
+      ...edge, policy: { preset: 'custom', events: { finished: { delivery: 'quiet' } } },
+    }));
+    expect(attached.source).toMatchObject({ sourceSessionId, destinationSessionId });
+    const grantPath = SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1
+      .replace(':destinationSessionId', encodeURIComponent(destinationSessionId))
+      .replace(':sourceSessionId', encodeURIComponent(sourceSessionId));
+    const readGrant = () => fetchJson<unknown>(`${baseUrl}${grantPath}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (mode === 'e2ee') {
+      const installed = await readGrant();
+      expect(installed.status).toBe(200);
+      expect(SessionFollowGuestSourceKeyRecipientResponseV1Schema.parse(installed.data).outcome).toBe('installed');
+    }
+
+    await act('session.stop', { sessionId: destinationSessionId });
+    await waitForApi(async () => !(await fetchSessionV2(baseUrl, token, destinationSessionId)).active,
+      { context: 'the Follow recipient is stopped', timeoutMs: 60_000 });
+    await machine.restart();
+
+    const finishSourceTurn = async (sourceSessionId: string) => {
+      const prior = (await fetchSessionV2(baseUrl, token, sourceSessionId)).latestTurnId;
+      await act('session.message.send', { sessionId: sourceSessionId, message: `follow-source-${randomUUID()}`, reply: 'none' });
+      let turnId: string | null = null;
+      await waitForApi(async () => {
+        const row = await fetchSessionV2(baseUrl, token, sourceSessionId);
+        if (!row.latestTurnId || row.latestTurnId === prior || row.latestTurnStatus !== 'completed') return false;
+        turnId = row.latestTurnId;
+        return true;
+      }, { context: 'Home commits a new completed source turn', timeoutMs: 90_000 });
+      if (!turnId) throw new Error('Home did not identify the completed turn');
+      return deriveSessionFollowInputLocalIdV1({ destinationSessionId,
+        original: { sourceSessionId, sourceTurn: { id: turnId, status: 'completed' } } });
+    };
+    const pending = async () => {
+      const result = await listPendingQueueV2({ baseUrl, token, sessionId: destinationSessionId });
+      expect(result.status).toBe(200);
+      return result.data.pending ?? [];
+    };
+    const expectQueuedFollow = async (localId: string) => {
+      await waitForApi(async () => (await pending()).some(row => row.localId === localId),
+        { context: 'Home queues the completed Follow for the stopped guest recipient', timeoutMs: 60_000, failFast: true });
+      expect((await pending()).filter(row => row.localId === localId)).toEqual([
+        expect.objectContaining({ status: 'queued', content: mode === 'e2ee'
+          ? { t: 'encrypted', c: expect.any(String) }
+          : { t: 'plain', v: expect.anything() } }),
+      ]);
+    };
+    const first = await finishSourceTurn(sourceSessionId);
+    await expectQueuedFollow(first);
+
+    await machine.restart();
+    expect((await pending()).filter(row => row.localId === first)).toHaveLength(1);
+    await act('follow.remove', edge);
+    if (mode === 'e2ee') expect((await readGrant()).status).toBe(404);
+    const withdrawn = await finishSourceTurn(sourceSessionId);
+    await machine.restart();
+    expect((await pending()).some(row => row.localId === withdrawn)).toBe(false);
+
+    if (mode === 'e2ee') {
+      const ownMachine = await fixture.enrollDaemon(guest, { env: { HAPPIER_CLAUDE_PATH: shared.agent.executablePath } });
+      const ownSource = await guestCalls(execute, { ...shared, machine: ownMachine }).start();
+      await openSession(ownSource);
+      await act('follow.set', {
+        ...edge, source: { kind: 'session', sessionId: ownSource },
+        policy: { preset: 'custom', events: { finished: { delivery: 'quiet' } } },
+      });
+      const crossMachine = await finishSourceTurn(ownSource);
+      await expectQueuedFollow(crossMachine);
+      await Promise.all([ownMachine.restart(), machine.restart()]);
+      expect((await pending()).filter(row => row.localId === crossMachine)).toHaveLength(1);
+    }
+  }, { surface: 'coreAction' });
+});
 
 it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the App and CLI after its Session stops (%s)', async mode => {
   const shared = await shareComputer('echo-user-text', undefined, { mode });

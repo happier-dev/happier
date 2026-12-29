@@ -219,6 +219,7 @@ async function prepareRequesterSessionRuntime(input: RequesterSessionRuntimeInpu
     attribution: bootstrap.attribution });
   const daemonSessionMutationCustody = await withHome(async () => createDaemonSessionMutationCustody({ credentials: bootstrap.credentials }));
   const sessionFollowRuleCache = createAccountSessionFollowRuleCache({ accountId: bootstrap.attribution.accountId,
+    scope: bootstrap.settingsWithheld ? 'scoped_session' : 'account',
     credentials: bootstrap.credentials, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
     signal: lifetime.signal, subscribeInvalidation: bootstrap.subscribeSessionFollowRules,
     subscribeSourceInvalidation: bootstrap.subscribeSessionFollowSources });

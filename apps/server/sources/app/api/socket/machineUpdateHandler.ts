@@ -241,12 +241,13 @@ export function registerSessionPendingEnqueueHandler(
                     onRefusal: phase => { refusalPhase ??= phase; },
                 }) : null;
             const restrictedQuotaContinuation = verifiedInvocation?.restrictedQuotaContinuation;
+            const scopedSessionFollowInput = verifiedInvocation?.scopedSessionFollowInput;
             // The custodian's socket carries its hosted requester's verified Action as
             // it carries the unsigned hosted tuple; Pending admission owns the Session.
             const proofRefused = options.restrictedInstallationOnly === true
                 && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
                 && verifiedInvocation?.enrolledWorkflowStepInput !== true
-                && !restrictedQuotaContinuation
+                && !restrictedQuotaContinuation && !scopedSessionFollowInput
                 || externalAction !== undefined && (!verifiedInvocation
                 || verifiedInvocation.principal.accountId !== userId
                     && (verifiedInvocation.binding.custodianAccountId !== userId
@@ -275,6 +276,7 @@ export function registerSessionPendingEnqueueHandler(
                 ? readEmbedVisitorSender(verifiedInvocation.principal) : undefined;
             const result = await enqueuePendingMessageByAuthenticatedMachine({
                 ...(restrictedQuotaContinuation ? { restrictedQuotaContinuation } : {}),
+                ...(scopedSessionFollowInput ? { scopedSessionFollowInput } : {}),
                 // The first message of a start by API key comes from the person, but nobody was present for it.
                 ...(!restrictedQuotaContinuation && verifiedInvocation && verifiedInvocation.binding.startedByApiTokenId === undefined
                     && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true

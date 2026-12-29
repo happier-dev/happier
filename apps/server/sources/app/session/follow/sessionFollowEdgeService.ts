@@ -2038,6 +2038,7 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
     delivery: NonNullable<SessionPendingEnqueueByMachineRequestV1['followDeliveryV1']>;
     relations: NonNullable<SessionPendingEnqueueByMachineRequestV1['followRelations']>;
     executionRunFrontier?: ExecutionRunFollowFrontierWitness;
+    scopedSourceInstallation?: Pick<GuestSourceKeyEdge, 'machineId' | 'installationId'> & Readonly<{ homeId: string }>;
     /** Only an immutable server-built Pending/Message receipt supplies this fact. */
     admittedOriginal?: true;
     /** Pending validates all other fences before retaining a suppressed original. */
@@ -2065,7 +2066,10 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
         const sourceTarget = source.accountId === input.accountId
             ? await readCurrentCommittedSessionInputMachineTargetInTx(tx, source.id) : null;
         const matchedSourceTarget = sourceTarget?.accountId === input.accountId && sourceTarget.machineId === input.sourceMachineId;
-        if (!matchedSourceTarget) {
+        if (input.scopedSourceInstallation) {
+            if (!matchedSourceTarget || sourceTarget.homeId !== input.scopedSourceInstallation.homeId
+                || sourceTarget.installationId !== input.scopedSourceInstallation.installationId) return null;
+        } else if (!matchedSourceTarget) {
             const receiverTarget = await readCurrentCommittedSessionInputMachineTargetInTx(tx, pair.destinationSessionId);
             if (!(receiverTarget?.accountId === input.accountId && receiverTarget.machineId === input.sourceMachineId)) return null;
         }
@@ -2083,6 +2087,9 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
     for (const relation of input.relations) {
         const edge = edgesByRelation.get(relation.relation);
         if (!edge || relation.relation === 'manager' && edge.attachedAt.getTime() !== relation.attachedAt) return null;
+        if (input.scopedSourceInstallation && !readCurrentGuestSourceKey(edge.guestSourceKey, {
+            ...pair, ...input.scopedSourceInstallation, relation: relation.relation, attachedAt: edge.attachedAt.getTime(),
+        })) return null;
         if (!input.admittedOriginal && relation.relation === 'manager' && 'sourceTurn' in input.delivery.original
             && input.delivery.original.sourceTurn.status === 'completed'
             && !await isSettledManagedSessionTurnInTx(tx, source.id, input.delivery.original.sourceTurn.id)) continue;

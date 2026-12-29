@@ -1,0 +1,110 @@
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
+import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
+import type { SessionFollowSessionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { decodeBase64 } from '@/api/encryption';
+import { readKeptScopedSession, readScopedSessionRequester } from '@/daemon/sessionRegistry';
+import { openRestrictedDaemonSession } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
+import { readScopedSessionHomeAuthority } from '@/daemon/spawn/scopedSessionHomeCalls';
+import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import { resolveSessionTransportContextFromMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
+import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
+
+import { readGuestSessionFollowSourceProjection } from './readGuestSessionFollowSourceProjection';
+
+type MachineAdmission = NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>;
+
+export function createScopedSessionFollowTransport(input: Readonly<{
+  accountId: string;
+  home: Parameters<typeof readScopedSessionHomeAuthority>[0];
+  machineAdmissionTransport: MachineAdmission;
+  signal: AbortSignal;
+}>) {
+  const { home, signal } = input;
+  return async (destinationSessionId: string) => {
+    const destination = await readKeptScopedSession(destinationSessionId);
+    if (!destination || destination.scopedSessionRequester.attribution.accountId !== input.accountId) return null;
+    const requester = destination.scopedSessionRequester;
+    const signed = await readScopedSessionHomeAuthority(home, requester);
+    if (!signed) return null;
+    const { authorization, authority } = signed;
+    const { binding } = authorization;
+    if (binding.accountId === binding.custodianAccountId || binding.accountEncryptionMode !== 'e2ee') return null;
+    return {
+      async readSource(sourceSessionId: string, observations: readonly SessionFollowSessionPendingObservationV1[]) {
+        const kept = await readScopedSessionRequester(sourceSessionId);
+        if (!kept || kept.attribution.accountId !== binding.accountId || kept.attribution.machineId !== binding.machineId
+          || kept.attribution.installationId !== binding.installationId || kept.homeServerIdentityId !== binding.serverIdentityId) return null;
+        // The signed source Start serves only the exact Session hosted here. Require the
+        // destination's current relation grant before reading any of that Session's data.
+        const routes: SessionFollowSessionPendingObservationV1[] = [];
+        let key: Uint8Array | undefined;
+        try {
+          for (const route of observations) {
+            if (route.relation === 'rule') continue;
+            const opened = await readGuestSessionFollowSourceProjection({
+              trackedSession: { happySessionId: destinationSessionId, scopedSessionRequester: requester }, home, signal,
+              projection: { v: 1, sourceSessionId, relation: route.relation, attachedAt: route.attachedAt,
+                afterTranscriptSeq: route.observed.transcriptSeq, observedTranscriptSeq: route.observed.transcriptSeq,
+                limit: SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1, includeGuestSourceKey: true },
+            });
+            if (!opened || !('dataKey' in opened) || !opened.dataKey) continue;
+            const candidate = decodeBase64(opened.dataKey);
+            if (digestScopedSessionKey(sourceSessionId, candidate) !== kept.sessionKeyDigest) {
+              candidate.fill(0);
+              continue;
+            }
+            if (key) candidate.fill(0);
+            else key = candidate;
+            routes.push(route);
+          }
+          if (!key) return null;
+          const source = await readScopedSessionHomeAuthority(home, kept);
+          if (!source) return null;
+          const path = `/v2/sessions/${encodeURIComponent(sourceSessionId)}`;
+          const sourceAuth = source.authority;
+          const detail = await runWithServerHttpBaseUrl(sourceAuth.projection.serverHttpBaseUrl, () => fetchRestrictedSessionAttachDetail({
+            token: home.token, sessionId: sourceSessionId, reason: 'session-control', signal,
+            resolveAuthorizationHeaders: () => sourceAuth.authorizeRequest({ method: 'GET', path }, signal),
+          }));
+          if (!detail?.runtimeAdmitted || detail.session.id !== sourceSessionId) return null;
+          const resolved = resolveSessionTransportContextFromMaterial({
+            rawSession: detail.session, material: { mode: 'e2ee', dataEncryptionKey: key },
+          });
+          if (!resolved.ok || resolved.mode !== 'e2ee') return null;
+          return {
+            routes, rawSession: detail.session, mode: resolved.mode, ctx: resolved.ctx,
+            readPage: (afterSeq: number) => runWithServerHttpBaseUrl(sourceAuth.projection.serverHttpBaseUrl, () =>
+              fetchEncryptedTranscriptMessagesPage({
+                token: home.token, sessionId: sourceSessionId, scope: 'all', afterSeq,
+                limit: SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1, signal,
+                resolveAuthorizationHeaders: () => sourceAuth.authorizeRequest({
+                  method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sourceSessionId),
+                }, signal),
+              })),
+            dispose: () => resolved.ctx.encryptionKey.fill(0),
+          };
+        } finally {
+          key?.fill(0);
+        }
+      },
+      async send(params: Parameters<typeof sendSessionMessage>[0]) {
+        const target = await openRestrictedDaemonSession({ sessionId: destinationSessionId, binding, authority,
+          token: home.token, sessionKeyDigest: requester.sessionKeyDigest, signal });
+        if (target?.material.mode !== 'e2ee') return null;
+        try {
+          return await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => sendSessionMessage({
+            ...params, signedStartSession: target, callerInputAuthorization: authorization, targetMachineId: binding.machineId,
+            targetRunsHere: { stoppedByPerson: destination.personStoppedAt !== undefined },
+            machineAdmissionTransport: input.machineAdmissionTransport,
+          }));
+        } finally {
+          target.material.dataEncryptionKey.fill(0);
+        }
+      },
+    };
+  };
+}

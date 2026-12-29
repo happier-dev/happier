@@ -1903,6 +1903,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     verifiedPresentSessionSpawnFirstInput?: true;
     /** The computer of an enrolled Run gives a step's Session its task. No person typed it. */
     enrolledWorkflowStepInput?: true;
+    /** Signed local Start whose Session may receive an ordinary guest Follow delivery. */
+    scopedSessionFollowInput?: RestrictedMachineSessionPlacement;
     /** Pending owns placement and recovery of this restricted Start's failed turn. */
     restrictedQuotaContinuation?: Readonly<{
         placement: RestrictedMachineSessionPlacement;
@@ -9383,7 +9385,11 @@ export async function verifyExternalActionMachineRpcExecution(
     const enrolledStep = binding.enrolledWorkflowRunStep;
     const restrictedStart = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.restrictedTarget === true
         && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.handoffContinuation && !binding.managedContinuation;
-    const startInput = (spawnCreationTag || enrolledStep || restrictedStart)
+    const scopedGuestStart = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        && binding.restrictedSessionSpawnCodec === true && binding.accountEncryptionMode === 'e2ee'
+        && binding.accountId !== binding.custodianAccountId
+        && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.handoffContinuation && !binding.managedContinuation;
+    const startInput = (spawnCreationTag || enrolledStep || restrictedStart || scopedGuestStart)
         && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
         && execution.effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && execution.target.kind === 'session'
         && request.event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 && request.method === request.event
@@ -9407,7 +9413,14 @@ export async function verifyExternalActionMachineRpcExecution(
         ? { placement: { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId: binding.machineId,
             installationId: binding.installationId, start: readRestrictedSpawnSessionIdentityV1(binding) }, step: enrolledStep }
         : null;
-    const messageChildPurpose = prepareInputPurpose || spawnInputPurpose || stepInputPurpose || restrictedQuotaContinuation;
+    const scopedSessionFollowInput = scopedGuestStart && localStartInput?.requestedAction.kind === 'enqueue'
+        && localStartInput.content.t === 'encrypted' && localStartInput.followDeliveryV1
+        && 'sourceSessionId' in localStartInput.followDeliveryV1.original && localStartInput.followRelations?.length
+        && !localStartInput.recovery && !localStartInput.reply && !localStartInput.followSources && !localStartInput.nextTurnNote
+        ? { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId: binding.machineId,
+            installationId: binding.installationId, start: readRestrictedSpawnSessionIdentityV1(binding) }
+        : undefined;
+    const messageChildPurpose = prepareInputPurpose || spawnInputPurpose || stepInputPurpose || restrictedQuotaContinuation || scopedSessionFollowInput;
     if (pendingEvent && binding.actionId !== 'session.message.send' && !transitionPurpose && !refineInputPurpose && !messageChildPurpose) return refuse('effect_family');
     const projectPrepareReviewPurpose = isProjectPrepareReviewEffect(binding.actionId, execution.effectActionId)
         && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
@@ -9534,7 +9547,8 @@ export async function verifyExternalActionMachineRpcExecution(
     const currentPrincipal = workflowStepMessage && prepareInputPurpose && 'grant' in binding
         ? projectAcceptedDeploymentPrincipal(binding)
         : await verifyCurrentExternalActionPrincipalForPurpose(binding, undefined, undefined, undefined,
-            restrictedQuotaContinuation ? { requesterSignInId: claims.requesterSignInId, retainedRestrictedSession: true } : undefined);
+            restrictedQuotaContinuation || scopedSessionFollowInput
+                ? { requesterSignInId: claims.requesterSignInId, retainedRestrictedSession: true } : undefined);
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return refuse('principal');
     const credentialAction = isTransitionRoot || refineInputPurpose || messageChildPurpose || nestedRunStartPurpose || projectPrepareReviewPurpose || reviewScmPreparationPurpose ? parseExternalActionEffectAction(binding, binding.actionId) : binding.handoffContinuation
@@ -9580,6 +9594,7 @@ export async function verifyExternalActionMachineRpcExecution(
         ...(spawnInputPurpose ? { verifiedPresentSessionSpawnFirstInput: true } : {}),
         ...(stepInputPurpose ? { enrolledWorkflowStepInput: true } : {}),
         ...(restrictedQuotaContinuation ? { restrictedQuotaContinuation } : {}),
+        ...(scopedSessionFollowInput ? { scopedSessionFollowInput } : {}),
         ...(managedGuestActivity ? { managedGuestActivity } : {}) };
 }
 

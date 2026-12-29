@@ -1012,10 +1012,12 @@ type PendingMessageAdmissionContext =
         targetMachineId: string;
         verifiedSignedSenderAccountId?: string;
         restrictedQuotaContinuation?: RestrictedQuotaContinuation;
+        scopedSessionFollowInput?: ScopedSessionFollowInput;
         inputAdmissionReceipt: Extract<SessionInputAdmissionReceiptV1, { issuer: "authenticatedMachine" }>;
       }>;
 
 type RestrictedQuotaContinuation = NonNullable<VerifiedExternalActionExecutionRequest['restrictedQuotaContinuation']>;
+type ScopedSessionFollowInput = NonNullable<VerifiedExternalActionExecutionRequest['scopedSessionFollowInput']>;
 
 /** The computer that starts an Embed visitor's chat also sends the first message they gave with it. That message is theirs. */
 async function withEmbedVisitorSenderInTx(tx: Tx, input: Readonly<{
@@ -1263,6 +1265,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
     }
     const recovery = params.recovery;
     const restrictedQuotaContinuation = admission.kind === 'machine' ? admission.restrictedQuotaContinuation : undefined;
+    const scopedSessionFollowInput = admission.kind === 'machine' ? admission.scopedSessionFollowInput : undefined;
     if (recovery && (admission.kind !== 'machine' || requestedActionResult.data.kind !== 'enqueue' || targetExecutionRunId !== null)) {
         return { ok: false, error: 'invalid-params' };
     }
@@ -1701,7 +1704,16 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             if (inputAdmissionReceipt.followSources || inputAdmissionReceipt.followRelations || inputAdmissionReceipt.followDeliveryV1) {
                 const delivery = inputAdmissionReceipt.followDeliveryV1;
                 const questionHandler = delivery !== undefined && isSessionFollowQuestionHandlerV1(delivery, sessionId);
-                if (!delivery || !inputAdmissionReceipt.admittedTarget || requestAccountId !== session.accountId
+                if (scopedSessionFollowInput && (session.accountId !== scopedSessionFollowInput.accountId
+                    || ('id' in scopedSessionFollowInput.start ? sessionId !== scopedSessionFollowInput.start.id
+                        : session.tag !== scopedSessionFollowInput.start.tag)
+                    || !committedTarget || committedTarget.homeId !== scopedSessionFollowInput.homeId
+                    || committedTarget.machineId !== scopedSessionFollowInput.machineId
+                    || committedTarget.installationId !== scopedSessionFollowInput.installationId)) {
+                    return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
+                }
+                if (!delivery || !inputAdmissionReceipt.admittedTarget
+                    || !scopedSessionFollowInput && requestAccountId !== session.accountId
                     || (!questionHandler && !inputAdmissionReceipt.followSources?.length && !inputAdmissionReceipt.followRelations?.length)) {
                     return { ok: false, error: 'invalid-params' } as const;
                 }
@@ -1709,7 +1721,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     || !isDeepStrictEqual(delivery.event, resolveSessionFollowTurnEventV1(delivery.original.sourceTurn)))) {
                     return { ok: false, error: 'forbidden' } as const;
                 }
-                if ((isRunFollowOriginalV1(delivery.original) || 'sourceTurn' in delivery.original) && localId !== deriveSessionFollowInputLocalIdV1({
+                if ((scopedSessionFollowInput || isRunFollowOriginalV1(delivery.original) || 'sourceTurn' in delivery.original)
+                    && localId !== deriveSessionFollowInputLocalIdV1({
                     destinationSessionId: sessionId, original: delivery.original,
                 })) return { ok: false, error: 'invalid-params' } as const;
                 const suppressed = await readSessionFollowInputSuppressionInTx(tx, {
@@ -1737,6 +1750,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     ...(admission.kind === 'machine' ? { sourceMachineId: admission.sourceMachineId }
                         : { authentication: admission.authentication }),
                     delivery, relations: inputAdmissionReceipt.followRelations ?? [], readMuted,
+                    ...(scopedSessionFollowInput ? { scopedSourceInstallation: scopedSessionFollowInput } : {}),
                     ...(suppressed ? { settleSuppressedOriginal: true as const } : {}),
                     ...(params.executionRunFrontier ? { executionRunFrontier: params.executionRunFrontier } : {}),
                 }) : [];
@@ -2461,6 +2475,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     /** Requester from the original Action's verified signed person proof. */
     verifiedSignedSenderAccountId?: string;
     restrictedQuotaContinuation?: RestrictedQuotaContinuation;
+    scopedSessionFollowInput?: ScopedSessionFollowInput;
     /** An Embed's visitor signed the Action that sends this. */
     sentByEmbedVisitor?: EmbedVisitorSender;
     usageTimingV1?: UsageTimingBoundsV1 | null;
@@ -2538,6 +2553,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
         targetMachineId: params.targetMachineId,
         verifiedSignedSenderAccountId: params.verifiedSignedSenderAccountId,
         restrictedQuotaContinuation: params.restrictedQuotaContinuation,
+        scopedSessionFollowInput: params.scopedSessionFollowInput,
         inputAdmissionReceipt,
     });
 

@@ -45,12 +45,14 @@ function readHttpEtagHeader(headers: unknown): string | undefined {
 /** Own-Account transport captured by the daemon; restricted Session credentials never enter this reader. */
 export function createAccountSessionFollowRuleCache(input: Readonly<{
   accountId: string; credentials: StoredCredentials; serverHttpBaseUrl: string; signal: AbortSignal;
+  scope?: 'account' | 'scoped_session';
   isCurrent?: () => boolean | Promise<boolean>; subscribeInvalidation: (listener: (change?: SessionFollowRuleInvalidation) => void) => () => void;
   subscribeSourceInvalidation?: (listener: (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => void) => () => void;
 }>) {
   if (readAccountIdFromToken(input.credentials.token) !== input.accountId) throw new Error('follow_rule_account_mismatch');
   let retired = false;
   const originalWork = createSessionFollowOriginalWork();
+  const scope = input.scope ?? 'account';
   let observation: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness> | undefined;
   let encryptionIdentity: AccountEncryptionIdentity | null = null;
   type RangeRead = { read: Promise<SessionFollowReceiverSourceRangesRead>; result?: SessionFollowReceiverSourceRangesRead };
@@ -259,6 +261,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
   input.signal.addEventListener('abort', dispose, { once: true });
   if (input.signal.aborted) dispose();
   return {
+    scope,
     originalWork,
     /** Hosts without a captured Account feed forward their existing push here. */
     observeSourceChange(sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) {
@@ -267,17 +270,20 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
     async read(options?: Parameters<typeof cache.read>[0]) {
       try {
         if (!await current()) return { status: 'unavailable', reason: 'account-retired' } as const;
+        if (scope === 'scoped_session') return { status: 'available', rules: [], defaultPreferences: undefined } as const;
         if (options?.refresh) withdrawRanges(false);
         return await cache.read(options, current);
       } catch { return { status: 'unavailable', reason: 'account-retired' } as const; }
     },
     async hasEnabledSessionReceiver(sessionId: string): Promise<boolean> {
+      if (scope === 'scoped_session') return false;
       try { return await cache.hasEnabledSessionReceiver(sessionId, current); }
       catch { return false; }
     },
     /** Held progress/inception projection, refreshed by its existing exact receiver push. */
     async readReceiverSourceRanges(receiver: Readonly<{ destinationSessionId: string; sourceSessionId?: string }>): Promise<SessionFollowReceiverSourceRangesRead> {
       if (!await current()) return { status: 'unavailable', reason: 'account-retired' };
+      if (scope === 'scoped_session') return { status: 'available', value: { rules: [] } };
       if (!rangesObservable) return { status: 'unavailable', reason: 'source-ranges-unavailable' };
       let receiverRanges = ranges.get(receiver.destinationSessionId);
       if (!receiverRanges) {
