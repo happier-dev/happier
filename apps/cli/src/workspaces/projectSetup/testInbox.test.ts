@@ -9,7 +9,9 @@ import { TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1, TEST_INBOX_CODE_READ_ACTION_ID_
 import { TestInboxCodeReadInputV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 
-import { createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { isWorkflowNotSetUpCodeV1 } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
+
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { DurableWorkflowCoordinatorStore } from '@/daemon/workflows/production';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -150,3 +152,41 @@ it.skipIf(!binary)('binds a fresh Action address and its mailbox code in paralle
     await exercise('e2ee');
     expect(addresses.size).toBe(3);
 }, 30_000);
+
+it.each([
+    ['test_inbox_service_missing', 'workflow_not_set_up'],
+    ['test_inbox_service_unavailable', 'workflow_not_set_up'],
+    ['test_inbox_invalid_pattern', 'workflow_not_set_up'],
+    ['code_step_timeout', 'workflow_tests_failed'],
+])('settles an authored inbox test when the Machine reports %s', async (code, reason) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const executor = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        // The remote Machine reply is the transport boundary; the coordinator owns Run settlement.
+        projectAction: async () => {
+            if (code === 'code_step_timeout') return new Promise<never>(() => {});
+            return { ok: false, error: 'Mailpit', errorCode: code, details: { serviceId: 'project-service:mailpit' } };
+        },
+    });
+    const coordinator = createTestWorkflowCoordinator({ store,
+        resolveWorkspace: async () => ({ ok: true, workspace }),
+        executeStep: async () => { throw new Error('Inbox Workflows must not start an Agent'); },
+        action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation',
+            bypassApprovals: true, serverId: 'home', serverIdentityId: 'home', actionCaller: { kind: 'host' } }),
+            observeRun: async () => { throw new Error('Inbox Actions have no separate Run'); } },
+    });
+    const definition: WorkflowDefinitionV1 = { version: 1, purpose: 'test', inputs: [], defaults: {}, blocks: [
+        { kind: 'action', id: 'read', actionId: TEST_INBOX_CODE_READ_ACTION_ID_V1, timeoutMs: 200, input: {
+            projectService: { kind: 'literal', value: { serverId: 'home', workspaceId: 'test-project',
+                machineId: workspace.machineId, rootPath: workspace.directory, serviceId: 'project-service:mailpit' } },
+            address: { kind: 'literal', value: testAddress() },
+        } },
+    ] };
+    const outcome = await coordinator.run({ runId: randomUUID(), definition, inputs: {}, executionTarget: { kind: 'session' },
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } });
+    expect(store.list().find(row => row.blockId === 'read')).toMatchObject({ lifecycle: 'failed', reason: code });
+    expect(outcome).toMatchObject({ state: 'failed', reason,
+        ...(reason === 'workflow_not_set_up' ? { reasonMessage: 'Mailpit' } : {}) });
+    expect(isWorkflowNotSetUpCodeV1(code)).toBe(reason === 'workflow_not_set_up');
+});

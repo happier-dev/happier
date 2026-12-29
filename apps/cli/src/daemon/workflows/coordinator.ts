@@ -17,7 +17,7 @@ import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protoco
 import { ReviewRoundBindingV1Schema, ReviewVerificationScopeV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import { isWorkflowNotSetUpCodeV1, WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowNotSetUpCodeV1, WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { logger } from '@/ui/logger';
@@ -1363,7 +1363,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       const turnObservation = { fromStart: observesRunFromStart === true, unresolvedLeaves: 0, ids: new Set<string>() };
       const observedTurns = () => turnObservation.fromStart && turnObservation.unresolvedLeaves === 0
         ? { observedAgentTurns: turnObservation.ids.size } : {};
-      let settlePurposeFailure: ((code: string) => Promise<string | undefined>) | undefined;
+      let settlePurposeFailure: ((code: string) => ReturnType<typeof readWorkflowPurposeFailure>) | undefined;
       const browserRequestRulesFinishes: ExecutionContext['browserRequestRulesFinishes'] = new Set();
       const settlePreparedBrowsers = async () => {
         const finishes = [...browserRequestRulesFinishes];
@@ -1533,7 +1533,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         if (browserFailure) return browserFailure;
         if (definition.purpose) {
           const failure = await readWorkflowPurposeFailure(context, root);
-          if (failure) return { state: 'failed', reason: failure };
+          if (failure) return { state: 'failed', ...failure };
           const reason = await readWorkflowPurposeNoWork(context, root);
           if (reason) return { state: 'skipped', reason, skippedReason: reason, ...observedTurns() };
         }
@@ -1577,8 +1577,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ...(error.state === 'waiting_for_review' ? { parkRevision: holds.parkRevision } : {}) };
         if (settlePurposeFailure && !signal?.aborted) {
           const failure = workflowHandlerFailure(error);
-          if (failure) return { state: 'failed', reason: await settlePurposeFailure(failure.code)
-            ?? WORKFLOW_TESTS_FAILED };
+          if (failure) return { state: 'failed', ...(await settlePurposeFailure(failure.code)
+            ?? { reason: WORKFLOW_TESTS_FAILED }) };
         }
         if (error instanceof WorkflowLeafFailure) return { state: error.state, reason: error.code };
         if (error instanceof WorkflowInvocationSettlementFailure && error.terminal) return { state: 'failed', reason: error.code };
@@ -1704,15 +1704,19 @@ async function hasCurrentWorkflowFailure(context: ExecutionContext): Promise<boo
 }
 
 async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Frame, thrownCode?: string, ownerKey = frame.structuralKey) {
-  if (thrownCode && !isWorkflowNotSetUpCodeV1(thrownCode)) return WORKFLOW_TESTS_FAILED;
+  if (thrownCode && !isWorkflowNotSetUpCodeV1(thrownCode)) return { reason: WORKFLOW_TESTS_FAILED };
   let setupFailed = thrownCode !== undefined;
+  let reasonMessage: string | undefined;
   const locate = createWorkflowAuthoredOccurrenceLocatorV1(frame.resultContext.definition, context.frozenChildren);
   for await (const { occurrence, insideFailedSetup } of currentWorkflowRows(context, 'failed', ownerKey)) {
     if (occurrence.blockId === '$root' || locate(occurrence.path)?.inCleanup) continue;
-    if (insideFailedSetup || isWorkflowNotSetUpCodeV1(occurrence.reason)) setupFailed = true;
-    else return WORKFLOW_TESTS_FAILED;
+    if (isWorkflowNotSetUpCodeV1(occurrence.reason)) {
+      setupFailed = true;
+      if (occurrence.reasonMessage !== occurrence.reason) reasonMessage ??= occurrence.reasonMessage;
+    } else if (insideFailedSetup) setupFailed = true;
+    else return { reason: WORKFLOW_TESTS_FAILED };
   }
-  return setupFailed ? WORKFLOW_NOT_SET_UP : undefined;
+  return setupFailed ? { reason: WORKFLOW_NOT_SET_UP, ...(reasonMessage === undefined ? {} : { reasonMessage }) } : undefined;
 }
 
 async function hasCompletedWorkflowTest(context: ExecutionContext, frame: Frame): Promise<boolean> {
@@ -4616,14 +4620,14 @@ async function executeWorkflowBlock(
     } catch (error) {
       const failure = childPurpose && !childContext.signal?.aborted ? workflowHandlerFailure(error) : undefined;
       if (failure) {
-        const reason = await readWorkflowPurposeFailure(childContext, childFrame, failure.code);
-        throw new WorkflowLeafFailure('failed', reason ?? WORKFLOW_TESTS_FAILED, true);
+        const summary = await readWorkflowPurposeFailure(childContext, childFrame, failure.code);
+        throw new WorkflowLeafFailure('failed', summary?.reason ?? WORKFLOW_TESTS_FAILED, true);
       }
       throw error;
     }
     if (childPurpose && (childFrame.collectedFailures || nextBlockOrdinal > 0)) {
       const failure = await readWorkflowPurposeFailure(childContext, childFrame);
-      if (failure) throw new WorkflowLeafFailure('failed', failure, true);
+      if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true);
     }
     if (childPurpose) {
       const reason = await readWorkflowPurposeNoWork(childContext, childFrame);

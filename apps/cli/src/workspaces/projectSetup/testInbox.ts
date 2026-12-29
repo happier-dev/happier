@@ -117,8 +117,16 @@ export async function readProjectTestInboxCode(
     signal: AbortSignal,
 ) {
     const { projectService, address } = input;
+    const root = normalizeWorkspaceRootPathV1(projectService.rootPath);
+    const handle = owner.resolveProjectServiceDeclaration(projectService.serviceId, candidate =>
+        candidate.requester.accountId === requester.accountId && candidate.requester.serverId === requester.serverId
+        && candidate.workspace.machineId === projectService.machineId && candidate.workspace.id === projectService.workspaceId
+        && normalizeWorkspaceRootPathV1(candidate.workspace.rootPath) === root);
+    const selection = handle?.kind === 'workspace' ? handle.declaration.selection : undefined;
+    const serviceName = selection?.kind === 'manifest' ? selection.name : selection?.source.target ?? projectService.serviceId;
     const failure = (errorCode: string) => ({
-        ok: false as const, error: errorCode, errorCode, details: { serviceId: projectService.serviceId },
+        ok: false as const, error: errorCode === 'cancelled' ? errorCode : serviceName,
+        errorCode, details: { serviceId: projectService.serviceId },
     });
     let pattern: RegExp | undefined;
     try {
@@ -126,11 +134,6 @@ export async function readProjectTestInboxCode(
     } catch {
         return failure('test_inbox_invalid_pattern');
     }
-    const root = normalizeWorkspaceRootPathV1(projectService.rootPath);
-    const handle = owner.resolveProjectServiceDeclaration(projectService.serviceId, candidate =>
-        candidate.requester.accountId === requester.accountId && candidate.requester.serverId === requester.serverId
-        && candidate.workspace.machineId === projectService.machineId && candidate.workspace.id === projectService.workspaceId
-        && normalizeWorkspaceRootPathV1(candidate.workspace.rootPath) === root);
     if (!handle || handle.kind !== 'workspace') return failure('test_inbox_service_missing');
     const endpoint = readProjectManagedServicePreviewEndpoint(handle);
     if (!endpoint) return failure('test_inbox_service_unavailable');
