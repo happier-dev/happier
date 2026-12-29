@@ -244,8 +244,11 @@ may run `auth security get`, which returns only the safe projection, but it cann
 perform these mutations.
 
 When your Home offers automatic GitHub or OpenID sign-in, the CLI opens its
-browser sign-in. If the browser cannot open, the CLI prints the link. An encrypted
-Account still needs approval from an existing device or sign-in with its recovery key.
+browser sign-in. If the browser cannot open, the CLI prints the link. In 0.3
+development builds, if the Home allows you to create an Account without encryption,
+the CLI asks you to confirm before creating it. If the Home needs a username,
+finish signing up in the Happier app or in a browser. An encrypted Account still
+needs approval from an existing device or sign-in with its recovery key.
 
 ### Manage your Account certificate (0.3 development)
 

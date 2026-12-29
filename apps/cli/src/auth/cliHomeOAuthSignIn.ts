@@ -18,7 +18,8 @@ type HomeOAuthSignInResult = Readonly<{
   token: string;
   opened: OpenTerminalProvisioningResponseResult;
   createdWith?: Uint8Array;
-}> | Readonly<{ kind: 'restore' | 'refused' | 'declined' }>;
+}> | Readonly<{ kind: 'restore' | 'refused' | 'declined' }>
+  | Readonly<{ kind: 'signup-disabled'; reason?: 'username-required' }>;
 
 export async function signInWithAutomaticCliHomeOAuth(input: Readonly<{
   method: Parameters<typeof executeCliOAuthSignIn>[0]['method'];
@@ -46,9 +47,11 @@ export async function signInWithAutomaticCliHomeOAuth(input: Readonly<{
       async confirmProvision(mode) {
         if (!input.isInteractive || !input.current()) return false;
         if (mode === 'keyed') await assertRecoveryKeySignInAllowed(input.serverId);
+        const account = mode === 'keyless' ? 'an account without encryption'
+          : hosted ? 'a Happier account' : 'an encrypted account';
         const prompt = hosted
-          ? 'Create a Happier account and accept the Terms of Service (https://docs.happier.dev/legal/terms) [y/N]? '
-          : mode === 'keyed' ? 'Create an encrypted account [y/N]? ' : 'Create an account [y/N]? ';
+          ? `Create ${account} and accept the Happier Terms of Service (https://docs.happier.dev/legal/terms) [y/N]? `
+          : `Create ${account} [y/N]? `;
         const accepted = await promptInput(prompt, { signal });
         return /^y(?:es)?$/iu.test(accepted.trim())
           ? hosted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}
@@ -62,7 +65,7 @@ export async function signInWithAutomaticCliHomeOAuth(input: Readonly<{
     return { kind: 'unavailable' as const };
   });
   if (result.kind === 'key_required') return { kind: 'restore' };
-  if (result.kind === 'declined') return { kind: 'declined' };
+  if (result.kind === 'declined' || result.kind === 'signup-disabled') return result;
   if (result.kind !== 'finalized' && result.kind !== 'unanswered') return { kind: 'refused' };
   if (result.kind === 'finalized' && !result.recoveryKey) {
     return result.usedKeyedMode ? { kind: 'restore' } : {

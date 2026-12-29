@@ -413,6 +413,10 @@ export async function doAuth(options: Readonly<{
             if (!current()) return null;
             if (result.kind === 'restore') {
                 console.log(`This account is encrypted. Approve this computer from another device or a browser, or use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`);
+            } else if (result.kind === 'signup-disabled') {
+                console.log(result.reason === 'username-required'
+                    ? 'This Home needs a username. You can finish signing up in the Happier app or in a browser.'
+                    : "This Home can't create your Account from the terminal with this sign-in method. Choose another way to continue.");
             } else if (result.kind === 'refused') {
                 console.log('Browser sign-in could not finish. Choose another way to continue.');
             }

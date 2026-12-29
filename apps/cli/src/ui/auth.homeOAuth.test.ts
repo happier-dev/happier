@@ -19,6 +19,14 @@ vi.mock('@/ui/openBrowser', async importOriginal => ({
   },
 }));
 
+// The answer comes from the person's terminal. Keep the loopback listener,
+// provider redirect and sign-in owner real.
+const answerPrompt = vi.hoisted(() => vi.fn(async (_prompt: string) => ''));
+vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
+  ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
+  promptInput: answerPrompt,
+}));
+
 vi.mock('ink', () => ({
   render(element: { props: { onCancel(): void } }) {
     queueMicrotask(() => element.props.onCancel());
@@ -27,10 +35,20 @@ vi.mock('ink', () => ({
 }));
 
 it.each([
-  { providerId: 'github', providerKind: undefined, restore: false, interactive: true },
-  { providerId: 'company', providerKind: 'oidc', restore: true, interactive: true },
-  { providerId: 'company', providerKind: 'oidc', restore: false, interactive: false },
-])('handles the published $providerId Home action (interactive=$interactive, encrypted=$restore)', async ({ providerId, providerKind, restore, interactive }) => {
+  { name: 'returning GitHub account', providerId: 'github', interactive: true, outcome: 'signed-in' },
+  { name: 'returning encrypted OpenID account', providerId: 'company', interactive: true, outcome: 'restore' },
+  { name: 'no interactive terminal', providerId: 'company', interactive: false, outcome: 'pairing' },
+  { name: 'OpenID newcomer accepts', providerId: 'company', interactive: true, outcome: 'signed-in', modes: 'plain', answer: 'yes' },
+  { name: 'GitHub newcomer accepts', providerId: 'github', interactive: true, outcome: 'signed-in', modes: 'plain,e2ee', answer: 'yes' },
+  { name: 'OpenID newcomer declines', providerId: 'company', interactive: true, outcome: 'declined', modes: 'plain', answer: 'no' },
+  { name: 'Home disallows signup', providerId: 'company', interactive: true, outcome: 'disabled', modes: '' },
+  { name: 'Home only allows encrypted signup', providerId: 'company', interactive: true, outcome: 'disabled', modes: 'e2ee' },
+  { name: 'Home refuses signup at finalization', providerId: 'company', interactive: true, outcome: 'disabled', modes: 'plain', answer: 'yes' },
+  { name: 'Home needs a username before signup', providerId: 'github', interactive: true, outcome: 'username', modes: 'plain' },
+])('handles the published Home browser action for $name', async ({ providerId, interactive, outcome, modes, answer }) => {
+  const newcomer = modes !== undefined;
+  const providerKind = providerId === 'company' ? 'oidc' : undefined;
+  answerPrompt.mockReset().mockResolvedValue(answer ?? (outcome === 'username' ? 'yes' : ''));
   const dir = await createTempDir('happier-cli-home-oauth-');
   const env = createEnvKeyScope([
     'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID',
@@ -42,7 +60,8 @@ it.each([
   const notice = vi.spyOn(console, 'log').mockImplementation(() => {});
   const activity: string[] = [];
   let startedWithHomeScope = false;
-  let finalizedWithBrowserProof = false;
+  const finalizations: { validProof: boolean; approved: boolean; provisionPlain: unknown }[] = [];
+  let callbackOrigin = '';
   let origin = '';
   const token = 'e30.' + Buffer.from(JSON.stringify({
     sub: 'person', provenance: { v: 1, kind: 'account', authority: 'present_user' },
@@ -67,18 +86,37 @@ it.each([
       });
     }
     if (url.pathname === `/v1/auth/external/${providerId}/params`) {
-      const callbackOrigin = request.headers.origin ?? '';
+      callbackOrigin = request.headers.origin ?? '';
       startedWithHomeScope = url.searchParams.get('mode') === 'keyless'
         && Boolean(url.searchParams.get('proofHash'))
         && !url.searchParams.has('purpose') && !url.searchParams.has('credentialTarget');
-      return send({ url: `${callbackOrigin}/oauth/${providerId}?pending=browser-completion` });
+      return send({ url: `${origin}/browser-callback` });
+    }
+    if (url.pathname === '/browser-callback') {
+      // The Home external-auth callback uses these query parameters on its 302.
+      const redirect = new URL(`/oauth/${providerId}`, callbackOrigin);
+      redirect.search = new URLSearchParams({
+        pending: 'browser-completion',
+        ...(outcome === 'username' ? { status: 'username_required', reason: 'invalid_login' } : {}),
+        storagePolicy: modes?.includes('e2ee') ? 'optional' : 'plaintext_only',
+        ...(newcomer ? { provisioning: 'required', provisioningModes: modes }
+          : { accountMode: outcome === 'restore' ? 'e2ee' : 'plain' }),
+      }).toString();
+      return response.writeHead(302, { location: redirect.href }).end();
     }
     if (url.pathname === `/v1/auth/external/${providerId}/finalize-keyless`) {
       const data: Buffer[] = [];
       for await (const chunk of request) data.push(Buffer.from(chunk));
       const body = JSON.parse(Buffer.concat(data).toString('utf8'));
-      finalizedWithBrowserProof = body.pending === 'browser-completion' && typeof body.proof === 'string';
-      return restore ? send({ error: 'restore-required' }, 409) : send({ success: true, token });
+      finalizations.push({
+        validProof: body.pending === 'browser-completion' && typeof body.proof === 'string',
+        approved: answerPrompt.mock.calls.length > 0 && answer === 'yes',
+        provisionPlain: body.provisionPlain,
+      });
+      if (outcome === 'username') return send({ error: 'username-required' }, 400);
+      if (outcome === 'restore') return send({ error: 'restore-required' }, 409);
+      if (outcome === 'disabled') return send({ error: 'not-eligible' }, 403);
+      return send({ success: true, token, ...(newcomer ? { accountCreated: true } : {}) });
     }
     if (url.pathname === '/v1/account/encryption') return send({ mode: 'plain', updatedAt: 1 });
     return send({ error: 'fixture-route-unavailable' }, 404);
@@ -99,17 +137,31 @@ it.each([
       await expect(readStoredCredentials()).resolves.toBeNull();
       return;
     }
-    await (restore
-      ? expect(doAuth({ callerIntent: 'setup-managed' })).rejects.toThrow()
-      : expect(doAuth({ callerIntent: 'setup-managed' })).resolves.toMatchObject({ token }));
-    expect(activity).toContain(`/v1/auth/external/${providerId}/finalize-keyless`);
+    const result = await doAuth({ callerIntent: 'setup-managed' }).catch(() => undefined);
     expect(startedWithHomeScope).toBe(true);
-    expect(finalizedWithBrowserProof).toBe(true);
-    if (restore) {
-      expect(notice.mock.calls.flat().join(' ')).toContain('auth recovery-key login');
-      await expect(readStoredCredentials()).resolves.toBeNull();
+    expect(activity).toContain('/browser-callback');
+    const shouldFinalize = outcome === 'signed-in' || outcome === 'restore' || answer === 'yes';
+    expect.soft(finalizations).toEqual(shouldFinalize
+      ? [{ validProof: true, approved: newcomer, provisionPlain: undefined }] : []);
+    if (answer !== undefined) {
+      expect(answerPrompt).toHaveBeenCalledTimes(1);
+      expect(answerPrompt).toHaveBeenCalledWith(expect.stringContaining('without encryption'), expect.anything());
     } else {
+      expect.soft(answerPrompt).not.toHaveBeenCalled();
+    }
+    if (outcome === 'signed-in') {
+      expect(result).toMatchObject({ token });
       await expect(readStoredCredentials()).resolves.toMatchObject({ token, credentialProvenance: 'stored_session' });
+    } else {
+      const shown = notice.mock.calls.flat().join(' ');
+      if (outcome === 'restore') expect(shown).toContain('auth recovery-key login');
+      if (outcome === 'disabled') {
+        expect(shown).toContain("This Home can't create your Account from the terminal with this sign-in method. Choose another way to continue.");
+      }
+      if (outcome === 'username') {
+        expect(shown).toMatch(/needs a username.*finish.*app or.*browser/iu);
+      }
+      await expect(readStoredCredentials()).resolves.toBeNull();
     }
   } finally {
     if (rawMode) Object.defineProperty(process.stdin, 'setRawMode', rawMode);

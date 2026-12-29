@@ -478,7 +478,8 @@ type CliOAuthSignInResult = Readonly<{
   recoveryKey: Uint8Array | null;
   usedKeyedMode: boolean;
 }> | Readonly<{ kind: 'unanswered'; recoveryKey: Uint8Array; error: unknown }>
-  | Readonly<{ kind: 'identity_mismatch' | 'destination_mismatch' | 'account_service_unavailable' | 'signup-disabled' | 'key_required' }>
+  | Readonly<{ kind: 'identity_mismatch' | 'destination_mismatch' | 'account_service_unavailable' | 'key_required' }>
+  | Readonly<{ kind: 'signup-disabled'; reason?: 'username-required' }>
   | Readonly<{ kind: 'declined' }>;
 
 export async function executeCliOAuthSignIn(input: Readonly<{
@@ -567,11 +568,20 @@ export async function executeCliOAuthSignIn(input: Readonly<{
       || callback.canonicalServerUrl !== canonicalServerUrl) return { kind: 'destination_mismatch' };
   } else if (callback.purpose || callback.credentialTarget) return { kind: 'destination_mismatch' };
   if (!callback.pending || ('error' in callback && callback.error)) return { kind: 'account_service_unavailable' };
+  const homeProvisioningRequired = input.target.kind === 'home' && callback.provisioning === 'required';
   let consent: { termsAcceptance?: { version: string } } = {};
   if (input.target.kind === 'home') {
+    if ('status' in callback && callback.status === 'username_required') {
+      return { kind: 'signup-disabled', reason: 'username-required' };
+    }
     if (admittedOAuthMode === 'keyed' && input.method.action === 'login') return { kind: 'key_required' };
-    if (admittedOAuthMode === 'keyed' || callback.provisioning === 'required') {
-      if (input.method.action !== 'provision') return { kind: 'signup-disabled' };
+    if (admittedOAuthMode === 'keyed' || homeProvisioningRequired) {
+      // A keyless automatic login can discover a new Account only after the browser
+      // returns. Use the Home's decision for that identity before asking for consent.
+      const canProvision = admittedOAuthMode === 'keyless' && callback.provisioningModes !== undefined
+        ? callback.provisioningModes.split(',').includes('plain')
+        : input.method.action === 'provision';
+      if (!canProvision) return { kind: 'signup-disabled' };
       const accepted = await input.target.confirmProvision(admittedOAuthMode);
       if (!accepted) return { kind: 'declined' };
       consent = accepted;
@@ -642,7 +652,8 @@ export async function executeCliOAuthSignIn(input: Readonly<{
   }
   if (!finalizeResponse.ok) {
     const failure = await finalizeResponse.json().catch(() => null) as { error?: unknown } | null;
-    if (input.method.action === 'provision' && (
+    const attemptedProvision = input.method.action === 'provision' || homeProvisioningRequired;
+    if (attemptedProvision && (
       failure?.error === 'keyed-authentication-required' || failure?.error === 'signup-provider-disabled'
       || (callback.provisioning === 'required' && failure?.error === 'not-eligible')
     )) return { kind: 'signup-disabled' };

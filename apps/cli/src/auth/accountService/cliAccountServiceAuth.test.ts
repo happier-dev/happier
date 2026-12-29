@@ -485,6 +485,42 @@ describe('CLI Account Service authentication', () => {
     expect(request.mock.calls.some(([path]) => path.endsWith('/finalize-keyless'))).toBe(true);
   });
 
+  it.each([
+    { action: 'login', refused: false },
+    { action: 'provision', refused: false },
+    { action: 'provision', refused: true },
+  ] as const)('keeps Directory provisioning separate from Home consent ($action, refused=$refused)', async ({ action, refused }) => {
+    const finalizations: unknown[] = [];
+    const result = await authenticateCliAccountService({
+      service: selection,
+      method: { kind: 'provider', providerId: 'github', action, mode: 'keyless' },
+    }, {
+      runBrowserCallback: async ({ expected }) => ({
+        ...expected, pending: 'directory-newcomer', provisioning: 'required', provisioningModes: 'plain',
+      }),
+      request: async (path, init) => {
+        if (!path.endsWith('/finalize-keyless')) throw new Error('Unexpected authentication route');
+        const body = JSON.parse(String(init?.body));
+        finalizations.push(body);
+        if (refused) return Response.json({ error: 'not-eligible' }, { status: 403 });
+        return body.provisionPlain === true
+          ? Response.json({ success: true, token: 'new-directory-token', accountCreated: true })
+          : Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+      },
+    });
+
+    expect(finalizations).toEqual([expect.objectContaining({ pending: 'directory-newcomer' })]);
+    if (action === 'provision') {
+      expect(finalizations[0]).toHaveProperty('provisionPlain', true);
+      expect(result).toEqual(refused
+        ? { kind: 'signup-disabled' }
+        : { kind: 'authenticated', credential: { token: 'new-directory-token' } });
+    } else {
+      expect(finalizations[0]).not.toHaveProperty('provisionPlain');
+      expect(result).not.toHaveProperty('credential');
+    }
+  });
+
   it('executes an admitted keyed provisioning tuple and returns its recovery key', async () => {
     const operation = createExternalOAuthFinalizeContinuationV1({ providerId: 'github', pending: 'pending_keyed' });
     const challenge = {
