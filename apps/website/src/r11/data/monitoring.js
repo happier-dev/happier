@@ -300,7 +300,7 @@ export default {
             size: [1440, 1300],
             density: 1,
             crop: [900, 108, 524, 640],
-            alt: 'Sentry in Happier’s Store: it brings Sentry issues into PRs & Issues, and shows what it can access before you install it.',
+            alt: 'Sentry, built into Happier: it brings Sentry issues into PRs & Issues, and its page shows what it can access.',
           },
         },
         {
