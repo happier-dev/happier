@@ -300,12 +300,13 @@ it('reads and updates only the issued Home while preserving neighboring hosts an
   expect(writes).toHaveLength(1);
 });
 
-it('refuses blank and padded host IDs before a CLI Action writes the catalog', async () => {
+it('refuses blank and padded host IDs and applies CLI host mutations after one revision read each', async () => {
   const credentials = { token: 'captured-save-remote-hosts', encryption: null };
   const host = RemoteHostRecordV1Schema.parse({ id: 'Build/Host', name: 'Development', createdAt: 1, updatedAt: 2,
     lastUsedAt: null, ssh: { target: 'user@dev.example', authMode: 'agent' } });
   const neighbor = { ...host, id: 'Other/Host', name: 'Neighbor' };
   let revision = 4;
+  let catalogReads = 0;
   let content: ReturnType<typeof RemoteHostCatalogRowMutationV1Schema.parse>['content'] = { t: 'plain', v: { v: 1, hosts: [neighbor] } };
   const serverHttpBaseUrl = 'https://captured-home.test';
   const operationContext = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
@@ -318,7 +319,10 @@ it('refuses blank and padded host IDs before a CLI Action writes the catalog', a
     const path = new URL(String(input)).pathname;
     if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
       settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/account/entity-rows/remote-hosts') return { status: 200, data: { status: 'present', revision, content } };
+    if (path === '/v1/account/entity-rows/remote-hosts') {
+      catalogReads += 1;
+      return { status: 200, data: { status: 'present', revision, content } };
+    }
     throw new Error(`Unexpected catalog read: ${path}`);
   });
   let writes = 0;
@@ -345,12 +349,37 @@ it('refuses blank and padded host IDs before a CLI Action writes the catalog', a
   expect(writes).toBe(1);
   expect(await executor.execute('remote_hosts.read', { hostId: host.id }, caller))
     .toMatchObject({ ok: true, result: { status: 'present', host, revision: 5 } });
-  expect(await executor.execute('remote_hosts.delete', { hostId: host.id, expectedRevision: 5 }, caller))
-    .toMatchObject({ ok: true, result: { status: 'updated', hostId: host.id, revision: 6 } });
+  catalogReads = 0;
+  expect(await executor.execute('remote_hosts.credential.change', {
+    hostId: host.id, expectedRevision: 5, credential: { kind: 'keyfile' },
+  }, caller)).toMatchObject({ ok: true, result: { status: 'updated', hostId: host.id, revision: 6 } });
+  expect.soft(catalogReads).toBe(1);
+  const updated = { id: host.id, name: host.name, ssh: { target: host.ssh.target, authMode: 'keyfile' } };
+  expect(content).toMatchObject({ t: 'plain', v: { hosts: [neighbor, updated] } });
+
+  catalogReads = 0;
+  expect(await executor.execute('remote_hosts.duplicate', {
+    hostId: host.id, expectedRevision: 5, newHostId: 'stale-copy', name: 'Stale copy',
+  }, caller)).toMatchObject({ ok: true, result: { status: 'conflict', revision: 6 } });
+  expect(catalogReads).toBe(1);
+  expect(writes).toBe(2);
+
+  catalogReads = 0;
+  expect(await executor.execute('remote_hosts.duplicate', {
+    hostId: host.id, expectedRevision: 6, newHostId: 'copy', name: 'Development copy',
+  }, caller)).toMatchObject({ ok: true, result: { status: 'updated', hostId: 'copy', revision: 7 } });
+  expect.soft(catalogReads).toBe(1);
+  expect(content).toMatchObject({ t: 'plain', v: { hosts: [neighbor, updated,
+    { ...updated, id: 'copy', name: 'Development copy' }] } });
+
+  catalogReads = 0;
+  expect(await executor.execute('remote_hosts.delete', { hostId: host.id, expectedRevision: 7 }, caller))
+    .toMatchObject({ ok: true, result: { status: 'updated', hostId: host.id, revision: 8 } });
+  expect.soft(catalogReads).toBe(1);
   expect(await executor.execute('remote_hosts.read', { hostId: host.id }, caller))
     .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'remote_host_not_found' } });
   expect(await executor.execute('remote_hosts.read', { hostId: neighbor.id }, caller))
-    .toMatchObject({ ok: true, result: { status: 'present', host: neighbor, revision: 6 } });
+    .toMatchObject({ ok: true, result: { status: 'present', host: neighbor, revision: 8 } });
 });
 
 it('does not replay a dispatched mutation after its response is lost', async () => {
