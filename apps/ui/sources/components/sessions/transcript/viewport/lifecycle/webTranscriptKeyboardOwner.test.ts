@@ -113,6 +113,32 @@ describe('webTranscriptKeyboardOwner', () => {
         unregister();
     });
 
+    it('leaves Space on a focused transcript button and keeps paging available', () => {
+        const scroller = document.createElement('div');
+        const button = document.createElement('button');
+        button.textContent = 'Copy';
+        scroller.append(button);
+        document.body.append(scroller);
+        const onViewportKeyboardInput = vi.fn();
+        const unregister = registerWebTranscriptKeyboardOwner({
+            document, onViewportKeyboardInput, resolveScroller: () => scroller,
+        });
+        try {
+            button.focus();
+            for (const key of [' ', 'Spacebar']) {
+                const press = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
+                expect(button.dispatchEvent(press)).toBe(true);
+            }
+            expect(onViewportKeyboardInput).not.toHaveBeenCalled();
+            expect(document.activeElement).toBe(button);
+
+            button.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageDown' }));
+            expect(onViewportKeyboardInput).toHaveBeenCalledExactlyOnceWith('toward-end');
+        } finally {
+            unregister();
+        }
+    });
+
     it('resolves each registered scroller once per press, however deep the pressed element sits', () => {
         // Each retained Session tab registers a transcript; resolving a scroller searches the DOM with computed
         // styles, so a press must not repeat that search for every ancestor of its target.

@@ -283,10 +283,15 @@ function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; 
     // Holding the existing lifetime open while the Undo control is focused or
     // hovered keeps it from disappearing mid-use. This is the same one host
     // lifecycle, not a second scheduler.
-    const [controlEngaged, setControlEngaged] = React.useState(false);
+    const [controlFocused, setControlFocused] = React.useState(false);
+    const [controlHovered, setControlHovered] = React.useState(false);
+    const controlEngaged = controlFocused || controlHovered;
     const control = notice.undo ?? notice.action ?? null;
     React.useEffect(() => {
-        if (!control) setControlEngaged(false);
+        if (!control) {
+            setControlFocused(false);
+            setControlHovered(false);
+        }
     }, [control]);
 
     React.useEffect(() => {
@@ -331,8 +336,8 @@ function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; 
                         accessibilityRole="button"
                         accessibilityLabel={control.label}
                         onPress={onControlPress}
-                        onFocusChange={setControlEngaged}
-                        onHoverChange={setControlEngaged}
+                        onFocusChange={setControlFocused}
+                        onHoverChange={setControlHovered}
                         style={({ pressed }) => [styles.undoControl, pressed && styles.undoControlActive]}
                     >
                         <Text style={styles.undoLabel}>{control.label}</Text>

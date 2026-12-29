@@ -69,6 +69,30 @@ describe('PresentationNoticeHost', () => {
         }
     });
 
+    it('retains the action until both keyboard focus and pointer hover leave', async () => {
+        vi.useFakeTimers();
+        try {
+            publishPresentationNotice({ key: 'saved', message: 'Saved', severity: 'info',
+                undo: { label: 'Undo', run: () => {} } });
+            const screen = await renderScreen(<PresentationNoticeHost />);
+            const control = screen.findAllByTestId('current-session-presentation-notice-undo')
+                .find(node => typeof node.props.onHoverIn === 'function' && typeof node.props.onFocus === 'function');
+            if (!control) throw new Error('Expected the notice action to receive focus and hover events');
+
+            await React.act(async () => { control.props.onFocus({}); });
+            await React.act(async () => { control.props.onHoverIn({}); });
+            await React.act(async () => { control.props.onHoverOut(); });
+            await React.act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+            expect(readPresentationNotice()?.key).toBe('saved');
+
+            await React.act(async () => { control.props.onBlur(); });
+            await React.act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+            expect(readPresentationNotice()).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('stays out of the way of touches while its one control stays reachable', async () => {
         const run = vi.fn();
         publishPresentationNotice({

@@ -326,6 +326,10 @@ export function createTranscriptStreamSegmentAssembler() {
         }
     }
 
+    function clearTranscriptStreamSegmentAssembly(): void {
+        assemblyBySegment.clear();
+    }
+
     return {
         noteTranscriptStreamSegmentSnapshot,
         isTranscriptStreamSegmentAssemblyReady,
@@ -336,6 +340,7 @@ export function createTranscriptStreamSegmentAssembler() {
         endTranscriptStreamSegmentLive,
         evictTranscriptStreamSegmentAssembly,
         releaseTranscriptStreamSegmentAssemblyForSession,
+        clearTranscriptStreamSegmentAssembly,
     };
 }
 
