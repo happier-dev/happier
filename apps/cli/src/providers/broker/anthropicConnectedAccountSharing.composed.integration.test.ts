@@ -1,0 +1,548 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { connect, createServer as createTcpServer, type Socket } from 'node:net';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { expect, it, onTestFinished, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
+import { ProviderBrokerRequestAdmissionResponseV1Schema, type ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { DaemonExecutionRunBrokerAuthorityRequestV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
+import { AccountSettingsSchema, QualifiedConnectedAccountCredentialPayloadV1Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
+import { ANTHROPIC_API_KEY_ENV, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { projectAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
+import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams';
+import {
+  computeTeamCredentialSourceMemberKeyV1, materializeTeamCredentialDirectMaterialV1,
+  TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, TeamCredentialDirectMaterialMineResponseV1Schema,
+  TeamCredentialDirectMaterialPreparationResponseV1Schema,
+} from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+
+import { prepareTeamCredentialDirectMaterial } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialProducer';
+import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import { createDaemonQualifiedRequestAuthCallbacks } from '@/daemon/connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
+import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { createAgentProviderCatalogObservationService } from '@/providers/probe/agentCatalogObservation';
+import { createProviderProbeHttpClient } from '@/providers/probe/client';
+import { createProviderProbeScheduler } from '@/providers/probe/scheduler';
+import { openPinnedHttpStream } from '@/network/pinnedHttp';
+import { createConnectedServicesBrokerSourceMemberSelect, createConnectedServicesBrokerSourceOpen } from './connectedServicesSource';
+import type { ProviderConnectionRegistryReader } from './providerConnectionSource';
+import { createProviderConnectionHttpTransport } from './providerConnectionHttpTransport';
+import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
+import { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
+import { admitProviderBrokerTestStream } from './providerBroker.testkit';
+import { openExactSessionTeamCredentialProviderBinding } from './sessionTeamCredentialProviderBinding';
+import { createConnectedAccountTeamCredentialSourceSnapshot } from './teamCredentialSourceSnapshot';
+import { createTeamCredentialExternalModelCatalog } from './teamCredentialModelCatalog';
+import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { anthropicConnectedAccountRuntime } from '../../../../../packages/plugins/claude/src/connectedAccounts/anthropicRuntime';
+import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/claude/src/manifest';
+import { CLAUDE_MODEL_SOURCE_ACCOUNTS } from '../../../../../packages/plugins/claude/src/agent/runtime/connectedAccountKeys';
+import { CLAUDE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/claude/src/agent/providerBinding/adapter';
+import { plainShareAdmission } from './teamCredentialShareAdmission.testkit';
+import { catalogParsers } from '../../../../../packages/plugins/claude/src/provider/accountParsers';
+
+const server = '../../../../server/sources/';
+const { createLightSqliteHarness }: typeof import('../../../../server/sources/testkit/lightSqliteHarness') = await import(server + 'testkit/lightSqliteHarness');
+const { db }: typeof import('../../../../server/sources/storage/db') = await import(server + 'storage/db');
+const { createAuthenticatedTestApp }: typeof import('../../../../server/sources/app/api/testkit/sqliteFastify') = await import(server + 'app/api/testkit/sqliteFastify');
+const { registerTeamCredentialResourceRoutes }: typeof import('../../../../server/sources/app/teams/credentials/registerTeamCredentialResourceRoutes') = await import(server + 'app/teams/credentials/registerTeamCredentialResourceRoutes');
+const { plainPrivateLabel }: typeof import('../../../../server/sources/testkit/privateLabelFixture') = await import(server + 'testkit/privateLabelFixture');
+const { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository') = await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository');
+
+const { inTx }: typeof import('../../../../server/sources/storage/inTx') = await import(server + 'storage/inTx');
+const { TEST_AUTHENTICATION }: typeof import('../../../../server/sources/app/teams/credentials/sessionBinding.testkit') = await import(server + 'app/teams/credentials/sessionBinding.testkit');
+const { writeSessionTeamCredentialBindingsInTx }: typeof import('../../../../server/sources/app/teams/credentials/sessionBinding') = await import(server + 'app/teams/credentials/sessionBinding');
+const { openTeamCredentialProviderBroker, admitTeamCredentialProviderBrokerRequest, authorizeTeamCredentialProviderModelCatalog }: typeof import('../../../../server/sources/app/teams/credentials/providerBrokerAdmission') = await import(server + 'app/teams/credentials/providerBrokerAdmission');
+const { projectTeamCredentialSourceCatalogQuery }: typeof import('../../../../server/sources/app/teams/credentials/providerModelProjection') = await import(server + 'app/teams/credentials/providerModelProjection');
+const { applySessionTurnMutation }: typeof import('../../../../server/sources/app/session/sessionWriteService') = await import(server + 'app/session/sessionWriteService');
+
+const { createExecutionRunBrokerCurrentnessResolver }: typeof import('../../../../server/sources/app/teams/credentials/executionRunBrokerAuthorityResolver') = await import(server + 'app/teams/credentials/executionRunBrokerAuthorityResolver');
+
+const token = 'sk-' + 'ant-fixture-connected-account';
+const modelId = 'claude-haiku-4-5';
+const agentTargetKey = 'agent:happier.agent.claude/claude';
+const service = ANTHROPIC_CONNECTED_ACCOUNT_SERVICE;
+const account = { service, accountId: 'key' };
+const contributionContractVersion = 'fixture-anthropic-api-key';
+const unexpected = async (): Promise<never> => { throw new Error('Unexpected credential operation'); };
+
+it('lists models and answers recipient Claude Session and background Run requests using an ordinary Anthropic API key share', async () => {
+  const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-anthropic-share-', initAuth: true, initEncrypt: true, env: {
+    HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
+    HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+    HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+  } });
+  onTestFinished(harness.close);
+  const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-anthropic-broker-'));
+  onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+  const lender = await db.account.create({ data: { encryptionMode: 'plain' } });
+  const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+  const team = await db.team.create({ data: { name: 'Team' } });
+  await db.teamMembership.create({ data: { teamId: team.id, accountId: lender.id, role: 'owner' } });
+  const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
+  const broker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: lender.id,
+    metadata: '{}', kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
+    operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] },
+      irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) } },
+  } });
+  const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: recipient.id,
+    metadata: '{}', kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
+    operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: 'a'.repeat(64) } },
+  } });
+  expect(await mutateQualifiedConnectedServiceCredential({
+    accountId: lender.id, ref: account, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+    content: { t: 'plain', v: { v: 1, values: { token } } }, metadata: { kind: 'token', scopes: [] },
+    directExportContract: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, contributionContractVersion,
+  })).toMatchObject({ status: 'written' });
+  const readCredential = async () => {
+    const read = await readQualifiedConnectedServiceCredential({ accountId: lender.id, ref: account });
+    if (read.status !== 'resolved' || read.credential.content.t !== 'plain') throw new Error('Missing fixture key');
+    return { ...read.credential, payload: QualifiedConnectedAccountCredentialPayloadV1Schema.parse(read.credential.content.v) };
+  };
+  const manifest = PLUGIN_MANIFEST;
+  const registry = createResolvedContributionRegistry({
+    ...resolveBuiltInContributions({ pluginIds: [manifest.id] }),
+    providers: manifest.contributes.providers.map(definition => ({
+      definition, identity: { pluginId: manifest.id, localId: definition.id },
+      pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' },
+    })),
+  });
+  const provider = registry.providersByContributionKey.get(`${service.pluginId}/${service.localId}`);
+  if (!provider) throw new Error('Missing Anthropic Provider');
+  const [application] = projectAgentProviderBrokerApplications({
+    providers: [provider], agentTargetKey, acceptedProtocols: ['anthropic'],
+  });
+  if (!application) throw new Error('Missing Claude application');
+  const upstreamRequests: { path: string | undefined; key: string | string[] | undefined }[] = [];
+  const reply = 'Hello from the shared Anthropic account';
+  const upstream = createServer(async (request, response) => {
+    upstreamRequests.push({ path: request.url, key: request.headers['x-api-key'] });
+    if (request.headers['x-api-key'] !== token) {
+      response.writeHead(401).end();
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/v1/messages') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (body.model !== modelId || body.messages?.[0]?.content !== 'Hello') {
+        response.writeHead(400).end();
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        id: 'msg_1', type: 'message', role: 'assistant', model: modelId, stop_reason: 'end_turn', stop_sequence: null,
+        content: [{ type: 'text', text: reply }], usage: { input_tokens: 2, output_tokens: 5 },
+      }));
+      return;
+    }
+    if (request.url === '/v1/models?limit=1000') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ data: [{ id: modelId, display_name: 'Haiku' }], has_more: false }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  onTestFinished(async () => { upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())); });
+  const address = upstream.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fake upstream');
+  const localOrigin = `http://127.0.0.1:${address.port}`;
+  const client = createProviderProbeHttpClient({
+    resolveAddresses: async () => ['93.184.216.34'],
+    transport: async ({ url, method, headers, signal }) => {
+      const target = new URL(url);
+      expect(target.origin).toBe('https://api.anthropic.com');
+      const response = await fetch(localOrigin + target.pathname + target.search, { method, headers, signal, redirect: 'error' });
+      return { status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) };
+    },
+  });
+  const purposes = createConnectedAccountPurposeBindingOwner({
+    store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+    selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+    resolveCredentialRevision: async () => (await readCredential()).credentialRevision,
+    resolveTarget: async target => target.kind === 'account' ? {
+      account: target.account, displayName: 'Selected key', credentialKind: 'token',
+    } : null,
+    materializeAccount: async ({ account: selected, request, credentialRevisionBasis, signal }) => {
+      expect(selected).toEqual(account);
+      const stored = await readCredential();
+      if (!stored.credentialRevision) throw new Error('Missing credential revision');
+      credentialRevisionBasis?.captureCredentialRevision(stored.credentialRevision);
+      type Context = Parameters<typeof anthropicConnectedAccountRuntime.materialize>[1];
+      return anthropicConnectedAccountRuntime.materialize(request, {
+        credentials: { get: async (key: string) => {
+          const value = stored.payload.values[key];
+          return typeof value === 'string' ? value : null;
+        } }, signal,
+      } as Context);
+    },
+  });
+  const requestAuth = createConnectedAccountRequestAuthService({
+    ...createDaemonQualifiedRequestAuthCallbacks({}), refreshAfterAuthFailure: unexpected, reportQuotaFailure: unexpected,
+  });
+  const observation = createAgentProviderCatalogObservationService({
+    activatePurposeBindings: purposes.activatePurposeBindings, readBindingObservation: purposes.readBindingObservation,
+    requestAuth, createRedactionLease: () => createProviderRedactionLease({ values: [] }),
+    client, scheduler: createProviderProbeScheduler(),
+  });
+  const lease: PluginRuntimeRegistryLease = {
+    source: 'active', durableRevision: 1, release: async () => {},
+    registry: {
+      generation: 1,
+      contributes: registry,
+      activateContributionsOnDemand: async () => [],
+      agentRuntimesByAgentId: new Map([['claude', { pluginId: manifest.id,
+        providerBinding: CLAUDE_PROVIDER_BINDING_ADAPTER_V1, isCurrent: () => true,
+        retirementSignal: new AbortController().signal,
+      }]]),
+      acquireProviderCatalogParsers: async () => ({ parsersByFormat: catalogParsers,
+        activationOccurrenceId: manifest.id, sourceCustody: { kind: 'bundled' },
+        isCurrent: () => true, release: async () => {} }),
+      readPluginOccurrenceId: () => manifest.id,
+    } as unknown as ResolvedExecutablePluginRuntimeRegistry,
+  };
+  const inventory = vi.fn<NonNullable<Parameters<typeof createRuntimeProviderModelManagementServices>[0]['listProviderConnectedAccountProfiles']>>(
+    async (_signal, ref) => {
+      if (ref?.pluginId !== service.pluginId || ref.localId !== service.localId) return [];
+      const stored = await readCredential();
+      return [QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: account, status: 'connected', kind: 'token', authenticationModeId: 'api-key',
+        revisionSemantics: 'revisioned', credentialRevision: stored.credentialRevision,
+        configurationReady: true, configurationRevision: null, scopes: [],
+      })];
+    },
+  );
+  const observeAccount = vi.fn(observation.observe);
+  const settings = AccountSettingsSchema.parse({});
+  const models = createRuntimeProviderModelManagementServices({
+    machineId: broker.id, happyHomeDir, featureGate: { isEnabled: () => true }, client,
+    getAccountSettingsSnapshot: () => ({
+      source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+    }),
+    acquireRuntimeLease: async () => lease, modelSettingsMutation: unexpected,
+    resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+    observeConnectedAccountSourceModels: observeAccount,
+    listProviderConnectedAccountProfiles: inventory,
+    teamCredentialShareAdmission: plainShareAdmission(),
+    observeConnectedAccountTargetAvailability: async target => target.kind === 'account'
+      && target.account.accountId === account.accountId && (await readCredential()).credentialRevision !== null,
+  });
+  const personalPicker = (bindingsByServiceId: Record<string, unknown>) => models.projectModels(
+    DaemonProviderModelProjectionRequestV1Schema.parse({
+      machineId: broker.id, agentTargetKey, connectedServices: { v: 2, bindingsByServiceId },
+    }),
+  );
+  const unselected = await personalPicker({});
+  expect(inventory).not.toHaveBeenCalled();
+  expect(unselected).toMatchObject({ status: 'success', groups: [] });
+  const ownKey = await personalPicker({
+    [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: account.accountId },
+  });
+  expect(ownKey).toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
+  expect(upstreamRequests).toEqual([]);
+  expect(observeAccount).not.toHaveBeenCalled();
+  const sessionId = crypto.randomUUID();
+  const executionRunId = crypto.randomUUID();
+  const occurrenceId = crypto.randomUUID();
+  const serverIdentityId = 'test-home';
+  const app = createAuthenticatedTestApp();
+  onTestFinished(() => app.close());
+  app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => [{
+    data: { clientType: 'machine-scoped', userId: lender.id, machineId: broker.id },
+  }] }) };
+  app.forwardRpcForUser = async ({ userId, method, params }) => {
+    if (method === `${worker.id}:${RPC_METHODS.DAEMON_EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE}`) {
+      const currentness = DaemonExecutionRunBrokerAuthorityRequestV1Schema.parse(params);
+      expect(userId).toBe(recipient.id);
+      expect(currentness).toMatchObject({ serverIdentityId, requestingAccountId: recipient.id,
+        workerMachineId: worker.id, executionRunId });
+      return { ok: true, result: { status: 'current', requestNonce: currentness.requestNonce,
+        serverIdentityId, requestingAccountId: recipient.id, workerMachineId: worker.id, executionRunId,
+        occurrenceId, parentSessionId: sessionId, intent: 'agent', runtimeState: 'active_turn',
+        activeTurnId: 'run-turn', teamCredentialProviderModel: null } };
+    }
+    expect(userId).toBe(lender.id);
+    if (method === `${broker.id}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`) {
+      const request = DaemonProviderModelProjectionRequestV1Schema.parse(params);
+      expect(request.connectedAccountSourcePurpose).toBeUndefined();
+      return { ok: true, result: await models.projectModels(request) };
+    }
+    if (method === `${broker.id}:${RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY}`) {
+      return { ok: true, result: await models.resolveTeamCredentialBrokerEligibility(
+        DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema.parse(params)) };
+    }
+    return { ok: false, error: 'offline' };
+  };
+  registerTeamCredentialResourceRoutes(app);
+  const post = (url: string, userId: string, payload: object) =>
+    app.inject({ method: 'POST', url, headers: { 'x-test-user-id': userId }, payload });
+
+  const candidates = await post('/v1/teams/credential-resources/sources/list', lender.id, { teamId: team.id });
+  expect(candidates.statusCode, candidates.body).toBe(200);
+  const [candidate] = TeamCredentialSourceCandidateListOutputV1Schema.parse(candidates.json()).candidates;
+  if (!candidate) throw new Error('Missing share candidate');
+  const { source } = candidate;
+  expect(source).toMatchObject({ kind: 'connected_account', credentialIncarnation: expect.any(String) });
+  expect(source).not.toHaveProperty('providerPurpose');
+  if (source.kind !== 'connected_account') throw new Error('Expected the ordinary account choice');
+  const resourceId = crypto.randomUUID();
+  const created = await post('/v1/teams/credential-resources/create', lender.id, {
+    resourceId, teamId: team.id, displayName: plainPrivateLabel('Anthropic API key'), source,
+    deliveryPolicy: { preferredAllowedModes: ['brokered'] },
+    brokerPlacement: { kind: 'machine', machineId: broker.id }, sessionUsePolicy: 'personal_allowed',
+    requestPolicy: null, allMembersAllowedRoutes: null, groupGrants: [],
+    memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: ['brokered'] }], usageLimits: [],
+  });
+  expect(created.statusCode, created.body).toBe(200);
+  const catalog = await post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, recipient.id, {
+    teamIds: [team.id], resourceIds: [resourceId], applications: [application],
+  });
+  expect(catalog.statusCode, catalog.body).toBe(200);
+  const discovered = TeamCredentialResourceDiscoveryPageV1Schema.parse(catalog.json());
+  expect(discovered.applicationPages).toMatchObject([{ resources: [{ id: resourceId,
+    providerModels: [{ selection: { modelId, deliveryMode: 'brokered' }, application }],
+  }] }]);
+  expect(catalog.body).not.toContain(token);
+  expect(upstreamRequests).toEqual([{ path: '/v1/models?limit=1000', key: token }]);
+  const row = discovered.applicationPages?.[0]?.resources[0]?.providerModels?.[0];
+  if (!row || !('implementationIdentity' in row.application)) throw new Error('Missing broker model');
+  const session = await db.session.create({ data: { id: sessionId, tag: crypto.randomUUID(),
+    accountId: recipient.id, metadata: '{}', active: true } });
+  await db.accessKey.create({ data: { accountId: recipient.id, machineId: worker.id, sessionId: session.id, data: '{}' } });
+  expect(await inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+    accountId: recipient.id, sessionId: session.id, authentication: TEST_AUTHENTICATION,
+    intents: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: row.selection.resourceId, teamId: team.id,
+      expectedResourceRevision: row.selection.expectedResourceRevision, deliveryMode: 'brokered' }],
+  }))).toEqual({ ok: true });
+  expect(await applySessionTurnMutation({
+    actorUserId: recipient.id, authentication: TEST_AUTHENTICATION,
+    mutation: { v: 1, sessionId: session.id, mutationId: 'begin', turnId: 'turn', action: 'begin', observedAt: 1 },
+  })).toMatchObject({ ok: true, didApply: true });
+  const signingKey = tweetnacl.sign.keyPair();
+  const trustRoots = [{ keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
+  const resolveExecutionRunCurrentness = createExecutionRunBrokerCurrentnessResolver({
+    app, resolveServerIdentityId: async () => serverIdentityId, createNonce: () => crypto.randomUUID(),
+  });
+  const grantedSignatures = new Set<string>();
+  const openBroker = async (request: ProviderBrokerOpenRequestV1) => {
+    const opened = await openTeamCredentialProviderBroker({
+      actorAccountId: recipient.id, authentication: { ...TEST_AUTHENTICATION, tokenEpoch: 0 },
+      request, resolveExecutionRunCurrentness,
+      readCurrentPresence: async () => ({ initiatorPresence: { state: 'partial', machineIds: new Set([worker.id]) },
+        brokerPresence: { state: 'partial', machineIds: new Set([broker.id]) } }),
+      nowMs: 100, grantId: crypto.randomUUID(), signingKey: { keyId: 'home', secretKey: signingKey.secretKey },
+      readProviderProjection: async sourceRequest => models.projectModels({
+        machineId: sourceRequest.brokerMachineId, agentTargetKey: sourceRequest.agentTargetKey,
+        sourceCatalog: true, application: sourceRequest.application, ...projectTeamCredentialSourceCatalogQuery(sourceRequest.source),
+      }),
+    });
+    if (!opened.ok) throw new Error(opened.reasonCode);
+    expect(opened.authority.payload.initiator.accountId).toBe(recipient.id);
+    expect(opened.authority.payload.target.custodianAccountId).toBe(lender.id);
+    expect(JSON.stringify(opened)).not.toContain(token);
+    grantedSignatures.add(opened.authority.signature.valueBase64Url);
+    return opened;
+  };
+  const verifyAuthority = (authority: Parameters<typeof authorizeTeamCredentialProviderModelCatalog>[0]['authority']) =>
+    grantedSignatures.has(authority.signature.valueBase64Url);
+
+  const observed = await models.readSourceModelCatalogs({ machineId: broker.id,
+    source, application: row.application });
+  expect(observed.status).toBe('success');
+  if (observed.status !== 'success') throw new Error(observed.error.code);
+  const modelCatalog = createTeamCredentialExternalModelCatalog(observed.catalogs);
+  if (!modelCatalog) throw new Error('Missing broker model policy');
+
+  const withRegistry: ProviderConnectionRegistryReader = async read => read(registry);
+  const sourceDependencies = {
+    withRegistry,
+    resolveBindingIntentSelection: purposes.resolveBindingIntentSelection,
+  };
+  const custody = { acquire: unexpected, retire: unexpected };
+  const sourceOwner = createTeamCredentialBrokerSourceOwner({ machineId: broker.id, custody,
+    selectConnectedServicesSourceMember: createConnectedServicesBrokerSourceMemberSelect(sourceDependencies),
+    openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({
+      ...sourceDependencies, custody, purposeBindings: purposes, requestAuth,
+      resolveAddresses: async () => ['93.184.216.34'],
+      transport: createProviderConnectionHttpTransport({ openHttp: request => {
+        const target = new URL(request.url);
+        expect(target.origin).toBe('https://api.anthropic.com');
+        return openPinnedHttpStream({ ...request, url: localOrigin + target.pathname + target.search,
+          validatedAddresses: ['127.0.0.1'] });
+      } }),
+    }),
+    openProviderConnectionSource: unexpected,
+  });
+  const runtime = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: broker.id,
+    sourceOwner, nowMs: () => 150, createRequestId: () => crypto.randomUUID(), resolveTrustRoots: () => trustRoots,
+    resolveRequestPolicy: async () => ({ resourceRevision: row.selection.expectedResourceRevision,
+      sourceRevision: row.sourceRevision, source, application, modelCatalog, policy: null }),
+    admitRequest: async request => ProviderBrokerRequestAdmissionResponseV1Schema.parse(
+      await admitTeamCredentialProviderBrokerRequest({ authenticatedBrokerAccountId: lender.id,
+        request: { v: 1, authority: request.authority, expectedResourceRevision: request.expectedResourceRevision,
+          sourceMemberKey: request.sourceMemberKey, requestId: request.requestId, requestFacts: request.requestFacts },
+        observedAt: new Date(), verifyAuthority, resolveExecutionRunCurrentness,
+      })),
+    authorizeModelCatalog: async request => {
+      if (request.authorization.kind !== 'private') throw new Error('Expected private broker authority');
+      return authorizeTeamCredentialProviderModelCatalog({
+        authenticatedBrokerAccountId: lender.id, authority: request.authorization.authority,
+        ...(request.expectedResourceRevision === undefined ? { includeRequestPolicy: true }
+          : { expectedResourceRevision: request.expectedResourceRevision }),
+        verifyAuthority,
+      });
+    },
+  });
+  onTestFinished(runtime.close);
+  for (const consumer of [{ kind: 'session', sessionId }, { kind: 'execution_run', executionRunId }] as const) {
+    const binding = await openExactSessionTeamCredentialProviderBinding({
+      consumer, machineId: worker.id, agentId: 'claude', lease, materializationBaseDir: happyHomeDir,
+      signal: new AbortController().signal,
+      selection: { ...row.selection, ...row, application: row.application, brokerMachineId: broker.id },
+      openBroker,
+      openTunnel: async ({ brokerOpen }) => {
+        // Replace only the carrier socket. The real peer admission opens each
+        // authenticated stream and the daemon keeps its first-byte capability.
+        const sockets = new Set<Socket>();
+        const carrier = createTcpServer(client => {
+          sockets.add(client);
+          client.once('close', () => sockets.delete(client));
+          void admitProviderBrokerTestStream(runtime,
+            { v: 1, kind: 'provider_broker', authority: brokerOpen.authority }, trustRoots, 150).then(target => {
+            if (client.destroyed) return;
+            const remote = connect({ host: '127.0.0.1', port: target.port }, () => {
+              remote.write(target.localCapability, 'ascii');
+              client.pipe(remote).pipe(client);
+            });
+            client.once('error', () => remote.destroy());
+            client.once('close', () => remote.destroy());
+            remote.once('error', () => client.destroy());
+          }).catch(() => client.destroy());
+        });
+        carrier.listen(0, '127.0.0.1');
+        await once(carrier, 'listening');
+        const bound = carrier.address();
+        if (!bound || typeof bound === 'string') throw new Error('Missing local carrier');
+        return { localPort: bound.port, localCapability: 'c'.repeat(64), observedPath: 'direct',
+          retire: async () => {},
+          close: async () => {
+            for (const socket of sockets) socket.destroy();
+            await new Promise<void>(resolve => carrier.close(() => resolve()));
+          },
+        };
+      },
+    });
+    try {
+      expect(JSON.stringify(binding)).not.toContain(token);
+      const env = new Map(binding.environmentOverlay.map(entry => [entry.name, entry.value]));
+      const base = env.get('ANTHROPIC_BASE_URL');
+      if (!base) throw new Error('Missing Claude endpoint');
+      const headers = new Headers({ 'content-type': 'application/json' });
+      for (const line of env.get('ANTHROPIC_CUSTOM_HEADERS')?.split('\n') ?? []) {
+        const separator = line.indexOf(':');
+        headers.set(line.slice(0, separator), line.slice(separator + 1).trim());
+      }
+      const apiKey = env.get('ANTHROPIC_API_KEY');
+      if (apiKey) headers.set('x-api-key', apiKey);
+      const authToken = env.get('ANTHROPIC_AUTH_TOKEN');
+      if (authToken) headers.set('authorization', `Bearer ${authToken}`);
+      const answer = await fetch(new URL(`${base.replace(/\/$/u, '')}/v1/messages`), { method: 'POST', headers,
+        body: JSON.stringify({ model: binding.providerBinding.model.id, max_tokens: 32,
+          messages: [{ role: 'user', content: 'Hello' }] }) });
+      const response = await answer.text();
+      expect(answer.status, response).toBe(200);
+      expect(response).toContain(reply);
+      expect(response).not.toContain(token);
+    } finally {
+      await binding.cleanup();
+    }
+  }
+  expect(upstreamRequests.filter(request => request.path === '/v1/messages')).toEqual([
+    { path: '/v1/messages', key: token }, { path: '/v1/messages', key: token },
+  ]);
+
+  const directId = crypto.randomUUID();
+  const directCreated = await post('/v1/teams/credential-resources/create', lender.id, {
+    resourceId: directId, teamId: team.id, displayName: plainPrivateLabel('Direct Anthropic API key'), source,
+    deliveryPolicy: { preferredAllowedModes: ['direct'] }, brokerPlacement: null, sessionUsePolicy: 'personal_allowed',
+    requestPolicy: null, allMembersAllowedRoutes: null, groupGrants: [],
+    memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: ['direct'] }], usageLimits: [],
+  });
+  expect(directCreated.statusCode, directCreated.body).toBe(200);
+  const stored = await readCredential();
+  if (!stored.credentialRevision) throw new Error('Missing direct credential revision');
+  const snapshot = createConnectedAccountTeamCredentialSourceSnapshot({
+    source, authenticationKind: 'manual', isPersistedSourceCurrent: () => true,
+    material: { credential: stored.payload, credentialRevision: stored.credentialRevision, authenticationModeId: 'api-key',
+      configuration: null, configurationRevision: null, contributionContractVersion,
+      directExport: { contractVersion: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1 },
+      readCurrentness: async () => 'current', isCurrent: async () => true },
+  });
+  if (!snapshot) throw new Error('Missing direct material snapshot');
+  const path = `/v2/teams/${team.id}/credential-resources/${directId}/direct-material`;
+  const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(snapshot.currentness.sourceMember);
+  const preparing = await app.inject({ method: 'GET', url: `${path}?view=preparation&sourceMemberKey=${encodeURIComponent(sourceMemberKey)}`,
+    headers: { 'x-test-user-id': lender.id } });
+  expect(preparing.statusCode, preparing.body).toBe(200);
+  const preparation = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(preparing.json());
+  const recipientPreparation = preparation.recipients.find(candidate => candidate.recipientAccountId === recipient.id);
+  if (!recipientPreparation) throw new Error('Missing direct recipient');
+  const material = await prepareTeamCredentialDirectMaterial({
+    sourceSnapshot: snapshot, recipientAccountId: recipient.id, homeServerIdentityId: preparation.homeServerIdentityId,
+    teamId: preparation.teamId, resourceId: preparation.resourceId,
+    expected: { sourceMember: preparation.sourceMember, publishedSourceVersion: preparation.publishedSourceVersion,
+      expectedResourceRevision: preparation.resourceRevision, expectedStoredSourceVersion: recipientPreparation.expectedStoredSourceVersion,
+      recipientMode: recipientPreparation.recipientMode, recipientContentPublicKeyFingerprint: recipientPreparation.recipientContentPublicKeyFingerprint },
+  });
+  if (!material.ok) throw new Error(material.reason);
+  const published = await app.inject({ method: 'PUT', url: path, headers: { 'x-test-user-id': lender.id },
+    payload: { items: [material.item] } });
+  expect(published.statusCode, published.body).toBe(200);
+  expect(published.json()).toMatchObject({ results: [{ status: 'stored', recipientAccountId: recipient.id }] });
+
+  const directPurpose = CLAUDE_MODEL_SOURCE_ACCOUNTS.find(candidate =>
+    candidate.service.localId === service.localId && candidate.service.pluginId === service.pluginId);
+  if (!directPurpose) throw new Error('Missing Claude sign-in purpose');
+  const slot = { kind: 'connected_service_purpose', purpose: { consumer: { pluginId: manifest.id, localId: 'claude' },
+    purpose: directPurpose.purpose } } as const;
+  const directSession = await db.session.create({ data: { accountId: recipient.id, tag: crypto.randomUUID(),
+    metadata: '{}', encryptionMode: 'plain', active: true } });
+  expect(await inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+    accountId: recipient.id, sessionId: directSession.id, authentication: TEST_AUTHENTICATION,
+    intents: [{ v: 1, slot, resourceId: directId, teamId: team.id,
+      expectedResourceRevision: preparation.resourceRevision, deliveryMode: 'direct' }],
+  }))).toEqual({ ok: true });
+  const openedDirect = await post(path, recipient.id, { resourceId: directId, slot,
+    disclosedMember: account, consumer: { kind: 'session', sessionId: directSession.id } });
+  expect(openedDirect.statusCode, openedDirect.body).toBe(200);
+  const direct = TeamCredentialDirectMaterialMineResponseV1Schema.parse(openedDirect.json());
+  if (direct.status !== 'ready') throw new Error(direct.reason);
+  const payload = materializeTeamCredentialDirectMaterialV1(direct);
+  if (payload?.material.kind !== 'qualified_connected_account') throw new Error('Missing admitted direct Anthropic credential');
+  const credential = payload.material.credential;
+  type Context = Parameters<typeof anthropicConnectedAccountRuntime.materialize>[1];
+  const directEnv = await anthropicConnectedAccountRuntime.materialize({
+    kind: 'environment', keys: [ANTHROPIC_API_KEY_ENV],
+  }, { credentials: { get: async (key: string) => {
+    const value = credential.values[key];
+    return typeof value === 'string' ? value : null;
+  } }, signal: new AbortController().signal } as Context);
+  if (directEnv.kind !== 'environment') throw new Error('Missing Claude sign-in environment');
+  const answer = await fetch(`${localOrigin}/v1/messages`, { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': directEnv.env[ANTHROPIC_API_KEY_ENV] ?? '' },
+    body: JSON.stringify({ model: modelId, max_tokens: 32, messages: [{ role: 'user', content: 'Hello' }] }) });
+  expect(answer.status).toBe(200);
+  expect(await answer.json()).toMatchObject({ content: [{ type: 'text', text: reply }] });
+}, 180_000);

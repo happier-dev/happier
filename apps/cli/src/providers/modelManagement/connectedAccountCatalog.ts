@@ -11,7 +11,7 @@ import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectio
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { preserveConnectedAccountSourceHealthFailure } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
-import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
+import { projectApplicationEndpoint, projectOwnApiKeyAccountBrokerPurpose } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import { isCpxBrokerApplication } from '@/providers/broker/teamCredentialBrokerSourceOwner';
@@ -41,6 +41,13 @@ export type ReadPoolTeamModels = (input: Readonly<{
   signal?: AbortSignal;
 }>) => Promise<TeamCredentialResourceCatalogEntryV1['providerModels'] | null>;
 
+/** The own-key broker declaration belongs to sharing. The Agent owns personal sign-in. */
+export function readPersonalProviderConnectedAccountDeclarations(provider: ResolvedProviderContribution) {
+  const brokerPurpose = projectOwnApiKeyAccountBrokerPurpose(provider);
+  return (provider.connectedAccountDeclarations?.connectedAccounts ?? []).filter(declaration =>
+    declaration.purpose !== brokerPurpose?.purpose);
+}
+
 /** Project the effective Session choice through the shared purpose-binding writer. */
 export function readProviderConnectedAccountSessionBindings(input: Readonly<{
   registry: ProviderContributionRegistryView;
@@ -50,10 +57,10 @@ export function readProviderConnectedAccountSessionBindings(input: Readonly<{
   const { connectedServices, purpose } = input;
   if (!connectedServices) return [];
   return [...input.registry.providersByContributionKey.values()].flatMap(provider => {
-    const declarations = provider.connectedAccountDeclarations?.connectedAccounts;
-    if (!declarations?.length) return [];
-    const matching = purpose ? declarations.filter(declaration =>
-      qualifiedPurposeKey({ consumer: provider.identity, purpose: declaration.purpose }) === qualifiedPurposeKey(purpose)) : declarations;
+    const matching = purpose
+      ? (provider.connectedAccountDeclarations?.connectedAccounts ?? []).filter(declaration =>
+        qualifiedPurposeKey({ consumer: provider.identity, purpose: declaration.purpose }) === qualifiedPurposeKey(purpose))
+      : readPersonalProviderConnectedAccountDeclarations(provider);
     if (!matching.length) return [];
     return projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
       consumer: provider.identity, declarations: matching, bindings: connectedServices,
@@ -66,6 +73,7 @@ export function readProviderConnectedAccountSessionBindings(input: Readonly<{
 type ConnectedAccountCatalogDeclarationQuery = Readonly<{
   registry: ProviderContributionRegistryView;
   target: NonNullable<DaemonProviderModelProjectionRequestV1['connectedAccountTarget']>;
+  personalAgentSource?: boolean;
   protocols?: readonly string[];
   endpointTemplateId?: string;
   provider?: ResolvedProviderContribution;
@@ -84,7 +92,8 @@ export function readConnectedAccountCatalogDeclarations(input: ConnectedAccountC
   return [...providers].flatMap(provider => {
     const declarations = provider.connectedAccountDeclarations;
     if (!declarations) return [];
-    return declarations.connectedAccounts.flatMap(family => {
+    const families = input.personalAgentSource ? readPersonalProviderConnectedAccountDeclarations(provider) : declarations.connectedAccounts;
+    return families.flatMap(family => {
       if ((input.purpose !== undefined && family.purpose !== input.purpose)
         || family.service.pluginId !== service.pluginId || family.service.localId !== service.localId) return [];
       const endpoints = provider.definition.endpointTemplates.filter(endpoint =>
@@ -237,7 +246,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
   const observations = new Map<CatalogObservationSource['selection'],
     ReturnType<typeof projectConnectedAccountObservation>>();
   const declarations = {
-    registry: input.registry, target,
+    registry: input.registry, target, personalAgentSource: input.agentPurpose !== undefined,
     protocols: input.request.application ? [input.request.application.protocol] : undefined,
     endpointTemplateId: input.request.application?.endpointTemplateId ?? input.endpointTemplateId,
     provider: input.provider, purpose: input.purpose,

@@ -1,3 +1,4 @@
+import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import type { ProviderBrokerApplicationBindingV1, ProviderBrokerSourceApplicationBindingV1 } from '../brokerRouteGrantV1.js';
 import type { ProviderWireProtocol } from '../capabilities/v1.js';
 import { resolveProviderConnectedAccountDeclarationsV1, type ProviderContributionV1, type ProviderEndpointTemplateV1 } from '../contributions/v1.js';
@@ -67,4 +68,15 @@ export function projectProviderRequestAuthBrokerPurposes(provider: Readonly<{
   const requestAuthPurposes = new Set(declarations.requestAuthUses.map(use => use.purpose));
   return declarations.connectedAccounts.filter(family =>
     family.endpointTemplateIds?.length && requestAuthPurposes.has(family.purpose));
+}
+
+/** A Provider's own token Account can use its single declared broker purpose
+ * directly from the ordinary Account share. Other purposes need an explicit selection. */
+export function projectOwnApiKeyAccountBrokerPurpose(provider: Parameters<typeof projectProviderRequestAuthBrokerPurposes>[0]) {
+  if (provider.definition.credential?.kind !== 'apiKey') return null;
+  const providerKey = buildQualifiedPluginContributionKey(provider.identity);
+  const families = projectProviderRequestAuthBrokerPurposes(provider).filter(family =>
+    buildQualifiedPluginContributionKey(family.service) === providerKey
+    && family.credentialKinds?.length === 1 && family.credentialKinds[0] === 'token');
+  return families.length === 1 ? families[0]! : null;
 }

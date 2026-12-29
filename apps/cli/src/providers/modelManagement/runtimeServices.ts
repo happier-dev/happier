@@ -91,7 +91,7 @@ import {
   ProviderOperationAbandonedError,
 } from '@/providers/operationLifetime';
 import { selectCurrentProviderEndpointHealthByTemplateId } from '@/providers/connections/runtimeSummary';
-import { projectAgentProviderBrokerApplications, projectProviderBrokerApplication, resolveTeamCredentialPurposeProvider } from '@/providers/broker/applicationProjection';
+import { projectAgentProviderBrokerApplications, projectProviderBrokerApplication, resolveTeamCredentialAccountProvider } from '@/providers/broker/applicationProjection';
 import { isCpxBrokerApplication } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { projectProviderModelLoadCapability, resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { projectProviderModelReasoningForAgent, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -117,7 +117,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { connectedAccountSessionModelRefKey } from '@happier-dev/protocol/providers/selection/v2';
-import { projectConnectedAccountCatalog, projectCurrentConnectedAccountSourceCatalogs, readConnectedAccountModelCatalog, readConnectedAccountCatalogSources, readProviderConnectedAccountSessionBindings, type ResolveManagedProviderPurposeBindingIntentSelection } from './connectedAccountCatalog';
+import { projectConnectedAccountCatalog, projectCurrentConnectedAccountSourceCatalogs, readConnectedAccountModelCatalog, readConnectedAccountCatalogSources, readPersonalProviderConnectedAccountDeclarations, readProviderConnectedAccountSessionBindings, type ResolveManagedProviderPurposeBindingIntentSelection } from './connectedAccountCatalog';
 import { qualifySessionTeamCredentialProviderModels, selectSessionTeamCredentialProviderModel } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { readProviderConnectionSourceCatalog, projectProviderConnectionSourceCatalog, projectCurrentProviderConnectionBrokerCatalogs } from './providerConnectionSourceCatalog';
 import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from './sourceCatalog';
@@ -542,16 +542,18 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       const resolveSelection = input.resolveManagedPurposeBindingIntentSelection;
       if (!resolveSelection) return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') };
       const savedPurpose = request.source.kind === 'connected_account' ? request.source.providerPurpose : undefined;
-      const provider = savedPurpose
-        ? resolveTeamCredentialPurposeProvider({ registry, purpose: savedPurpose, application: request.application })
-        : readProviderConnectionBrokerImplementation(registry, request.application?.implementationIdentity);
-      if (!provider || (!savedPurpose && request.application && !isCpxBrokerApplication(registry, request.application))) {
+      const accountProvider = resolveTeamCredentialAccountProvider({
+        registry, target: request.source.target, purpose: savedPurpose, application: request.application,
+      });
+      const provider = accountProvider?.provider ?? (!savedPurpose && (!request.application || isCpxBrokerApplication(registry, request.application))
+        ? readProviderConnectionBrokerImplementation(registry, request.application?.implementationIdentity) : null);
+      if (!provider) {
         return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
       }
       const invoke = input.invokeConnectedAccountNativeModels;
       const observe = input.observeConnectedAccountSourceModels;
       const projection = await awaitWithinProviderOperation(readConnectedAccountModelCatalog({ registry, resolveSelection, signal,
-        provider, purpose: savedPurpose?.purpose, readBrokerSelection: input.readConnectedPoolBrokerSelection,
+        provider, purpose: accountProvider?.purpose.purpose, readBrokerSelection: input.readConnectedPoolBrokerSelection,
         pickPoolAccount: request.pickPoolAccount, poolModel: request.poolModel, acquireIfMissing: request.acquireIfMissing,
         request: { machineId: request.machineId, connectedAccountTarget: request.source.target,
           application: request.application, agentTargetKey: request.application?.agentTargetKey,
@@ -861,7 +863,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 let serviceEntries: ReturnType<typeof connectedAccountProjectionFamily.project>['entriesById'] | undefined;
                 const now = Date.now();
                 for (const provider of registry.providersByContributionKey.values()) {
-                  for (const declaration of provider.connectedAccountDeclarations?.connectedAccounts ?? []) {
+                  for (const declaration of readPersonalProviderConnectedAccountDeclarations(provider)) {
                     if (sources.some(source => source.provider === provider && source.sessionPurpose?.purpose === declaration.purpose)
                       || !provider.definition.endpointTemplates.some(endpoint =>
                         declaration.endpointTemplateIds?.includes(endpoint.id) && adapter.support.acceptsProtocols.includes(endpoint.protocol))) continue;
@@ -893,9 +895,12 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             }
           } else if (request.connectedAccountTarget) {
             const purpose = request.connectedAccountSourcePurpose;
-            const provider = purpose ? resolveTeamCredentialPurposeProvider({ registry, purpose, application: brokerApplication }) : undefined;
-            if (purpose && !provider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
-            sources.push({ target: request.connectedAccountTarget, provider: provider ?? undefined, catalogPurpose: purpose?.purpose });
+            const accountProvider = purpose || sourceProjection ? resolveTeamCredentialAccountProvider({
+              registry, target: request.connectedAccountTarget, purpose, application: brokerApplication,
+            }) : null;
+            if (purpose && !accountProvider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
+            sources.push({ target: request.connectedAccountTarget, provider: accountProvider?.provider,
+              catalogPurpose: accountProvider?.purpose.purpose });
           }
           if (adapter) for (const { ref, binding } of request.favoriteConnectedAccountModels ?? []) {
             const purposeKey = qualifiedPurposeKey(binding.purpose);
@@ -1848,11 +1853,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             }
             if (!sourceSelection) return { status: 'unavailable' as const, reason: 'source_unavailable' as const };
             const purpose = request.source.kind === 'connected_account' ? request.source.providerPurpose : undefined;
-            const provider = purpose ? resolveTeamCredentialPurposeProvider({ registry, purpose })
-              : readProviderConnectionBrokerImplementation(registry);
+            const accountProvider = resolveTeamCredentialAccountProvider({ registry, target: request.source.target, purpose });
+            const provider = accountProvider?.provider ?? (purpose ? null : readProviderConnectionBrokerImplementation(registry));
             if (!provider) return { status: 'unavailable' as const, reason: 'source_unavailable' as const };
             const sources = await readConnectedAccountCatalogSources({
-              registry, provider, purpose: purpose?.purpose,
+              registry, provider, purpose: accountProvider?.purpose.purpose,
               target: request.source.target, resolveSelection: sourceSelection, signal, pickPoolAccount,
             });
             return sources.length > 0 && (await Promise.all([...new Set(sources.map(source => source.selection))].map(selection => selection.isCurrent(signal)))).every(Boolean)
