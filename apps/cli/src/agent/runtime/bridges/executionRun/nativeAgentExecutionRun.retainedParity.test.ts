@@ -592,10 +592,10 @@ describe('native Session Run parity', () => {
                 { type: 'model-output', fullText: 'foreground final answer', messageId: 'foreground-assistant' },
             ]);
             expect(messages.filter(message => message.type === 'tool-call' || message.type === 'tool-result')).toEqual([
-                { type: 'tool-call', callId: 'session-tool', toolName: 'read_file', args: ['README.md'], sessionScoped: true },
-                { type: 'tool-result', callId: 'session-tool', result: null, sessionScoped: true },
-                { type: 'tool-call', callId: 'foreground-tool', toolName: 'read_file', args: ['README.md'] },
-                { type: 'tool-result', callId: 'foreground-tool', result: null },
+                { type: 'tool-call', localId: expect.any(String), callId: 'session-tool', toolName: 'read_file', args: ['README.md'], sessionScoped: true },
+                { type: 'tool-result', localId: expect.any(String), callId: 'session-tool', result: null, sessionScoped: true },
+                { type: 'tool-call', localId: expect.any(String), callId: 'foreground-tool', toolName: 'read_file', args: ['README.md'] },
+                { type: 'tool-result', localId: expect.any(String), callId: 'foreground-tool', result: null },
             ]);
             publishRuntimeEvent!({ sequence: ++sequence, sessionId: 'session-parent', emittedAtMs: sequence,
                 kind: 'turn-complete', turnId });

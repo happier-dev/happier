@@ -1,3 +1,7 @@
+import { getAgentSessionModeDescriptor } from '@happier-dev/agents';
+import { PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry.testkit';
@@ -235,3 +239,56 @@ it('completes when Kimi gives an answer after the refusal', () =>
       expect(run.readRun()?.inputTurns?.last?.result).toMatchObject({ kind: 'text', value: expect.stringContaining('SAYLAST.') });
     } finally { await run.dispose(); }
   }));
+
+const copilotPlanMode = getAgentSessionModeDescriptor('copilot').planModeId!;
+
+it.each([
+  { label: 'Read only', permissionMode: 'read_only', selectedMode: undefined, reason: READ_ONLY_WRITE_REFUSED_REASON_V1 },
+  { label: 'Plan', permissionMode: 'plan', selectedMode: copilotPlanMode, reason: PLAN_WRITE_REFUSED_REASON_V1 },
+] as const)('stores and displays one refused Copilot write after the introduction in a delegated Run in $label', ({
+  permissionMode, selectedMode, reason,
+}) =>
+  withRecordedCopilotEngine(() => deniedTurns.copilotReadOnly.slice(4))(async engine => {
+    const run = await startRun({ ...engine, acpSessionModeId: selectedMode }, 'Write a short note.', {
+      exposeDrafts: true,
+      attached: createRunParentSession(engine),
+      delegatedByParent: true,
+      notifyParentOnCompletion: false,
+      ioMode: 'streaming',
+      permissionMode,
+    });
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      if (selectedMode) expect(engine.vendor.prompts[0]).toMatchObject({ mode: selectedMode });
+      expect(await run.outcome()).toMatchObject({ status: 'failed' });
+      expect(run.openAsks).toBe(0);
+      const { rows, sidechainId } = run.readRunTranscriptSources();
+      expect(sidechainId).toBeDefined();
+      const callId = namespaceSidechainCallId({ sidechainId: sidechainId!, toolCallId: 'call_7pzwsawz56' });
+      const contents = rows.filter(row => row.role === 'agent' && row.sidechainId === sidechainId)
+        .flatMap(row => row.role === 'agent' ? row.content : []);
+      const journal = contents.flatMap(content => {
+        if (content.type === 'text') return [content.text];
+        if (content.type === 'tool-call') return [content.permission ? `refusal:${content.permission.toolCallId}` : `call:${content.id}`];
+        if (content.type === 'tool-result') return [`result:${content.tool_use_id}`];
+        return [];
+      });
+      const toolRows = contents.filter(content => content.type === 'tool-call' && !content.permission);
+      expect.soft(toolRows.map(content => content.id), JSON.stringify(journal)).toEqual([callId]);
+      expect.soft(contents.flatMap(content => content.type === 'tool-result' ? [content.tool_use_id] : []), JSON.stringify(journal))
+        .toEqual([callId]);
+      const intro = contents.findIndex(content => content.type === 'text' && content.text.includes('SAYWRITE.'));
+      expect.soft(intro, JSON.stringify(journal)).toBeGreaterThanOrEqual(0);
+      expect.soft(intro, JSON.stringify(journal)).toBeLessThan(contents.indexOf(toolRows[0]!));
+      const state = createReducer();
+      reducer(state, rows, null, []);
+      const messages = projectSidechainMessages(state, sidechainId!);
+      const calls = messages.filter(message => message.kind === 'tool-call');
+      expect.soft(calls.map(message => message.tool)).toEqual([
+        expect.objectContaining({ id: callId, state: 'error', permission: expect.objectContaining({ reason }) }),
+      ]);
+      const narration = messages.findIndex(message => message.kind === 'agent-text' && message.text.includes('SAYWRITE.'));
+      expect.soft(narration).toBeGreaterThanOrEqual(0);
+      expect.soft(narration).toBeLessThan(messages.indexOf(calls[0]!));
+    } finally { await run.dispose(); }
+  }, undefined, ['default', copilotPlanMode]));

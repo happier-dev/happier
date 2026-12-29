@@ -302,14 +302,14 @@ export function runSidechainsPhase(params: Readonly<{
                                 if (state.toolIdToMessageId.get(key) === rootApproval.id) state.toolIdToMessageId.delete(key);
                             }
                             existingTool.seq = normalizeTranscriptSeq(msg.seq);
-                            existingTool.createdAt = msg.createdAt;
-                            existingTool.tool.createdAt = msg.createdAt;
                             state.sidechainToolIdToMessageId.set(c.id, rootApproval.id);
                             insertChild(existingTool);
                             forgetMainTranscriptPosition(readTranscriptIndex(state), rootApproval.id);
                             removedRootMessageIds.add(rootApproval.id);
                         }
                         if (adoptsApproval) {
+                            existingTool.createdAt = msg.createdAt;
+                            existingTool.tool.createdAt = msg.createdAt;
                             existingTool.realID = msg.id;
                             existingTool.localId = msg.localId ?? null;
                             existingTool.meta = msg.meta;
@@ -333,7 +333,7 @@ export function runSidechainsPhase(params: Readonly<{
                         } else if (updatesTool || isStoredSnapshot) existingTool.tool.input = c.input;
                         else existingTool.realID = msg.id;
                         const storedSeq = normalizeTranscriptSeq(msg.seq);
-                        if (existingTool.seq == null && storedSeq !== null) {
+                        if (storedSeq !== null && (adoptsApproval || existingTool.seq === null)) {
                             existingTool.seq = storedSeq;
                             moveChild(existingTool);
                         }

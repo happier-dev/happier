@@ -37,6 +37,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import {
     createFiniteExecutionRunHostRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 import { projectBoundProviderKeyRefusal } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
 import { createNativeAgentRunConversation } from './nativeAgentRunConversation';
 import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-state';
@@ -924,22 +925,28 @@ function toHostMessage(
 
 function sessionEventToHostMessage(
     event: AgentExecutionRunConversationEventV1,
+    occurrenceId: string,
     sanitize: (value: string) => string,
 ): AgentMessage | null {
     switch (event.kind) {
         case 'tool-call':
+        case 'tool-result': {
             if (event.sidechainId !== undefined) return null;
-            return { type: 'tool-call', callId: event.toolCallId, toolName: event.toolName, args: event.input,
-                ...(event.turnId === undefined ? { sessionScoped: true } : {}) };
+            const identity = createAcpToolIdentity({
+                sessionId: occurrenceId, turnId: event.turnId ?? null, sidechainId: null, toolCallId: event.toolCallId,
+            });
+            const scope = event.turnId === undefined ? { sessionScoped: true as const } : {};
+            return event.kind === 'tool-call'
+                ? { type: 'tool-call', callId: event.toolCallId, toolName: event.toolName, args: event.input,
+                    localId: identity.callLocalId, ...scope }
+                : { type: 'tool-result', callId: event.toolCallId, result: event.output,
+                    localId: identity.resultLocalId, ...scope,
+                    ...(event.isError === undefined ? {} : { isError: event.isError }) };
+        }
         case 'tool-progress':
             return event.turnId !== undefined && event.sidechainId === undefined
                 ? { type: 'tool-progress', callId: event.toolCallId, progress: event.progress }
                 : null;
-        case 'tool-result':
-            if (event.sidechainId !== undefined) return null;
-            return { type: 'tool-result', callId: event.toolCallId, result: event.output,
-                ...(event.turnId === undefined ? { sessionScoped: true } : {}),
-                ...(event.isError === undefined ? {} : { isError: event.isError }) };
         case 'message-delta':
             if (event.turnId === undefined || event.sidechainId !== undefined) return null;
             return event.channel === 'assistant'
@@ -1775,7 +1782,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             case 'message-delta':
             case 'transcript-message-committed':
             case 'transcript-message-retracted': {
-                const message = sessionEventToHostMessage(event, sanitizeProviderDiagnosticText);
+                const message = sessionEventToHostMessage(event, params.options.controllerOccurrenceId ?? runId, sanitizeProviderDiagnosticText);
                 if (!message) return;
                 if (event.kind === 'message-delta' || event.kind === 'transcript-message-committed') providerWorkObserved = true;
                 emit(reportTurnId && (message.type === 'model-output' || message.type === 'model-output-retracted')
@@ -2736,7 +2743,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         ? { ...event, hostPromptInputId: pendingTurnInputId }
                         : event;
                     for (const listener of runtimeEventListeners) listener(evidence);
-                    const message = sessionEventToHostMessage(event, sanitize);
+                    const message = sessionEventToHostMessage(event, params.options.controllerOccurrenceId ?? runId, sanitize);
                     if (message) emit(message);
                 };
                 const onTurnTerminal = params.createSessionContext.onTurnTerminal;

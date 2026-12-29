@@ -107,8 +107,7 @@ function applyLinkedPermission(
     // Reserve the vendor's scoped row for a later call when possible. A conflicting row
     // keeps its own identity, and this request is displayed and answered under its request id.
     const toolIds = sidechainId ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
-    const placeholderKey = sidechainId && !fromAgentState ? toolCallId : callKey;
-    const projectionId = (sidechainId ? findRow(placeholderKey) : toolIds.has(placeholderKey)) ? permission.id : placeholderKey;
+    const projectionId = (sidechainId ? findRow(callKey) : toolIds.has(callKey)) ? permission.id : callKey;
     const id = allocateId();
     const messageCreatedAt = completed?.createdAt ?? createdAt;
     const row: ReducerMessage = {

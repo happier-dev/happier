@@ -797,7 +797,7 @@ function readQuestionFormAnswer(
 export async function startRun(
   engine: SimulatedEngine,
   text: string,
-  runOptions?: Readonly<{ bounded?: true; permissionMode?: 'default' | 'workspace_write' | 'read_only' | 'yolo'; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
+  runOptions?: Readonly<{ bounded?: true; permissionMode?: Parameters<ExecutionRunHostBridge['start']>[0]['permissionMode']; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
     allowedTools?: Parameters<ExecutionRunHostBridge['start']>[0]['allowedTools'];
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;

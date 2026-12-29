@@ -13,7 +13,6 @@ import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/c
 import { projectSideQuestionTranscriptMeta, readExecutionRunAnswerAdmission, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import type { ExecutionRunState } from '../executionRunTypes';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { resolveToolMutationClassification } from '@happier-dev/protocol/tools/toolMutationClassification';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { normalizePermissionRequestOptionsForAcp } from '@/agent/acp/bridge/acpCommonHandlers';
 import {
@@ -479,9 +478,8 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       )
     ) {
       const flush = args.ctrl.streamWriter.flushAll({ reason: 'tool-call-boundary', retainNamedForTurnEnd: true });
-      // Like the foreground Session writer, save the introduction before a native helper.
-      if (msg.type === 'tool-call' && msg.sessionScoped
-        && resolveToolMutationClassification(msg.toolName, msg.args) === 'container') {
+      // Commit pending narration before the tool call takes its place in the transcript.
+      if (msg.type === 'tool-call') {
         args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(args.ctrl, flush);
       }
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
