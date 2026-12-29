@@ -30,6 +30,10 @@ export type ProjectSourcesActionInputById = {
         };
         starterSourceId?: string | undefined;
         resume?: ActionDtoShape_e24d35d99a8e873b;
+    } | {
+        serverId: string;
+        machineId: string;
+        resumeOperationId: string;
     };
     readonly "projects.deploymentDefaults.read": {
         serverId: string;

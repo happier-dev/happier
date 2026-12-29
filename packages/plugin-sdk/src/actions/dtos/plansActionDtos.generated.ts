@@ -438,6 +438,7 @@ export type PlansActionResultById = {
             status: 'depleted' | 'low' | 'no_minutes_on_plan' | 'ready';
             sessionLimitSeconds?: number | undefined;
             maxConcurrentSessions?: number | undefined;
+            hasRunningConversation?: boolean | undefined;
             packNextExpiry?: ActionDtoShape_a20fe6d587b0f9de;
             packOffers?: ActionDtoShape_ad9eeb113a921317;
             depletionCause?: 'monthly_session_limit' | undefined;

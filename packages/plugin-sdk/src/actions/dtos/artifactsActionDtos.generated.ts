@@ -133,6 +133,7 @@ export type ArtifactsActionInputById = {
         preserveExisting?: true | undefined;
         commentMode?: 'off' | 'open' | 'view_only' | undefined;
         commentVisibility?: 'everyone' | 'own_and_replies' | undefined;
+        designSourceArtifactId?: string | undefined;
         expiresAt?: number | undefined;
         maxUses?: number | undefined;
         isConsentRequired?: boolean | undefined;

@@ -206,8 +206,12 @@ export type SessionControlActionInputById = {
     };
     readonly "session.tags.set": {
         addTagIds: string[];
+        sessionIds: string[];
+        removeTagIds?: string[] | undefined;
+    } | {
         removeTagIds: string[];
         sessionIds: string[];
+        addTagIds?: string[] | undefined;
     } | {
         tagIds: string[];
         sessionIds: string[];

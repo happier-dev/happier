@@ -2162,6 +2162,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expiresAt` (integer): Expires at
 - `maxUses` (integer): Max uses
 - `isConsentRequired` (boolean): Is consent required
+- `designSourceArtifactId` (text): Design source artifact id
 - `commentMode` (select): Comment mode
 - `commentVisibility` (select): Comment visibility
 - `networkOff` (boolean): Network off
@@ -9250,6 +9251,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `runId` (select, required): Run id
 - `occurrenceId` (text, required): Occurrence id
 - `turnId` (text, required): Turn id
+- `sideQuestion` (boolean): Side question
 
 ## `execution.run.ensure`
 
@@ -23197,7 +23199,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `resourceId` (text, required): Resource id
-- `displayName` (text, required): Display name
+- `displayName` (text): Display name
 - `kind` (select, required): Kind
 - `encryptionMode` (select, required): Encryption mode
 - `storedContent` (json, required): Stored content
@@ -23309,7 +23311,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `resourceId` (text, required): Resource id
-- `displayName` (text, required): Display name
+- `displayName` (text): Display name
 - `kind` (select, required): Kind
 - `encryptionMode` (select, required): Encryption mode
 - `storedContent` (json, required): Stored content
@@ -23375,7 +23377,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `resourceId` (text, required): Resource id
 - `expectedRevision` (integer, required): Expected revision
-- `displayName` (text, required): Display name
+- `displayName` (text): Display name
 - `kind` (select, required): Kind
 - `storedContent` (json, required): Stored content
 - `toMode` (select): To mode
@@ -32954,6 +32956,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `deployment` (json): Deployment
 - `deploymentEnvironment` (json): Deployment environment
 - `actionApproval` (json): Action approval
+- `intervalStartsAt` (json): Interval starts at
 - `cloudDataView` (json): Cloud data view
 - `hostedDeliverySelection` (json): Hosted delivery selection
 - `includeEventDefinition` (json): Include event definition

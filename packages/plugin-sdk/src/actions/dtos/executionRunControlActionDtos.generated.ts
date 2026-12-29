@@ -191,6 +191,7 @@ export type ExecutionRunControlActionInputById = {
         occurrenceId: string;
         turnId: string;
         sessionId?: null | string | undefined;
+        sideQuestion?: true | undefined;
     };
     readonly "execution.run.action": {
         [x: string]: unknown;
