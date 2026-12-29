@@ -1,5 +1,6 @@
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { selectWorkflowLexicalScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { readWorkflowSequenceMemberV1, resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import type { WorkflowAuthoredProducerRef, WorkflowScopeFrameV1, WorkflowInvocationBindingRowV1, WorkflowInvocationBindingParamsV1, WorkflowBlock, WorkflowStep, WorkflowValueReference, WorkflowDefinitionV1, WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import { resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
@@ -34,15 +35,50 @@ export async function resolveWorkflowInvocationStructure(params: WorkflowInvocat
     rootConversationOwnerRecordId: resolved.rootConversationOwnerRecordId, inputs: resolved.inputs } : undefined;
 }
 
+type WorkflowSequenceFrame = Omit<WorkflowScopeFrame, 'parent'> &
+  ({ parent: WorkflowSequenceFrame; enclosingOrdinal: number } | { parent?: undefined; enclosingOrdinal?: undefined });
+
+type WorkflowSequenceLocation = WorkflowInvocationPathV1 & Readonly<{
+  parentKey?: string;
+  memberOrdinal: string;
+}>;
+
+/** Visit earlier members in authored order within each visible frame, starting with this piece. */
+export function* workflowStepsBeforeInvocation(
+  invocation: WorkflowSequenceLocation,
+  frame: WorkflowSequenceFrame,
+): IterableIterator<WorkflowSequenceLocation> {
+  let scope = invocation.scope;
+  let before = Number(invocation.memberOrdinal);
+  for (;;) {
+    for (let ordinal = 0; ordinal < before; ordinal++) {
+      const block = readWorkflowSequenceMemberV1(frame.blocks, ordinal)!;
+      yield { blockId: block.id, scope, memberOrdinal: String(ordinal),
+        ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}) };
+    }
+    if (!frame.parent) return;
+    before = frame.enclosingOrdinal;
+    frame = frame.parent;
+    scope = frame.scope;
+  }
+}
+
+export async function readWorkflowProducerAtLocation<T extends ProducerInvocation>(
+  store: ProducerStore<T>,
+  location: WorkflowSequenceLocation & { runId: string },
+): Promise<T | undefined> {
+  return await store.readCurrent(location);
+}
+
 /** Read the authored member at its exact slot in this frame. */
-export async function readWorkflowProducerAtOrdinal<T extends ProducerInvocation>(params: Readonly<{
+async function readWorkflowProducerAtOrdinal<T extends ProducerInvocation>(params: Readonly<{
   runId: string;
   store: ProducerStore<T>;
   frame: WorkflowScopeFrame;
   ordinal: number;
 }>): Promise<T | undefined> {
   const { runId, store, frame, ordinal } = params;
-  return await store.readCurrent({ runId, blockId: frame.blocks[ordinal]!.id, scope: frame.scope,
+  return await readWorkflowProducerAtLocation(store, { runId, blockId: readWorkflowSequenceMemberV1(frame.blocks, ordinal)!.id, scope: frame.scope,
     ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}), memberOrdinal: String(ordinal) });
 }
 
@@ -59,7 +95,7 @@ export async function resolveWorkflowProducerInFrame<T extends ProducerInvocatio
     return await readWorkflowProducerAtOrdinal({ runId, store, frame, ordinal });
   }
   for (let index = 0; index < frame.blocks.length; index += 1) {
-    const block = frame.blocks[index]!;
+    const block = readWorkflowSequenceMemberV1(frame.blocks, index)!;
     if (block.kind !== 'parallel') continue;
     const branchOrdinal = block.branches.findIndex((branch) => branch.id === blockId);
     if (branchOrdinal < 0) continue;

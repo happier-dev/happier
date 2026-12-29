@@ -5,9 +5,9 @@ import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows
 import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowValuePathV1, type WorkflowAuthoredProducerRef, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
+import { compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
-  type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+  type WorkflowAuthoredOccurrenceV1, type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import type { WorkflowJsonValue } from './input';
@@ -158,15 +158,15 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     }
   }
   const positionOf = (
-    path: Address, order: readonly number[], cutOrder: readonly number[],
+    path: Address, occurrence: WorkflowAuthoredOccurrenceV1, cutOccurrence: WorkflowAuthoredOccurrenceV1,
     locate: ReturnType<typeof createWorkflowAuthoredOccurrenceLocatorV1>,
   ) => seed.kind === 'replay'
-    ? compareWorkflowReplayOccurrenceV1({ path, order, cut: seed.fromOccurrencePath, cutOrder, locate,
+    ? compareWorkflowReplayOccurrenceV1({ path, occurrence, cut: seed.fromOccurrencePath, cutOccurrence, locate,
       wasFrameCompleted: frame => completedFrames.has(keyOf(frame)) })
-    : compareWorkflowAuthoredOccurrenceOrderV1(order, cutOrder);
+    : compareWorkflowAuthoredOccurrencesV1(occurrence, cutOccurrence);
   const classify = (path: Address): WorkflowAuthoredOccurrencePositionV1 => {
     const occurrence = targetOccurrences(path);
-    return occurrence ? positionOf(path, occurrence.order, target.order, targetOccurrences) : invalidCut();
+    return occurrence ? positionOf(path, occurrence, target, targetOccurrences) : invalidCut();
   };
   const shouldExecute = (path: Address) => {
     const position = classify(path);
@@ -206,7 +206,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     const at = sourceFacts.get(source.sourceAttemptId);
     if (source.seededFromRunId === runId || !at || at.index.runId !== source.seededFromRunId
       || at.index.attempt !== at.progress.attempt || !sameAuthoredValue(at.progress.invocationPath, seed.fromOccurrencePath)
-      || !sourceCut || compareWorkflowAuthoredOccurrenceOrderV1(sourceCut.order, target.order) !== 'selected') return invalidCut();
+      || !sourceCut || compareWorkflowAuthoredOccurrencesV1(sourceCut, target) !== 'selected') return invalidCut();
     let ancestor = at;
     const seen = new Set([at.index.id]);
     while (ancestor.index.parentRecordId !== null) {
@@ -221,7 +221,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === rootPath.blockId) continue;
       const old = sourceOccurrences(progress.invocationPath);
       if (!old || index.attempt !== progress.attempt) return invalidCut();
-      const position = positionOf(progress.invocationPath, old.order, sourceCut.order, sourceOccurrences);
+      const position = positionOf(progress.invocationPath, old, sourceCut, sourceOccurrences);
       if (position !== 'before' && position !== 'enclosing') continue;
       const next = targetOccurrences(progress.invocationPath);
       const overridden = mocks.has(keyOf(progress.invocationPath));
@@ -230,7 +230,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const retainedBranchId = position === 'before' && progress.frame?.source.kind === 'branch'
         ? progress.frame.source.branchId : undefined;
       const compareStructure = position === 'enclosing' || retainedBranchId !== undefined;
-      if (!next || compareWorkflowAuthoredOccurrenceOrderV1(next.order, old.order) !== 'selected'
+      if (!next || compareWorkflowAuthoredOccurrencesV1(next, old) !== 'selected'
         || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
         || !sameAuthoredValue(compareStructure ? enclosingSpec(old.block, retainedBranchId) : old.block,
           compareStructure ? enclosingSpec(next.block, retainedBranchId) : next.block))) return invalidCut();

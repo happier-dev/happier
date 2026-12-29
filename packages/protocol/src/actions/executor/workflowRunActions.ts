@@ -100,7 +100,7 @@ import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1,
   type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
 import { confirmWorkflowRunTeamV1, isRetainedWorkflowRunCensusV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
-import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
+import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowInvocationStructureV1,
   resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { readWorkflowStepResult, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
@@ -2105,10 +2105,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (row.index.lifecycle === 'completed') completedFrames.add(key);
         else completedFrames.delete(key);
       }
-      const positionOf = (path: typeof fromOccurrencePath, order: readonly number[]) => occurrenceReplay
-        ? compareWorkflowReplayOccurrenceV1({ path, order, cut: fromOccurrencePath, cutOrder: cut.order, locate,
+      const positionOf = (path: typeof fromOccurrencePath, occurrence: NonNullable<ReturnType<typeof locate>>) => occurrenceReplay
+        ? compareWorkflowReplayOccurrenceV1({ path, occurrence, cut: fromOccurrencePath, cutOccurrence: cut, locate,
           wasFrameCompleted: frame => completedFrames.has(pathKey(frame)) })
-        : compareWorkflowAuthoredOccurrenceOrderV1(order, cut.order);
+        : compareWorkflowAuthoredOccurrencesV1(occurrence, cut);
       const openSeedContainer = (
         container: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number]['progress']['container'],
         position: ReturnType<typeof compareWorkflowAuthoredOccurrenceOrderV1> | undefined,
@@ -2129,7 +2129,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const { index, progress } = row;
         const { blockKind, invocationPath, attempt, frame, container, result, reason } = progress;
         const location = locate(invocationPath);
-        const position = location ? positionOf(invocationPath, location.order) : undefined;
+        const position = location ? positionOf(invocationPath, location) : undefined;
         const isCurrent = isCurrentInvocation(graph, row);
         const prior = isCurrent && (position === 'before' || position === 'enclosing');
         if (!prior && !lineage.has(index.id) && !(isCurrent && invocationPath.blockId === '$root')) continue;
@@ -2162,7 +2162,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (factIdByPath.has(key)) continue;
           const location = locate(progress.invocationPath);
           if (!location) continue;
-          const position = positionOf(progress.invocationPath, location.order);
+          const position = positionOf(progress.invocationPath, location);
           if (position !== 'before' && position !== 'enclosing') continue;
           factIdByPath.set(key, index.id);
           inheritedEntries.push({ fact, location, position });
@@ -5500,7 +5500,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const path = fact.progress.invocationPath;
         const occurrence = locateReplay?.(path);
         return locateReplay !== undefined && occurrence !== undefined && replayCut !== undefined && compareWorkflowReplayOccurrenceV1({
-          path, order: occurrence.order, cut: replaySeed!.fromOccurrencePath, cutOrder: replayCut.order, locate: locateReplay,
+          path, occurrence, cut: replaySeed!.fromOccurrencePath, cutOccurrence: replayCut, locate: locateReplay,
           wasFrameCompleted: frame => completedFrames.has(JSON.stringify(frame)),
         }) === 'before';
       }).map(fact => fact.progress.invocationPath);

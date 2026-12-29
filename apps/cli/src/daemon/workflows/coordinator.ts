@@ -111,6 +111,7 @@ import {
   type WorkflowJsonValue,
   type WorkflowValueResolutionRuntime,
 } from './input';
+import { readWorkflowSequenceMemberV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { findWorkflowStepById } from './workflowDefinitionTraversal';
 import { projectWorkflowPaidWorkResult, WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
 import { WorkflowPaidWorkSourceOutputV1Schema, type WorkflowPaidWorkSourceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -126,7 +127,8 @@ import {
 import {
   createWorkflowProducerBinding,
   readWorkflowLoopBodyFrame,
-  readWorkflowProducerAtOrdinal,
+  readWorkflowProducerAtLocation,
+  workflowStepsBeforeInvocation,
   resolveWorkflowProducerInFrame,
   resolveWorkflowInvocationStructure,
   type WorkflowInvocationBindingRow,
@@ -2668,7 +2670,7 @@ async function executeSequenceBlock(
   parentKey?: string,
   supplementalInputValues?: readonly WorkflowJsonValue[],
 ): Promise<void> {
-  const block = blocks[index]!;
+  const block = readWorkflowSequenceMemberV1(blocks, index)!;
   const path = { blockId: block.id, scope };
   const reused = context.seed !== undefined && !context.seed.shouldExecute(path);
   let restoresOutcome = false;
@@ -2707,8 +2709,9 @@ async function executeSequenceBlock(
     // failure-only or always. Only a failure condition needs predecessor content;
     // reopening it for default/always would defeat the persisted frontier.
     if (runWhen === 'failure') {
-      const previous = index === 0 ? undefined : await (context.seed?.results ?? context.deps.store).readCurrent({
-        ...coordinate, blockId: blocks[index - 1]!.id, memberOrdinal: String(index - 1),
+      const predecessor = readWorkflowSequenceMemberV1(blocks, index, -1);
+      const previous = predecessor && await (context.seed?.results ?? context.deps.store).readCurrent({
+        ...coordinate, blockId: predecessor.id, memberOrdinal: String(index - 1),
       });
       if (previous?.lifecycle !== 'failed') {
         await skipWorkflowBlock(block, scope, context, parentKey, String(index), 'run_when_false');
@@ -2716,7 +2719,7 @@ async function executeSequenceBlock(
       }
     }
   }
-  const nextBlock = blocks[index + 1];
+  const nextBlock = readWorkflowSequenceMemberV1(blocks, index, 1);
   const isPurposeCleanup = context.definition.purpose !== undefined && block.runWhen === 'always';
   try {
     if (!reused || restoresOutcome) {
@@ -2736,12 +2739,13 @@ async function executeSequenceBlock(
   // Inspect the current facts for this cleanup sequence, including when reclaim
   // starts at its last block. Earlier failure handlers have their own sequence.
   let firstCleanup = index;
-  while (firstCleanup > 0 && blocks[firstCleanup - 1]!.runWhen === 'always') firstCleanup--;
+  while (firstCleanup > 0 && readWorkflowSequenceMemberV1(blocks, firstCleanup, -1)!.runWhen === 'always') firstCleanup--;
   const outcomes = context.seed?.kind === 'replay' && !context.inCancelCleanup ? context.seed.results : context.deps.store;
   for (let prior = Math.max(0, firstCleanup - 1); prior < index; prior++) {
-    if (isPurposeCleanup && blocks[prior]!.runWhen === 'always') break;
+    const member = readWorkflowSequenceMemberV1(blocks, prior)!;
+    if (isPurposeCleanup && member.runWhen === 'always') break;
     const failed = await outcomes.readCurrent({
-      ...coordinate, blockId: blocks[prior]!.id, memberOrdinal: String(prior),
+      ...coordinate, blockId: member.id, memberOrdinal: String(prior),
     });
     if (failed?.lifecycle === 'failed') {
       throw new WorkflowLeafFailure('failed', failed.reason ?? 'failed', true);
@@ -3619,18 +3623,11 @@ async function executeCodeBlock(
     result: ReturnType<WorkflowProducerBinding['resolve']>;
   }> = [];
   const producerStore = context.seed?.results ?? context.deps.store;
-  let cursorFrame = frame;
-  let precedingOrdinal = Number(memberOrdinal);
-  for (;;) {
-    for (let ordinal = 0; ordinal < precedingOrdinal; ordinal++) {
-      const result = readWorkflowProducerAtOrdinal({ runId: context.runId, store: producerStore, frame: cursorFrame, ordinal });
-      // Attach a handler now so a later read may reject before its turn below.
-      void result.catch(() => undefined);
-      priorReads.push({ blockId: cursorFrame.blocks[ordinal]!.id, result });
-    }
-    if (!cursorFrame.parent) break;
-    precedingOrdinal = cursorFrame.enclosingOrdinal;
-    cursorFrame = cursorFrame.parent;
+  for (const prior of workflowStepsBeforeInvocation(address, frame)) {
+    const result = readWorkflowProducerAtLocation(producerStore, { runId: context.runId, ...prior });
+    // Attach a handler now so a later read may reject before its turn below.
+    void result.catch(() => undefined);
+    priorReads.push({ blockId: prior.blockId, result });
   }
   const stepsContext: Record<string, unknown> = {};
   for (const { blockId, result } of priorReads) {
@@ -3964,7 +3961,7 @@ async function executeActionBlock(
     if (!persisted) await ensurePersisted();
     if (actionId === REVIEW_START_ACTION_ID_V1 && code === EMPTY_REVIEW_REASON && scope.length === 0
       && !leaf.onFailure && !context.definition.onRunFailure?.length && !frame.readsPriorOutcomes
-      && !runsAfterWorkflowFailure(leaf) && !runsAfterWorkflowFailure(frame.blocks[Number(memberOrdinal) + 1])) {
+      && !runsAfterWorkflowFailure(leaf) && !runsAfterWorkflowFailure(readWorkflowSequenceMemberV1(frame.blocks, memberOrdinal, 1))) {
       // An unhandled empty Review can finish the Run before downstream steps
       // or the final output try to read a Review result that never existed.
       await context.deps.store.commitFact({ key: row!.key, lifecycle: 'skipped', reason: code,

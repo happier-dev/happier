@@ -6,7 +6,8 @@ import {
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition, type WorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
-import type { WorkflowCoordinatorStore, WorkflowStepExecutor } from './coordinator';
+import { WorkflowRuntimeInterruption, type WorkflowCoordinatorStore, type WorkflowStepExecutor } from './coordinator';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -60,6 +61,67 @@ describe('workflow loop outcomes', () => {
     expect(launched.sort((a, b) => a - b)).toEqual(items.slice(1).map((_, index) => index));
     expect(store.list().filter(row => row.blockId === 'generate' && row.lifecycle === 'failed')).toMatchObject([
       { reason: 'workflow_input_too_large' },
+    ]);
+  });
+
+  it('keeps earlier results local to each repeated piece across a skip and coordinator recovery', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const definition = workflow([
+      { kind: 'code', id: 'prefix', input: [], timeoutMs: 10_000,
+        code: 'return { outcome: "continue", summary: "shared" };' },
+      { kind: 'loop', id: 'rounds', repetition: {
+        kind: 'items', items: { kind: 'literal', value: ['first', 'second'] },
+        execution: 'parallel', failurePolicy: 'collect_outcomes',
+      }, body: [
+        step('prepare'),
+        { ...step('fallback'), runWhen: 'failure' },
+        step('middle'),
+        { kind: 'code', id: 'combine', input: [], timeoutMs: 10_000,
+          code: 'return { outcome: "continue", seen: Object.keys(steps), prefix: steps.prefix.summary, prepare: steps.prepare };' },
+        step('finish-work'),
+      ] },
+    ]);
+    const input = run(definition);
+    const paused = createDeferred<void>();
+    const reclaim = createDeferred<void>();
+    const waiting: string[] = [];
+    const completed: string[] = [];
+    const execute = (restarted: boolean): WorkflowStepExecutor => async params => {
+      const item = params.item?.value;
+      const name = `${item}/${params.step.id}`;
+      if (!restarted && (name === 'first/finish-work' || name === 'second/middle')) {
+        waiting.push(name);
+        if (waiting.length === 2) paused.resolve();
+        await reclaim.promise;
+        throw new WorkflowRuntimeInterruption();
+      }
+      await params.beforeInputAdmission();
+      completed.push(name);
+      return { kind: 'completed', result: name };
+    };
+    const coordinator = (restarted: boolean) => createWorkflowCoordinator({
+      ...deps(store, execute(restarted)),
+      resolveWorkspace: async () => ({
+        ok: true, workspace: { ...workspace, directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+    });
+
+    const first = coordinator(false).run(input);
+    await Promise.race([paused.promise, first.then(() => { throw new Error('Workflow settled before both pieces paused'); })]);
+    expect(waiting.sort()).toEqual(['first/finish-work', 'second/middle']);
+    expect(store.list().filter(row => row.blockId === 'combine' && row.lifecycle === 'completed')).toHaveLength(1);
+    reclaim.resolve();
+    await expect(first).rejects.toThrow('runtime_interrupted');
+
+    await expect(coordinator(true).run(input)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(completed.sort()).toEqual([
+      'first/finish-work', 'first/middle', 'first/prepare', 'second/finish-work', 'second/middle', 'second/prepare',
+    ]);
+    expect(store.list().filter(row => row.blockId === 'fallback').map(row => [row.lifecycle, row.reason]))
+      .toEqual([['skipped', 'run_when_false'], ['skipped', 'run_when_false']]);
+    expect(store.list().filter(row => row.blockId === 'combine').map(row => row.result)).toEqual([
+      { outcome: 'continue', seen: ['prepare', 'middle', 'prefix'], prefix: 'shared', prepare: 'first/prepare' },
+      { outcome: 'continue', seen: ['prepare', 'middle', 'prefix'], prefix: 'shared', prepare: 'second/prepare' },
     ]);
   });
 
