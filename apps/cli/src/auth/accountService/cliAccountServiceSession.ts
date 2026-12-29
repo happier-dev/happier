@@ -7,6 +7,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 import { AccountRefreshCredentialRequestV1Schema } from '@happier-dev/protocol/auth/refreshCredential';
 import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock, OrganizationPolicyActionError, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { configuration } from '@/configuration';
 
 import {
@@ -63,7 +64,7 @@ export class CliAccountServiceSessionError extends Error {
   constructor(code: CliAccountServiceSessionErrorCode) {
     super(code === 'account_service_invalid_selection'
       ? 'Use an HTTPS address or an HTTP address on this computer for the sign-in service. '
-        + 'If this is your Home, sign in directly with `happier setup --home-url <home-address>`.'
+        + `If this is your Home, sign in directly with \`${readCliToolName()} setup --home-url <home-address>\`.`
       : code);
     this.name = 'CliAccountServiceSessionError';
     this.code = code;

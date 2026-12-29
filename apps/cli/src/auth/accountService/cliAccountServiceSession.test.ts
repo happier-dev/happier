@@ -2,7 +2,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, wri
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
@@ -16,6 +16,7 @@ const roots: string[] = [];
 const posixOnly = process.platform !== 'win32';
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map(async (root) => {
     await rm(root, { recursive: true, force: true });
   }));
@@ -141,6 +142,16 @@ describe('CLI Account Service session owner', () => {
     await locked.logout();
     const reopened = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
     await expect(reopened.readCredential(saved)).resolves.toEqual(credential);
+  });
+
+  it('uses the alpha command name to direct an invalid Account Service address to Home setup', async () => {
+    vi.stubEnv('HAPPIER_CLI_INVOKER_NAME', 'halpha');
+    const owner = createCliAccountServiceSessionOwner({ happyHomeDir: await createHome() });
+
+    await expect(owner.selectService(service({ endpoint: 'http://accounts.example.test' }))).rejects.toMatchObject({
+      code: 'account_service_invalid_selection',
+      message: expect.stringContaining('halpha setup --home-url'),
+    });
   });
 
   it('invalid policy refuses Account-service selection without writing state', async () => {
