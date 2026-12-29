@@ -59,19 +59,6 @@ function assertAbsoluteExecutable(executable: HostTerminalProcessExecutable): vo
     }
 }
 
-function bufferChildStderr(child: TerminalChild): () => string {
-    const chunks: string[] = [];
-    const stderr = child.stderr;
-    if (!stderr) {
-        return () => '';
-    }
-    stderr.setEncoding('utf8');
-    stderr.on('data', (chunk) => {
-        chunks.push(String(chunk));
-    });
-    return () => chunks.join('');
-}
-
 function createAbortError(): Error {
     const error = new Error('Terminal runtime process launch was aborted');
     error.name = 'AbortError';
@@ -185,10 +172,9 @@ export function createTerminalRuntimeProcessService(deps?: Readonly<{
             signal.addEventListener('abort', abortListener, { once: true });
 
             let managed: ManagedChildProcess;
-            let readBufferedStderr: () => string;
             try {
                 managed = createManagedChildProcess(child);
-                readBufferedStderr = bufferChildStderr(child);
+                if (request.stdio !== 'inherit') child.stderr?.resume();
                 if (launch.stdinPreamble?.byteLength) await createProcessStdinWriter(child.stdin!)(launch.stdinPreamble);
                 assertNotAborted(signal);
             } catch (error) {
@@ -211,7 +197,6 @@ export function createTerminalRuntimeProcessService(deps?: Readonly<{
                 pid: managed.pid,
                 waitForTermination: () => termination,
                 stop,
-                readBufferedStderr,
             });
         },
     });

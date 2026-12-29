@@ -190,7 +190,6 @@ export type HostTerminalProcessHandle = Readonly<{
     pid: number | null;
     waitForTermination(): Promise<HostTerminalProcessTermination>;
     stop(options?: Readonly<{ graceMs?: number }>): Promise<void>;
-    readBufferedStderr?(): string;
 }>;
 
 export type HostTerminalProcessService = Readonly<{

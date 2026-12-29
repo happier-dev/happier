@@ -38,13 +38,8 @@ function createTerminalRuntimeProcessService(deps: NonNullable<Parameters<typeof
 
 class FakeChildProcess extends EventEmitter {
     readonly pid = 4217;
-    readonly stderr = new EventEmitter() as EventEmitter & { setEncoding: (encoding: BufferEncoding) => void };
+    readonly stderr = new PassThrough();
     readonly kill = vi.fn();
-
-    constructor() {
-        super();
-        this.stderr.setEncoding = vi.fn();
-    }
 }
 
 describe('createTerminalRuntimeProcessService', () => {
