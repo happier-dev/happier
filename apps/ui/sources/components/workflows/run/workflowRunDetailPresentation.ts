@@ -19,7 +19,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeKnownWorkflowRunFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowActionInputIssueFields, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowResultContractFailure, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowActionInputIssueFields, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { listWorkflowActionInputIssueFieldsV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -368,6 +368,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         : null;
     const headline = failed && params.progress?.reason
         ? deploymentRefusal ?? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
+            ?? describeWorkflowResultContractFailure(params.progress.reason.code)
             ?? readOtherPersonRefusalForViewV1(params.progress.reason.message)
             ?? describeWorkflowStepSignInRefusal(params.progress.reason.code, params.progress.reason.message)
             ?? preparationFailure ?? (reviewSettingsRefusal ? t(reviewSettingsRefusal.messageKey) : null)

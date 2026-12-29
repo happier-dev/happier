@@ -26395,6 +26395,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         usageLimitWait: 'Attends la réinitialisation de la limite d’utilisation du fournisseur, puis réessaie.',
         attentionStepNoAnswer: 'Cette étape n’a renvoyé aucune réponse à la demande de la session.',
         stepTimedOut: 'Cette étape a dépassé le délai imparti.',
+        stepAnswerWrongFormat: 'La réponse de l’agent n’était pas dans le format attendu pour cette étape.',
         starterAccessEnded: 'La connexion ou le jeton d’API qui a lancé cette exécution n’autorise plus cette étape.',
         agentTimedOut: 'Impossible de joindre l’Agent à temps',
         replySecretMasked: 'La réponse de l’agent correspondait à l’un de vos secrets enregistrés : Happier l’a masquée et n’a pas pu lire le résultat. Modifiez les choix de réponse de cette étape ou utilisez une autre valeur pour ce secret.',

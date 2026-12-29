@@ -27,7 +27,7 @@ import { t } from '@/text';
 import { WorkflowAgentDetail } from '../../presentation/WorkflowAgentDetail';
 import { WorkflowLifecycleStatus } from '../../presentation/WorkflowLifecycleStatus';
 import { describeWorkflowInvocationAttempt } from '../../presentation/workflowLifecyclePresentation';
-import { describeKnownWorkflowRunFailure, formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowResultContractFailure, formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '../../presentation/workflowUsagePresentation';
 import { serializeWorkflowReviewValue, WorkflowReviewValue } from '../../run/WorkflowReviewCard';
 import { useWorkflowRunStepOutput } from '../useWorkflowTestRunPresentation';
@@ -215,8 +215,10 @@ export function WorkflowStepIoOutputPane(
     invocationId: props.invocationId,
   });
   // A reason the Run already knows in words reads as those words.
-  const knownReason = run.state === 'ready' && run.reason?.code
-    ? describeKnownWorkflowRunFailure(run.reason.code, run.reason.message)?.message ?? null : null;
+  const reason = run.state === 'ready' ? run.reason : undefined;
+  const resultContractFailure = describeWorkflowResultContractFailure(reason?.code);
+  const knownReason = resultContractFailure ?? (reason
+    ? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message ?? null : null);
   // An occurrence that ended other than by finishing (failed, stopped, skipped, superseded) is said through its
   // lifecycle, above any reason. A recorded code is a technical fact: the Run page's details keep it.
   const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined && run.lifecycle !== 'completed'
@@ -345,8 +347,8 @@ export function WorkflowStepIoOutputPane(
             {knownReason !== null ? (
               <Text style={styles.failureMessage}>{knownReason}</Text>
             ) : null}
-            {run.reason?.message && run.reason.message !== knownReason ? (
-              <Text selectable style={styles.failureMessage}>{run.reason.message}</Text>
+            {resultContractFailure === null && reason?.message && reason.message !== knownReason ? (
+              <Text selectable style={styles.failureMessage}>{reason.message}</Text>
             ) : null}
           </View>
         ) : null}

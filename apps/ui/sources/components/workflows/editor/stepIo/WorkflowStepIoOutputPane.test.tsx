@@ -233,7 +233,10 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(screen.findByTestId('test-output-metrics')).not.toBeNull();
   });
 
-  it('says a reason the Run knows in words instead of its recorded code', async () => {
+  it.each([
+    { code: 'approval_required', message: 'Action requires explicit approval', headline: 'Action requires explicit approval' },
+    { code: 'invalid_result_contract', message: 'not_json', headline: 'workflows.recovery.stepAnswerWrongFormat' },
+  ])('shows the readable reason for $code in the step output', async ({ code, message, headline }) => {
     mockFactRef.current = {
       id: 'inv-fail',
       contentRevision: 2,
@@ -244,10 +247,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
       opened: {
         index: { contentRevision: 2 },
         progress: {
-          reason: {
-            code: 'approval_required',
-            message: 'Action requires explicit approval',
-          },
+          reason: { code, message },
           usage: { inputTokens: 500, outputTokens: 80, totalTokens: 580 },
         },
       },
@@ -275,8 +275,9 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     const diagnostics = screen.findByTestId('test-output-failure-diagnostics');
     expect(diagnostics).not.toBeNull();
     const text = screen.getTextContent();
-    expect(text).not.toContain('approval_required');
-    expect(text).toContain('Action requires explicit approval');
+    expect(text).not.toContain(code);
+    expect(text).toContain(headline);
+    if (message !== headline) expect(text).not.toContain(message);
     expect(screen.findByTestId('test-output-metrics')).not.toBeNull();
   });
   const renderPane = (extra: Partial<React.ComponentProps<typeof StatefulOutputPane>> = {}) => renderScreen(

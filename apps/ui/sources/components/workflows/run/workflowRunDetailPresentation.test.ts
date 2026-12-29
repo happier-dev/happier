@@ -167,9 +167,10 @@ describe('managed workflow Run presentation', () => {
         { blockKind: 'step', code: 'action_disabled', failureCause: { phase: 'action.policy', errorClass: 'Error',
             errorCode: 'action_disabled', httpStatus: null, nativeErrorReason: 'disabled_by_settings' } },
         { blockKind: 'step', code: 'workflow_step_timeout' },
-        { blockKind: 'step', code: 'invalid_result_contract' },
+        { blockKind: 'step', code: 'invalid_result_contract', message: 'not_json',
+            expectedHeadline: 'The Agent’s answer wasn’t in the format this step asks for.' },
         { blockKind: 'code', code: 'schema_mismatch' },
-    ])('explains an unanswered Session request after a classifier reports $code', ({ blockKind, ...reason }) => {
+    ])('explains an unanswered Session request after a classifier reports $code', ({ blockKind, expectedHeadline, ...reason }) => {
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: reason.code,
             origin: WorkflowRunOriginV1Schema.parse({
                 kind: 'automation', automationId: 'automation-1',
@@ -189,6 +190,11 @@ describe('managed workflow Run presentation', () => {
         const causeLine = formatWorkflowRunFailureCauseLine(failure);
         const ordinaryCauseLine = formatWorkflowRunFailureCauseLine(ordinary);
         const consequence = 'This step didn’t return an answer to the Session request.';
+        if (expectedHeadline) {
+            expect(ordinaryCauseLine).toBe(expectedHeadline);
+            expect(failure.recovery.failureCause).toMatchObject({ message: reason.message });
+            expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(expectedHeadline);
+        }
         expect(causeLine).toBe([ordinaryCauseLine, consequence].filter(Boolean).join(' '));
         expect(failure.recovery.failureCause).toMatchObject({ diagnostics: reason.failureCause ?? null });
         const laterAction = projectWorkflowRunFailure({ ...input, progress: { ...progress, blockKind: 'action' } })!;

@@ -711,10 +711,16 @@ export function describeWorkflowEnvironmentOwnerChange(code: string | null, mess
         ? t('workflows.problem.deploymentEnvironmentOwnerChanged') : null;
 }
 
+export function describeWorkflowResultContractFailure(code: string | undefined): string | null {
+    return code === 'invalid_result_contract' ? t('workflows.recovery.stepAnswerWrongFormat') : null;
+}
+
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(
     code: string, recordedMessage?: string, machineLabel?: string | null,
 ): WorkflowProblemPresentation | null {
+    const resultContractFailure = describeWorkflowResultContractFailure(code);
+    if (resultContractFailure !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: resultContractFailure };
     if (code === 'deployment_unavailable') return {
         ...present(null, GENERIC_RUN_FAILURE),
         message: t('workflows.problem.deploymentEnvironmentUnavailable', { machine: machineLabel?.trim() || null }),

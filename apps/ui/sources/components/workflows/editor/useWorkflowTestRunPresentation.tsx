@@ -24,7 +24,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storag
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readWorkflowRunInvocationProgress } from '@/sync/domains/workflows/workflowInvocationReads';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeWorkflowResultContractFailure, formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { WorkflowRunInvocationFact, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { t } from '@/text';
@@ -221,8 +221,9 @@ function WorkflowTestStepOutput(props: StepProps & Readonly<{ serverId: string |
     const fact = useWorkflowStepOccurrenceRead(props);
     if (!fact?.opened || fact.opened.index.contentRevision !== fact.contentRevision) return null;
     const progress = fact.opened.progress;
-    const output = progress.result === undefined ? progress.reason?.message : typeof progress.result === 'string'
-        ? progress.result : JSON.stringify(progress.result);
+    const output = progress.result === undefined
+        ? describeWorkflowResultContractFailure(progress.reason?.code) ?? progress.reason?.message
+        : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result);
     // The invocation index records creation and last update, not worker CPU
     // time. Say what is measured, including admission/waiting, without inventing
     // a clock or an execution-only duration the producer does not record.
