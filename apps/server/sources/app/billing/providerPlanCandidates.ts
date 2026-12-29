@@ -289,9 +289,9 @@ export async function* readDueAccountBillingIds(
 ): AsyncGenerator<string> {
     const visitedAccountIds = new Set<string>();
     if (canVerifyPolar) {
-        // The Vault readback has no period end. Check it first so a Vault discovered
-        // during base-plan recovery does not trigger a second provider read.
+        // Recheck both verified and attached, lapsed Vaults ahead of product discovery.
         for await (const id of readKnownBackupVaultAccountIds(db, BILLING_RECONCILE_PAGE_SIZE)) {
+            if (visitedAccountIds.has(id)) continue;
             visitedAccountIds.add(id);
             yield id;
         }

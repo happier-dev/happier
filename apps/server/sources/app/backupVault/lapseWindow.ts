@@ -12,5 +12,6 @@ export function backupVaultDeletionDeadline(lapsedAt: number, warningAt: number)
     return Math.max(backupVaultReadAccessDeadline(lapsedAt), warningAt + BACKUP_VAULT_WARNING_LEAD_MS);
 }
 
-export const backupVaultLapseKeyPrefix = 'backup-vault.lapsed-at.v1:';
+export const backupVaultLapseKeyNamespace = 'backup-vault.lapsed-at.v';
+export const backupVaultLapseKeyPrefix = `${backupVaultLapseKeyNamespace}1:`;
 export const backupVaultLapseKey = (accountId: string) => `${backupVaultLapseKeyPrefix}${accountId}`;

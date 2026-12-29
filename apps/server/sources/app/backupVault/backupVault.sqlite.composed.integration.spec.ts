@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { createDeferred } from '@/testkit/createDeferred';
 import { renderAuthEmailV1 } from '@/app/auth/email/renderAuthEmail';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,8 +17,10 @@ import { registerBackupVaultRoutes } from './routes';
 import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { eraseExpiredBackupVaultForAccount, eraseExpiredBackupVaults, markBackupVaultAttached, markBackupVaultLapsedInTx, readAttachedBackupVaultPrefixInTx } from './lifecycle';
+import { backupVaultLapseKey } from './lapseWindow';
 import { deliverDueBackupVaultLapseNotices } from './lapseNotices';
 import type { AuthEmailDelivery, AuthEmailMessage } from '@/app/auth/email/authEmailDelivery';
+import { startBillingReconciliationWorker } from '@/app/billing/billingReconciliationWorker';
 import { billingRoutes } from '@/app/billing/registerBillingRoutes';
 import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
 import type { PolarClient } from '@/app/billing/polarClient';
@@ -938,21 +941,28 @@ describe('Backup Vault B2 admission', () => {
         } finally { await app.close(); }
     });
 
-    it('returns a settled checkout while retention retries unavailable Vault storage', async () => {
+    it.each([
+        { entry: 'expired Vault checkout', expired: true, webhook: false },
+        { entry: 'first Vault lapse checkout', expired: false, webhook: false },
+        { entry: 'first Vault lapse webhook', expired: false, webhook: true },
+    ])('settles $entry and retries pending storage work', async ({ entry, expired, webhook }) => {
         await markBackupVaultAttached(accountId);
         await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
             productId, tierId: 'vault_100gb', storageBytes: 100 * GB,
         }));
+        const now = new Date();
+        const webhookKey = Buffer.from('vault-storage-outage-fixture');
         const checkoutId = '11111111-1111-4111-8111-111111111103';
         const supporterProduct = '11111111-1111-4111-8111-111111111104';
         const customerId = 'cus_supporter';
         const order = {
-            id: 'ord_vault_outage', status: 'paid', paid: true, product_id: supporterProduct, customer_id: customerId,
-            customer: { external_id: accountId }, checkout_id: checkoutId, created_at: new Date().toISOString(),
+            id: `ord_${entry.replaceAll(' ', '_')}`, status: 'paid', paid: true, product_id: supporterProduct, customer_id: customerId,
+            customer: { external_id: accountId }, checkout_id: checkoutId, created_at: now.toISOString(),
             billing_reason: 'purchase', metadata: { reference_id: accountId }, product: { metadata: { happier_kind: 'supporter_once' } },
             net_amount: 1000, currency: 'usd',
         };
         const checkoutEnv = { ...process.env, POLAR_ACCESS_TOKEN: 'polar_oat_test', POLAR_SERVER: 'sandbox',
+            POLAR_WEBHOOK_SECRET: `whsec_${webhookKey.toString('base64')}`,
             HAPPIER_PLANS__CONFIG: JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
                 supporter: { ...HAPPIER_CLOUD_PLANS_CONFIG_V1.supporter, polarProductIds: { once: supporterProduct } },
             }),
@@ -961,15 +971,25 @@ describe('Backup Vault B2 admission', () => {
         let available = true;
         let failedStorageRequests = 0;
         let fileExists = true;
-        const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-            const { hostname, pathname: path } = new URL(String(input));
+        const key = {
+            applicationKeyId: 'original-write-key',
+            keyName: `happier-vault-${accountId}-original`,
+            namePrefix: `accounts/${accountId}/vault/`,
+            bucketIds: ['bucket-1'],
+            capabilities: ['writeFiles'],
+        };
+        const deletedKeys: string[] = [];
+        const productDiscoveryReached = createDeferred<void>();
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const { hostname, pathname: path, searchParams } = new URL(String(input));
             if (hostname === 'sandbox-api.polar.sh') {
                 polarRequests.push(path);
                 if (path === `/v1/checkouts/${checkoutId}`) return Response.json({
                     status: 'succeeded', product_id: supporterProduct, external_customer_id: accountId, customer_id: customerId,
                 });
-                if (path === '/v1/subscriptions/' || path === '/v1/orders/') {
-                    const items = path === '/v1/orders/' ? [order] : [];
+                if (path === '/v1/subscriptions/' && searchParams.has('product_id')) productDiscoveryReached.resolve();
+                if (path === '/v1/subscriptions/' || path === '/v1/orders/' || path === '/v1/disputes/') {
+                    const items = path === '/v1/orders/' && searchParams.get('metadata[reference_id]') === accountId ? [order] : [];
                     return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
                 }
                 throw new Error(`unexpected Polar operation: ${path}`);
@@ -980,7 +1000,13 @@ describe('Backup Vault B2 admission', () => {
             }
             if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
                 apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
-            if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [], nextApplicationKeyId: null });
+            if (path.endsWith('/b2_list_keys')) {
+                return Response.json({ keys: !expired && deletedKeys.length === 0 ? [key] : [], nextApplicationKeyId: null });
+            }
+            if (path.endsWith('/b2_delete_key')) {
+                deletedKeys.push(JSON.parse(String(init?.body)).applicationKeyId);
+                return Response.json({});
+            }
             if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: fileExists ? [{
                 fileName: `accounts/${accountId}/vault/config`, fileId: 'original', action: 'upload', contentLength: 1,
             }] : [], nextFileName: null, nextFileId: null });
@@ -991,32 +1017,77 @@ describe('Backup Vault B2 admission', () => {
             throw new Error(`unexpected B2 operation: ${path}`);
         });
         vi.stubGlobal('fetch', fetchImpl);
-        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
-        await reconcileBillingForRef(accountId, { env: process.env, polar });
+        if (expired) {
+            const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
+            await reconcileBillingForRef(accountId, { env: process.env, polar });
+            await db.simpleCache.update({ where: { key: backupVaultLapseKey(accountId) },
+                data: { value: new Date(now.getTime() - 31 * 86_400_000).toISOString() } });
+            await deliverRecordedLapseNotices();
+        } else {
+            expect(await db.simpleCache.findUnique({ where: { key: backupVaultLapseKey(accountId) } })).toBeNull();
+        }
         available = false;
-        await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
-            data: { value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
-        await deliverRecordedLapseNotices();
 
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env: checkoutEnv, fetchImpl });
+        const refresh = () => app.inject({ method: 'POST', url: '/v1/billing/refresh',
+            headers: { 'x-test-user-id': accountId }, payload: { checkoutId } });
+        const sendWebhook = () => {
+            const webhookId = 'msg_first_vault_lapse';
+            const timestamp = String(Math.floor(now.getTime() / 1000));
+            const payload = JSON.stringify({ type: 'order.paid', timestamp: now.toISOString(),
+                data: { id: order.id, checkout_id: checkoutId, metadata: order.metadata } });
+            const signature = createHmac('sha256', webhookKey).update(`${webhookId}.${timestamp}.${payload}`).digest('base64');
+            return app.inject({ method: 'POST', url: '/v1/billing/polar', payload, headers: {
+                'content-type': 'application/json', 'webhook-id': webhookId, 'webhook-timestamp': timestamp,
+                'webhook-signature': `v1,${signature}`,
+            } });
+        };
+        const attached = () => db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } });
         try {
-            const response = await app.inject({ method: 'POST', url: '/v1/billing/refresh',
-                headers: { 'x-test-user-id': accountId }, payload: { checkoutId } });
+            const response = await (webhook ? sendWebhook() : refresh());
             await expect(db.billingRevenueEntry.findUnique({ where: { id: `polar:order:${order.id}` }, select: { accountId: true } }))
                 .resolves.toEqual({ accountId });
             expect(failedStorageRequests).toBeGreaterThan(0);
-            expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toEqual({ ok: true, checkoutReceipt: { status: 'settled' } });
-            expect(polarRequests.filter(path => path === `/v1/checkouts/${checkoutId}`)).toHaveLength(1);
-            expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
+            expect(deletedKeys).toEqual([]);
             expect(fileExists).toBe(true);
+            expect(await attached()).not.toBeNull();
+            expect(polarRequests.filter(path => path === `/v1/checkouts/${checkoutId}`)).toHaveLength(1);
+            if (!expired) {
+                const lapse = await db.simpleCache.findUniqueOrThrow({ where: { key: backupVaultLapseKey(accountId) } });
+                expect(Date.parse(lapse.value)).toBeGreaterThanOrEqual(now.getTime());
+                expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).toBeNull();
+                expect(await db.account.findUnique({ where: { id: accountId }, select: { plan: true } })).toEqual({ plan: null });
+            }
+            if (webhook) {
+                expect(response.statusCode, response.body).toBe(500);
+                expect(response.json()).toMatchObject({ code: 'internal_error' });
+                available = true;
+                const replay = await sendWebhook();
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toEqual({ ok: true });
+            } else {
+                expect.soft(response.statusCode, response.body).toBe(200);
+                expect.soft(response.json()).toEqual({ ok: true, checkoutReceipt: { status: 'settled' } });
+                available = true;
+                if (expired) {
+                    expect(await eraseExpiredBackupVaults(checkoutEnv)).toBe(1);
+                    expect(fileExists).toBe(false);
+                    expect(await attached()).toBeNull();
+                    return;
+                }
+                const worker = startBillingReconciliationWorker({ env: checkoutEnv, fetchImpl });
+                try {
+                    // This scan runs after locally known Vault accounts, even when discovery returns no subscriptions.
+                    await productDiscoveryReached.promise;
+                } finally {
+                    await worker.stop();
+                }
+            }
+            expect(deletedKeys).toEqual([key.applicationKeyId]);
+            expect(fileExists).toBe(true);
+            expect(await attached()).not.toBeNull();
         } finally { await app.close(); }
-
-        available = true;
-        expect(await eraseExpiredBackupVaults(checkoutEnv)).toBe(1);
-        expect(fileExists).toBe(false);
-        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).toBeNull();
     });
 
     it.each(['provider failure', 'process exit'] as const)('allows a paid renewal after Vault cleanup stops on %s', async (failure) => {

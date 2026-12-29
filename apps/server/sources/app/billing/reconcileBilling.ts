@@ -91,6 +91,7 @@ type ReconcileBillingDeps = Readonly<{
     env: NodeJS.ProcessEnv;
     now?: () => Date;
     paidCheckout?: PaidPolarCheckout;
+    returnCheckoutReceiptWhileVaultRevocationPending?: boolean;
     paidOrder?: PolarPaidOrderNotice;
     /** Grant writes and start/expiry sweeps use verified persisted facts, without provider HTTP. */
     localOnly?: boolean;
@@ -675,13 +676,15 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 warn({ module: 'backup-vault', reason: 'backup_vault_b2_cancellation_cleanup_pending' }, 'Expired Vault cleanup pending');
             }
         }
+        let vaultRevocationPending = false;
         for (const accountId of new Set(lapsedBackupVaultAccountIds)) {
             if (canceledBackupVaultLapses.has(accountId)) continue;
             if (!await revokeBackupVaultKeysForAccount(accountId, deps.env)) {
-                throw new Error('backup_vault_b2_key_revocation_pending');
+                vaultRevocationPending = true;
+                warn({ module: 'backup-vault', accountId, reason: 'backup_vault_b2_key_revocation_pending' }, 'Vault write key revocation pending');
             }
         }
-        return result;
+        return { ...result, vaultRevocationPending };
     };
 
     let result: Awaited<ReturnType<typeof apply>>;
@@ -694,6 +697,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     }
     if (deps.recoverAlwaysOnAddOns) {
         for (const snapshot of result.recovery) await deps.recoverAlwaysOnAddOns(snapshot);
+    }
+    if (result.vaultRevocationPending
+        && !(deps.returnCheckoutReceiptWhileVaultRevocationPending && deps.paidCheckout && result.checkoutReceipt)) {
+        throw new Error('backup_vault_b2_key_revocation_pending');
     }
     return { changed: result.changed, ...(result.checkoutReceipt ? { checkoutReceipt: result.checkoutReceipt } : {}) };
 }
