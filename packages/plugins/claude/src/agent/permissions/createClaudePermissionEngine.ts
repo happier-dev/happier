@@ -29,7 +29,8 @@ export type ClaudePermissionEngine = Readonly<{
             requireExplicitApproval?: true;
             allowSessionEditGrant?: false;
             preToolUse?: true;
-            offerSessionEditApproval?: true;
+            useNativePermissionSuggestions?: true;
+            permissionSuggestions?: readonly unknown[];
             onPermissionAbort?: () => void;
         }>,
     ): Promise<PermissionResult>;

@@ -2234,7 +2234,7 @@ export function createClaudeAgentSdkTurnOperations(
         const result = await permissionEngine.canCallTool(toolName, input, {
             ...options,
             ...(sessionContext && !params.executionRunId && currentPermission.agentModeId === CLAUDE_ASK_FIRST_MODE_ID
-                ? { offerSessionEditApproval: true } : {}),
+                ? { useNativePermissionSuggestions: true } : {}),
         });
         if (result.behavior === 'allow' && Array.isArray(result.updatedPermissions)
             && result.updatedPermissions.some((update: unknown) => isRecord(update) && update.type === 'setMode'

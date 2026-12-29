@@ -32,6 +32,8 @@ export function applyUpdatedPermissionsToAllowlist(allowedIdentifiers: { add(ide
     const rec = asRecord(update);
     if (!rec) continue;
     if (rec.type !== 'addRules' || rec.behavior !== 'allow') continue;
+    // Claude owns rules written to its settings and can change or revoke them there.
+    if (rec.destination !== undefined && rec.destination !== 'session') continue;
 
     const rules = asStringArray(rec.rules) ?? (Array.isArray(rec.rules) ? (rec.rules as unknown[]) : null);
     if (!rules || rules.length === 0) continue;

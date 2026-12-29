@@ -160,6 +160,54 @@ it.each(['yolo', 'bypassPermissions'] as const)('waits for the person under Ask 
   } finally { await conversation.dispose(); }
 }));
 
+it('uses the exact project-local rule Claude offers in Ask first', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  let conversation = await openSession(engine, 'Run a command', createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    permissionMode: 'default', permissionModeUpdatedAt: 1,
+    sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
+  }));
+  const command = 'python3 -c "print(671)"';
+  const update = { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: command }],
+    behavior: 'allow', destination: 'localSettings' };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const replay = vendor.replay([{ type: 'control_request', request_id: 'bash-request', request: {
+      subtype: 'can_use_tool', tool_name: 'Bash', display_name: 'Bash',
+      input: { command, description: 'Run harmless Python' }, description: 'Run harmless Python',
+      tool_use_id: 'bash-tool', decision_reason: 'This command requires approval', decision_reason_type: 'other',
+      permission_suggestions: [update],
+    } }]);
+    void replay.catch(() => undefined);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    const choices = Object.values(conversation.pendingAsks)[0]?.nativeChoices?.choices;
+    expect(choices?.filter(choice => choice.scope !== 'once')).toEqual([
+      expect.objectContaining({ scope: 'localPersistent', response: expect.objectContaining({ updatedPermissions: [update] }) }),
+    ]);
+    await conversation.answerNativeChoice(choices!.find(choice => choice.scope === 'localPersistent')!.id);
+    await replay;
+    await vi.waitFor(() => expect(vendor.processes.at(-1)?.written).toContainEqual(expect.objectContaining({
+      type: 'control_response', response: expect.objectContaining({
+        request_id: 'bash-request', response: expect.objectContaining({ behavior: 'allow', updatedPermissions: [update] }),
+      }),
+    })));
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+
+    // Claude still asks when its settings no longer authorize this command.
+    conversation = await conversation.reopen('Run the same command after removing the rule') as typeof conversation;
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    const requestedAgain = vendor.askForTool({ name: 'Bash', input: { command } });
+    void requestedAgain.catch(() => undefined);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    expect(Object.values(conversation.pendingAsks)[0]?.nativeChoices?.choices.every(choice => choice.scope === 'once')).toBe(true);
+    await conversation.answerNativeChoice('allow');
+    expect(await requestedAgain).toBe('allowed');
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+  } finally { await conversation.dispose(); }
+}));
+
 it('remembers an edits-only answer after reopening until the person chooses Ask first again', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
   let conversation = await openSession(engine, 'Revise the draft', createTestMetadata({

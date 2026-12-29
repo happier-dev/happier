@@ -99,6 +99,7 @@ type ControlRequestRecord = Readonly<{
         decision_reason?: string;
         decision_reason_type?: string;
         decision_reason_hook_event?: string;
+        permission_suggestions?: unknown;
     }>;
 }>;
 
@@ -1119,6 +1120,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 ...(agentId ? { agentId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
                 ...(restrictEditGrant ? { allowSessionEditGrant: false } : {}),
+                ...(Array.isArray(record.request.permission_suggestions)
+                    ? { permissionSuggestions: record.request.permission_suggestions } : {}),
             });
         }
         if (record.request.subtype === 'elicitation') {

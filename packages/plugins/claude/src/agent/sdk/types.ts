@@ -99,6 +99,7 @@ export interface CanCallToolCallback {
         signal: AbortSignal;
         requireExplicitApproval?: true;
         allowSessionEditGrant?: false;
+        permissionSuggestions?: readonly unknown[];
         onPermissionAbort?: () => void;
     }): Promise<PermissionResult>;
 }

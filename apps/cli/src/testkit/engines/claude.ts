@@ -185,6 +185,8 @@ export const withClaudeEngine = (
     await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: options?.toolUseId ?? `tool-${id}`, input,
       ...(options?.agentId ? { agent_id: options.agentId } : {}),
       ...(options?.decisionReason ? { decision_reason_type: options.decisionReason } : {}),
+      ...(!options?.decisionReason && ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(name)
+        ? { permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] } : {}),
       // Claude marks both tools this way in every recorded conversation.
       ...(name === 'ExitPlanMode' || name === 'AskUserQuestion' ? { requires_user_interaction: true } : {}) } });
     return await readPermissionAnswer(id);
