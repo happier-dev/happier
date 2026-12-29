@@ -84,6 +84,7 @@ vi.mock('@/session/actions/externalSessions/providerOpsResolution', async (
         defaultRestoreMocks.resolveOccurrenceBoundExternalSessionFollowSurface,
 }));
 
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { ExternalSessionObservationLinkInput } from './resolveExternalSessionObservationLinkInput';
 import { createExternalSessionFollowLeaseManager } from './createExternalSessionFollowLeaseManager';
 import {
@@ -2487,9 +2488,22 @@ describe('startExternalSessionPassiveObservation', () => {
     });
 
     it('honors explicit exact reconciliation while automatic restart restoration is disabled', async () => {
-        const loadCurrentSessionPolicy = vi.fn(async () => ({
-            state: 'active' as const,
-            observation: resolvedInput('session-global-disabled'),
+        const sessionId = 'session-global-disabled';
+        const observation = resolvedInput(sessionId);
+        const loadCurrentSessionPolicy = vi.fn<NonNullable<PassiveObservationParams['loadCurrentSessionPolicy']>>(async () => ({
+            state: 'active',
+            observation,
+            linked: {
+                rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain' }),
+                metadata: {},
+                sessionPath: '/tmp/project',
+                agentId: 'opencode',
+                machineId: 'machine-1',
+                remoteSessionId: observation.link.linkedSource.remoteSessionId,
+                linkGeneration: observation.link.linkGeneration,
+                source: { kind: 'opencodeServer', directory: '/tmp/project' },
+            },
+            credentials: plainCredentials,
         }));
         const restoreFollowPolicy = vi.fn(async () => {});
         const reconcileLink = vi.fn(async () => ({
@@ -2517,7 +2531,7 @@ describe('startExternalSessionPassiveObservation', () => {
         expect(reconcileLink).not.toHaveBeenCalled();
 
         await expect(
-            lifecycle.reconcileSession('session-global-disabled'),
+            lifecycle.reconcileSession(sessionId),
         ).resolves.toEqual({ status: 'settled' });
         expect(loadCurrentSessionPolicy).toHaveBeenCalledOnce();
         expect(restoreFollowPolicy).toHaveBeenCalledOnce();

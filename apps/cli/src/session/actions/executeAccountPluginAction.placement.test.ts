@@ -20,7 +20,7 @@ import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1'
 import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../packages/plugins/triage/src/internalTasks/configuration';
-import { createCredentialedWorkflowRunEncryptionResolver } from '@/daemon/workflows/workflowActionAdmission';
+import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
@@ -1065,8 +1065,9 @@ it.each(['plain', 'e2ee'] as const)('starts a Workflow from an unstarted Task on
             serverId, serverIdentityId: serverId, defaultSessionMachineId: machineId, executionRunTargetMachineId: machineId,
             actionRequestId: '91378551-ae66-4bce-b9f3-6cd3003a1578',
             externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } } as const;
-        const resolveEncryption = createCredentialedWorkflowRunEncryptionResolver({ credentials, serverHttpBaseUrl: endpoint });
-        const recipient = enrolled ? projectVerifiedOtherResourceRecipientV1(enrolled.signedXWingRecipient.binding) : null;
+        const signedRecipient = enrolled?.signedXWingRecipient;
+        if (enrolled && !signedRecipient) throw new Error('Expected an enrolled X-Wing recipient');
+        const recipient = signedRecipient ? projectVerifiedOtherResourceRecipientV1(signedRecipient.binding) : null;
         const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
             runId, ownerAccountId: accountId, visibleTeamId: null, encryptionMode, access: 'owner',
             ownerAccountCurrentness: { mode: encryptionMode, version: 1, contentKeyFingerprint: enrolled?.contentKeyFingerprint ?? null },
@@ -1079,8 +1080,8 @@ it.each(['plain', 'e2ee'] as const)('starts a Workflow from an unstarted Task on
         const runs = createWorkflowAccountRunActionOwner({
             resolveAccountId: async () => accountId,
             resolveEncryption: async signal => {
-                const encryption = await resolveEncryption({ ...context, signal });
-                if (!encryption) throw new Error('Expected admitted Account encryption');
+                const encryption = await resolveAutomationWorkerAccountEncryption({ token, credentials, serverBaseUrl: endpoint, signal });
+                if (encryption.kind !== 'available') throw new Error('Expected admitted Account encryption');
                 return encryption;
             },
             normalizeAbsolutePath: path => path,

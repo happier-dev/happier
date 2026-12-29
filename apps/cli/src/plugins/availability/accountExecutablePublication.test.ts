@@ -10,8 +10,10 @@ import {
     PluginAvailabilityIntentsListActionInputV1Schema,
     PluginAvailabilityUiArtifactPublishActionInputV1Schema,
     type PluginAccountPluginUiArtifactLinkV1,
+    type PluginUiReleaseSlotV1,
 } from '@happier-dev/protocol/plugins/availability';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import type { PluginUiHostedStaticArtifactV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import axios from '@/api/client/credentialAxios';
 import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/install/ui/generatedArtifacts';
 import type { PluginAccountExecutableSource } from '@/plugins/store/registry/currentState';
@@ -43,15 +45,15 @@ it('publishes readable siblings and only fills slots still missing on a later re
             const path = join(installedRoot, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH, relativePath);
             await mkdir(dirname(path), { recursive: true });
             await writeFile(path, bytes);
-            const graph = {
+            const graph: PluginUiHostedStaticArtifactV2 = {
                 artifactId: 'hosted', tier: 'hostedWeb', entry: relativePath, digest,
                 files: [{ relativePath, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
                 builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0',
-            } as const;
-            const slot = {
+            };
+            const slot: PluginUiReleaseSlotV1 = {
                 contributionId: 'panel', artifactId: graph.artifactId, tier: graph.tier, platform: 'web',
                 artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph,
-            } as const;
+            };
             const manifest = createPluginManifestV2Fixture({ id: pluginId, version: '1.0.0', entrypoints: {} });
             const release = normalizePluginReleaseFactsV1({
                 ref: { pluginId, version: manifest.version }, normalizedManifest: manifest,

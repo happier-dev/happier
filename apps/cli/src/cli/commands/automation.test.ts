@@ -68,7 +68,7 @@ async function retainSessionPrWatch(binding: Partial<Pick<PullRequestBinding, 'a
     resolveWorkflow: async () => ({ definition }),
     resolveSession: async () => ({ project: { machineId: 'machine-one', directory: '/repo' }, nativeGoalOwner: false }),
     pullRequests: {
-      listLinks: async () => [{ provider: 'github', ...pullRequest }],
+      listLinks: async () => [{ provider: 'github', ...pullRequest, url: 'https://github.com/happier-dev/happier/pull/42' }],
       attach: async () => undefined,
       removeTrigger: async () => undefined,
       ...binding,
@@ -381,10 +381,10 @@ describe('handleAutomationCommand', () => {
     };
     const neighbor = { ...unreadable, id: 'automation-neighbor' };
     const rows = new Map([[unreadable.id, unreadable], [neighbor.id, neighbor]]);
-    const automations = {
+    const automations: Parameters<typeof createAccountWorkflowTriggerActions>[0]['automations'] = {
       list: unexpectedPersistence, listDetails: unexpectedPersistence,
       get: async (id: string) => rows.get(id) ?? null,
-      create: unexpectedPersistence, reconcile: unexpectedPersistence, delete: async (id: string) => { rows.delete(id); return {}; },
+      create: unexpectedPersistence, reconcile: unexpectedPersistence, delete: async (id: string) => { rows.delete(id); return { ok: true }; },
       pause: async ({ id, templateVersion }: AutomationDefinitionDetail) => {
         const previous = rows.get(id);
         if (!previous || previous.templateVersion !== templateVersion) {
@@ -398,6 +398,7 @@ describe('handleAutomationCommand', () => {
     const triggers = createAccountWorkflowTriggerActions({
       resolveEncryption: async () => ({
         kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: createAccountScopedCryptoMaterialSnapshotV1({
           accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(1) },
         }),
@@ -452,7 +453,7 @@ describe('handleAutomationCommand', () => {
         .rejects.toMatchObject({ code: 'currentness_conflict', details: { revision: watch.revision } });
     } finally { output.restore(); }
     const input = { automationId: watch.automationId, triggerId: watch.triggerId, expectedRevision: watch.revision, patch: { enabled: false } };
-    const requester = { surface: 'agent' as const, actionCaller: { kind: 'session' as const, sessionId: 'different-session' } };
+    const requester = { surface: 'agent' as const, actionCaller: { kind: 'session' as const, sessionId: 'different-session', starterDepth: 0, turnDepth: 0 } };
     await expect(watch.triggers.update(input, requester)).rejects.toMatchObject({ code: 'target_unavailable' });
     const { expectedRevision: _expectedRevision, ...unreviewed } = input;
     await expect(watch.triggers.update(unreviewed, {
