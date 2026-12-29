@@ -1,4 +1,5 @@
 import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentAcpToolNameResolver, AgentExecutionRunConversationRuntimeV1, AgentExecutionRunOpenRequest, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from '../acp/runtimeDeclaration.js';
 import { projectCodeBuddyTerminalEvidence } from '../acp/failures.js';
@@ -61,6 +62,8 @@ async function prepare(request: AgentSessionOpenRequest | AgentExecutionRunOpenR
         },
       } } : {}),
       sessionUpdates: { project: () => null,
+        isInternalAssistantUpdate: (update) => isRecord(update) && isRecord(update._meta)
+          && update._meta['codebuddy.ai/isCompactInternal'] === true,
         projectTerminalEvidence: (evidence) => projectCodeBuddyTerminalEvidence(evidence, { connectedAccount: Boolean(account) }) },
       ...(account ? { models: account.models } : {}) } };
   // The rules of a running process stay as it was started, so a permission that needs others takes a new process.

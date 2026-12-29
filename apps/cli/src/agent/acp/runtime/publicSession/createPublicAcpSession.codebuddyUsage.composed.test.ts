@@ -36,6 +36,15 @@ it('accounts only the completed native CodeBuddy request, retains inference iden
         if (request.method === 'session/new') result = { sessionId: 'native-session' };
         if (request.method === 'session/prompt') {
           turn++;
+          if (turn === 1) {
+            const chunk = (messageId, text, meta) => process.stdout.write(JSON.stringify({
+              jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'native-session', update: {
+                sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text }, _meta: meta,
+              } },
+            }) + '\\n');
+            chunk('compact-internal', 'Internal summary', { 'codebuddy.ai/isCompactInternal': true });
+            chunk('answer', 'Visible answer', { 'codebuddy.ai/isCompactInternal': false });
+          }
           const requestId = 'request-' + turn, userMessageId = 'user-' + turn;
           appendFileSync(${JSON.stringify(file)}, JSON.stringify({ type: 'message', role: 'user', id: userMessageId,
             sessionId: 'native-session', cwd: ${JSON.stringify(directory)}, providerData: { conversationRequestId: requestId } }) + '\\n');
@@ -85,6 +94,8 @@ it('accounts only the completed native CodeBuddy request, retains inference iden
     try {
       await bridge.sendTurnPrompt('first', { localId: 'input-1', turnId: 'host-turn-1' });
       await expect.poll(() => ingests.length).toBe(1);
+      const answerDeltas = events.flatMap(event => event.kind === 'message-delta' && event.channel === 'assistant' ? [event.text] : []);
+      expect(answerDeltas.join('')).toBe('Visible answer');
       const observation = events.find(event => event.kind === 'usage-observed' && event.turnId === 'host-turn-1');
       if (observation?.kind !== 'usage-observed') throw new Error('Missing first-turn usage observation');
       const identity = deriveNativeUsageOverlapIdentity({

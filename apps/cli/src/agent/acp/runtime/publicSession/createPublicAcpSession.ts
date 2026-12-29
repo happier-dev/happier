@@ -2454,6 +2454,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
       : {}),
     ...(sessionUpdates?.readBackgroundReplyId ? { readBackgroundReplyId: sessionUpdates.readBackgroundReplyId } : {}),
+    ...(sessionUpdates?.isInternalAssistantUpdate ? { isInternalAssistantUpdate: sessionUpdates.isInternalAssistantUpdate } : {}),
     ...(nativeChildActivity
       ? { readNativeChildLaunchToolCallId: nativeChildActivity.readContext }
       : options.definition?.sessionUpdates?.readMessageLaunchToolCallId

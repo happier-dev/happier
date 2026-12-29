@@ -470,6 +470,7 @@ export interface AcpBackendOptions {
 
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
   readBackgroundReplyId?: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['readBackgroundReplyId'];
+  isInternalAssistantUpdate?: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['isInternalAssistantUpdate'];
   observeAssistantHistory?: boolean;
   readNativeChildLaunchToolCallId?: (update: unknown) => string | null;
 
@@ -2332,9 +2333,23 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   /** Normalize updates through shared publishers, excluding competing ACP prompt output while a journal continuation owns the turn. */
-  private async handleSessionUpdate(params: SessionNotification, source: 'live' | 'provider' | 'released' = 'live'): Promise<void> {
+  private async handleSessionUpdate(notification: SessionNotification, source: 'live' | 'provider' | 'released' = 'live'): Promise<void> {
     const replayCapture = this.replayCapture;
-    if (replayCapture && params.sessionId !== replayCapture.sessionId) return;
+    if (replayCapture && notification.sessionId !== replayCapture.sessionId) return;
+    let params = notification;
+    const isInternalAssistantUpdate = this.options.isInternalAssistantUpdate;
+    if (isInternalAssistantUpdate) {
+      const candidates = readAcpSessionUpdateCandidates(notification);
+      const visible = candidates.filter(update => asRecord(update)?.sessionUpdate !== 'agent_message_chunk'
+        || !isInternalAssistantUpdate(update));
+      if (visible.length !== candidates.length) {
+        if (visible.length === 0) return;
+        const envelope: MutableSessionNotificationEnvelope = { ...notification };
+        if (Array.isArray(envelope.update)) envelope.update = visible;
+        else envelope.updates = visible;
+        params = envelope as SessionNotification;
+      }
+    }
     if (source === 'live' && !replayCapture && params.sessionId === this.acpSessionId && this.providerTurns) {
       const update = asRecord(params.update);
       if (update && await this.providerTurns.claimLiveUpdate(update)) return;

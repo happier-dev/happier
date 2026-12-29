@@ -412,6 +412,10 @@ other surveyed ACP Agents gain no idle capability merely by sharing usage or
 transcript readers. Finite Execution Runs have no persistent Session idle flow.
 
 The canonical compaction event projector folds lifecycle events into one row.
+ACP definitions can identify a provider-marked internal assistant update via
+`sessionUpdates.isInternalAssistantUpdate`. The host skips it before tracking
+the turn's answer or emitting transcript traffic. The compaction lifecycle
+uses its own events and keeps its existing transcript row.
 The shared attention classifier makes only idle-origin compaction quiet across
 plain and encrypted Sessions: no unread, meaningful list activity, foreground
 turn or ready/push notification. Measured before/after counts remain optional;

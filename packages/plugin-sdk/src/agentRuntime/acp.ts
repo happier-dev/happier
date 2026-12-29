@@ -467,6 +467,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
      * The host keeps it out of the answer and shows it as a separate message in a Session.
      */
     isOutputNotice?(text: string): boolean;
+    /** Recognize a native assistant update that belongs to the program's private bookkeeping. */
+    isInternalAssistantUpdate?(update: unknown): boolean;
     /**
      * Recognize an output notice that interrupts the current tagged assistant message.
      * The host withdraws that draft only when a different tagged message begins in the same segment.
