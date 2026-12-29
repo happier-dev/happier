@@ -169,7 +169,7 @@ describe('saved deployment preview Workflow composition', () => {
             'preview-runtime-link': { targetLinkId: 'child-runtime' } })).toMatchObject({ sha: event.headSha, targetLinkId: 'child-runtime' });
         const canDeploy = (providerVariables: { persisted: boolean; failures: { key: string }[] }) =>
             evaluateWorkflowCondition(deploy!.onlyWhen!, { inputs: {}, resolveWorkspace: async () => { throw new Error('Unexpected workspace'); }, resolveResult: async ({ blockId }) =>
-                blockId === 'preview-data-0' ? { connectionSave: { status: 'complete' } } : { providerVariables } });
+                StrictJsonValueSchema.parse(blockId === 'preview-data-0' ? { connectionSave: { status: 'complete' } } : { providerVariables }) });
         await expect(canDeploy({ persisted: true, failures: [] })).resolves.toBe(true);
         await expect(canDeploy({ persisted: true, failures: [{ key: 'DATABASE_URL' }] })).resolves.toBe(false);
 
@@ -230,8 +230,8 @@ describe('saved deployment preview Workflow composition', () => {
             if (deploy?.kind !== 'action') throw new Error('Missing hosted deployment');
             const canDeploy = (failures: { key: string }[]) => evaluateWorkflowCondition(deploy.onlyWhen!, {
                 inputs: {}, resolveWorkspace: async () => { throw new Error('Unexpected workspace'); },
-                resolveResult: async ({ blockId }) => blockId === 'preview-variables'
-                    ? { providerVariables: { persisted: true, failures } } : {},
+                resolveResult: async ({ blockId }) => StrictJsonValueSchema.parse(blockId === 'preview-variables'
+                    ? { providerVariables: { persisted: true, failures } } : {}),
             });
             await expect(canDeploy([])).resolves.toBe(true);
             await expect(canDeploy([{ key: 'STALE' }])).resolves.toBe(false);
