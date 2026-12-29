@@ -5,11 +5,11 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { buildUsageLimitIssueFingerprint, readUsageLimitIssueFailureIdentity } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
-import { readSessionComposerPresentationTargetAtAddress, requestRegisteredSessionComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { readSessionComposerPresentationTargetAtAddress, requestRegisteredSessionComposerFocus, subscribeSessionComposerPresentationTargets } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
 import { useSessionMessageViewerScope } from '@/components/sessions/transcript/useSessionMessageViewerScope';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { alertComposerError } from '@/components/sessions/composer/alertComposerFailure';
+import { alertComposerActionResultFailure, alertComposerError } from '@/components/sessions/composer/alertComposerFailure';
 import { executePendingRecovery } from '@/components/sessions/pending/executePendingRecovery';
 import { isAgentsAtOnceLimitIssue, isUsageLimitedRuntimeIssue, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -68,6 +68,12 @@ function TurnFailureRecoveryActions({ issue, address, failed, newest }: Readonly
     const seq = failed.transcriptAnchors?.startUserMessageSeq ?? failed.transcriptAnchors?.userMessageSeqs?.[0];
     const input = React.useMemo(() => seq === undefined ? null
         : Object.values(messages).find(message => message.kind === 'user-text' && message.seq === seq) ?? null, [seq, messages]);
+    const readComposerAvailability = React.useCallback(() => {
+        const composer = readSessionComposerPresentationTargetAtAddress(address, { presentedOnly: true });
+        return composer ? (composer.submitDraft ? 'submit' : 'edit') : 'unavailable';
+    }, [address]);
+    const composerAvailability = React.useSyncExternalStore(subscribeSessionComposerPresentationTargets,
+        readComposerAvailability, readComposerAvailability);
     if (!interaction.canSendMessages) return null;
     if (waiting) return !newest || guest ? null : <View style={styles.actions}>
         <RoundButton testID="transcript-turn-failure-stop-another" size="small" display="default" title={t('planLimit.stopAgent')} action={async () => {
@@ -80,19 +86,21 @@ function TurnFailureRecoveryActions({ issue, address, failed, newest }: Readonly
     </View>;
     if (!input || input.kind !== 'user-text') return null;
     const text = input.text;
-    const mountedComposer = readSessionComposerPresentationTargetAtAddress(address);
-    if (!mountedComposer) return null;
+    if (composerAvailability === 'unavailable') return null;
     const chooseModel = presentSessionRuntimeIssue(issue).recoveryAction === 'choose_model';
     const retry = async () => {
-        const composer = readSessionComposerPresentationTargetAtAddress(address);
-        if (!composer?.submitDraft) return;
+        const composer = readSessionComposerPresentationTargetAtAddress(address, { presentedOnly: true });
+        if (!composer?.submitDraft) {
+            alertComposerActionResultFailure({ ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' });
+            return;
+        }
         try {
             // Same composer Send, including its current model and ordinary submitSessionUserMessage admission.
             await composer.submitDraft({ inputTextOverride: text, preserveDraft: true });
         } catch (error) { alertComposerError(error); }
     };
     const edit = () => {
-        const composer = readSessionComposerPresentationTargetAtAddress(address);
+        const composer = readSessionComposerPresentationTargetAtAddress(address, { presentedOnly: true });
         if (!composer) return;
         const snapshot = composer.readSnapshot?.();
         if (!snapshot) return;
@@ -102,7 +110,7 @@ function TurnFailureRecoveryActions({ issue, address, failed, newest }: Readonly
     return <View style={styles.actions}>
         {newest && chooseModel && picker.offered ? <RoundButton testID="transcript-turn-failure-change-model" size="small" display="default"
             title={t('session.providerBinding.chooseModelAction')} onPress={picker.open} /> : null}
-        {newest && mountedComposer.submitDraft ? <RoundButton testID="transcript-turn-failure-retry" size="small" display={chooseModel ? 'secondary' : 'default'}
+        {newest && composerAvailability === 'submit' ? <RoundButton testID="transcript-turn-failure-retry" size="small" display={chooseModel ? 'secondary' : 'default'}
             title={t('session.startFailure.sendAgain')} action={retry} /> : null}
         <View><TextLinkButton testID="transcript-turn-failure-edit" size={newest ? 'row' : 'meta'}
             label={t('session.startFailure.editAndResend')} onPress={edit} /></View>

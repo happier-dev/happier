@@ -3257,6 +3257,7 @@ export function registerSessionComposerPresentationTarget(
  */
 export function readSessionComposerPresentationTargetAtAddress(
     addressRaw: SessionAddress,
+    options?: Readonly<{ presentedOnly?: boolean }>,
 ): (ComposerPresentationTargetRead & Readonly<{
     applyTransaction: (transaction: unknown) => ComposerTransactionResultV1;
 }>) | null {
@@ -3264,11 +3265,12 @@ export function readSessionComposerPresentationTargetAtAddress(
     if (!address) return null;
     const addressKey = sessionAddressKey(address);
     const target = resolveQualifiedSessionTarget(addressKey);
-    if (!target) return null;
+    if (!target || (options?.presentedOnly && !isComposerPresentationTargetPresented(target))) return null;
     const isExactTargetCurrent = (candidate: ComposerPresentationTarget = target): boolean => (
         candidate === target
         && resolveQualifiedSessionTarget(addressKey) === target
         && isComposerPresentationTargetCurrent(target)
+        && (!options?.presentedOnly || isComposerPresentationTargetPresented(target))
     );
     return Object.freeze({
         revision: target.readRevision(),

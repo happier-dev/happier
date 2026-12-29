@@ -124,7 +124,7 @@ describe('MessageView runtime failure rows', () => {
         const code = endpointCause ? 'agent_session_error' : scenario;
         const endpointCode = endpointCause ?? code;
         const { MessageView } = await import('./MessageView');
-        const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
+        const { notifySessionComposerPresentationTargetChanged, registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
         const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
         const credentialRefused = providerErrorCode === 'API_KEY_INVALID';
@@ -158,11 +158,13 @@ describe('MessageView runtime failure rows', () => {
             useSessionTurns: () => [accepted],
         };
         let draft = '';
+        let presented = true;
         const submitted: string[] = [];
         const openActionChip = vi.fn(() => true);
         const unregister = registerSessionComposerPresentationTarget({ serverId: 'home-a', sessionId: 's1' }, {
             readSnapshot: () => ({ revision: 0, ref: { kind: 'session', sessionId: 's1' }, text: draft, references: [], attachments: [], layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true }, state: { focused: false, editable: true, submittable: true, submitting: false, running: false } }),
             readRevision: () => 0, replace: text => { draft = text; return 1; },
+            isPresented: () => presented,
             // The mounted input is the UI boundary; its real submission owner is unchanged.
             submitDraft: async options => { submitted.push(options?.inputTextOverride ?? draft); if (!options?.preserveDraft) draft = ''; return { ok: true, result: {} }; },
             openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
@@ -217,6 +219,16 @@ describe('MessageView runtime failure rows', () => {
                 expect(openActionChip).toHaveBeenCalledWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
             }
             draft = 'Also mention the CLI flag rename.';
+            await act(async () => {
+                presented = false;
+                notifySessionComposerPresentationTargetChanged('s1');
+            });
+            expect(screen.findByTestId('transcript-turn-failure-retry')).toBeNull();
+            expect(screen.findByTestId('transcript-turn-failure-edit')).toBeNull();
+            await act(async () => {
+                presented = true;
+                notifySessionComposerPresentationTargetChanged('s1');
+            });
             await screen.pressByTestIdAsync('transcript-turn-failure-retry');
             expect(draft).toBe('Also mention the CLI flag rename.');
             submitted.length = 0;

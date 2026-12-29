@@ -8173,8 +8173,11 @@ export function useSessionComposerController({
                             browserContextComposerContext.onRemoveAttachment(attachmentId);
                         }
                     };
-                    if (externalSessionOperationShell.blocksNewOperation) return submissionResult;
-                    if (composerInputEffects.readComposerInputLock() !== null) return submissionResult;
+                    if (externalSessionOperationShell.blocksNewOperation || composerInputEffects.readComposerInputLock() !== null) {
+                        // Recovery submits independently of AgentInput's disabled Send control.
+                        if (sendOptions?.preserveDraft) alertComposerActionResultFailure(submissionResult);
+                        return submissionResult;
+                    }
                     reportHomeUnanswered(false);
                     const requestedRedirectTargets = sendOptions?.permissionRedirect;
                     let redirectTargets: readonly PermissionRedirectTarget[] | undefined;

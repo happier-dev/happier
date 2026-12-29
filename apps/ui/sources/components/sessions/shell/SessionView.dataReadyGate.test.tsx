@@ -830,6 +830,18 @@ describe('SessionView (data ready gating)', () => {
             inputLock: { mode: 'editAndSubmit', reasons: ['Review required'] },
         });
 
+        const { Modal } = await import('@/modal');
+        const { readSessionComposerPresentationTargetAtAddress } = await import('../presentation/sessionComposerPresentationTargets');
+        const composer = readSessionComposerPresentationTargetAtAddress({ serverId: account.home.id, sessionId: 's1' });
+        const submitDraft = composer?.submitDraft;
+        if (!submitDraft) throw new Error('expected mounted Session Send');
+        vi.mocked(Modal.alert).mockClear();
+        await act(async () => {
+            await expect(submitDraft({ inputTextOverride: 'Retry the failed turn', preserveDraft: true }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'session_input_target_unavailable' });
+        });
+        expect(Modal.alert).toHaveBeenCalledOnce();
+
         await act(async () => {
             handlers.dispose();
         });
