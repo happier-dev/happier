@@ -50,15 +50,20 @@ export const AccountServiceSelectionForm = React.memo(function AccountServiceSel
     const [url, setUrl] = React.useState('');
     const selection = useAccountServiceSelection(props.onSelect);
     const error = selection.error;
+    const showUrlEditor = showUrlInput && !policy.lock;
+    const errorNotice = error ? (
+        <SurfaceStateCard testID="account-service-url-error" size="line" lineLayout="notice" kind="error"
+            title={error} accessibilitySemantics="alert" />
+    ) : null;
 
     const select = React.useCallback(async (rawUrl: string) => {
         const result = await selection.submit(rawUrl);
         if (result?.kind === 'selected') return;
-        if (result || !rawUrl.trim()) {
+        if (!policy.lock && (result || !rawUrl.trim())) {
             setShowUrlInput(true);
             inputRef.current?.focus();
         }
-    }, [selection.submit]);
+    }, [policy.lock, selection.submit]);
 
     const goBack = React.useCallback(() => {
         selection.cancel();
@@ -101,11 +106,12 @@ export const AccountServiceSelectionForm = React.memo(function AccountServiceSel
                         }}
                         maximumColumns={1}
                     />
+                    {showUrlEditor ? null : errorNotice}
                     <OrganizationPolicyFieldNotice field="accountService" />
                     <OrganizationPolicyInvalidNextStep />
                 </View>
             ) : null}
-            {showUrlInput && !policy.lock ? (
+            {showUrlEditor ? (
                 <StepForm>
                     <StepFieldGroup>
                         <FieldTextInput
@@ -131,15 +137,11 @@ export const AccountServiceSelectionForm = React.memo(function AccountServiceSel
                             returnKeyType="go"
                         />
                     </StepFieldGroup>
-                    {/* What the check found, as the step's notice line (lab: "Can't reach your sign-in service"). */}
-                    {error ? (
-                        <SurfaceStateCard testID="account-service-url-error" size="line" lineLayout="notice" kind="error"
-                            title={error} accessibilitySemantics="alert" />
-                    ) : null}
+                    {errorNotice}
                 </StepForm>
             ) : null}
             <StepActions onBack={goBack}>
-                {showUrlInput && !policy.lock ? (
+                {showUrlEditor ? (
                     <StepPrimaryButton testID="account-service-url-submit" title={t('common.continue')} disabled={policy.disabled}
                         onPress={() => select(url)} />
                 ) : null}
