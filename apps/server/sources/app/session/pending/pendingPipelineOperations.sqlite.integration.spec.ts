@@ -6,8 +6,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerSessionMessageRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { eventRouter } from '@/app/events/eventRouter';
-import { publishAcceptedPendingSettlement } from './publishPendingSettlement';
+import { publishAcceptedPendingSettlement, publishPendingInputAdmissionSettlement } from './publishPendingSettlement';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams';
 import { createPlannedSessionTeamCredentialFixture } from '@/app/teams/credentials/sessionBinding.testkit';
 import { readSessionMemoryPushedFactsV1 } from '@happier-dev/protocol/changes';
@@ -64,7 +66,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         return { owner, machine, session };
     }
 
-    it('resolves the live Message Action reference after provider acceptance', async () => {
+    it.each(['text', 'picture-only'] as const)('resolves a live %s Message Action reference before and after provider acceptance', async kind => {
         const { owner, machine, session } = await placedSession();
         const socket = createFakeSocket() as unknown as Socket;
         const presence = createSessionPublisherPresence();
@@ -76,38 +78,65 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         const localId = randomUUID();
         const turnId = randomUUID();
         const context = { actorUserId: owner.id, sessionId: session.id };
-        const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Follow-up prompt' } } } as const;
+        const picture = buildUploadedAttachment({
+            id: 'uploaded-picture', name: 'Screenshot.png', mimeType: 'image/png',
+            path: 'uploads/Screenshot.png', sizeBytes: 42,
+            attachmentHandle: { v: 1, sessionId: session.id, id: 'picture-storage-handle' },
+        });
+        const content = { t: 'plain', v: { role: 'user',
+            content: { type: 'text', text: kind === 'text' ? 'Follow-up prompt' : 'Agent-facing input' },
+            ...(kind === 'picture-only' ? { meta: {
+                displayText: formatInlineReferenceTokenV1({ label: 'Image #1', ref: `attachment:${picture.id}` }),
+                ...buildAttachmentMessageMeta([picture]),
+            } } : {}),
+        } } as const;
 
         expect(await enqueuePendingMessage({ ...context, authentication, localId, messageRole: 'user',
             requestedAction: { v: 1, kind: 'send_now' }, content })).toMatchObject({ ok: true, didWrite: true });
         expect(await materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: 'provider',
             deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true });
-        expect(await settlePendingInputAdmission({ ...context, publisherAuthority, localId,
-            decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
-        expect(await applySessionTurnMutation({ ...context, authentication, mutation: {
-            v: 1, sessionId: session.id, mutationId: randomUUID(), action: 'begin', turnId, observedAt: Date.now(),
-        } })).toMatchObject({ ok: true, didApply: true });
+        const admitted = await settlePendingInputAdmission({ ...context, publisherAuthority, localId,
+            decision: { kind: 'admit', finalContent: content } });
+        expect(admitted).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        if (!admitted.ok || !admitted.message) throw new Error('Expected admission to publish the transcript input');
+        const messageId = admitted.message.id;
 
-        const delivery = { kind: 'newTurn', turnId } as const;
-        const result = await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId, acceptedTurn: delivery,
-            acceptedDelivery: { t: 'plain', v: { v: 1, acceptedAtMs: Date.now(), delivery } } });
-        if (!result.ok || !result.didResolve || !result.message) throw new Error('Expected the input to reach the transcript');
         const emit = vi.spyOn(eventRouter, 'emitUpdate');
-        try {
-            await publishAcceptedPendingSettlement({ ...context, result });
-            const messageId = result.message.id;
+        function readPublishedReference() {
             const update = emit.mock.calls.map(([event]) => event.payload.body).find(body =>
                 (body.t === 'new-message' || body.t === 'message-updated') && body.delivery === 'full' && body.message.id === messageId);
             if (!update || !('message' in update) || !update.message?.messageActionReference) {
                 throw new Error('Expected the live transcript update to carry the Message Action reference');
             }
-            const reference = update.message.messageActionReference;
+            return update.message.messageActionReference;
+        }
+        try {
+            await publishPendingInputAdmissionSettlement({ ...context, result: admitted });
+            const admittedReference = readPublishedReference();
+
             await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
-                const response = await app.inject({ method: 'POST',
-                    url: `/v1/sessions/${session.id}/messages/action-reference/resolve`,
-                    headers: { 'x-test-user-id': owner.id }, payload: reference });
-                expect(response.statusCode).toBe(200);
-                expect(response.json()).toMatchObject({ status: 'available', message: { messageId, messageRole: 'user' } });
+                async function resolveReference(reference: typeof admittedReference) {
+                    const response = await app.inject({ method: 'POST',
+                        url: `/v1/sessions/${session.id}/messages/action-reference/resolve`,
+                        headers: { 'x-test-user-id': owner.id }, payload: reference });
+                    expect(response.statusCode).toBe(200);
+                    return response.json();
+                }
+                const available = { status: 'available', message: { messageId, messageRole: 'user' } };
+                expect(await resolveReference(admittedReference)).toMatchObject(available);
+                expect(await applySessionTurnMutation({ ...context, authentication, mutation: {
+                    v: 1, sessionId: session.id, mutationId: randomUUID(), action: 'begin', turnId,
+                    startingInputId: localId, observedAt: Date.now(),
+                } })).toMatchObject({ ok: true, didApply: true });
+                expect(await resolveReference(admittedReference)).toMatchObject(available);
+
+                const delivery = { kind: 'newTurn', turnId } as const;
+                const delivered = await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId, acceptedTurn: delivery,
+                    acceptedDelivery: { t: 'plain', v: { v: 1, acceptedAtMs: Date.now(), delivery } } });
+                expect(delivered).toMatchObject({ ok: true, didResolve: true, message: { id: messageId } });
+                emit.mockClear();
+                await publishAcceptedPendingSettlement({ ...context, result: delivered });
+                expect(await resolveReference(readPublishedReference())).toMatchObject(available);
             });
         } finally {
             emit.mockRestore();
