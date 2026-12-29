@@ -272,17 +272,21 @@ export function AgentRegistryDetail(
       target?.kind === 'can_run' && target.target
         ? agent.distributions.binary?.[target.target]
         : undefined;
-    const fileName = asset
-      ? decodeURIComponent(
-          new URL(asset.archiveUrl).pathname.split('/').pop() ?? '',
-        )
-      : null;
+    if (!asset) return null;
+    const archiveUrl = new URL(asset.archiveUrl);
+    const basename = archiveUrl.pathname.split('/').pop() ?? '';
+    let fileName = basename;
+    try {
+      fileName = decodeURIComponent(basename);
+    } catch {
+      // Keep the published basename when its escaped bytes are not valid UTF-8.
+    }
     return fileName
       ? {
           title: t('capabilities.agentAdd.detail.installsArchive', {
             file: fileName,
           }),
-          body: `${t('capabilities.agentAdd.confirm.source', { host: new URL(asset!.archiveUrl).host })} ${t('capabilities.agentAdd.detail.installsArchiveBody')}`,
+          body: `${t('capabilities.agentAdd.confirm.source', { host: archiveUrl.host })} ${t('capabilities.agentAdd.detail.installsArchiveBody')}`,
         }
       : null;
   })();

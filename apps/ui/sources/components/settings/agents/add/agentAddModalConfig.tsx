@@ -515,8 +515,11 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
               ...(row.summary.problem ? { disabledReason: t('capabilities.agentAdd.detail.unsupportedEntry') } : {}),
               onPress: async () => {
                 if (row.summary.problem || currentDraft(row) !== draft) return null;
+                const target = targetSelection.selectedTarget;
                 openPluginReview(buildPluginListingRoute('settings', { sourceId: row.summary.sourceId,
-                  itemId: row.summary.itemId, ...plugin }));
+                  itemId: row.summary.itemId, ...plugin }, null, target
+                  ? { serverId: target.serverIdentityId, machineId: target.machineId }
+                  : null));
                 return null;
               },
             },

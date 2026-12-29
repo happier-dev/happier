@@ -100,6 +100,33 @@ it('renders local control from the current Agent declaration for a managed Kimi 
     expect(badges.find((item: { id: string }) => item.id === 'resume')).toMatchObject({ status: 'positive' });
 });
 
+it('opens a Provider from Agents on the selected computer even when Providers has a different saved selection', async () => {
+    const { installBundledProviderDeclarationsRpcBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
+    const { readMachineAdministrationTargetRouteParams } = await import('@/sync/domains/machines/administration/targetSelection');
+    const providerKey = 'happier.provider.deepseek/deepseek';
+    installBundledProviderDeclarationsRpcBoundary(daemon, {}, { contributionKeys: [providerKey] });
+    const describe = daemon.state.interceptors.get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)!;
+    daemon.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async (request, next) =>
+        request.machineId === 'agent-studio' ? await describe(request, next)
+            : DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {}, familiesById: {} },
+            }));
+    const serverIdentityId = 'srv_agent_provider_route';
+    const { serverId } = await account.restore({ serverIdentityId,
+        machines: ['agent-studio', 'provider-laptop'].map(id => createMachineFixture({ id, activeAt: Date.now() })) });
+    await account.selectMachine(serverId, 'agent-studio', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents);
+    await account.selectMachine(serverId, 'provider-laptop', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers);
+    const screen = await renderInCollectionLayout(<AppPaneProvider><AgentSettingsIndex /></AppPaneProvider>, 'split');
+    const provider = `settings-agents-home.models.provider.${providerKey}`;
+    await vi.waitFor(() => expect(screen.findByTestId(provider)).not.toBeNull());
+    await screen.pressByTestIdAsync(provider);
+    const route = new URL(navigation.push.mock.lastCall?.[0], 'https://app.test');
+    expect(route.pathname).toBe('/(app)/settings/providers/new');
+    expect(route.searchParams.get('contributionKey')).toBe(providerKey);
+    expect(readMachineAdministrationTargetRouteParams(Object.fromEntries(route.searchParams)))
+        .toEqual({ serverIdentityId, machineId: 'agent-studio' });
+});
+
 it.each(['none', 'offline'] as const)('keeps the Agents root reachable with %s Machine availability and returns there from an explicit detail', async availability => {
     await account.restore({ serverIdentityId: 'srv_agent_home', machines: availability === 'offline'
         ? [createMachineFixture({ id: 'offline-agent-home', active: false, activeAt: 0 })] : [] });

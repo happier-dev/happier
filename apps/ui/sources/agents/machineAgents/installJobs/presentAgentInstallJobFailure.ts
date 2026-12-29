@@ -1,4 +1,5 @@
 import { t } from '@/text';
+import type { RegistryAgentInstallFailureV1 } from '@happier-dev/protocol/acp/catalog/registry/registryInstallActionV1';
 import type { MachineTargetV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MachineAgentJob } from '../machineAgentTypes';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
@@ -51,6 +52,10 @@ export function presentAgentInstallJobRpcFailure(error: unknown): Readonly<{
     }
     const body = t('agentInstallJob.jobMissingBody');
     return { code, title: t('agentInstallJob.jobUnavailable'), body: error instanceof AgentInstallJobRpcError ? `${body} (${reason ?? code})` : body };
+}
+
+export function presentRegistryAgentMachineInstallFailure(failure: RegistryAgentInstallFailureV1) {
+    return presentAgentInstallJobRpcFailure(AgentInstallJobRpcError.fromFailure({ ...failure, error: null }));
 }
 
 /** Display uncertainty is not a daemon installer outcome. */

@@ -13,7 +13,10 @@ installPromptRegistriesCommonModuleMocks({
     storage: original => original(),
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
     text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
-        translate: (key, params) => typeof params?.machines === 'string' ? `${key}(${params.machines})` : key,
+        translate: (key, params) => {
+            const detail = params?.machines ?? params?.file ?? params?.version;
+            return typeof detail === 'string' ? `${key}(${detail})` : key;
+        },
     }),
 });
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
@@ -52,26 +55,38 @@ function observeReads() {
     return calls;
 }
 
-async function setup(suffix: string, definitions: readonly AcpBackendDefinitionV1[] = [], registryAgentId?: string) {
-    const sourceUrl = `https://agent-add-${suffix}.test/plugins.json`;
+async function setup(suffix: string, definitions: readonly AcpBackendDefinitionV1[] = [], registryAgentId?: string,
+    options?: { archiveUrl?: string; serverIdentityId?: string; machineReads?: boolean }) {
+    const homeUrl = `https://agent-add-${suffix}.test`;
+    const sourceUrl = `${homeUrl}/plugins.json`;
     const plugins = createRegistryPluginCatalogFixture({ sourceUrl, entries: [{ pluginId: 'sample.agent', title: 'Plugin Agent' }] });
     const curated = createRegistryPluginCatalogFixture({ sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, kind: 'curated', entries: [] });
-    const agents = Array.from({ length: 100 }, (_, index) => ({ id: `agent-${index}`, name: `Agent ${index}`, version: '1.2.3',
+    type RegistryFixtureAgent = { id: string; name: string; version: string; description: string; distribution: {
+        npx?: { package: string; args: string[] }; binary?: Record<string, { archive: string; cmd: string; args: string[] }>;
+    } };
+    const agents = Array.from<unknown, RegistryFixtureAgent>({ length: 100 }, (_, index) => ({ id: `agent-${index}`, name: `Agent ${index}`, version: '1.2.3',
         description: 'An executable coding agent.', distribution: { npx: { package: `agent-${index}@1.2.3`, args: ['--acp'] } } }));
     if (registryAgentId) agents.unshift({
         id: registryAgentId, name: 'Goose', version: '1.78.2', description: 'An executable coding agent.',
         distribution: { npx: { package: 'registry-acp-fixture@1.78.2', args: ['--acp'] } },
     });
+    if (options?.archiveUrl) agents[0]!.distribution = { binary: {
+        'linux-x86_64': { archive: options.archiveUrl, cmd: './agent-0', args: ['--acp'] },
+    } };
     let acpContent: unknown = { t: 'plain', v: { v: 1, definitions } };
     let acpRevision = 1;
     let acpWrites = 0;
     let pendingAck: Promise<void> | null = null;
     let pendingPluginRead: Promise<void> | null = null;
-    const fixture = await createPlainPromptLibraryCatalogHomeFixture(`https://agent-add-${suffix}.test`, {
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(homeUrl, {
         key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{ id: plugins.source.id, title: 'Plugin Agents',
             format: 'happier-catalog', kinds: ['agent', 'plugin'], url: sourceUrl, enabled: true, addedAt: 1 }] },
     }, 'updated', {
         handleRequest: async (path, init) => {
+            if (options?.machineReads && path.startsWith('/v1/machines/')) {
+                const { createPlainMachineReadHttpResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+                return createPlainMachineReadHttpResponseFixture(path, init);
+            }
             if (path === '/plugins.json') { await pendingPluginRead; return Response.json(plugins); }
             if (path !== '/v1/account/entity-rows/acp') return null;
             if (init?.method !== 'POST') return Response.json({ status: 'present', revision: acpRevision, content: acpContent });
@@ -87,8 +102,17 @@ async function setup(suffix: string, definitions: readonly AcpBackendDefinitionV
             : url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL ? Response.json(curated)
                 : url.startsWith('https://registry.npmjs.org/-/v1/search') ? Response.json({ total: 0, objects: [] }) : null,
     });
+    if (options?.serverIdentityId) {
+        const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+        await setServerProfileIdentityForUrl(homeUrl, options.serverIdentityId, fixture.home.id);
+        await fixture.hydrateAccountSettings();
+    }
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
-    return { fixture, plugins, acpWrites: () => acpWrites, acpContent: () => acpContent, holdAcpAck: (pending: Promise<void> | null) => { pendingAck = pending; },
+    return { fixture, plugins, publishAgentVersion: (version: string) => {
+        agents[0]!.version = version;
+        const npm = agents[0]!.distribution.npx;
+        if (npm) npm.package = `agent-0@${version}`;
+    }, acpWrites: () => acpWrites, acpContent: () => acpContent, holdAcpAck: (pending: Promise<void> | null) => { pendingAck = pending; },
         holdPluginRead: (pending: Promise<void> | null) => { pendingPluginRead = pending; } };
 }
 
@@ -205,7 +229,26 @@ it.each(['available', 'missing pin', 'withdrawn source'] as const)('uses an exac
 });
 
 it('routes an Agent-browse Plugin payload to its exact existing review and never invokes ACP setup', async () => {
-    const { plugins } = await setup('plugin');
+    const serverId = 'srv_agent_plugin_review';
+    const { plugins } = await setup('plugin', [], undefined, { serverIdentityId: serverId });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { writeMachineAdministrationTargetPreferenceToDevice } = await import('@/sync/domains/state/machineAdministrationUiState');
+    const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { readStoreMachineRoute } = await import('../../plugins/model/pluginsSurfaceRoutes');
+    const scope = storage.getState().settingsScope;
+    if (!scope) throw new Error('Expected the mounted Account');
+    const target = { serverIdentityId: serverId, machineId: 'agent-studio' };
+    await act(async () => {
+        await publishMachineInventoryForTest({ serverId, accountId: scope.accountId },
+            [target.machineId, 'plugin-laptop'].map(id => createHydratedPlainMachineFixture({
+                id, accountId: scope.accountId, machine: { activeAt: Date.now() },
+            })));
+        writeMachineAdministrationTargetPreferenceToDevice(scope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents, target);
+        writeMachineAdministrationTargetPreferenceToDevice(scope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins,
+            { ...target, machineId: 'plugin-laptop' });
+    });
     promptRegistriesRouterPushSpy.mockClear();
     const calls = observeReads();
     const modal = await mount({ ...callbacks(), ...{ initialSelection: { sourceId: plugins.source.id, itemId: 'sample.agent', version: '1.2.3' } } });
@@ -218,6 +261,8 @@ it('routes an Agent-browse Plugin payload to its exact existing review and never
     expect(promptRegistriesRouterPushSpy).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({
         sourceId: plugins.source.id, itemId: 'sample.agent', pluginId: 'sample.agent', version: '1.2.3',
     }) }));
+    expect(readStoreMachineRoute(promptRegistriesRouterPushSpy.mock.lastCall?.[0]?.params ?? {}))
+        .toEqual({ serverId, machineId: target.machineId });
     expect(modal.onAddedStay.mock.calls.filter(([id]) => typeof id === 'string')).toHaveLength(0);
     expect(calls.filter(call => call.action === 'registries.items.list')).toHaveLength(0);
     expect(calls.filter(call => call.action.startsWith('agents.acp.') || call.action === 'plugins.install')).toHaveLength(0);
@@ -495,6 +540,30 @@ it('offers first use when every compatible machine is offline, including a reque
     expect(onDraft.mock.lastCall?.[0].choice).toBe('firstUse');
 });
 
+it('keeps Add usable for a matching computer when the archive filename cannot be decoded', async () => {
+    const { fixture } = await setup('encoded-archive', [], undefined, {
+        archiveUrl: 'https://downloads.example.test/agent-%E9.tar.gz',
+    });
+    const serverId = fixture.home.id;
+    const { createHydratedPlainMachineFixture, createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const accountId = storage.getState().profileScope?.accountId;
+    if (!accountId) throw new Error('Expected the mounted Account');
+    const metadata = createMachineFixture().metadata!;
+    await act(async () => publishMachineInventoryForTest({ accountId, serverId }, [
+        createHydratedPlainMachineFixture({ id: 'linux-studio', accountId, machine: {
+            activeAt: Date.now(), metadata: { ...metadata, platform: 'linux', arch: 'x64' },
+        } }),
+    ]));
+    const modal = await mount({ ...callbacks(), sourceId: ACP });
+    await waitForHomeGovernance(() => expect(modal.config().catalog.items).toHaveLength(100));
+    await modal.measure(1080);
+    await waitForHomeGovernance(() =>
+        expect(modal.config().detailFooter(modal.config().catalog.items[0]).primary.disabledReason).toBeUndefined());
+    expect(modal.screen.getTextContent()).toContain('capabilities.agentAdd.detail.installsArchive(agent-%E9.tar.gz)');
+});
+
 function registryAgentWithUpdate() {
     return AcpBackendDefinitionV1Schema.parse({
         id: 'agent-0', name: 'agent-0', title: 'Agent 0',
@@ -555,6 +624,129 @@ it('names only the affected computers beside the registry Agent Update button', 
         && typeof node.props.subtitle === 'string')[0];
     expect(versionRow?.props.subtitle).toContain('Studio');
     expect(versionRow?.props.subtitle).not.toMatch(/Laptop|Travel/);
+});
+
+it('names the computer and refusal when updating a registry Agent partially succeeds', async () => {
+    const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+    const { buildConfiguredAcpAgentSelectionV1 } = await import('@happier-dev/protocol/agents/executionTargetV1');
+    const { createHydratedPlainMachineFixture, createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+    const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { Modal } = await import('@/modal');
+    const { RegistryAgentDetailScreen } = await import('../detail/RegistryAgentDetailScreen');
+    const definition = registryAgentWithUpdate();
+    const item = {
+        agentId: buildConfiguredAcpAgentSelectionV1(definition.id).agentId,
+        definitionId: definition.id, title: definition.title, installed: true, version: '1.0.0', latestVersion: '1.2.3',
+        update: { supported: true, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+        platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+        dependencies: [],
+    } as const;
+    const studio = 'partial-update-studio';
+    const laptop = 'partial-update-laptop';
+    const started: string[] = [];
+    const projections = new Set<string>();
+    const homeUrl = 'https://agent-add-partial-update.test';
+    const serverId = 'srv_partial_registry_update';
+    installDisconnectedServerSocketBoundary((socket, url) => {
+        if (url && new URL(url).origin !== homeUrl) return;
+        socket.connect = () => {
+            socket.connected = true;
+            for (const listener of socket.listeners('connect')) listener();
+            return socket;
+        };
+        socket.emitWithAck = async (event, payload: { method: string; params: unknown }) => {
+            if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
+            const separator = payload.method.indexOf(':');
+            const machine = payload.method.slice(0, separator);
+            const method = payload.method.slice(separator + 1);
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                projections.add(machine);
+                if (machine === laptop) return { ok: false, error: 'Machine inventory unavailable' };
+                return { ok: true, result: { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {} } } };
+            }
+            if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+                return { ok: true, result: { protocolVersion: 1, results: { 'tool.acpAgentInventory': {
+                    ok: true, checkedAt: Date.now(), data: { items: [{ ...item, managed: true, fit: { kind: 'can_run', via: 'npm' } }] },
+                } } } };
+            }
+            if (method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START) {
+                started.push(machine);
+                return { ok: true, result: { ok: true, jobId: 'updated-studio', executionScope: 'machine' } };
+            }
+            throw new Error(`Unexpected Machine RPC: ${method}`);
+        };
+    });
+    onTestFinished(() => { installDisconnectedServerSocketBoundary(); });
+    const boundary = await setup('partial-update', [definition], undefined, { serverIdentityId: serverId, machineReads: true });
+    const scope = storage.getState().settingsScope;
+    if (!scope) throw new Error('Expected the mounted Account');
+    const now = Date.now();
+    const metadata = createMachineFixture().metadata!;
+    await act(async () => {
+        await publishMachineInventoryForTest(scope, [
+            createHydratedPlainMachineFixture({ id: studio, accountId: scope.accountId,
+                machine: { activeAt: now, metadata: { ...metadata, displayName: 'Studio' } } }),
+            createHydratedPlainMachineFixture({ id: laptop, accountId: scope.accountId,
+                machine: { activeAt: now, metadata: { ...metadata, displayName: 'Laptop' } } }),
+        ]);
+        for (const machineId of [studio, laptop]) {
+            machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machineId), {
+                status: 'ready', lastCheckedAt: now, items: [{ ...item, dependencies: [] }],
+            });
+        }
+    });
+    const screen = await renderSettingsView(<RegistryAgentDetailScreen definition={definition} />);
+    const update = 'settings.agents.registryDetail.source:update';
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(update)).not.toBeNull();
+        expect(screen.findAll(node => typeof node.props.subtitle === 'string'
+            && node.props.subtitle.includes('Laptop') && node.props.subtitle.includes('Studio')).length).toBeGreaterThan(0);
+    });
+    vi.mocked(Modal.alert).mockClear();
+    await screen.pressByTestIdAsync(update);
+    await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledOnce());
+    expect(projections, JSON.stringify({ writes: boundary.acpWrites(), alert: vi.mocked(Modal.alert).mock.lastCall?.[1] }))
+        .toEqual(new Set([studio, laptop]));
+    expect(started).toEqual([studio]);
+    expect(boundary.acpContent()).toMatchObject({ v: { definitions: [{ launch: { version: '1.2.3' } }] } });
+    const message = vi.mocked(Modal.alert).mock.lastCall?.[1];
+    expect(message).toContain('Laptop');
+    expect(message).toContain('machine_agent_inventory_unavailable');
+    expect(message).not.toContain('Studio');
+});
+
+it('can check again in place after the offered registry version disappears before approval', async () => {
+    const definition = registryAgentWithUpdate();
+    const boundary = await setup('obsolete-update', [definition]);
+    const { storage } = await import('@/sync/domains/state/storage');
+    await act(async () => {
+        storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: { v: 1, actions: {
+            'agents.acp.backends.installFromRegistry': { approvalRequiredSurfaces: ['ui'] },
+        } } } });
+    });
+    const { Modal } = await import('@/modal');
+    const { RegistryAgentDetailScreen } = await import('../detail/RegistryAgentDetailScreen');
+    const screen = await renderSettingsView(<RegistryAgentDetailScreen definition={definition} />);
+    const source = 'settings.agents.registryDetail.source';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`${source}:update`)).not.toBeNull());
+    vi.mocked(Modal.alert).mockClear();
+    const confirm = vi.mocked(Modal.confirm);
+    confirm.mockImplementationOnce(async () => {
+        boundary.publishAgentVersion('1.3.0');
+        return true;
+    });
+    await screen.pressByTestIdAsync(`${source}:update`);
+    await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalled());
+    expect(boundary.acpWrites()).toBe(0);
+    expect(boundary.acpContent()).toMatchObject({ v: { definitions: [{ launch: { version: '1.0.0' } }] } });
+    await screen.pressByTestIdAsync(`${source}:checkNow`);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('1.3.0'));
+    expect(boundary.acpContent()).toMatchObject({ v: { definitions: [{ launch: { version: '1.0.0' } }] } });
 });
 
 it.each(['default', 'allow', 'decline'] as const)('updates a registry Agent using the saved Action policy (%s)', async (decision) => {

@@ -3,6 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
+  HappierFormActions,
   HappierPressable,
   happierPageTextMetrics,
 } from '@happier-dev/plugin-ui/presentation';
@@ -117,6 +118,18 @@ export function AgentSourceAndUpdatesSection(
     ? areAgentRegistryChecksumsPublished(archive.assetsByPlatform)
     : false;
 
+  const checkButton = (
+    <RoundButton
+      testID={`${props.testID}:checkNow`}
+      size="small"
+      display="inverted"
+      title={check.failed ? t('common.retry') : t('settingsAgents.detailPage.checkNow')}
+      leading={<Icon name="arrow-clockwise" size={14} color={theme.colors.text.secondary} />}
+      loading={check.checking}
+      disabled={check.checking}
+      onPress={props.onCheckNow}
+    />
+  );
   return (
     <ItemGroup
       testID={props.testID}
@@ -177,39 +190,21 @@ export function AgentSourceAndUpdatesSection(
         subtitleLines={0}
         rightElement={
           latest && props.onUpdate ? (
-            <RoundButton
-              testID={`${props.testID}:update`}
-              size="small"
-              display="secondary"
-              title={t('settingsAgents.detailPage.updateTo', {
-                version: latest,
-              })}
-              loading={props.updating}
-              disabled={props.updating}
-              onPress={() => props.onUpdate?.(latest)}
-            />
-          ) : (
-            <RoundButton
-              testID={`${props.testID}:checkNow`}
-              size="small"
-              display="inverted"
-              title={
-                check.failed
-                  ? t('common.retry')
-                  : t('settingsAgents.detailPage.checkNow')
-              }
-              leading={
-                <Icon
-                  name="arrow-clockwise"
-                  size={14}
-                  color={theme.colors.text.secondary}
-                />
-              }
-              loading={check.checking}
-              disabled={check.checking}
-              onPress={props.onCheckNow}
-            />
-          )
+            <HappierFormActions>
+              {checkButton}
+              <RoundButton
+                testID={`${props.testID}:update`}
+                size="small"
+                display="secondary"
+                title={t('settingsAgents.detailPage.updateTo', {
+                  version: latest,
+                })}
+                loading={props.updating}
+                disabled={props.updating}
+                onPress={() => props.onUpdate?.(latest)}
+              />
+            </HappierFormActions>
+          ) : checkButton
         }
         rightElementOutsidePressable
         accessoryLayout="adaptive"
