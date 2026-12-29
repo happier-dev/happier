@@ -19,7 +19,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { findDirectOriginals, readDirectHomeCopies, type DirectOriginal } from '@/sync/domains/session/retention/directHomeCopies';
-import { writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
+import { dismissHomeCopies } from '@/sync/domains/session/retention/leavingFootDismissal';
 import { storage } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -169,9 +169,9 @@ function HomeCopiesSheet(props: CustomModalInjectedProps & Readonly<{ account: S
         }
     })(), { tag: 'HomeCopiesSheet.delete' }), [account, accountId, mark, serverId]);
     const keep = React.useCallback(() => {
-        writeLeavingFootDismissal(serverId, { homeCopies: true });
+        dismissHomeCopies(account.scope);
         onClose();
-    }, [onClose, serverId]);
+    }, [account, onClose]);
 
     return <HomeCopiesReview setChrome={props.setChrome} onClose={onClose} home={home} phase={phase} copies={copies}
         onRetry={load} onDelete={remove} onKeep={keep} />;

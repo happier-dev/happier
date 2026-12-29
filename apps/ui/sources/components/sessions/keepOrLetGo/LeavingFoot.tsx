@@ -19,11 +19,12 @@ import { useHomeSentenceLabel } from '@/components/settings/server/homeDisplayNa
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readLeavingSessionPolicy, useLeavingSessionsValue, type LeavingSessionsEntry } from '@/sync/domains/session/retention/leavingSessionsResource';
-import { useLeavingFootDismissal, writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
+import { dismissHomeCopies, useHomeCopiesDismissal, useLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useMachineListForServerSelection } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useMachineListForServerSelection } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
@@ -125,7 +126,14 @@ function LocalHistoryLeavingFoot({ serverId }: Readonly<{ serverId: string }>) {
 }
 
 /** Told once, to a person who comes from 0.2: their "Direct" Sessions also have a copy on this Home. */
-function HomeCopiesFoot({ serverId }: Readonly<{ serverId: string }>) {
+function AccountHomeCopiesFoot({ serverId }: Readonly<{ serverId: string }>) {
+    const scope = useActiveServerAccountScope(serverId);
+    const dismissed = useHomeCopiesDismissal(scope);
+    return scope && !dismissed ? <HomeCopiesFoot scope={scope} /> : <LocalHistoryLeavingFoot serverId={serverId} />;
+}
+
+function HomeCopiesFoot({ scope }: Readonly<{ scope: ServerAccountScope }>) {
+    const { serverId } = scope;
     const hasCopies = useHasHomeCopies(serverId);
     const home = useHomeSentenceLabel(getServerProfileById(serverId));
     if (!hasCopies) return <LocalHistoryLeavingFoot serverId={serverId} />;
@@ -137,7 +145,7 @@ function HomeCopiesFoot({ serverId }: Readonly<{ serverId: string }>) {
             <RoundButton size="small" display="inverted" title={t('keepOrLetGo.review')}
                 onPress={showHomeCopiesSheet} testID="home-copies-foot-review" />
             <IconButton variant="plain" iconName="x" size={24} accessibilityLabel={t('keepOrLetGo.dismiss')}
-                onPress={() => writeLeavingFootDismissal(serverId, { homeCopies: true })} testID="home-copies-foot-dismiss" />
+                onPress={() => dismissHomeCopies(scope)} testID="home-copies-foot-dismiss" />
         </FootArrival>
     );
 }
@@ -223,7 +231,7 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
         );
     }
 
-    return dismissal?.homeCopies ? <LocalHistoryLeavingFoot serverId={serverId} /> : <HomeCopiesFoot serverId={serverId} />;
+    return <AccountHomeCopiesFoot serverId={serverId} />;
 });
 
 function renderMachineFoot(count: number | null, machineName: string | null, onReview?: () => void, onRetry?: () => void) {

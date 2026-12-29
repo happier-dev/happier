@@ -13,7 +13,7 @@ import { createRootLayoutFeaturesResponse, renderScreen } from '@/dev/testkit';
 import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { alwaysOnAccountPlanFixture } from '@/dev/testkit/fixtures/alwaysOnAccountPlan';
@@ -140,6 +140,45 @@ describe('LeavingFoot', () => {
             }
         };
     }
+
+    it('remembers the Direct copy dismissal for the current Account on a shared Home', async () => {
+        const { serverId } = getActiveServerSnapshot();
+        const accountA = { serverId, accountId: 'direct-copy-a' };
+        const accountB = { serverId, accountId: 'direct-copy-b' };
+        const binding = await activateStorageAccountScope(accountA);
+        const previousRows = storage.getState().sessionListRowsByServerId;
+        const showAccount = async (account: typeof accountA) => act(async () => {
+            const row = createSessionListRenderableSessionFixture({
+                id: account.accountId,
+                currentStorageState: 'hosted',
+                metadata: { path: '/project', externalSessionV1: {
+                    v: 1, agentId: 'opencode', machineId: 'machine-1', remoteSessionId: account.accountId,
+                    linkedAtMs: 1, source: { kind: 'opencodeServer', directory: '/project' },
+                } },
+            });
+            storage.setState({
+                profileScope: account,
+                sessionListRowsByServerId: { ...previousRows, [serverId]: { [row.id]: row } },
+            });
+        });
+        try {
+            await showAccount(accountA);
+            const screen = await renderScreen(<LeavingSessionsProvider enabled={false}><LeavingFoot /></LeavingSessionsProvider>);
+            expect(screen.findByTestId('home-copies-foot')).not.toBeNull();
+            await act(async () => screen.pressByTestId('home-copies-foot-dismiss'));
+            expect(screen.findByTestId('home-copies-foot')).toBeNull();
+
+            await showAccount(accountB);
+            expect(screen.findByTestId('home-copies-foot')).not.toBeNull();
+
+            await showAccount(accountA);
+            expect(screen.findByTestId('home-copies-foot')).toBeNull();
+            await screen.unmount();
+        } finally {
+            binding.dispose();
+            storage.setState({ sessionListRowsByServerId: previousRows });
+        }
+    });
 
     it('ignores a retired settings dismissal and keeps an explicit dismissal until a newer batch', async () => {
         await signInForDismissal();
