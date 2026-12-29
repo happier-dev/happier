@@ -94,6 +94,7 @@ describe("W74-NETWORK-WIRE-STORAGE-P3: Server fat-model DB wire & storage projec
         await inTx((tx) => retainArtifactBodyRevisionInTx(tx, {
             artifactId: artifact.id,
             bodyVersion: 1,
+            bodyWrittenBy: null,
             body: bodyBytes,
             provenance: new Uint8Array([1, 2, 3, 4]),
             createdAt: new Date(),

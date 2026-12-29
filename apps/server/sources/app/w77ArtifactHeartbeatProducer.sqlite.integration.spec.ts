@@ -168,6 +168,7 @@ describe("W77-ARTIFACT-HEARTBEAT-PRODUCER-P1: ArtifactRevision & heartbeat/tick 
         await inTx((tx) => retainArtifactBodyRevisionInTx(tx, {
             artifactId: artifact.id,
             bodyVersion: 1,
+            bodyWrittenBy: null,
             body: bodyBytes,
             createdAt: new Date(),
             pinnedBodyVersions: [],

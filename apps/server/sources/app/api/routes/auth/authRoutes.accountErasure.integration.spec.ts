@@ -262,6 +262,15 @@ describe("authRoutes (Account erasure) (integration)", () => {
             accountId: author.id,
             lastReadSeq: 1,
         } });
+        const editedAt = new Date('2026-01-02T03:04:05.000Z');
+        const sharedDocument = await db.artifact.create({ data: {
+            id: 'erased-writer-document', accountId: owner.id, header: Buffer.from('{}'), body: Buffer.from('{}'), bodyVersion: 2,
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), bodyWrittenBy: author.id, updatedAt: editedAt,
+            revisions: { createMany: { data: [
+                { bodyVersion: 0, body: Buffer.from('{}'), bodyWrittenBy: owner.id },
+                { bodyVersion: 1, body: Buffer.from('{}'), bodyWrittenBy: author.id },
+            ] } },
+        } });
 
         await expect(deleteAccountForErasure({ accountId: author.id })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         await expect.soft(db.sessionGrant.findUnique({ where: { principalKind: 'account', id: authored.id } })).resolves.toMatchObject({
@@ -284,6 +293,12 @@ describe("authRoutes (Account erasure) (integration)", () => {
         await expect(db.discussionMessage.findUnique({
             where: { id: retainedDiscussionMessage.id },
         })).resolves.toMatchObject({ authorAccountId: null });
+        await expect(db.artifact.findUnique({
+            where: { id: sharedDocument.id },
+            select: { bodyWrittenBy: true, updatedAt: true, revisions: { select: { bodyWrittenBy: true }, orderBy: { bodyVersion: 'asc' } } },
+        })).resolves.toEqual({
+            bodyWrittenBy: null, updatedAt: editedAt, revisions: [{ bodyWrittenBy: owner.id }, { bodyWrittenBy: null }],
+        });
         await expect(db.discussionMessageMention.count({
             where: { messageId: retainedDiscussionMessage.id },
         })).resolves.toBe(0);

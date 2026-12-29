@@ -114,6 +114,27 @@ async function setup(route: Parameters<typeof serveActionHomes>[0]['route'], set
 }
 
 describe('Artifact History continuity', () => {
+    it('uses the Home writer for names and self, even when a note claims somebody else', async () => {
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({
+            ...revisions, historyWriters: [{ bodyVersion: 3, displayName: null }, { bodyVersion: 2, displayName: 'Bob' }],
+            revisions: revisions.revisions.map(revision => ({
+                ...revision,
+                provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: artifact.id,
+                    bodyVersion: revision.bodyVersion, provenance: { savedBy: { kind: 'person', accountId: revision.bodyVersion === 3 ? 'other' : 'owner' } } }),
+            })),
+        }) : undefined);
+        try {
+            await waitForHomeGovernance(() => {
+                const list = screen.findAllByType(HappierArtifactRevisionList)[0];
+                expect(list).toBeDefined();
+                expect(list?.props.currentSubtitle).toContain('artifacts.browser.provenance.savedByYou');
+                expect(list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 2)?.subtitle).toContain('Bob');
+                expect(list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 1)?.subtitle)
+                    .toContain('artifacts.browser.history.savedByUser');
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('opens the affected Memory facts after Undo encounters a newer revision', async () => {
         const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
         const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');

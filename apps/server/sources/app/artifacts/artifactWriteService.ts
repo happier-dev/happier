@@ -1613,6 +1613,7 @@ const artifactUpdateRevisionSelect = (includeBody: boolean) => ({
     lastUpdateOperation: true,
     body: includeBody,
     bodyVersion: true,
+    bodyWrittenBy: true,
     dataEncryptionKey: true,
     currentBlobId: true,
     provenance: true,
@@ -2298,7 +2299,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (params.body) await retainArtifactBodyRevisionInTx(tx, {
         approvalState: nextApprovalState, pinnedBodyVersions, revisionEvictions: projection?.revisionEvictions,
         artifactId: current.id, bodyVersion: current.bodyVersion, body: current.body, blobId: current.currentBlobId,
-        provenance: current.provenance,
+        provenance: current.provenance, bodyWrittenBy: current.bodyWrittenBy,
         // History dates the displaced version by its own last save, not by the write replacing it.
         createdAt: current.updatedAt,
     }, env);

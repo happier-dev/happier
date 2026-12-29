@@ -135,6 +135,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
         compareCurrentUnavailable: string;
         compareReviewedUnavailable: string;
         savedByUser: string;
+        savedByMember: (params: Readonly<{ name: string }>) => string;
         savedByAgentSession: string;
         restoredVersion: (params: Readonly<{ n: number }>) => string;
         acceptedSuggestion: string;
@@ -585,6 +586,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             compareCurrentUnavailable: 'The current version isn’t available in this History view. You can still read earlier versions.',
             compareReviewedUnavailable: 'The reviewed version is no longer in the retained history. You can still read the available versions.',
             savedByUser: 'Saved by user',
+            savedByMember: ({ name }) => `Saved by ${name}`,
             savedByAgentSession: 'Saved by agent session',
             restoredVersion: ({ n }) => `Restored from version ${n}`,
             acceptedSuggestion: 'Accepted suggestion',

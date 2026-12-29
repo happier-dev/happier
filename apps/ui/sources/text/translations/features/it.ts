@@ -4703,6 +4703,7 @@ const artifactsBrowserTranslations = { it: {
             compareCurrentUnavailable: 'La versione attuale non è disponibile in questa vista della cronologia. Puoi comunque leggere le versioni precedenti.',
             compareReviewedUnavailable: 'La versione esaminata non è più nella cronologia conservata. Puoi comunque leggere le versioni disponibili.',
             savedByUser: 'Salvato da un utente',
+            savedByMember: ({ name }) => `Salvato da ${name}`,
             savedByAgentSession: 'Salvato da una sessione agente',
             restoredVersion: ({ n }) => `Ripristinato dalla versione ${n}`,
             acceptedSuggestion: 'Suggerimento accettato',

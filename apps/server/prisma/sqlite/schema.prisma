@@ -4708,6 +4708,7 @@ model Artifact {
     @@index([accountId, approvalSessionId, updatedAt, id])
     @@index([ownerTeamId, kind, updatedAt, id])
     @@index([sharedFolderId])
+    @@index([bodyWrittenBy])
 }
 
 /// Personal organization only. Membership never grants access to the resource.
@@ -5027,12 +5028,14 @@ model ArtifactRevision {
     artifactId String
     bodyVersion Int
     body Bytes
+    bodyWrittenBy String?
     provenance Bytes?
     blobId String?
     createdAt DateTime @default(now())
     artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
 
     @@id([artifactId, bodyVersion])
+    @@index([bodyWrittenBy])
 }
 
 // Sensitive file metadata stays in the ordinary Artifact body envelope.

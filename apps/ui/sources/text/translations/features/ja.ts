@@ -4654,6 +4654,7 @@ const artifactsBrowserTranslations = { ja: {
             compareCurrentUnavailable: 'この履歴画面では現在のバージョンを利用できません。以前のバージョンは引き続き読むことができます。',
             compareReviewedUnavailable: '確認したバージョンは保存された履歴に残っていません。利用可能なバージョンは引き続き読むことができます。',
             savedByUser: 'ユーザーが保存',
+            savedByMember: ({ name }) => `${name} が保存`,
             savedByAgentSession: 'エージェントセッションが保存',
             restoredVersion: ({ n }) => `バージョン${n}から復元`,
             acceptedSuggestion: '承認された提案',

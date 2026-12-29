@@ -2,6 +2,7 @@ import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/pro
 import { createHash, type Hash } from 'node:crypto';
 import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { applyHttpEntityTagPolicy, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
+import type { ArtifactHistoryWriterV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { projectArtifactHttpAuthority, projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { createArtifactHttpMutation, updateArtifactHintsBatchHttpMutation, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
@@ -194,9 +195,11 @@ function computeArtifactReadEtag(artifact: Parameters<typeof projectArtifactHttp
 function computeArtifactRevisionsEtag(
     retentionCount: number,
     revisions: readonly Readonly<{ bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null; createdAt: Date; sizeBytes: number }>[],
+    historyWriters?: readonly ArtifactHistoryWriterV1[],
 ): string {
     const hash = createHash('sha256');
     hash.update(`r${retentionCount}:${revisions.length}|`);
+    if (historyWriters) hash.update(JSON.stringify(historyWriters));
     for (const rev of revisions) {
         hash.update(`${rev.bodyVersion}:${rev.createdAt.getTime()}:${rev.sizeBytes}|`);
         updateHashBytes(hash, rev.body);
@@ -352,15 +355,15 @@ export function artifactsRoutes(app: Fastify) {
             if (!result.ok) return result.error === 'artifact_not_found'
                 ? reply.code(404).send({ error: 'Artifact not found' })
                 : reply.code(503).send({ error: 'artifact_content_unavailable' });
-            return sendJsonWithHttpEntityTag(request, reply, { retentionCount: result.retentionCount, revisions: result.revisions });
+            return sendJsonWithHttpEntityTag(request, reply, { retentionCount: result.retentionCount, revisions: result.revisions, historyWriters: result.historyWriters });
         }
         const result = await listArtifactBodyRevisions(address);
         if (!result.ok) return result.error === 'artifact_not_found'
             ? reply.code(404).send({ error: 'Artifact not found' })
             : reply.code(503).send({ error: 'artifact_content_unavailable' });
-        const etag = computeArtifactRevisionsEtag(result.retentionCount, result.revisions);
+        const etag = computeArtifactRevisionsEtag(result.retentionCount, result.revisions, result.historyWriters);
         if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) return reply.code(304).send(undefined);
-        return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(projectRevision) });
+        return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(projectRevision), historyWriters: result.historyWriters });
     });
 
     app.get('/v1/artifacts/:id/revisions/:bodyVersion', {

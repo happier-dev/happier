@@ -32,6 +32,23 @@ export function readArtifactRevisionDisplayAuthorV1(revision: Readonly<{
   return revision.provenance?.savedBy ?? revision.bodySavedBy;
 }
 
+export const ArtifactHistoryWritersV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  bodyVersion: z.int(),
+  /** A null display name identifies the reader's own save. An undisclosed writer has no entry. */
+  displayName: z.nullable(z.string()),
+})));
+export type ArtifactHistoryWriterV1 = z.infer<typeof ArtifactHistoryWritersV1Schema>[number];
+
+/** The private note can describe an agent session. Only the Home projection can identify the writer. */
+export function readArtifactHistoryAuthorV1(
+  writer: ArtifactHistoryWriterV1 | undefined,
+  revision?: Parameters<typeof readArtifactRevisionDisplayAuthorV1>[0],
+) {
+  if (revision && readArtifactRevisionDisplayAuthorV1(revision)?.kind === 'agent') return { kind: 'agent' } as const;
+  if (!writer) return { kind: 'user' } as const;
+  return writer.displayName === null ? { kind: 'you' } as const : { kind: 'member', name: writer.displayName } as const;
+}
+
 /** What a reader knows about who wrote the content it opened, besides the note inside it. */
 export type ArtifactAuthorFactsV1 = Readonly<{
   /** The reading Account's own mode, never the item's: anybody can hand an encrypted Account an unencrypted item. */

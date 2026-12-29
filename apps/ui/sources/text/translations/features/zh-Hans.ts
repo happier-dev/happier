@@ -4599,6 +4599,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             compareCurrentUnavailable: '当前版本在此历史记录视图中不可用。你仍可阅读早期版本。',
             compareReviewedUnavailable: '已审阅的版本已不在保留的历史记录中。你仍可阅读可用的版本。',
             savedByUser: '由用户保存',
+            savedByMember: ({ name }) => `由 ${name} 保存`,
             savedByAgentSession: '由代理会话保存',
             restoredVersion: ({ n }) => `从版本 ${n} 恢复`,
             acceptedSuggestion: '已接受的建议',

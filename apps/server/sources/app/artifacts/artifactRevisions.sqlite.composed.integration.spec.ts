@@ -1407,6 +1407,68 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         });
     });
 
+    it('projects recorded writers for the saved body and the current Team audience', async () => {
+        const { ArtifactRevisionListResponseV1Schema, ArtifactRevisionHeadersResponseV1Schema } =
+            await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+        const makeAccount = (name: string) => db.account.create({ data: { encryptionMode: 'plain', name } });
+        const [alice, bob, cara, outsider] = await Promise.all(['Alice', 'Bob', 'Cara', 'Outsider'].map(makeAccount));
+        const team = await db.team.create({ data: { name: 'Editors', memberships: { create: [
+            { accountId: alice.id, role: 'owner' }, { accountId: bob.id, role: 'member' }, { accountId: cara.id, role: 'member' },
+        ] } } });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const header = encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'History' });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const save = async (version: number, actor: string) => {
+                const response = await app.inject({ method: 'POST', url: version === 1 ? '/v1/artifacts' : url, headers: headers(actor),
+                    payload: version === 1 ? { id, header, body: body('First'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }
+                        : { body: body(String(version)), expectedBodyVersion: version - 1 } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ bodyVersion: version });
+            };
+            await save(1, alice.id);
+            const share = await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: id, teamId: team.id,
+                accessLevel: 'edit', createdByAccountId: alice.id } });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: outsider.id,
+                accessLevel: 'view', createdByAccountId: alice.id } });
+            await save(2, bob.id);
+            await save(3, alice.id);
+            const expectWriters = async (accountId: string, writers: unknown, projection?: 'headers') => {
+                const read = await app.inject({ url: `${url}/revisions${projection ? '?projection=headers' : ''}`, headers: headers(accountId) });
+                expect(read.statusCode, read.body).toBe(200);
+                const schema = projection ? ArtifactRevisionHeadersResponseV1Schema : ArtifactRevisionListResponseV1Schema;
+                const parsed = schema.parse(read.json());
+                expect.soft(Reflect.get(parsed, 'historyWriters')).toEqual(writers);
+                return read.headers.etag;
+            };
+            const member = (bodyVersion: number, displayName: string) => ({ bodyVersion, displayName });
+            const self = (bodyVersion: number) => ({ bodyVersion, displayName: null });
+            await expectWriters(cara.id, [member(3, 'Alice'), member(2, 'Bob'), member(1, 'Alice')]);
+            await expectWriters(cara.id, [member(3, 'Alice'), member(2, 'Bob'), member(1, 'Alice')], 'headers');
+            await expectWriters(outsider.id, undefined);
+            await expectWriters(alice.id, [self(3), member(2, 'Bob'), self(1)]);
+            await db.account.update({ where: { id: cara.id }, data: { encryptionMode: 'e2ee' } });
+            await expectWriters(cara.id, [member(3, 'Alice'), member(2, 'Bob'), member(1, 'Alice')]);
+            await db.account.update({ where: { id: cara.id }, data: { encryptionMode: 'plain' } });
+            expect((await app.inject({ url: `${url}/revisions` })).statusCode).toBe(401);
+
+            const restore = await app.inject({ method: 'POST', url: `${url}/revisions/2/restore`, headers: headers(bob.id),
+                payload: { header, expectedHeaderVersion: 1, expectedBodyVersion: 3 } });
+            expect(restore.json()).toMatchObject({ success: true, bodyVersion: 4 });
+            const beforeRemoval = await expectWriters(cara.id, [member(4, 'Bob'), member(3, 'Alice'), member(2, 'Bob'), member(1, 'Alice')]);
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: bob.id } });
+            const removal = await app.inject({ url: `${url}/revisions`, headers: { ...headers(cara.id), 'if-none-match': String(beforeRemoval) } });
+            expect.soft(removal.statusCode).toBe(200);
+            await expectWriters(cara.id, [member(3, 'Alice'), member(1, 'Alice')]);
+
+            const previous = await db.artifactRevision.delete({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 1 } } });
+            await db.artifactRevision.create({ data: { artifactId: id, bodyVersion: 1, body: previous.body, createdAt: previous.createdAt } });
+            await expectWriters(cara.id, [member(3, 'Alice')]);
+            await db.artifactGrant.delete({ where: { id: share.id } });
+            await expectWriters(outsider.id, undefined);
+        });
+    });
+
     it("retains ten prior stored bodies, rejects stale restores, and restores through the normal update", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -1612,9 +1674,19 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             await db.artifactKeyEnvelope.create({ data: { artifactId: id, recipientAccountId: editor.id,
                 encryptedDataKey: privacyKit.decodeBase64(editorKey.encryptedDataKey),
                 recipientContentPublicKeyFingerprint: editorKey.recipientContentPublicKeyFingerprint } });
+            await db.account.update({ where: { id: owner.id }, data: { name: 'Encrypted author' } });
+            const team = await db.team.create({ data: { name: 'Editors', memberships: { create: [
+                { accountId: owner.id, role: 'owner' }, { accountId: editor.id, role: 'member' },
+            ] } } });
+            await db.artifactGrant.create({ data: { principalKind: 'team', teamId: team.id,
+                artifactId: id, accessLevel: 'view', createdByAccountId: owner.id } });
             const list = await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers: headers(editor.id) });
             expect(list.statusCode).toBe(200);
             expect(list.json().revisions[0]).toMatchObject({ bodyVersion: 1, body: privacyKit.encodeBase64(original), sizeBytes: 4 });
+            expect(list.json().historyWriters).toEqual([
+                { bodyVersion: 2, displayName: 'Encrypted author' },
+                { bodyVersion: 1, displayName: 'Encrypted author' },
+            ]);
             expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/1/restore`, headers: headers(editor.id),
                 payload: { header: privacyKit.encodeBase64(restoredHeader), expectedHeaderVersion: 1, expectedBodyVersion: 2 } })).json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 3, persisted: { seq: expect.any(Number), updatedAt: expect.any(Number) } });
             const restored = await db.artifact.findUniqueOrThrow({ where: { id } });

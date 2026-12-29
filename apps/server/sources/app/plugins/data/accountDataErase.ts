@@ -85,6 +85,7 @@ import { readUnexpectedActionErrorDiagnosticV1 } from "@happier-dev/protocol/act
 import type { AccountErasureExternalStepV1 } from '@happier-dev/protocol/home/governance';
 import { readDatabaseTransactionTimeoutsFromEnv } from "@/config/databaseTransactions";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
 
 import { retirePluginCollectionCandidatePreparationStagesTx } from "./collections/candidatePreparationLifecycle";
 import { advancePluginCollectionRevision } from "./collections/mutation";
@@ -1405,6 +1406,13 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await publicationTx.artifactGrant.deleteMany({
                 where: { createdByAccountId: deletedAccountId, artifact: { accountId: { not: null } } },
             });
+            // Other people's Artifacts stay, without the id of who wrote them. This is
+            // not an edit: `updateMany` would set `updatedAt` on their Artifacts. The
+            // Artifact comes first: a save copies its writer into a retained version.
+            const { sql, identifier } = storageSql();
+            await publicationTx.$executeRaw(sql.sql`UPDATE ${identifier("Artifact")} SET ${identifier("bodyWrittenBy")} = NULL
+                WHERE ${identifier("bodyWrittenBy")} = ${deletedAccountId}`);
+            await publicationTx.artifactRevision.updateMany({ where: { bodyWrittenBy: deletedAccountId }, data: { bodyWrittenBy: null } });
             await deleteErasedAccountRunsInTx(publicationTx, deletedAccountId);
             const teamIds = (await publicationTx.teamMembership.findMany({ where: { accountId: deletedAccountId }, select: { teamId: true } }))
                 .map(({ teamId }) => teamId);

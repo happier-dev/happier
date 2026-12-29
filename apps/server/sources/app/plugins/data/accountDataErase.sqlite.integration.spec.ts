@@ -446,6 +446,8 @@ describe("plugin Account data erasure", () => {
         await db.accountPushToken.create({ data: { accountId, token: 'test-push-token' } });
         await db.usageReport.create({ data: { accountId, key: 'test', data: { tokens: { total: 0 }, cost: { total: 0 } } } });
         const foreign = await db.session.create({ data: { accountId: viewerId, tag: 'foreign', metadata: '{}' } });
+        const foreignDocument = await db.artifact.create({ data: { ...artifact, id: crypto.randomUUID(), accountId: viewerId,
+            bodyWrittenBy: accountId, revisions: { create: { bodyVersion: 0, body: artifact.body, bodyWrittenBy: accountId } } } });
         await withAuthenticatedTestApp(app => { publicShareRoutes(app); }, async app => {
             const readAsOthers = async () => ({
                 publicSession: (await app.inject({ method: 'GET', url: `/v1/public-share/${token}`,
@@ -467,6 +469,9 @@ describe("plugin Account data erasure", () => {
                 .toEqual([{ path: 'pending-shares-file' }]);
             expect(await db.account.findUnique({ where: { id: accountId } }))
                 .toMatchObject({ status: 'disabled', name: null, settings: null });
+            expect(await db.artifact.findUnique({ where: { id: foreignDocument.id },
+                select: { bodyWrittenBy: true, updatedAt: true, revisions: { select: { bodyWrittenBy: true } } },
+            })).toEqual({ bodyWrittenBy: null, updatedAt: foreignDocument.updatedAt, revisions: [{ bodyWrittenBy: null }] });
             expect(await db.accountEmail.count({ where: { accountId } })).toBe(0);
             expect(await db.accountSignIn.count({ where: { accountId } })).toBe(0);
             expect(await db.accountPushToken.count({ where: { accountId } })).toBe(0);

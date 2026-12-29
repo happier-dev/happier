@@ -4695,6 +4695,7 @@ const artifactsBrowserTranslations = { ca: {
             compareCurrentUnavailable: 'La versió actual no està disponible en aquesta vista de l’historial. Pots continuar llegint les versions anteriors.',
             compareReviewedUnavailable: 'La versió revisada ja no es troba a l’historial conservat. Pots continuar llegint les versions disponibles.',
             savedByUser: 'Desat per un usuari',
+            savedByMember: ({ name }) => `Desat per ${name}`,
             savedByAgentSession: 'Desat per una sessió d’agent',
             restoredVersion: ({ n }) => `Restaurat des de la versió ${n}`,
             acceptedSuggestion: 'Suggeriment acceptat',

@@ -830,6 +830,7 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
     artifactId: string;
     bodyVersion: number;
     body: Uint8Array;
+    bodyWrittenBy: string | null;
     provenance?: Uint8Array | null;
     blobId?: string | null;
     createdAt: Date;

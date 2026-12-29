@@ -1888,7 +1888,8 @@ async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, ar
             params.deliverHead(artifact.id, { bodyVersion: opened.bodyVersion, body });
         }
     }
-    return { artifactId: artifact.id, revisions, retentionCount: inventory.retentionCount };
+    return { artifactId: artifact.id, revisions, retentionCount: inventory.retentionCount,
+        ...(inventory.historyWriters ? { historyWriters: inventory.historyWriters } : {}) };
 }
 
 export async function fetchArtifactBodyRevisionsFromApi(params: ArtifactRevisionReadParams) {

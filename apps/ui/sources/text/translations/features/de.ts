@@ -4707,6 +4707,7 @@ const artifactsBrowserTranslations = { de: {
             compareCurrentUnavailable: 'Die aktuelle Version ist in dieser Verlaufsansicht nicht verfügbar. Du kannst frühere Versionen weiterhin lesen.',
             compareReviewedUnavailable: 'Die geprüfte Version ist nicht mehr im aufbewahrten Verlauf enthalten. Du kannst die verfügbaren Versionen weiterhin lesen.',
             savedByUser: 'Von einem Benutzer gespeichert',
+            savedByMember: ({ name }) => `Von ${name} gespeichert`,
             savedByAgentSession: 'Von einer Agenten-Session gespeichert',
             restoredVersion: ({ n }) => `Aus Version ${n} wiederhergestellt`,
             acceptedSuggestion: 'Angenommener Vorschlag',

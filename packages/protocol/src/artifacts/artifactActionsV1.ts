@@ -17,7 +17,7 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
   PublicShareReviewOwnerReplyV1Schema, PublicShareReviewMutationResultV1Schema, PublicShareReviewCommentResultV1Schema,
   PublicShareReviewOwnerOpenedCommentsV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactBlobReferenceV1Schema, ArtifactBodyV1Schema, ArtifactRevisionProvenanceV1Schema } from './artifactBinaryV1.js';
-import { ArtifactBodySavedByV1Schema, type ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
+import { ArtifactHistoryWritersV1Schema, ArtifactBodySavedByV1Schema, type ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
 import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 export { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 import { ArtifactSharedFolderV1Schema } from './artifactSharedFolderV1.js';
@@ -347,9 +347,11 @@ export const ArtifactStoredBodyRevisionV1Schema = lazyZodSchema(() => z.strictOb
   provenance: z.optional(z.nullable(z.string())),
 }));
 export const ArtifactRevisionListResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  historyWriters: z.optional(ArtifactHistoryWritersV1Schema),
   revisions: z.array(ArtifactStoredBodyRevisionV1Schema), retentionCount: z.number().check(z.int(), z.nonnegative()),
 }));
 export const ArtifactRevisionHeadersResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  historyWriters: z.optional(ArtifactHistoryWritersV1Schema),
   revisions: z.array(z.strictObject({
     bodyVersion: z.number().check(z.int(), z.positive()), createdAt: z.number().check(z.int(), z.nonnegative()),
     sizeBytes: ArtifactStoredSizeBytesV1Schema.def.innerType,
@@ -438,7 +440,7 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.delete': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { deleted: z.literal(true) })),
   'artifact.publish_from_file': acknowledgement,
   'artifact.revisions.list': lazyZodSchema(() => z.union([
-    z.strictObject({ ...subject.shape, revisions: z.array(ArtifactBodyRevisionV1Schema),
+    z.strictObject({ ...subject.shape, historyWriters: z.optional(ArtifactHistoryWritersV1Schema), revisions: z.array(ArtifactBodyRevisionV1Schema),
       retentionCount: z.number().check(z.int(), z.nonnegative()) }),
     z.strictObject({ ...subject.shape, ...ArtifactRevisionHeadersResponseV1Schema.shape }),
   ])),

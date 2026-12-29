@@ -4620,6 +4620,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             compareCurrentUnavailable: '目前版本在此歷史記錄檢視中無法使用。你仍可閱讀較早的版本。',
             compareReviewedUnavailable: '已檢閱的版本已不在保留的歷史記錄中。你仍可閱讀可用的版本。',
             savedByUser: '由使用者儲存',
+            savedByMember: ({ name }) => `由 ${name} 儲存`,
             savedByAgentSession: '由代理工作階段儲存',
             restoredVersion: ({ n }) => `從版本 ${n} 還原`,
             acceptedSuggestion: '已接受的建議',

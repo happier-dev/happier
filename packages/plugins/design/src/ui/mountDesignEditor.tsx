@@ -5,6 +5,7 @@
  * appear after the Action acknowledges them. Artifact writes can rebase. Repo writes use the acknowledged checkout
  * basis, and a refused save keeps the draft on screen until the person chooses to refresh from disk.
  */
+import { ArtifactHistoryWritersV1Schema } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -2717,9 +2718,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const result = await input.executeAction('artifact.revisions.list', { artifactId: ref.artifactId, projection: 'headers' },
         { signal: AbortSignal.any([options.signal, signal]) });
       if (!isRecord(result) || !Array.isArray(result.revisions)) throw new Error(say('plugins.design.ui.designVersionHistoryIsUnavailable', 'Design version history is unavailable.'));
+      const writers = new Map(ArtifactHistoryWritersV1Schema.safeParse(result.historyWriters).data
+        ?.map(writer => [writer.bodyVersion, writer]));
       const versions = result.revisions.flatMap(row =>
         isRecord(row) && typeof row.bodyVersion === 'number' && row.bodyVersion < current.bodyVersion
-          ? [{ version: row.bodyVersion, ...(typeof row.createdAt === 'number' ? { savedAt: row.createdAt } : {}) }] : []);
+          ? [{ version: row.bodyVersion, writer: writers.get(row.bodyVersion),
+            ...(typeof row.createdAt === 'number' ? { savedAt: row.createdAt } : {}) }] : []);
       return { current, versions };
     },
     async read(selected) {

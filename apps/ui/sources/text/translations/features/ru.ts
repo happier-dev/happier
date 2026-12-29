@@ -4707,6 +4707,7 @@ const artifactsBrowserTranslations = { ru: {
             compareCurrentUnavailable: 'Текущая версия недоступна в этом представлении истории. Вы по-прежнему можете читать предыдущие версии.',
             compareReviewedUnavailable: 'Просмотренная версия больше не хранится в истории. Вы по-прежнему можете читать доступные версии.',
             savedByUser: 'Сохранено пользователем',
+            savedByMember: ({ name }) => `Сохранено пользователем ${name}`,
             savedByAgentSession: 'Сохранено сессией агента',
             restoredVersion: ({ n }) => `Восстановлено из версии ${n}`,
             acceptedSuggestion: 'Принятое предложение',

@@ -4708,6 +4708,7 @@ const artifactsBrowserTranslations = { pl: {
             compareCurrentUnavailable: 'Bieżąca wersja nie jest dostępna w tym widoku historii. Nadal możesz czytać wcześniejsze wersje.',
             compareReviewedUnavailable: 'Przejrzana wersja nie jest już zachowana w historii. Nadal możesz czytać dostępne wersje.',
             savedByUser: 'Zapisane przez użytkownika',
+            savedByMember: ({ name }) => `Zapisane przez ${name}`,
             savedByAgentSession: 'Zapisane przez sesję agenta',
             restoredVersion: ({ n }) => `Przywrócone z wersji ${n}`,
             acceptedSuggestion: 'Zaakceptowana sugestia',

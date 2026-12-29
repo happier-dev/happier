@@ -49,6 +49,8 @@ import { artifactEnvelopeUsesAccountRecipient, resolveArtifactSignInTeamIdFromFa
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, withArtifactFoldersInTx, resolveArtifactMemberTeamIdsFromFacts, resolveArtifactAccessFromFacts as resolveArtifactOwnerAccessFromFacts,
     resolveArtifactAudienceFromFacts as resolveArtifactOwnerAudienceFromFacts, resolveArtifactProvenanceRecipientAccountIdsFromFacts,
     artifactGrantContributionFacts, admitArtifactTeamCreationInTx, readArtifactOwnerTeamRecipientsInTx, type ArtifactAccessFacts, type StoredArtifactAccessFacts, type ArtifactAccess as StoredArtifactAccess } from './artifactGrantStorageAdapter';
+import { readCurrentTeamMemberDisplayNamesInTx } from '@/app/teams/memberships/memberAdministration';
+import type { ArtifactHistoryWriterV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { teamOperationAuthenticationFromSessionAccess } from '@/app/session/access/sessionAccessAuthentication';
 import { readArtifactSourcePublicationReadersInTx, readDirectSourceContentReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { projectArtifactHttpAuthority } from './artifactHttpRead';
@@ -678,14 +680,65 @@ export async function readBodiesForAdmittedArtifactHeadersInTx(tx: Tx,
     return artifacts;
 }
 
+type ArtifactHistoryWriterRow = Readonly<{ bodyVersion: number; bodyWrittenBy: string | null }>;
+type ArtifactHistoryWriterBasis = Readonly<{ head: ArtifactHistoryWriterRow; teamIds: readonly string[] }>;
+type ArtifactHistoryWriterCapture = (basis: ArtifactHistoryWriterBasis) => void;
+
+function captureArtifactHistoryWriterBasis(
+    row: ArtifactHistoryWriterRow & Parameters<typeof artifactGrantContributionFacts>[0] & Pick<StoredArtifactAccessFacts, 'ownerTeamId'>,
+    capture?: ArtifactHistoryWriterCapture,
+) {
+    if (!capture) return;
+    const { teamGrants, groupGrants } = artifactGrantContributionFacts(row);
+    const teamIds = new Set([
+        row.ownerTeamId,
+        ...teamGrants.filter(grant => grant.team.archivedAt === null).map(grant => grant.teamId),
+        ...groupGrants.filter(grant => grant.teamGroup.archivedAt === null && grant.teamGroup.team.archivedAt === null)
+            .map(grant => grant.teamGroup.teamId),
+    ]);
+    capture({ head: { bodyVersion: row.bodyVersion, bodyWrittenBy: row.bodyWrittenBy },
+        teamIds: [...teamIds].filter((id): id is string => typeof id === 'string') });
+}
+
+export async function projectArtifactHistoryWritersInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; authentication?: SessionAccessAuthentication;
+}>, basis: ArtifactHistoryWriterBasis | undefined, revisions: readonly ArtifactHistoryWriterRow[]): Promise<ArtifactHistoryWriterV1[] | undefined> {
+    if (!basis) return;
+    const rows = [basis.head, ...revisions];
+    const names = new Map<string, string>();
+    const otherWriters = [...new Set(rows.flatMap(row =>
+        row.bodyWrittenBy && !projectArtifactBodyWriter(row, input.actorAccountId).bodyWrittenBy ? [row.bodyWrittenBy] : []))];
+    if (otherWriters.length) {
+        for (const teamId of basis.teamIds) {
+            const teamNames = await readCurrentTeamMemberDisplayNamesInTx(tx, {
+                teamId, actorAccountId: input.actorAccountId,
+                authentication: teamOperationAuthenticationFromSessionAccess(input.authentication),
+                accountIds: otherWriters.filter(id => !names.has(id)),
+            });
+            for (const [id, name] of teamNames) names.set(id, name);
+            if (names.size === otherWriters.length) break;
+        }
+    }
+    const projected = rows.flatMap<ArtifactHistoryWriterV1>(row => {
+        if (projectArtifactBodyWriter(row, input.actorAccountId).bodyWrittenBy)
+            return [{ bodyVersion: row.bodyVersion, displayName: null }];
+        const name = row.bodyWrittenBy && names.get(row.bodyWrittenBy);
+        return name ? [{ bodyVersion: row.bodyVersion, displayName: name }] : [];
+    });
+    return projected.length ? projected : undefined;
+}
+
 /** Header lists and exact reads share access, mode and the caller's envelope projection. */
 export async function readArtifactHeaderForCallerInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication?: SessionAccessAuthentication; artifactId: string; projectSourceId?: string; bodyVersion?: number;
+    captureHistoryWriterBasis?: ArtifactHistoryWriterCapture;
 }>): Promise<ArtifactHeaderReadResult> {
     const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
         select: { ...artifactReadAdmissionSelect(input.actorAccountId), bodyVersion: true } });
     if (!row) return { ok: false, error: "artifact_not_found" };
-    const header = projectArtifactAdmittedHeader((await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId, input.projectSourceId, undefined, input.authentication))[0]!, input.actorAccountId);
+    const admitted = (await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId, input.projectSourceId, undefined, input.authentication))[0]!;
+    const header = projectArtifactAdmittedHeader(admitted, input.actorAccountId);
+    if (header.ok) captureArtifactHistoryWriterBasis(admitted, input.captureHistoryWriterBasis);
     if (!header.ok || input.bodyVersion === undefined || row.bodyVersion === input.bodyVersion) return header;
     const revision = await tx.artifactRevision.findUnique({
         where: { artifactId_bodyVersion: { artifactId: row.id, bodyVersion: input.bodyVersion } },
@@ -710,11 +763,12 @@ export function readArtifactForCallerInTx(tx: Tx, input: Readonly<{ actorAccount
     pinnedContent?: DeploymentArtifactContentReferenceV1 }>):
     Promise<ArtifactFullReadResult>;
 export function readArtifactForCallerInTx(tx: Tx, input: Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication; artifactId: string; projection?: 'headers';
-    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string }>):
+    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string; captureHistoryWriterBasis?: ArtifactHistoryWriterCapture }>):
     Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure>;
 export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication?: SessionAccessAuthentication; artifactId: string; projection?: 'headers'; admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string;
     requireProjectSourceReference?: boolean;
+    captureHistoryWriterBasis?: ArtifactHistoryWriterCapture;
     pinnedContent?: DeploymentArtifactContentReferenceV1;
 }>): Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure> {
     if (input.admittedContent && !input.pinnedContent) {
@@ -751,7 +805,9 @@ export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
     if (input.requireProjectSourceReference && !admitted.projectSourceContentReference) {
         return { ok: false, error: 'artifact_not_found' };
     }
-    return readArtifactAdmittedRowForCallerInTx(tx, input, admitted);
+    const read = await readArtifactAdmittedRowForCallerInTx(tx, input, admitted);
+    if (read.ok) captureArtifactHistoryWriterBasis(admitted, input.captureHistoryWriterBasis);
+    return read;
 }
 
 function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{

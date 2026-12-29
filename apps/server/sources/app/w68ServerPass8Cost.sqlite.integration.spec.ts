@@ -630,6 +630,7 @@ describe("W68-SERVER-P8 Scale-to-500k SQL N+1, Credential/Automation Batching & 
         await inTx((tx) => retainArtifactBodyRevisionInTx(tx, {
             artifactId: artifact.id,
             bodyVersion: 3,
+            bodyWrittenBy: null,
             body: new Uint8Array(Buffer.from("v3")),
             createdAt: now,
             pinnedBodyVersions: pinnedVersions,

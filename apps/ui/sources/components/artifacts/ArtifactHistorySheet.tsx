@@ -31,7 +31,7 @@ import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { createArtifactActionsClient, type ArtifactActionFailure, type ArtifactActionsClient } from './artifactActionsClient';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { readArtifactRevisionDisplayAuthorV1, type ArtifactBodySavedByV1, type ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1, type ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { ArtifactBodyV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { MemoryChangeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { MemoryDocBodyV1StoredSchema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
@@ -76,26 +76,25 @@ const RetainedMemoryChanges = React.memo(function RetainedMemoryChanges({ receip
     </ScrollView>;
 });
 
-function revisionSubtitle(createdAt: number, savedBy: ArtifactSavedByV1 | undefined,
-    restoredFromBodyVersion: number | undefined, ownAccountId: string | null,
-    acceptedSuggestion: boolean): string {
+function revisionSubtitle(createdAt: number, author: ReturnType<typeof readArtifactHistoryAuthorV1>,
+    restoredFromBodyVersion: number | undefined, acceptedSuggestion: boolean): string {
     const labels = [formatRelativeTimeShort(createdAt, Date.now())];
-    // A version an accepted suggestion made says so; who saved it is the decision's, already on its thread.
     if (acceptedSuggestion) labels.push(t('artifacts.browser.history.acceptedSuggestion'));
-    else if (savedBy) {
-        labels.push(savedBy.kind === 'agent' ? t('artifacts.browser.history.savedByAgentSession')
-            // The reader's own saves say so; another person's save stays the neutral fact.
-            : savedBy.accountId === ownAccountId ? t('artifacts.browser.provenance.savedByYou')
-                : t('artifacts.browser.history.savedByUser'));
-        if (restoredFromBodyVersion !== undefined)
-            labels.push(t('artifacts.browser.history.restoredVersion', { n: restoredFromBodyVersion }));
+    switch (author.kind) {
+        case 'agent': labels.push(t('artifacts.browser.history.savedByAgentSession')); break;
+        case 'you': labels.push(t('artifacts.browser.provenance.savedByYou')); break;
+        case 'member': labels.push(t('artifacts.browser.history.savedByMember', { name: author.name })); break;
+        case 'user': labels.push(t('artifacts.browser.history.savedByUser')); break;
     }
+    if (restoredFromBodyVersion !== undefined)
+        labels.push(t('artifacts.browser.history.restoredVersion', { n: restoredFromBodyVersion }));
     return labels.join(' · ');
 }
 
 type HistoryData = Readonly<{
     revisions: readonly Revision[];
     retentionCount: number;
+    historyWriters?: readonly ArtifactHistoryWriterV1[];
     currentRevision?: Readonly<{ bodyVersion: number; body: string }>;
 }>;
 type HistoryState = Readonly<{
@@ -243,13 +242,16 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
         invoke: () => setSelection({ client, artifactId, bodyVersion: revision.bodyVersion }),
     })), [artifactId, client, derivedHistory.earlier]);
     const revisionCommands = useCurrentUiContextLocalCommands(localCommandEntries, { foregroundOverlay: true, contextKey: artifactId, unbound: 'local' });
+    const historyWriters = history?.data?.historyWriters;
+    const writersByVersion = React.useMemo(() =>
+        new Map(historyWriters?.map(writer => [writer.bodyVersion, writer])), [historyWriters]);
     const listedRevisions = React.useMemo(() => derivedHistory.earlier.map(revision => ({
         bodyVersion: revision.bodyVersion,
         title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
-        subtitle: revisionSubtitle(revision.createdAt, readArtifactRevisionDisplayAuthorV1(revision),
-            revision.provenance?.restoredFromBodyVersion, scope?.accountId ?? null, props.acceptedVersions?.has(revision.bodyVersion) === true),
+        subtitle: revisionSubtitle(revision.createdAt, readArtifactHistoryAuthorV1(writersByVersion.get(revision.bodyVersion), revision),
+            revision.provenance?.restoredFromBodyVersion, props.acceptedVersions?.has(revision.bodyVersion) === true),
         detail: formatAppDataBytes(revision.sizeBytes, { kind: 'storage' }),
-    })), [derivedHistory.earlier, props.acceptedVersions, scope?.accountId]);
+    })), [derivedHistory.earlier, props.acceptedVersions, writersByVersion]);
     const handleSelectVersion = React.useCallback((bodyVersion: number) => {
         void revisionCommands.invoke(`version:${bodyVersion}`);
     }, [revisionCommands]);
@@ -268,8 +270,8 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             const revisions: Revision[] = outcome.value.revisions
                 .map((row): Revision => ('body' in row ? row : { ...row, body: null }))
                 .sort((a, b) => b.bodyVersion - a.bodyVersion);
-            const { currentRevision, retentionCount } = outcome.value;
-            setState({ client, artifactId, data: { revisions, retentionCount, currentRevision }, loading: false, failure: null });
+            const { currentRevision, retentionCount, historyWriters } = outcome.value;
+            setState({ client, artifactId, data: { revisions, retentionCount, currentRevision, historyWriters }, loading: false, failure: null });
             const earlier = revisions.filter(revision => revision.bodyVersion !== (currentRevision?.bodyVersion ?? cachedBodyVersion));
             setSelection(previous => {
                 if (previous?.client === client && previous.artifactId === artifactId
@@ -338,7 +340,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
 
     const cachedCurrent = artifact?.bodyVersion === current ? artifact : undefined;
     const currentProvenance = derivedHistory.currentRevision?.provenance ?? cachedCurrent?.provenance;
-    const currentAuthor = readArtifactRevisionDisplayAuthorV1({
+    const currentAuthor = readArtifactHistoryAuthorV1(current === undefined ? undefined : writersByVersion.get(current), {
         provenance: currentProvenance,
         bodySavedBy: derivedHistory.currentRevision?.bodySavedBy ?? cachedCurrent?.bodySavedBy,
     });
@@ -356,7 +358,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             sideBySide={sideBySide}
             title={t('artifacts.browser.history.versionsLabel')}
             currentTitle={t('artifacts.browser.history.current')}
-            currentSubtitle={artifact ? revisionSubtitle(artifact.updatedAt, currentAuthor, currentProvenance?.restoredFromBodyVersion, scope?.accountId ?? null, current !== undefined && props.acceptedVersions?.has(current) === true) : undefined}
+            currentSubtitle={artifact ? revisionSubtitle(artifact.updatedAt, currentAuthor, currentProvenance?.restoredFromBodyVersion, current !== undefined && props.acceptedVersions?.has(current) === true) : undefined}
             currentLabel={t('artifacts.browser.history.now')}
             retentionLabel={earlier.length === 0 ? t('artifacts.browser.history.empty') : t('artifacts.browser.history.keeps', { count: history.data.retentionCount })}
             revisions={listedRevisions}

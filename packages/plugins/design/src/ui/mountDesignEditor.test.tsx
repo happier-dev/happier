@@ -3435,6 +3435,7 @@ describe('hosted Studio parity', () => {
         let refuseRestore = chrome === 'studio';
         const executeAction = vi.fn(async (id: string) => {
             if (id === 'artifact.revisions.list') return { artifactId: 'work', retentionCount: 10,
+                historyWriters: [{ bodyVersion: 1, displayName: 'Bob' }],
                 revisions: [{ bodyVersion: 3, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: Date.UTC(2026, 11, 24, 12, 5), sizeBytes: 100 }] };
             if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: prior, header: { title: 'Original pricing' }, work };
             if (id === DESIGN_ACTION_IDS.restore) {
@@ -3482,6 +3483,7 @@ describe('hosted Studio parity', () => {
         const version1 = () => [...history.querySelectorAll('button')].find(item => item.textContent?.startsWith('Version 1'))!;
         expect(version1().querySelector('time')?.dateTime).toBe('2026-12-24T12:05:00.000Z');
         expect(version1().querySelector('time')?.textContent).toContain('Dec 24, 2026');
+        expect(version1().textContent).toContain('Saved by Bob');
         await act(async () => version1().click());
         expect(history.textContent).toContain('Original pricing');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref, revision: prior }, expect.anything());

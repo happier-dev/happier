@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { PluginError } from '@happier-dev/plugin-sdk';
+import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DesignFramePreview, type DesignPanelPreview } from '../designPanelCard.js';
 import { formatDesignDateTime } from '../designIntlCache.js';
@@ -16,7 +17,7 @@ type DesignHistoryRestoreResult =
     | { kind: 'conflict'; error: PluginError; current?: ArtifactRevisionV1 };
 
 export type DesignHistoryActions = Readonly<{
-    list(signal: AbortSignal): Promise<{ current: ArtifactRevisionV1; versions: readonly Readonly<{ version: number; savedAt?: number }>[] }>;
+    list(signal: AbortSignal): Promise<{ current: ArtifactRevisionV1; versions: readonly Readonly<{ version: number; savedAt?: number; writer?: ArtifactHistoryWriterV1 }>[] }>;
     read(revision: ArtifactRevisionV1): Promise<RetainedDesignWork>;
     restore(expectedRevision: ArtifactRevisionV1, bodyVersion: number): Promise<DesignHistoryRestoreResult>;
 }>;
@@ -93,9 +94,20 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
         {restoreResult?.kind === 'approval' ? <p role="status">{say('plugins.design.ui.approveTheRequestToRestore', 'Approve the request to restore this version.')}</p> : null}
         {!history && !failure ? <p role="status">{say('plugins.design.ui.loadingVersions', 'Loading versions…')}</p> : null}
         {history && !history.versions.length ? <p>{say('plugins.design.ui.noEarlierVersionsAreAvailable', 'No earlier versions are available.')}</p> : null}
-        {history?.versions.map(({ version, savedAt }) => <button key={version} type="button" className="dce-btn ghost"
-            disabled={busy} aria-pressed={selected?.version === version} onClick={() => void read(version)}>{say('plugins.design.ui.version', 'Version {version}', { version })}
-            {savedAt === undefined ? null : <time dateTime={new Date(savedAt).toISOString()}>{formatDesignDateTime(savedAt)}</time>}</button>)}
+        {history?.versions.map(({ version, savedAt, writer }) => {
+            const author = readArtifactHistoryAuthorV1(writer);
+            const savedBy = author.kind === 'member' ? say('plugins.design.ui.historySavedByMember', 'Saved by {name}', { name: author.name })
+                : author.kind === 'you' ? say('plugins.design.ui.historySavedByYou', 'Saved by you')
+                    : say('plugins.design.ui.historySavedByUser', 'Saved by user');
+            return <button key={version} type="button" className="dce-btn ghost"
+                disabled={busy} aria-pressed={selected?.version === version} onClick={() => void read(version)}>
+                {say('plugins.design.ui.version', 'Version {version}', { version })}
+                <span className="dce-history-meta">
+                    {savedAt === undefined ? null : <time dateTime={new Date(savedAt).toISOString()}>{formatDesignDateTime(savedAt)}</time>}
+                    <span>{savedBy}</span>
+                </span>
+            </button>;
+        })}
         {selected ? <div className="dce-history-selection">
             <span>{selected.title} · {sayCount(retainedFrames.length, ['plugins.design.ui.1Frame', '1 frame'], ['plugins.design.ui.frames', '{count} frames'])}</span>
             {previewHost ? createPortal(
