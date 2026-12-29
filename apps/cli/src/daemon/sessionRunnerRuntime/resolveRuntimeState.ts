@@ -3,6 +3,7 @@ import type { RpcHandlerActiveExecution } from '@/api/rpc/types';
 import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionRunnerDaemonEntrypointSourceV1 } from '@happier-dev/protocol';
 import { resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
+import packageJson from '../../../package.json' with { type: 'json' };
 
 import {
   isGenerationAttestedComparableId,
@@ -69,22 +70,27 @@ function resolveVersionState(input: Readonly<{
   currentIdentity: SessionRunnerEntrypointIdentity;
   reportedCliVersion?: string;
 }>): SessionRunnerVersionState {
-  if (input.runnerIdentity.status !== 'known' || input.currentIdentity.status !== 'known') {
+  const { runnerIdentity, currentIdentity } = input;
+  const reportedCliVersion = normalizeString(input.reportedCliVersion);
+  // npm can replace the selected launch target in place while the daemon is still running.
+  const targetCliVersion = currentIdentity.status === 'known'
+    ? currentIdentity.npmVersion ?? packageJson.version
+    : packageJson.version;
+  // A mutable launcher can hide the original executable, but the Session reported its loaded CLI version.
+  if (reportedCliVersion && reportedCliVersion !== targetCliVersion) return 'stale';
+
+  if (runnerIdentity.status !== 'known' || currentIdentity.status !== 'known') {
     return 'unknown';
   }
-  const { npmVersion } = input.runnerIdentity;
-  if (npmVersion !== undefined) {
-    // npm replaces the files in place: only the process knows which version it started with.
-    if (!npmVersion || !input.reportedCliVersion) return 'unknown';
-    if (npmVersion !== input.reportedCliVersion) return 'stale';
-  }
+  // The installed npm manifest alone cannot prove which build the runner started with.
+  if (runnerIdentity.npmVersion !== undefined && (!runnerIdentity.npmVersion || !reportedCliVersion)) return 'unknown';
   if (
-    input.runnerIdentity.comparableId === input.currentIdentity.comparableId
-    && !isGenerationAttestedComparableId(input.runnerIdentity.comparableId)
+    runnerIdentity.comparableId === currentIdentity.comparableId
+    && !isGenerationAttestedComparableId(runnerIdentity.comparableId)
   ) {
     return 'unknown';
   }
-  return input.runnerIdentity.comparableId === input.currentIdentity.comparableId ? 'current' : 'stale';
+  return runnerIdentity.comparableId === currentIdentity.comparableId ? 'current' : 'stale';
 }
 
 /** The version state of a tracked Session's live process (runner or session host). */

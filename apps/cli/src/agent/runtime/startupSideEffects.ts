@@ -97,6 +97,11 @@ type PersistedTakeoverPhaseReportOptions = Readonly<{
     }>;
 }>;
 
+function withReportingCliVersion(metadata: Metadata): Metadata {
+    // The conversation can retain its birth version, including in terminal metadata updates.
+    return { ...metadata, version: configuration.currentCliVersion };
+}
+
 async function reportPersistedTakeoverPhase(
     opts: PersistedTakeoverPhaseReportOptions,
     phase: PersistedTakeoverAdmissionPhase,
@@ -111,7 +116,7 @@ async function reportPersistedTakeoverPhase(
     for (let attempt = 0; attempt < attemptLimit; attempt += 1) {
         let result: Awaited<ReturnType<typeof notifyDaemonSessionStarted>>;
         try {
-            result = await notifyFn(opts.sessionId, opts.metadata, {
+            result = await notifyFn(opts.sessionId, withReportingCliVersion(opts.metadata), {
                 timeoutMs,
                 persistedTakeoverAdmission: {
                     ...opts.correlation,
@@ -301,7 +306,7 @@ async function runDaemonSessionReport(
             logger.debug(`[START] Reporting session ${sessionId} to daemon (attempt ${attempt})`);
             const trackingKey = sessionProcessEnvironment()[SESSION_TRACKING_KEY_ENV];
             // A reopened Session may still describe a previous location of this runner's Home.
-            const result = await notifyFn(sessionId, { ...metadata, happyHomeDir: configuration.happyHomeDir }, {
+            const result = await notifyFn(sessionId, withReportingCliVersion({ ...metadata, happyHomeDir: configuration.happyHomeDir }), {
                 timeoutMs: boundedAttemptTimeoutMs,
                 ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
                 ...(trackingKey ? { trackingKey } : {}),

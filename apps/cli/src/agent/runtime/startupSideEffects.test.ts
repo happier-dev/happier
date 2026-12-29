@@ -22,20 +22,20 @@ const publisherPrecondition = {
 } as const;
 
 describe('startup side effects: daemon session reporting retry', () => {
-  it('reports the runner’s current Home when reopening a Session saved before a Home move', async () => {
+  it('reports the runner’s current version and Home for a retained Session snapshot', async () => {
     const retainedHome = `${configuration.happyHomeDir}-before-move`;
-    const metadata = { ...metadataStub, happyHomeDir: retainedHome };
-    let reportedHome: string | undefined;
+    const metadata = { ...metadataStub, happyHomeDir: retainedHome, version: '0.2.29' };
+    let report: Metadata | undefined;
 
     await reportSessionToDaemonIfRunning({ sessionId: 'session-reopened-after-home-move', metadata }, {
       notifyDaemonSessionStartedFn: async (_sessionId, reported) => {
-        reportedHome = reported.happyHomeDir;
+        report = reported;
         return { status: 'ok' };
       },
     });
 
-    expect(reportedHome).toBe(configuration.happyHomeDir);
-    expect(metadata.happyHomeDir).toBe(retainedHome);
+    expect(report).toMatchObject({ happyHomeDir: configuration.happyHomeDir, version: configuration.currentCliVersion });
+    expect(metadata).toMatchObject({ happyHomeDir: retainedHome, version: '0.2.29' });
   });
 
   it('uses each hosted Session report policy at the daemon HTTP boundary', async () => {
@@ -135,8 +135,8 @@ describe('startup side effects: daemon session reporting retry', () => {
     await Promise.all([first, second]);
 
     expect(observedMetadata).toEqual([
-      { startedBy: 'terminal', happyHomeDir: configuration.happyHomeDir },
-      { ...latestMetadata, happyHomeDir: configuration.happyHomeDir },
+      { startedBy: 'terminal', happyHomeDir: configuration.happyHomeDir, version: configuration.currentCliVersion },
+      { ...latestMetadata, happyHomeDir: configuration.happyHomeDir, version: configuration.currentCliVersion },
     ]);
   });
 
@@ -180,8 +180,8 @@ describe('startup side effects: daemon session reporting retry', () => {
 
     expect(notifyDaemonSessionStartedFn).toHaveBeenCalledTimes(2);
     expect(observedMetadata).toEqual([
-      { startedBy: 'terminal', happyHomeDir: configuration.happyHomeDir },
-      { ...latestMetadata, happyHomeDir: configuration.happyHomeDir },
+      { startedBy: 'terminal', happyHomeDir: configuration.happyHomeDir, version: configuration.currentCliVersion },
+      { ...latestMetadata, happyHomeDir: configuration.happyHomeDir, version: configuration.currentCliVersion },
     ]);
   });
 
@@ -216,7 +216,7 @@ describe('startup side effects: daemon session reporting retry', () => {
 
     await admitPersistedTakeoverBeforeRuntime({
       sessionId: 'session-takeover',
-      metadata: { startedBy: 'daemon' } as Metadata,
+      metadata: { startedBy: 'daemon', version: '0.2.29' } as Metadata,
       correlation: {
         mode: 'persisted' as const,
         operationId: 'operation-1',
@@ -230,7 +230,7 @@ describe('startup side effects: daemon session reporting retry', () => {
 
     expect(notifyDaemonSessionStartedFn).toHaveBeenCalledWith(
       'session-takeover',
-      { startedBy: 'daemon' },
+      { startedBy: 'daemon', version: configuration.currentCliVersion },
       {
         timeoutMs: 1_234,
         persistedTakeoverAdmission: {
@@ -249,7 +249,7 @@ describe('startup side effects: daemon session reporting retry', () => {
 
     await reportPersistedTakeoverRuntimeBound({
       sessionId: 'session-takeover',
-      metadata: { startedBy: 'daemon' } as Metadata,
+      metadata: { startedBy: 'daemon', version: '0.2.29' } as Metadata,
       correlation: {
         mode: 'persisted' as const,
         operationId: 'operation-1',
@@ -263,7 +263,7 @@ describe('startup side effects: daemon session reporting retry', () => {
 
     expect(notifyDaemonSessionStartedFn).toHaveBeenCalledWith(
       'session-takeover',
-      { startedBy: 'daemon' },
+      { startedBy: 'daemon', version: configuration.currentCliVersion },
       {
         timeoutMs: 1_234,
         persistedTakeoverAdmission: {
@@ -303,7 +303,7 @@ describe('startup side effects: daemon session reporting retry', () => {
     expect(notifyDaemonSessionStartedFn).toHaveBeenNthCalledWith(
       1,
       'session-takeover',
-      { startedBy: 'daemon' },
+      { startedBy: 'daemon', version: configuration.currentCliVersion },
       {
         timeoutMs: 1_234,
         persistedTakeoverAdmission: {
@@ -318,7 +318,7 @@ describe('startup side effects: daemon session reporting retry', () => {
     expect(notifyDaemonSessionStartedFn).toHaveBeenNthCalledWith(
       2,
       'session-takeover',
-      { startedBy: 'daemon' },
+      { startedBy: 'daemon', version: configuration.currentCliVersion },
       {
         timeoutMs: 1_234,
         persistedTakeoverAdmission: {

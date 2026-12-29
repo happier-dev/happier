@@ -9830,11 +9830,16 @@ Stop to end only that Session. An offline Archive response can carry a
 `physical_stop_unconfirmed` outcome with reason `target_daemon_unavailable`
 alongside the committed Archive timestamp.
 
-Host update uses the crash path, without its loss. When a reattached live host runs
-an older runtime than the daemon (`isCurrentRuntime`, the runner staleness owner
-`resolveProcessCommandVersionState`), the daemon first re-observes each of its
+Host update uses the crash recovery path. The runtime status resolver compares
+the CLI version reported by the Session with the daemon's loaded version, or the
+installed launch target for npm. This catches version changes even when both
+processes use the same launcher path. When a reattached live host is stale
+(`resolveTrackedProcessVersionState`), the daemon first re-observes each of its
 Sessions and applies recorded Stops and Archives, then asks it to hand over
-(`/v1/session-host/handover`). The old host goes on until the live work of all its
+(`/v1/session-host/handover`). The runner reports its loaded CLI version on startup
+and terminal updates. The daemon keeps that version in the local Session marker,
+so a re-opened conversation can keep its birth version without making a current
+host look stale after another daemon restart. The old host goes on until the live work of all its
 Sessions is settled and none of their Runs is working. Until then messages, Stop
 and approvals keep working there, and new Sessions start in a current host. Each
 Session reports its changes through `bindHostedSessionLiveWork` and

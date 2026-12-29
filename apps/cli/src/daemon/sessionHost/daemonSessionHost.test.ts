@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveEntrypointIdentityFromLaunchSpec } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
-import { resolveTrackedProcessVersionState } from '../sessionRunnerRuntime/resolveRuntimeState';
+import { resolveSessionRunnerRuntimeState, resolveTrackedProcessVersionState } from '../sessionRunnerRuntime/resolveRuntimeState';
 
 // Isolated Happier home: the host publishes its endpoint descriptor and the daemon its markers here.
 const testHome = vi.hoisted(() => {
@@ -116,6 +116,8 @@ vi.mock('@/subprocess/supervision/processCustody', async (original) => ({
 }));
 
 import type { Metadata } from '@/api/types';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { initializeBackendRunSession } from '@/agent/runtime/initializeBackendRunSession';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
@@ -141,7 +143,7 @@ import { createDaemonControlApp } from '../controlServer';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { createSessionStartupReadinessHandler } from '../startup/sessionStartupReadiness';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
-import { mintSessionTrackingKey, SESSION_TRACKING_KEY_ENV, type SessionTrackingKey } from '../sessions/sessionTrackingKey';
+import { mintSessionTrackingKey, parseSessionTrackingKey, SESSION_TRACKING_KEY_ENV, type SessionTrackingKey } from '../sessions/sessionTrackingKey';
 import { createSpawnLifecycleCallbacks } from '../spawn/createSpawnLifecycleCallbacks';
 import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker';
 import { spawnRegularProcessAndWaitForWebhook } from '../spawn/spawnRegularProcessAndWaitForWebhook';
@@ -183,7 +185,7 @@ import { createSessionSecretRequestTargetResolver } from '../sessions/sessionSec
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { retireExactTerminalControlServiceability, retireStoppedPlainRunnerControlServiceability } from '../sessions/retireTerminalControlServiceability';
 import { waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRunnerProcessesExit';
-import { readSessionMarker } from '../sessionRegistry';
+import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { buildTrackedSessionFromMarker } from '../sessions/trackedSessionFromMarker';
 import { resolveSessionRunnerRestartEligibility } from '../sessionRunnerRuntime/resolveRestartEligibility';
 import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExitCode';
@@ -227,7 +229,8 @@ const liveInProcessHosts = new Set<InProcessHost>();
 async function createHarness(startupFailure?: Error,
   readTrustedCaller: Parameters<typeof startSessionHost>[0]['readTrustedCaller'] = () => captureProcessBirthWitness(process.pid),
   runSessionCommand?: Parameters<typeof startSessionHost>[0]['runSessionCommand'],
-  processEnv: NodeJS.ProcessEnv = {}) {
+  processEnv: NodeJS.ProcessEnv = {},
+  processCommand = HOST_COMMAND) {
   peerHelper.path ??= resolvePeerHelper();
   const releaseSessions: Array<() => void> = [];
   const hostedEnvironments: Array<Readonly<Record<string, string | undefined>>> = [];
@@ -304,7 +307,7 @@ async function createHarness(startupFailure?: Error,
   });
   const report = createOnHappySessionWebhook({
     trackedSessionsByKey: tracked, spawnAwaiterByKey: awaiters,
-    readProcessIdentityByPidFn: async (pid) => ({ pid, processStartTimeMs: 1_000, command: HOST_COMMAND }),
+    readProcessIdentityByPidFn: async (pid) => ({ pid, processStartTimeMs: 1_000, command: processCommand }),
     readCredentialsFn: async () => null,
   });
   // One spawn at a time, so each report reaches the Session that spawn just tracked.
@@ -2489,6 +2492,128 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     harness.releaseAll();
   });
 
+  it.each([
+    { layout: 'Windows standalone launcher', launcher: String.raw`C:\Users\alice\.happier\bin\happier.exe` },
+    { layout: 'macOS current launcher', launcher: '/Users/alice/.happier/cli/current/happier' },
+    { layout: 'macOS bin launcher', launcher: '/Users/alice/.happier/bin/happier' },
+    { layout: 'npm with a pre-fix marker', launcher: null },
+  ])('keeps a reopened Session on its current host across daemon restarts ($layout)', { timeout: 120_000 }, async ({ layout, launcher }) => {
+    const npm = launcher === null;
+    const sessionId = `reopened-${layout.split(' ').join('-')}`;
+    const packageDist = join(testHome, 'node_modules', '@happier-dev', 'cli', 'package-dist');
+    const entrypoint = join(packageDist, 'index.mjs');
+    if (npm) {
+      await mkdir(packageDist, { recursive: true });
+      await writeFile(join(packageDist, '.build-manifest.json'), JSON.stringify({ fingerprint: 'a0f6b624c2d62dcb' }));
+      await writeFile(join(packageDist, '..', 'package.json'),
+        JSON.stringify({ name: '@happier-dev/cli', version: configuration.currentCliVersion }));
+    }
+    const command = launcher === null ? `node "${entrypoint}" session-host` : `${launcher} session-host`;
+    const currentIdentity = resolveEntrypointIdentityFromLaunchSpec(launcher === null
+      ? { runtime: 'node', filePath: process.execPath, args: [entrypoint] }
+      : { runtime: 'bun', filePath: launcher, args: ['daemon', 'start-sync'] });
+    const isCurrent = (tracked: TrackedSession) => resolveTrackedProcessVersionState(tracked, currentIdentity) !== 'stale';
+    const fromMarker = async (trackingKey: SessionTrackingKey) => {
+      const marker = await readSessionMarker(trackingKey);
+      if (!marker) throw new Error('Expected the daemon to have saved the Session report');
+      return buildTrackedSessionFromMarker({ marker, startedByFallback: 'daemon', reattachedFromDiskMarker: true,
+        spawnOptions: { directory: testHome } });
+    };
+    const adopt = (daemon: Awaited<ReturnType<typeof createHarness>>, tracked: TrackedSession) => {
+      daemon.tracked.set(tracked.trackingKey, tracked);
+      expect(daemon.adoptReattached([tracked], isCurrent)).toBe(1);
+    };
+
+    let stored = createTestMetadata({ startedBy: 'daemon', hostPid: process.pid, path: testHome,
+      happyHomeDir: testHome, version: '0.2.29' });
+    const readyToReport = Promise.withResolvers<void>();
+    const initialized = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const reportReopenedSession: NonNullable<Parameters<typeof startSessionHost>[0]['runSessionCommand']> = async () => {
+      bindHostedSessionLiveWork(async () => ({ session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 }));
+      if (sessionProcessEnvironment().HAPPIER_TEST_REOPEN_SESSION !== '1') {
+        await finish.promise;
+        return;
+      }
+      try {
+        await readyToReport.promise;
+        const state = { controlledByUser: false };
+        const session = {
+          sessionId,
+          ensureMetadataSnapshot: async () => stored,
+          getMetadataSnapshot: () => stored,
+          canWriteOwnerMetadata: () => true,
+          updateMetadata: async (update: (current: Metadata) => Metadata) => { stored = update(stored); },
+          close: async () => undefined,
+        } as unknown as ApiSessionClient;
+        const result = await initializeBackendRunSession({
+          api: { sessionSyncClient: () => session },
+          existingSessionId: sessionId,
+          sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
+            metadata: stored, metadataVersion: 1, agentState: state, agentStateVersion: 1,
+          } },
+          metadata: createTestMetadata({ startedBy: 'daemon', hostPid: process.pid, path: testHome,
+            version: configuration.currentCliVersion }),
+          state, uiLogPrefix: '[reopen]', requireDaemonAckOnAttach: true,
+          startupMetadataOverrides: { permissionModeOverride: null },
+        }, {
+          reportSessionToDaemonIfRunningFn: report => reportSessionToDaemonIfRunning(report, {
+            notifyDaemonSessionStartedFn: async (id, metadata, options) => {
+              const trackingKey = parseSessionTrackingKey(options?.trackingKey);
+              if (!trackingKey) throw new Error('The hosted runner did not send its tracking key');
+              await running.report(id, metadata, undefined, options?.sessionCreationOutcome, trackingKey);
+              await running.tracked.get(trackingKey)?.reportMarkerCustody?.pending;
+              return { status: 'ok' };
+            },
+          }),
+        });
+        expect(result.attachedToExistingSession).toBe(true);
+        initialized.resolve();
+      } catch (error) {
+        initialized.reject(error);
+      }
+      await finish.promise;
+    };
+    const running = await createHarness(undefined, undefined, reportReopenedSession, {}, command);
+    try {
+      if (npm) {
+        // The old host has handed this Session over. Its last report carried the birth version
+        // even though it ran the installed npm payload. The test below exercises host exit.
+        const trackingKey = mintSessionTrackingKey();
+        await writeSessionMarker({ trackingKey, happySessionId: sessionId, pid: process.pid,
+          startedBy: 'daemon', cwd: testHome, processCommand: command, processStartTimeMs: 1_000, metadata: stored });
+        expect(resolveTrackedProcessVersionState(await fromMarker(trackingKey), currentIdentity)).toBe('stale');
+      } else {
+        await running.spawnSession('already-on-current-host');
+      }
+      const launchCount = census.hostLaunches;
+      const { pending, record } = await startUnacknowledgedHostedSession(running, sessionId, { HAPPIER_TEST_REOPEN_SESSION: '1' });
+      readyToReport.resolve();
+      await Promise.all([
+        pending.then(result => expect(result).toMatchObject({ type: 'success', sessionId })),
+        initialized.promise,
+      ]);
+      expect(census.hostLaunches - launchCount).toBe(npm ? 1 : 0);
+      const runningHost = running.hosts[0]!;
+      expect(stored.version).toBe('0.2.29');
+      const launchesBeforeRestart = census.hostLaunches;
+      for (let restart = 0; restart < 2; restart += 1) {
+        const reattached = await fromMarker(record.trackingKey);
+        expect(reattached.happySessionMetadataFromLocalWebhook?.version).toBe(configuration.currentCliVersion);
+        expect(resolveTrackedProcessVersionState(reattached, currentIdentity)).toBe(npm ? 'current' : 'unknown');
+        for (const socket of hostSockets) socket.destroy();
+        const restarted = await createHarness();
+        adopt(restarted, reattached);
+        expect(restarted.sessionHost.isCurrentHostProcess?.(process.pid)).toBe(true);
+        expect(runningHost.exit).not.toHaveBeenCalled();
+      }
+      expect(census.hostLaunches).toBe(launchesBeforeRestart);
+    } finally {
+      readyToReport.resolve();
+      finish.resolve();
+    }
+  });
+
   it('hands a stale npm host\'s live Sessions to a current host: the old host exits and each Session takes the adopt path', { timeout: 120_000 }, async () => {
     const first = await createHarness();
     const a = await first.spawnSession('session-a');
@@ -2542,8 +2667,12 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     updated.releaseAll();
   });
 
-  it.each(['installed CLI update', 'direct source cut'] as const)(
-    'lets a stale host finish a running answer after a %s before it hands over', { timeout: 120_000 }, async update => {
+  it.each([
+    { update: 'Windows standalone update', launcher: String.raw`C:\Users\alice\.happier\bin\happier.exe` },
+    { update: 'macOS current launcher update', launcher: '/Users/alice/.happier/cli/current/happier' },
+    { update: 'macOS bin launcher update', launcher: '/Users/alice/.happier/bin/happier' },
+    { update: 'direct source cut', launcher: null },
+  ])('lets a stale host finish a running answer after a $update before it hands over', { timeout: 120_000 }, async ({ launcher }) => {
     // The Agent has no holder that a newer host could adopt: ending the host would cut its answer.
     let answering = true;
     let reads = 0;
@@ -2563,15 +2692,31 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     const launchesBeforeUpdate = census.hostLaunches;
 
     for (const socket of hostSockets) socket.destroy();
-    const updated = await createHarness(undefined, undefined, undefined, update === 'direct source cut'
+    const updated = await createHarness(undefined, undefined, undefined, !launcher
       ? { HAPPIER_SOURCE_RUNTIME_LOADED_FILES: join(testHome, 'loaded.txt') } : {});
     const reattached = { trackingKey: a.record.trackingKey, pid: a.record.pid, happySessionId: a.record.happySessionId,
-      startedBy: 'daemon' as const, processStartTimeMs: 1_000, processCommand: HOST_COMMAND,
-      reattachedFromDiskMarker: true, spawnOptions: { directory: testHome } } as TrackedSession;
+      startedBy: 'daemon' as const, processStartTimeMs: 1_000,
+      processCommand: launcher ? `"${launcher}" session-host` : HOST_COMMAND,
+      reattachedFromDiskMarker: true, spawnOptions: { directory: testHome },
+      ...(launcher ? { happySessionMetadataFromLocalWebhook: createTestMetadata({ version: '0.2.29' }) } : {}),
+    } as TrackedSession;
     updated.tracked.set(reattached.trackingKey, reattached);
-    // Both direct source processes name the same checkout path after it moves.
-    expect(updated.adoptReattached([reattached], () => update === 'direct source cut')).toBe(1);
+
+    // Both installed commands can name the same launcher after the update. Direct source
+    // handover instead uses the loaded-files guard even if the callback accepts the host.
+    const currentIdentity = launcher
+      ? resolveEntrypointIdentityFromLaunchSpec({ runtime: 'bun', filePath: launcher, args: ['daemon', 'start-sync'] })
+      : null;
+    expect(updated.adoptReattached([reattached], session =>
+      !currentIdentity || resolveTrackedProcessVersionState(session, currentIdentity) !== 'stale')).toBe(1);
     expect(updated.sessionHost.isCurrentHostProcess?.(process.pid)).toBe(false);
+    if (currentIdentity) {
+      expect(resolveSessionRunnerRuntimeState({ sessionId: 'session-a', tracked: reattached, currentIdentity }).versionState).toBe('stale');
+      const current = {
+        ...reattached, happySessionMetadataFromLocalWebhook: createTestMetadata({ version: configuration.currentCliVersion }),
+      };
+      expect(resolveTrackedProcessVersionState(current, currentIdentity)).toBe('unknown');
+    }
 
     // Asked to hand over, the host reads its Sessions' work (this daemon asks for no live work itself).
     await vi.waitFor(() => expect(reads).toBeGreaterThan(0), { timeout: 20_000 });
