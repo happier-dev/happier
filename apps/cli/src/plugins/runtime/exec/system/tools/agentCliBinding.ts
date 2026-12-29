@@ -14,7 +14,6 @@ import type {
 import { collectAgentCliSystemCandidatesForRuntime } from '@happier-dev/cli-common/agents/runtimeResolution';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import {
   buildAgentCliLaunchSpecFromResolution,
@@ -278,7 +277,8 @@ async function resolvePresetAgentCliLaunch(params: Readonly<{
         const chosen = readAgentCliOverrideForRuntime(params.runtimeSpec, processEnv);
         if (!chosen) throw missingAgentCliError();
         const code = SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
-        const message = projectPluginFailureMessage(describeMissingChosenAgentProgram(params.runtimeSpec.id, chosen));
+        // A Run's failure is kept and shown to others; the path stays on this computer.
+        const message = describeMissingChosenAgentProgram(params.runtimeSpec.id);
         throw new PluginError({
             code, message, retryable: false,
             failureCause: {

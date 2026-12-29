@@ -11,10 +11,10 @@ export function describeMissingAgentCli(input: Readonly<{ agentId: string; overr
 }
 
 /** The person named the program themselves, so no other one starts in its place. */
-export function describeMissingChosenAgentProgram(agentId: string, path: string): string {
+export function describeMissingChosenAgentProgram(agentId: string, path?: string): string {
   return `The program chosen for ${agentName(agentId)} is missing or cannot be run on this computer. `
-    + 'Correct the path in the settings of this Agent, or clear it to use the installed program. '
-    + `Chosen path: ${path}`;
+    + 'Correct the path in the settings of this Agent, or clear it to use the installed program.'
+    + (path ? ` Chosen path: ${path}` : '');
 }
 
 function agentName(agentId: string): string {

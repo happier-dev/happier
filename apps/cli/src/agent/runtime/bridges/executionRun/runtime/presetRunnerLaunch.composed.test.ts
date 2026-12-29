@@ -150,14 +150,14 @@ exec "${process.execPath}" "${vendor}" "$@"
                                     agentId: 'codex', code: 'agent_cli_missing', source: 'dependency_failure',
                                     failureCause: {
                                         actionCause: { nativeErrorReason: 'profile_program_path_missing' },
-                                        providerErrorMessage: expect.stringContaining('Chosen path: [REDACTED_PATH]'),
+                                        providerErrorMessage: expect.stringContaining('The program chosen for Codex is missing'),
                                     },
                                 },
                             },
                         }), { timeout: 10_000 });
                         const message = (await read(runId))?.error?.message;
                         expect(message).toContain('The program chosen for Codex is missing or cannot be run on this computer');
-                        expect(message).toContain('[REDACTED_PATH]');
+                        expect(message).not.toMatch(/REDACTED|Chosen path/);
                         expect(message).not.toContain(presetProgram);
                         expect(message).toContain('Correct the path in the settings of this Agent, or clear it');
                         expect(await readFile(marker, 'utf8')).toBe(`${defaultName}\n`);

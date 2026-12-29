@@ -5,6 +5,8 @@ import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happ
 import type { ActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 
+import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
+import { presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -80,6 +82,8 @@ export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePrese
     const refused = failure.outcome === 'refused' || isActionApprovalDeclinedErrorCode(failure.code) || REFUSAL_CODES.has(failure.code) || (failure.cause !== null && REFUSAL_CAUSES.has(failure.cause));
     const featureSummary = failure.code === 'feature_disabled' && failure.featureId === 'workflows'
         ? t(WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.key) : null;
+    // A Run whose Agent couldn't start says itself what was missing; the general sentence would contradict it.
+    const runGivesReason = isMachineAgentStartRefusalCode(failure.code) && presentExecutionRunResultFailure(tool.result) !== null;
     return {
         outcome: refused ? 'refused' : 'failed',
         code: failure.code,
@@ -87,7 +91,7 @@ export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePrese
         message: failure.code === 'action_disabled' && failure.cause === 'unsupported_surface'
             ? t('actionConfirmations.turnedOffShortMessage') : failure.message,
         ...(failure.messageTrust ? { messageTrust: failure.messageTrust } : {}),
-        summary: featureSummary ?? formatApprovalDecisionFailureLabel(failure.code) ?? (failure.code === 'codex_tool_restriction_unsupported_auth'
+        summary: runGivesReason ? null : featureSummary ?? formatApprovalDecisionFailureLabel(failure.code) ?? (failure.code === 'codex_tool_restriction_unsupported_auth'
             ? t('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth') : resolveCauseSummary(failure.cause))
             ?? resolveTypedFailureSummary(failure.code) ?? resolveTypedFailureSummary(failure.cause),
     };
