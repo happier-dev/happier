@@ -8,13 +8,14 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { computeSessionKeyDigestV1, createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -24,6 +25,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { Modal } from '@/modal';
 import { encodeBase64 } from '@/encryption/base64';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -236,4 +238,72 @@ it('saves the folder entered for a Custom Crew member and starts it there', asyn
     expect(launches).toMatchObject([
         { target: { machineId: 'machine-b' }, input: { directory: { kind: 'path', path: '/machine-b' }, manager: { sessionId: leadId } } },
     ]);
+});
+
+it('names the target Machine when a Crew member cannot start because its Machine is offline', async () => {
+    const serverIdentityId = 'srv_crew_offline';
+    const serverUrl = 'https://crew-offline.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await homes.addHome({ name: 'Crew Home', serverUrl, accountId,
+        serverIdentityId, accountEncryptionMode: 'plain', currentAccount: true, credentials });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+
+    const metadata = { host: 'fixture', homeDir: '/home/user', path: '/lead', machineId: 'machine-a', flavor: 'codex',
+        work: { sessionRolesV1: snapshotSessionRolesAtSpawnV1({
+            roles: {},
+            crew: { source: { kind: 'account' }, rows: [{
+                rowId: 'builder', as: 'session', label: 'Builder', job: 'Check the build',
+                setup: { kind: 'custom', setup: { placement: { fixed: { serverId, machineId: 'machine-b' }, directory: '/build' } } },
+            }] },
+        }) } };
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: leadId, active: true, metadata });
+    homes.answer(serverId, `GET /v2/sessions/${leadId}`, { body: { session } });
+    homes.answer(serverId, `GET /v2/sessions/${leadId}?accessProjectionVersion=1`, { body: { session } });
+    const sessions = { body: { sessions: [session], nextCursor: null, hasNext: false } };
+    homes.answer(serverId, 'GET /v2/sessions', sessions);
+    homes.answer(serverId, 'GET /v2/sessions/active', sessions);
+    await answerExternalActionAccountForHome(homes, serverId, {
+        actionId: 'session.spawn_new', tokenEpoch: 0, machineId: 'machine-a',
+        additionalMachines: [{ machineId: 'machine-b' }], requesterInvocation: 'optional',
+        execute: () => { throw new Error('Expected the Home to refuse the start'); },
+    });
+    const refusedMachines: string[] = [];
+    const refuseStart = { select: (body: unknown) => {
+        const admitted = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+        const { target, requestId } = ExternalActionRequestEnvelopeSchema.parse(admitted.success ? admitted.data.envelope : body);
+        if (target?.kind === 'machine') refusedMachines.push(target.machineId);
+        return { status: 503, body: { error: 'invalid_request', code: 'target_unavailable', requestId,
+            diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } };
+    } };
+    homes.answer(serverId, `POST ${bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new')}`, refuseStart);
+    homes.answer(serverId, 'POST /v1/actions/session.spawn_new', refuseStart);
+    const home = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
+        request: createSessionReadBatchFetchBoundary(homes.request), configureSocket: configureConnectedServerSocketBoundary });
+    onTestFinished(() => home.dispose());
+    await settleInitialHomeReadsForTest();
+    await publishMachineInventoryForTest({ serverId, accountId }, [
+        createHydratedPlainMachineFixture({ id: 'machine-a', accountId, machine: {
+            active: true, activeAt: Date.now(), metadata: createMachineMetadataFixture({ displayName: 'Maple' }),
+        } }),
+        createHydratedPlainMachineFixture({ id: 'machine-b', accountId, machine: {
+            active: false, metadata: createMachineMetadataFixture({ displayName: 'Birch' }),
+        } }),
+    ]);
+    expect(await sync.ensureSessionVisibleForMessageRoute(leadId, { serverId, hydrateMessages: false }))
+        .toMatchObject({ kind: 'available' });
+
+    const { useStartCrewMember } = await import('@/components/sessions/agents/launch/useStartCrewMember');
+    const hook = await renderHook(() => useStartCrewMember(leadId, serverId));
+    const start = hook.getCurrent();
+    expect(start).toBeTypeOf('function');
+    vi.mocked(Modal.alert).mockClear();
+    await act(async () => { start!('builder'); });
+
+    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
+    const alert = vi.mocked(Modal.alert).mock.lastCall;
+    expect(refusedMachines, JSON.stringify({ message: alert?.[1], paths: homes.requests.map(({ path }) => path) }))
+        .toEqual(['machine-b']);
+    expect(alert?.[1]).toBe(t('errors.machineNotAnsweringNamed', { machine: 'Birch' }));
 });

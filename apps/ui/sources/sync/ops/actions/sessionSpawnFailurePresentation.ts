@@ -25,7 +25,7 @@ import { describeSharedModelRefusal } from '@/providers/connection/sharedModelRe
 import { connectedServicePoolExclusionCountsText } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
-import { resolveExternalActionEnvelopeRefusalCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineUnsupportedOperationReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveExternalActionEnvelopeRefusalCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { t } from '@/text';
@@ -189,6 +189,12 @@ export function resolveSessionSpawnNewActionFailureMessage(
     }
     const unavailable = presentStartSelectionUnavailable(result);
     if (unavailable) return unavailable;
+    if (result.errorCode === 'target_unavailable') {
+        const details = isRecord(result.details) ? result.details : undefined;
+        const machineDisplayName = typeof details?.machineDisplayName === 'string' ? details.machineDisplayName : context?.displayName;
+        const availability = resolveMachineTargetUnavailableReasonCopy(result.details, machineDisplayName);
+        if (availability) return availability;
+    }
     const cancelled = presentCancelledStart(result.errorCode);
     if (cancelled) return cancelled;
     const teamAuthentication = resolveTeamAuthenticationRefusalCopy(result.errorCode);

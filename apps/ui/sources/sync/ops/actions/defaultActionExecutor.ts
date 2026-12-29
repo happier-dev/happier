@@ -196,6 +196,7 @@ import { listMachineVitalsSummariesV1, readMachineVitalsMonitoringModeV1, readMa
 import { filterVisibleMachines, resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { readDisplayedMachineName, readMachineName } from '@/utils/sessions/machineDisplayNames';
+import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { formatRequesterDisclosureCopy } from '@/components/machines/managed/requesterDisclosureNotice';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
@@ -1485,6 +1486,14 @@ function deferActionPort<T>(create: () => T): () => T {
             accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
             target: agentTarget, failureCode: execution.errorCode, signal,
           });
+          if (context.surface === 'ui' && isPresentUserHostInvocation(context)
+            && execution.errorCode === 'target_unavailable' && readMachineAvailabilityReason(execution.details)) {
+            const machineDisplayName = readDisplayedMachineName(machine);
+            if (machineDisplayName) {
+              const details = readRecord(execution.details);
+              return { ...execution, details: { ...details, diagnostic: details.diagnostic ?? execution.details, machineDisplayName } };
+            }
+          }
           return execution;
         }
         const result = readForwardedSpawnResult(execution.result);
