@@ -102,6 +102,7 @@ import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actio
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { materializeWorkflowStarterExample, WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { managedMachineActionEndpointPathV1, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1,
   transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -4717,6 +4718,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     'admits the lifecycle test starter unless it continues the source Session ($scenario)', async ({ extraLeaf }) => {
       const directory = await projectDirectory();
       const runId = randomUUID();
+      const automationId = 'automation-lifecycle-test';
       const triggerId = AutomationTriggerIdSchema.parse('test-after-every-turn-trigger');
       const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'test-after-every-turn')!;
       const selected = materializeWorkflowStarterExample(starter, { session: { sessionId, machineId, serverId: 'server-1' } });
@@ -4732,7 +4734,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
         evidence: { event: evidence.event, sourceSessionId: sessionId, sourceTurnId: evidence.sourceTurnId, policy: trigger.policy } });
       const account = await createDirectRunKeyFixture('e2ee');
       const kit = createWorkflowRunStorageTestkit({ runId, machineId, state: 'claimed', keyCensus: account.admissionCensus(runId),
-        origin: { kind: 'automation', automationId: 'automation-lifecycle-test' } });
+        origin: { kind: 'automation', automationId } });
       const sessionInput = sessionInputBoundary();
       const commandResult = { exitCode: 0, stdout: 'Tests passed', stderr: '' };
       const machineCommandRun = vi.fn(async () => commandResult);
@@ -4748,13 +4750,20 @@ describe('composed Automation workflow claim and optional receipt', () => {
         workspace: { directory }, executionTarget: { kind: 'session' },
         inlineDefinition: extraLeaf ? { ...definition, blocks: [...definition.blocks, extraLeaf] } : definition,
       });
+      const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
       const definitionEnvelope = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-        kind: 'automation_template_payload', material: account.material!.material, payload, randomBytes,
+        writePolicy, kind: 'automation_template_payload', material: account.material!.material, payload, randomBytes,
       }) });
+      const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'e2ee', writePolicy, material: account.material!.material, randomBytes,
+        binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: trigger.kind },
+        definition: { kind: trigger.kind, subject: { kind: 'session', serverId: 'server-1', sessionId },
+          events: [evidence.event], policy: trigger.policy },
+      }));
 
-      const outcome = await coordinate({ runId, automationId: 'automation-lifecycle-test', attempt: 1, expectedRevision: 0,
-        accountCurrentness: account.encryption.witness, automationCause: cause, causeWorkDepth: 0, definitionEnvelope });
+      const outcome = await coordinate({ runId, automationId, attempt: 1, expectedRevision: 0,
+        accountCurrentness: account.encryption.witness, automationCause: cause, causeWorkDepth: 0,
+        definitionEnvelope, triggerDefinitionEnvelope });
       if (extraLeaf) {
         expect(outcome).toEqual({ state: 'failed', reason: 'self_target', blockId: extraLeaf.id, admission: 'refused' });
         expect(kit.acceptedEnvelope()).toBeNull();
@@ -6840,7 +6849,7 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
     expect(ordinaryFact.replyOutcome).toEqual(observed.kind === 'fulfilled' ? observed.outcome : undefined);
     if (observed.kind === 'failed' && 'runtimeIssueV1' in observed) {
       expect(ordinaryIndex.lifecycle).toBe('needs_attention');
-      expect(ordinaryFact.reason).toMatchObject({ code: 'session_input_failed', runtimeIssueV1: observed.runtimeIssueV1 });
+      expect(ordinaryFact.reason).toMatchObject({ code: 'usage_limit', runtimeIssueV1: observed.runtimeIssueV1 });
     } else {
       expect(ordinaryFact.reason ?? {}).not.toHaveProperty('runtimeIssueV1');
     }
@@ -6905,13 +6914,13 @@ describe('a usage limit in a step', () => {
     const sessionInput = sessionInputBoundary({ work: usageLimit });
     const result = await workflowDaemonProcess({ storage: kit, sessionInput, directory, credentials: { token, encryption: null } })({
       runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
-    expect(openRowProgress(kit, rowFor(kit, 'work')!).reason).toMatchObject({ code: 'session_input_failed', runtimeIssueV1: usageLimit.runtimeIssueV1 });
+    expect(openRowProgress(kit, rowFor(kit, 'work')!).reason).toMatchObject({ code: 'usage_limit', runtimeIssueV1: usageLimit.runtimeIssueV1 });
     return { kit, result, sent: () => sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)) };
   }
 
   it('leaves the Run waiting for the person on their own computer', async () => {
     const { kit, result, sent } = await reachLimit('token');
-    expect(result).toMatchObject({ state: 'interrupted', reason: 'session_input_failed' });
+    expect(result).toMatchObject({ state: 'interrupted', reason: 'usage_limit' });
     expect(kit.run()).toMatchObject({ state: 'interrupted', workflowCustodyState: 'pending' });
     expect(sent()).toEqual(['work']);
   });
@@ -6920,7 +6929,7 @@ describe('a usage limit in a step', () => {
     const { kit, result, sent } = await reachLimit(`e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'sign-in',
       provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
       restrictedMachine: { v: 1, homeId: 'home', machineId, installationId: 'installation' } })).toString('base64url')}.signature`);
-    expect(result).toMatchObject({ state: 'failed', reason: 'session_input_failed' });
+    expect(result).toMatchObject({ state: 'failed', reason: 'usage_limit' });
     expect(kit.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
     expect(rowFor(kit, 'work')?.lifecycle).toBe('failed');
     expect(sent()).toEqual(['work', 'cleanup']);
