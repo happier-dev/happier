@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from '../../zodRuntimePolicy.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
-import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError, type WorkflowActionFailureDiagnosticV1 } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations } from './workflowDefinitions.js';
 import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
@@ -45,6 +45,23 @@ function executor(invalidStoredHeader = false, readFailure?: unknown,
 }
 
 describe('workflow Action refusal classification', () => {
+  it('keeps the plugin runtime refusal when a Workflow start cannot load the Task action', () => {
+    const code = 'plugin_account_execution_artifact_unavailable';
+    const recovery = 'Update Happier to install the bundled plugin’s Account runtime, then try again.';
+    const details = { name: 'PluginError', code, message: recovery, actionHandlerInvocation: 'notStarted' };
+    const pluginFailure = createActionExecuteFailureError({
+      ok: false, errorCode: code, error: recovery, effectAttempted: false, details,
+    });
+
+    const result = normalizeWorkflowActionThrownError(pluginFailure, undefined, true, 'workflow.run.start');
+
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({
+      ok: false, errorCode: code, error: recovery, effectAttempted: false,
+      failureCause: { phase: 'workflow.run.start', errorCode: code },
+    });
+    expect(result).not.toHaveProperty('details');
+  });
+
   it.each([
     { name: 'initial malformed repository source', code: 'invalid_input', phase: 'workflow.definition.get', details: {
       code: 'workflow_document_invalid_yaml', issues: [], yamlLocation: { line: 5, column: 1 },

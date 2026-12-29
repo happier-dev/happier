@@ -88,6 +88,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     ? registrationRefusal.data : undefined;
   const runNowRefusal = phase === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? readActionFailureEnvelope(error) : null;
   const pluginPlacementUnavailable = rawCode === 'plugin_action_execution_placement_unavailable';
+  const pluginArtifactUnavailable = rawCode === 'plugin_account_execution_artifact_unavailable';
   const code = sourceTurnReason !== undefined ? 'ineligible_state'
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' || pluginPlacementUnavailable ? 'target_unavailable'
     : rawCode === 'action_home_signed_out' ? 'not_authenticated'
@@ -124,7 +125,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const sourceCause = thrown && 'failureCause' in thrown && thrown.failureCause !== undefined
     ? readActionFailureCauseV1(thrown.failureCause) : undefined;
   const projectedCause = sourceCause ?? projectActionFailureCauseV1(error, phase, {
-    allowUnknownErrorCode: rawCode === 'automation_create_conflict' || rawCode === 'artifact_encryption_material_unavailable',
+    allowUnknownErrorCode: rawCode === 'automation_create_conflict' || rawCode === 'artifact_encryption_material_unavailable'
+      || pluginArtifactUnavailable,
   });
   // Codeless failures still identify their class and failing boundary. In
   // particular, an internal schema failure must not lose that cause merely
@@ -150,9 +152,10 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     ...(thrown && 'workflowScheduleRecovery' in thrown ? { workflowScheduleRecovery: thrown.workflowScheduleRecovery } : {}),
     ...(runNowRefusal?.requestId === undefined ? {} : { requestId: runNowRefusal.requestId }),
   };
+  // The plugin failure envelope already carries this refusal's code, recovery and effect evidence.
   const failure = WorkflowActionFailureV1Schema.safeParse({
     ...envelope,
-    ...(details !== undefined ? { details: targetDetails ?? details } : code === 'target_unavailable'
+    ...(details !== undefined && !pluginArtifactUnavailable ? { details: targetDetails ?? details } : code === 'target_unavailable'
       ? { details: { code: 'target_unavailable', reason: 'selection_unavailable' } } : {}),
   });
   // Keep the typed HTTP refusal when the Workflow variant does not declare the transport details.
@@ -165,6 +168,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
   if (result.errorCode === 'server_unreachable' || result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable'
+    || result.errorCode === 'plugin_account_execution_artifact_unavailable'
     || result.errorCode === 'permission_denied' || result.errorCode === 'review_not_found') return result;
   if (result.errorCode === 'action_forbidden' || result.errorCode === 'credential_scope_denied') {
     return result.errorCode === 'credential_scope_denied' && result.error !== result.errorCode ? result
