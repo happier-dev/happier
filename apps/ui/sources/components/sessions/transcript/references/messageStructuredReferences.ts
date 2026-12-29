@@ -43,6 +43,7 @@ export type InlineMessageReference = Readonly<{
     glyph: NonNullable<MarkdownInlineReference['glyph']>;
     path?: string;
     sessionId?: string;
+    discussionId?: string;
     sessionTarget?: InlineSessionReferenceTarget;
     /**
      * The Agent mark a reference leads with when no live Session identity supplies one (a native
@@ -167,8 +168,10 @@ export function projectMessageMentionReference(mention: MentionRefV1, tokenLabel
             return ref.scheme === 'widget' ? { ...base, glyph: 'board' } : null;
         case MENTION_KIND_V1.board:
             return ref.scheme === 'board' ? { ...base, glyph: 'board' } : null;
-        case MENTION_KIND_V1.discussion:
-            return ref.scheme === 'discussion' ? { ...base, glyph: 'chat' } : null;
+        case MENTION_KIND_V1.discussion: {
+            const discussionId = readMentionRefOpaqueForKindV1(MENTION_KIND_V1.discussion, mention.ref);
+            return discussionId === null ? null : { ...base, discussionId, glyph: 'chat' };
+        }
         case MENTION_KIND_V1.artifact:
             return ref.scheme === 'artifact' ? { ...base, glyph: 'file' } : null;
         default: {

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { MarkdownInlineReferences } from '@/components/markdown/markdownInlineReferences';
+import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFill';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { resolveSessionSubagentFullRoute } from '@/components/sessions/agents/navigation/resolveSessionSubagentFullRoute';
@@ -147,6 +148,13 @@ export function useMessageInlineReferences(
               serverId,
             }),
           );
+          return;
+        }
+        // A Discussion is named within the message's own Home; its page answers for one that can't be opened.
+        if (reference.discussionId && navigate && nativeServerId) {
+          navigate(buildDiscussionRouteHref({
+            target: { kind: 'discussion', address: { serverId: nativeServerId }, discussionId: reference.discussionId },
+          }));
           return;
         }
         if (reference.path) openPath(reference.path);

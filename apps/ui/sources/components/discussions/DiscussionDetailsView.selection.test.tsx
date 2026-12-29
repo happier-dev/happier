@@ -3133,6 +3133,7 @@ describe('DiscussionDetailsView selection', () => {
         id: 'save-as-pattern',
         testID: 'discussion-save-as-pattern',
       }),
+      expect.objectContaining({ id: 'mentionInComposer', testID: 'discussion-mention-in-composer' }),
       expect.objectContaining({ id: 'restore', title: 'Restore Discussion' }),
       // An archived Discussion still says what its files hold (storage-view lab scene 5 A).
       expect.objectContaining({ id: 'storage', testID: 'discussion-storage' }),

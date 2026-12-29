@@ -495,6 +495,53 @@ it('reads check-in settings once when the Discussion menu opens and zero times w
     expect(homes.requestsFor(route)).toHaveLength(1);
 });
 
+it('puts the open Discussion into the chosen composer from its own menu', async () => {
+    const { serverId, scope } = await prepareLongDiscussion();
+    const { SessionListMoveSheet } = await import('@/components/sessions/shell/move-sheet/SessionListMoveSheet');
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput)).toHaveLength(1));
+        vi.mocked(Modal.show).mockClear();
+        await screen.pressByTestIdAsync('session-discussion-actions-menu');
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-mention-in-composer')).not.toBeNull());
+        await screen.pressByTestIdAsync('discussion-mention-in-composer');
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+        const chooserProps = vi.mocked(Modal.show).mock.lastCall![0].props as unknown as React.ComponentProps<typeof SessionListMoveSheet>;
+        const chooser = await renderScreen(<SessionListMoveSheet {...chooserProps} />);
+        try {
+            await chooser.pressByTestIdAsync('session-list-move-sheet:root:option:0');
+            await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, { kind: 'discussion', discussionId: 'committed-thread' })?.document).toMatchObject({
+                composer: { mentions: { value: [expect.objectContaining({ kind: 'happier.discussion', ref: 'discussion:committed-thread', label: 'Long discussion' })] } },
+            }));
+        } finally {
+            await chooser.unmount();
+        }
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('offers an archived Discussion for a composer, and none whose Account is not the active one', async () => {
+    const { serverId, repository, setArchived } = await prepareLongDiscussion();
+    setArchived(true);
+    await repository.refreshSummary('committed-thread');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const activeScope = storage.getState().profileScope;
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    const actionIds = (): string[] => screen.find(node => node.props.triggerTestID === 'session-discussion-actions-menu'
+        && Array.isArray(node.props.actions)).props.actions.map((action: { id: string }) => action.id);
+    try {
+        await vi.waitFor(() => expect(actionIds()).toEqual(expect.arrayContaining(['mentionInComposer', 'restore'])));
+        await act(async () => { storage.setState({ profileScope: { serverId: 'another-home', accountId: 'alice' } }); });
+        expect(actionIds()).not.toContain('mentionInComposer');
+    } finally {
+        await act(async () => { storage.setState({ profileScope: activeScope }); });
+        await screen.unmount();
+    }
+});
+
 it('names the agents of a freshly opened Discussion, each Session read once', async () => {
     const { serverId, fixture, client } = await prepareDiscussionHome();
     const created = await client.create({ creationLocalId: 'named-agents', messageLocalId: 'named-agents-root', title: 'Named agents',

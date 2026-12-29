@@ -78,7 +78,7 @@ import { AvatarStack } from '@/components/ui/avatar/AvatarStack';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { DetailsTabHeader, type DetailsTabHeaderMetaFact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
-import { getStorage, selectSessionDisplayNameSource, useSessionDisplayNameProjections, useDiscussionRequesterApprovals, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
+import { getStorage, selectSessionDisplayNameSource, useActiveServerAccountScope, useSessionDisplayNameProjections, useDiscussionRequesterApprovals, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { ApprovalRequesterThreadCard } from '@/components/approvals/ApprovalRequesterThreadCard';
 import { DiscussionWaitingApprovalCard, DiscussionWaitingApprovalNotice } from './DiscussionWaitingApprovalCard';
 import { DiscussionParticipantRequestLine } from '@/components/discussions/DiscussionParticipantRequestLine';
@@ -117,7 +117,9 @@ import {
     useServerCredentialAccountScopeBindings,
     type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
+import { resolveWorkspaceDestinationEntityItem } from '@/components/appShell/workspace/workspaceEntitySource';
 import { type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useIsSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { createDiscussionVisibleReadController } from '@/sync/domains/discussions/discussionVisibleReadController';
@@ -1255,16 +1257,25 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         onSetOverride: saveCheckInOverride,
         accountAfterTurns: accountCheckIn.afterTurns,
     }), [accountCheckIn.afterTurns, checkInCanManage, checkInOverride, checkInSaving, checkInStatus, saveCheckInOverride]);
+    const mentionInComposer = useEntityComposerMention();
+    const inActiveAccount = areServerAccountScopesEqual(props.scope, useActiveServerAccountScope());
+    // The item a Discussion row carries; the chooser serves only the active Account.
+    const mentionItem = React.useMemo(() => discussionId && inActiveAccount ? resolveWorkspaceDestinationEntityItem({
+        href: buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.scope.serverId }, discussionId } }),
+        scope: props.scope, catalog: undefined,
+    }) : null, [discussionId, inActiveAccount, props.scope]);
     // C4 capture-review composition consumes this controller; it owns no graph or save path here.
     const lifecycleActions = React.useMemo<readonly PageHeaderMenuAction[]>(() => discussion ? [
         { id: 'save-as-pattern', title: t('workflows.start.capture.title'), testID: 'discussion-save-as-pattern',
             disabled: !props.accountLifetime.isCurrent(), onSelect: () => patternCapture.open() },
+        ...(mentionItem ? [{ id: 'mentionInComposer', title: t('entityDragDrop.composer.mentionInComposer'), testID: 'discussion-mention-in-composer',
+            onSelect: async () => { await mentionInComposer(mentionItem, discussion.title ?? t('session.collaboration.discussion.encryptedTitle')); } }] : []),
         ...(discussion.capabilities.rename ? [{ id: 'rename', title: t('session.collaboration.discussion.rename'), disabled: mutationsDisabled, onSelect: () => setRename(discussion.title ?? '') }] : []),
         ...(discussion.capabilities.archive ? [{ id: 'archive', title: t('session.collaboration.discussion.archive'), disabled: mutationsDisabled, onSelect: () => lifecycle('archive') }] : []),
         ...(discussion.capabilities.restore ? [{ id: 'restore', title: t('session.collaboration.discussion.restore'), disabled: mutationsDisabled, onSelect: () => lifecycle('restore') }] : []),
         // DISC-17: this Discussion's own check-in, after the lifecycle rows (its own kind, so the menu divides them).
         ...(checkInAction && discussion.archivedAt === null ? [{ ...checkInAction, disabled: checkInAction.disabled || mutationsDisabled }] : []),
-    ] : [], [checkInAction, discussion, lifecycle, mutationsDisabled, patternCapture.open, props.accountLifetime]);
+    ] : [], [checkInAction, discussion, lifecycle, mentionInComposer, mentionItem, mutationsDisabled, patternCapture.open, props.accountLifetime]);
     // Storage (storage-view lab scene 5 A): Details shows it as a row; a header "…" without Details pushes its page.
     const storageMenuAction = React.useMemo<PageHeaderMenuAction | null>(() => discussionId ? {
         id: 'storage', title: t('artifacts.browser.storageView.title'), testID: 'discussion-storage',
