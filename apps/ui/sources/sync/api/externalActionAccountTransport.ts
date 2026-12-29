@@ -1409,6 +1409,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (confirmedRun && !confirmedRun.success) return failure('invalid_parameters');
         const mintRequest = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
             machineId: receivingMachineId, envelope,
+            ...(binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewRun?.kind === 'new_round'
+                && custody?.accessClass === 'full' && reviewDiscussionId && readRecord(readRecord(input).target).kind === 'detached'
+                ? { reviewNewRoundId: reviewDiscussionId } : {}),
             ...(confirmedRun?.success && params.workflowRequesterDisclosure ? { workflowRequesterConfirmation: {
                 runId: confirmedRun.data.runId,
                 inputDigest: computeActionInputApprovalDigestV1(WORKFLOW_RUN_START_ACTION_ID_V1, confirmedRun.data),

@@ -119,6 +119,7 @@ import { ActionOperationListActionInputV1Schema, ActionOperationGetActionInputV1
 import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { readDeferredDeclarationDescriptor } from '../plugins/contributions/deferredDeclarationFields.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
+import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundBindingV1.js';
 import { ExternalActionTargetIdV1Schema, ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 import { ExternalActionInstallationRecipientV1Schema } from './externalActionInstallationRecipientV1.js';
 export { ExternalActionInstallationRecipientV1Schema };
@@ -1906,6 +1907,7 @@ export type RequesterRunTeamCredentialSelectionV1 = z.infer<typeof RequesterRunT
 
 const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     browserSessionPolicy: z.optional(AdmittedSessionBrowserPolicyV1Schema),
+    reviewNewRound: z.optional(ReviewRoundBindingV1Schema),
     serverIdentityId: ExternalActionServerPrincipalIdV1Schema,
     machineId: ExternalActionTargetIdV1Schema,
     /** Requester identity remains accountId; custody is bound independently. */
@@ -2739,6 +2741,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   v: z.ZodMiniLiteral<1>;
   machineId: typeof ExternalActionTargetIdV1Schema;
   envelope: typeof ExternalActionRequestEnvelopeSchema;
+  reviewNewRoundId: z.ZodMiniOptional<typeof ExternalActionTargetIdV1Schema>;
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
   requesterRunTeamCredential: z.ZodMiniOptional<typeof RequesterRunTeamCredentialSelectionV1Schema>;
@@ -2774,6 +2777,7 @@ const DeploymentReviewReentryV1Schema = lazyZodSchema(() => z.strictObject({
 function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: ReturnType<typeof readSessionActionOriginalTargetFramingV1>): z.ZodMiniObject<ExternalActionExecutionAuthorizationRequestShapeV1, z.core.$strict> {
   return z.strictObject({
   v: z.literal(1), machineId: ExternalActionTargetIdV1Schema, envelope: ExternalActionRequestEnvelopeSchema,
+  reviewNewRoundId: z.optional(ExternalActionTargetIdV1Schema),
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
   requesterRunTeamCredential: z.optional(RequesterRunTeamCredentialSelectionV1Schema),

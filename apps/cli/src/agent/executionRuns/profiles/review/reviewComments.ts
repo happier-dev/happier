@@ -60,11 +60,22 @@ export type RequesterReviewRunPorts = Readonly<{
   holdsReviewKey?: true;
 }>;
 
+function reviewRunAuthorizationHeaders(authorization: ExternalActionExecutionAuthorizationV1) {
+  return async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
+    const headers = await authorization.requesterHttpProjection?.createRequestHeaders({
+      ...request, effectActionId: authorization.binding.actionId,
+    });
+    if (!headers) throw createReviewRunCustodyRefusal();
+    return headers;
+  };
+}
+
 function createRequesterReviewRunPorts(requester: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   machineId: string;
   reviewRunKey?: ReviewRunKeyV1;
+  authorization?: ExternalActionExecutionAuthorizationV1;
 }>): RequesterReviewRunPorts {
   const { credentials, serverHttpBaseUrl, machineId, reviewRunKey } = requester;
   const reviewKey = projectRequesterReviewArtifactKey(reviewRunKey ?? credentials.heldWorkflowRun?.birth.reviewKey);
@@ -77,11 +88,13 @@ function createRequesterReviewRunPorts(requester: Readonly<{
   const records = invoke(() => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
     createCredentialedAccountArtifactStore(credentials, reviewKey ? { reviewKey } : {}),
   )));
+  const { authorization } = requester;
+  const authorizationHeaders = authorization?.binding.reviewNewRound ? reviewRunAuthorizationHeaders(authorization) : undefined;
   return {
     ...(reviewKey ? { holdsReviewKey: true as const } : {}),
     execute: Object.assign((...args: Parameters<ReviewCommentActionExecutor>) => invoke(() => comments(...args)), {
-      createBatch: (...args: Parameters<NonNullable<ReviewCommentActionExecutor['createBatch']>>) =>
-        invoke(() => comments.createBatch!(...args)),
+      createBatch: (...[items, options]: Parameters<NonNullable<ReviewCommentActionExecutor['createBatch']>>) =>
+        invoke(() => comments.createBatch!(items, authorizationHeaders ? { ...options, authorizationHeaders } : options)),
     }),
     reviewRecords: {
       read: (...args) => invoke(() => records.read(...args)),
@@ -96,11 +109,7 @@ export function bindAdmittedDetachedReviewRunPorts(authorization: ExternalAction
   const { binding, requesterHttpProjection } = authorization;
   const key = readRequesterReviewKey(authorization);
   if (!key || !requesterHttpProjection) throw createReviewRunCustodyRefusal();
-  const authorizationHeaders = async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
-    const headers = await requesterHttpProjection.createRequestHeaders({ ...request, effectActionId: binding.actionId });
-    if (!headers) throw createReviewRunCustodyRefusal();
-    return headers;
-  };
+  const authorizationHeaders = reviewRunAuthorizationHeaders(authorization);
   const invoke = <T>(operation: () => T): T => runWithServerHttpBaseUrl(requesterHttpProjection.serverHttpBaseUrl, operation);
   const store = createAccountArtifactStore({
     accountContent: { accountId: binding.accountId, encryption: null },

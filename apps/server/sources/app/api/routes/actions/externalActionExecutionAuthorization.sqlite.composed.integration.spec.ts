@@ -7098,7 +7098,10 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
-        it('saves a detached Review finding through its original request', async () => {
+        it.each([
+            ['first', 'the round ends'], ['new', 'the round ends'], ['new', 'the Review is deleted'],
+            ['new', 'the Account is closed'],
+        ] as const)('saves a detached Review finding through its %s round request until %s', async (round, ending) => {
             const { registerReviewCommentRoutes } = await import('@/app/reviews/comments/routes');
             const { deriveAdmittedDetachedReviewIdV1 } = await import('@happier-dev/protocol/reviews/reviewStart');
             const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
@@ -7114,15 +7117,27 @@ describe("external Action execution authorization", () => {
             const { app, ...shared } = await sharedFullMachine('plain', 'account', 'view', { configure: registerReviewCommentRoutes });
             try {
                 await shared.registerInstallationKey();
-                const { response, bearer } = await shared.mint('review.start', {
-                    target: { kind: 'detached' }, instructions: 'Review the repository',
-                    reviewers: [{ kind: 'engine', engineId: 'codex' }],
-                });
-                expect(response.statusCode).toBe(200);
-                const minted = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
-                authorizationRequests.set(minted.token, { requestId: minted.binding.requestId, target: minted.binding.target,
-                    installationId: minted.binding.installationId });
-                const reviewId = deriveAdmittedDetachedReviewIdV1(minted.binding);
+                const reviewNewRoundId = round === 'new' ? crypto.randomUUID() : undefined;
+                const action = round === 'new' ? 'review.new_round' : 'review.start';
+                const roundInput = { target: { kind: 'detached' }, runId: crypto.randomUUID() };
+                const mintNewRound = async (reviewId?: string) => {
+                    if (!reviewId) return shared.mint('review.new_round', roundInput);
+                    const accountId = shared.requester.accountId;
+                    const bearer = await shared.signInFor(accountId, 'app');
+                    const { tokenEpoch } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { tokenEpoch: true } });
+                    const envelope = sealExternalActionRequestV2({
+                        writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                        material: { type: 'dataKey', machineKey: randomBytes(32) }, randomBytes, input: roundInput,
+                        binding: { serverIdentityId: shared.homeId, accountId: shared.requester.accountId,
+                            authentication: { kind: 'account', tokenEpoch }, actionId: 'review.new_round',
+                            requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: shared.machineId } },
+                    });
+                    return { bearer, response: await app.inject({ method: 'POST',
+                        url: bindExternalActionExecutionAuthorizationHttpPathV1('review.new_round'),
+                        headers: { authorization: `Bearer ${bearer}` },
+                        payload: { v: 1, machineId: shared.machineId, envelope, reviewNewRoundId: reviewId },
+                    }) };
+                };
                 const otherReviewId = crypto.randomUUID();
                 const accountId = shared.requester.accountId;
                 const workspace = { machineId: shared.machineId, path: '/repo' };
@@ -7137,7 +7152,7 @@ describe("external Action execution authorization", () => {
                             purpose: 'artifact', suite: 'self', dataKey: key, contentRoot: shared.requester.rotatedRoot, randomBytes,
                         }),
                         reviewMetadata: { create: { sourceKind: 'direct', subjectKind: 'repository',
-                            state: 'running', currentRoundOrdinal: 1, startedAt: new Date() } },
+                            state: round === 'new' ? 'completed' : 'running', currentRoundOrdinal: 1, startedAt: new Date() } },
                     } });
                     return { accountId, mode: 'e2ee' as const, material: null, resource: {
                         reviewId: id, mode: 'e2ee' as const,
@@ -7148,17 +7163,53 @@ describe("external Action execution authorization", () => {
                             key, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [id, purpose, value]),
                     } };
                 };
-                const [context, otherContext] = await Promise.all([createReview(reviewId), createReview(otherReviewId)]);
+                const existingReview = reviewNewRoundId ? await createReview(reviewNewRoundId) : undefined;
+                const { response, bearer } = round === 'new' ? await mintNewRound(reviewNewRoundId) : await shared.mint('review.start', {
+                    target: { kind: 'detached' }, instructions: 'Review the repository',
+                    reviewers: [{ kind: 'engine', engineId: 'codex' }],
+                });
+                const register = (receipt: typeof response) => {
+                    expect(receipt.statusCode, receipt.body).toBe(200);
+                    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(receipt.json());
+                    authorizationRequests.set(authorization.token, { requestId: authorization.binding.requestId,
+                        target: authorization.binding.target, installationId: authorization.binding.installationId });
+                    return authorization;
+                };
+                const minted = register(response);
+                const ordinal = round === 'new' ? 2 : 1;
+                if (reviewNewRoundId) expect(minted.binding).toMatchObject({ reviewNewRound: { reviewId: reviewNewRoundId, roundOrdinal: ordinal } });
+                const reviewId = reviewNewRoundId ?? deriveAdmittedDetachedReviewIdV1(minted.binding);
+                const [context, otherContext] = await Promise.all([existingReview ?? createReview(reviewId), createReview(otherReviewId)]);
                 const finding = { workspace, reviewId, runId: actor.runId, engineId: actor.agentId,
                     findingId: 'finding-1', findingIdentity: createHash('sha256').update('finding-1').digest('hex'),
                     anchor: { kind: 'finding', runId: actor.runId, findingId: 'finding-1' },
                     snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the failure path.',
                     authorIntent: 'propose', clientMutationId: crypto.randomUUID() };
-                const send = (path: string, body: unknown, installationId?: string, method = 'POST') => app.inject({
-                    method: method as 'POST' | 'GET', url: path, payload: body,
-                    headers: machineHeaders({ authorizationToken: minted.token, effectActionId: 'review.start',
+                const asMachine = (authorization: typeof minted, path: string, body: unknown,
+                    installationId?: string, method: 'POST' | 'GET' = 'POST') => app.inject({
+                    method, url: path, payload: body,
+                    headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: action,
                         method, path, body, installationId, privateKey: shared.fixture.keyPair.secretKey }),
                 });
+                /** The guest's own sign-in advances the Review, as its computer does with the guest's credentials. */
+                const startRound = async (currentRoundOrdinal: number) => {
+                    const { headerVersion, bodyVersion } = await db.artifact.findUniqueOrThrow({ where: { id: reviewId },
+                        select: { headerVersion: true, bodyVersion: true } });
+                    const started = await app.inject({ method: 'POST', url: `/v1/artifacts/${reviewId}`,
+                        headers: { authorization: `Bearer ${bearer}` }, payload: {
+                            header: (await context.resource.seal({ kind: REVIEW_ARTIFACT_KIND_V1 })).c,
+                            body: (await context.resource.seal({ currentRoundOrdinal })).c,
+                            kind: deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 }),
+                            expectedHeaderVersion: headerVersion, expectedBodyVersion: bodyVersion, updateOperationId: crypto.randomUUID(),
+                            reviewMetadata: { sourceKind: 'direct', subjectKind: 'repository', projectSourceId: null, workflowId: null,
+                                currentRoundOrdinal, state: 'running', startedAt: Date.now(), finishedAt: null },
+                        } });
+                    expect(started.statusCode, started.body).toBe(200);
+                    expect(started.json()).toMatchObject({ success: true });
+                };
+                const withoutReviewBinding = round === 'new' ? register((await mintNewRound()).response) : undefined;
+                const send = (path: string, body: unknown, installationId?: string, method: 'POST' | 'GET' = 'POST') =>
+                    asMachine(minted, path, body, installationId, method);
                 const commitPath = '/v1/reviews/comments/mutations/commitBatch';
                 let capturedPrepare: unknown;
                 let capturedCommit: unknown;
@@ -7180,6 +7231,10 @@ describe("external Action execution authorization", () => {
                             return { input: item.body, principalHeader };
                         });
                         const body = { items };
+                        if (round === 'new' && batch.path.endsWith('/prepareBatch')) {
+                            expect((await send(batch.path, body)).statusCode).toBe(401);
+                            await startRound(ordinal);
+                        }
                         const applied = await send(batch.path, body);
                         expect(applied.statusCode, applied.body).toBe(200);
                         if (batch.path === commitPath) capturedCommit = body;
@@ -7202,6 +7257,8 @@ describe("external Action execution authorization", () => {
                                 expect(refusal.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
                             }
                             expect((await send(batch.path, body, shared.requesterFixture.machine.installationId!)).statusCode).toBe(401);
+                            const withoutRun = await send(batch.path, { items: [{ input: item.input }] });
+                            expect(JSON.stringify(withoutRun.json())).toContain('review_comment_permission_denied');
                         }
                         return applied.json();
                     },
@@ -7241,12 +7298,31 @@ describe("external Action execution authorization", () => {
                 expect((await send(commitPath, { items: [{ input: { v: 1, receipt: 'unreadable', records: [] } }] })).json())
                     .toMatchObject({ authorizationRefusal: 'verification_purpose' });
 
-                const { writeReviewRoundState } = await import('@/app/reviews/reviewRecordService');
-                expect(await inTx(tx => writeReviewRoundState(tx, { reviewId, actorAccountId: accountId,
-                    metadata: { currentRoundOrdinal: 1, state: 'completed', finishedAt: Date.now() },
-                }))).toBe(true);
-                expect((await send('/v1/reviews/comments/mutations/prepareBatch', capturedPrepare)).statusCode).toBe(401);
-                expect((await send(commitPath, capturedCommit)).statusCode).toBe(401);
+                const writes = [['/v1/reviews/comments/mutations/prepareBatch', capturedPrepare], [commitPath, capturedCommit]] as const;
+                for (const [path, body] of writes) {
+                    expect((await send(path, body)).statusCode).toBe(200);
+                    if (withoutReviewBinding) expect((await asMachine(withoutReviewBinding, path, body)).statusCode).toBe(401);
+                }
+                const expectRefused = async () => {
+                    for (const [path, body] of writes) expect((await send(path, body)).statusCode).toBe(401);
+                };
+                if (ending === 'the round ends') {
+                    const { writeReviewRoundState } = await import('@/app/reviews/reviewRecordService');
+                    expect(await inTx(tx => writeReviewRoundState(tx, { reviewId, actorAccountId: accountId,
+                        metadata: { currentRoundOrdinal: ordinal, state: 'completed', finishedAt: Date.now() },
+                    }))).toBe(true);
+                    await expectRefused();
+                    await startRound(ordinal + 1);
+                } else if (ending === 'the Review is deleted') {
+                    const deleted = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${reviewId}`,
+                        headers: { authorization: `Bearer ${bearer}` } });
+                    expect(deleted.statusCode, deleted.body).toBe(200);
+                } else {
+                    const { setAccountStatusInTx } = await import('@/app/home/governance/accountLifecycle');
+                    expect(await inTx(tx => setAccountStatusInTx(tx, { actorAccountId: accountId, targetAccountId: accountId,
+                        status: 'disabled', authority: 'account_erasure' }))).not.toMatchObject({ status: 'rejected' });
+                }
+                await expectRefused();
             } finally { await app.close(); }
         });
 

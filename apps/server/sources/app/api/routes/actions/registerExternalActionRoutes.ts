@@ -11,7 +11,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -1443,7 +1443,24 @@ export function registerExternalActionRoutes(
                     && readExternalActionBindingAuthority({ authentication: principal.authentication, terminalDatabasePerson: true,
                         sessionActionOrigin: body.data.sessionActionOrigin, sessionActionSource: body.data.sessionActionSource,
                         workflowActionOrigin: body.data.workflowActionOrigin, nativeCredentialSpawnChild }) === 'present_user';
+                let reviewNewRound: { reviewId: string; roundOrdinal: number } | undefined;
+                if (body.data.reviewNewRoundId !== undefined) {
+                    if (actionId.data !== REVIEW_NEW_ROUND_ACTION_ID_V1 || !directMachineRoot || !fullRequesterStart
+                        || principal !== requestPrincipal || signIn !== 'account' || !isVerifiedPresentPersonRequest(request)
+                        || request.authOtherComputer !== undefined || !withoutAccountKey || requesterMode?.mode !== 'e2ee'
+                        || principal.accountId === admission.custodianAccountId || body.data.sessionActionOrigin || body.data.sessionActionSource
+                        || body.data.workflowActionOrigin || body.data.startsWithoutSignIn) {
+                        return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+                    }
+                    const reviewId = body.data.reviewNewRoundId;
+                    const review = await db.reviewMetadata.findFirst({ where: {
+                        artifactId: reviewId, artifact: { accountId: principal.accountId }, sourceKind: 'direct',
+                    }, select: { currentRoundOrdinal: true } });
+                    if (!review) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
+                    reviewNewRound = { reviewId, roundOrdinal: review.currentRoundOrdinal + 1 };
+                }
                 const mintInput = {
+                    ...(reviewNewRound ? { reviewNewRound } : {}),
                     serverIdentityId: homeId,
                     ...provenance,
                     machineId: receivingMachineId,

@@ -3875,7 +3875,7 @@ describe('captured Account Action response decoding', () => {
             executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root,
                 ...takeNamedReviewV1(actionId, { target: { kind: 'detached' }, runId, continuedReviewId: discussionId }),
                 reviewNewRoundChoicesReceipt: reviewChoicesReceipt,
-                authority: 'present_user', machineCustody: custody });
+                authority: 'present_user', machineCustody: { ...custody, accessClass: 'full' } });
         for (const [runId, receipt] of [[hostHeader.runId, undefined], ['another-run', hostHeader.reviewChoicesReceipt]] as const) {
             await expect(launchRound(runId, receipt)).resolves.toMatchObject({
                 ok: false, errorCode: 'requester_agent_credential_isolation_unavailable', effectAttempted: false,
@@ -3883,6 +3883,7 @@ describe('captured Account Action response decoding', () => {
         }
         expect(carried).not.toHaveBeenCalled();
         await launchRound(hostHeader.runId, hostHeader.reviewChoicesReceipt);
+        expect(homes.requestsFor(authorizationPath).at(-1)?.input).toMatchObject({ reviewNewRoundId: discussionId });
         expect(carried.mock.calls).toEqual([[{
             input: { runId: hostHeader.runId, target: { kind: 'detached' } },
             discussionId, overrides: expect.objectContaining({ status: 'ready' }),

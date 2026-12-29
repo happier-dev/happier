@@ -6325,38 +6325,42 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
             return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
         }
-        // Scoped native detached Review starts confine Artifact storage strictly to the single
-        // deterministic Review ID bound to the signed invocation.
-        if (isRestrictedDetachedReviewStart(verified.binding)) {
-            const scopedReviewId = deriveAdmittedDetachedReviewIdV1(verified.binding);
-            const preparingFindings = proof.path === '/v1/reviews/comments/mutations/prepareBatch';
-            if (proof.method.toUpperCase() === 'POST'
-                && (preparingFindings || proof.path === '/v1/reviews/comments/mutations/commitBatch')) {
-                const { accountId, machineId, installationId } = verified.binding;
-                if (!verified.boundMachineSigned || !installationId) return false;
-                const batch = ReviewCommentMutationBatchRequestV1Schema.safeParse(proof.body);
-                if (!batch.success) return false;
-                for (const { input } of batch.data.items) {
-                    if (preparingFindings) {
-                        const prepared = ReviewCommentPrepareMutationRequestV1Schema.safeParse(input);
-                        if (!prepared.success || prepared.data.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1
-                            || prepared.data.mutation.input.reviewId !== scopedReviewId) return false;
-                    } else {
-                        const commit = ReviewCommentCommitMutationRequestV1Schema.safeParse(input);
-                        if (!commit.success) return false;
-                        try {
-                            const { mutation } = readReviewCommentPreparationReceipt(accountId, commit.data.receipt).request;
-                            if (mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1 || mutation.input.reviewId !== scopedReviewId) return false;
-                        } catch {
-                            return false;
-                        }
+        const scopedFirst = isRestrictedDetachedReviewStart(verified.binding);
+        const signedNewRound = root === REVIEW_NEW_ROUND_ACTION_ID_V1 ? verified.binding.reviewNewRound : undefined;
+        const preparingFindings = proof.path === '/v1/reviews/comments/mutations/prepareBatch';
+        if ((scopedFirst || signedNewRound) && proof.method.toUpperCase() === 'POST'
+            && (preparingFindings || proof.path === '/v1/reviews/comments/mutations/commitBatch')) {
+            const { accountId, machineId, installationId } = verified.binding;
+            const scopedReviewId = signedNewRound?.reviewId ?? deriveAdmittedDetachedReviewIdV1(verified.binding);
+            const roundOrdinal = signedNewRound?.roundOrdinal ?? 1;
+            if (!verified.boundMachineSigned || !installationId) return false;
+            const batch = ReviewCommentMutationBatchRequestV1Schema.safeParse(proof.body);
+            if (!batch.success) return false;
+            for (const { input } of batch.data.items) {
+                if (preparingFindings) {
+                    const prepared = ReviewCommentPrepareMutationRequestV1Schema.safeParse(input);
+                    if (!prepared.success || prepared.data.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1
+                        || prepared.data.mutation.input.reviewId !== scopedReviewId) return false;
+                } else {
+                    const commit = ReviewCommentCommitMutationRequestV1Schema.safeParse(input);
+                    if (!commit.success) return false;
+                    try {
+                        const { mutation } = readReviewCommentPreparationReceipt(accountId, commit.data.receipt).request;
+                        if (mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1 || mutation.input.reviewId !== scopedReviewId) return false;
+                    } catch {
+                        return false;
                     }
                 }
-                const activeRound = await db.reviewMetadata.findFirst({ where: {
-                    artifactId: scopedReviewId, artifact: { accountId }, sourceKind: 'direct', currentRoundOrdinal: 1, state: 'running',
-                }, select: { artifactId: true } });
-                return activeRound ? { machineId, installationId } : false;
             }
+            const activeRound = await db.reviewMetadata.findFirst({ where: {
+                artifactId: scopedReviewId, artifact: { accountId }, sourceKind: 'direct', currentRoundOrdinal: roundOrdinal, state: 'running',
+            }, select: { artifactId: true } });
+            return activeRound ? { machineId, installationId } : false;
+        }
+        // Scoped native detached Review starts confine Artifact storage strictly to the single
+        // deterministic Review ID bound to the signed invocation.
+        if (scopedFirst) {
+            const scopedReviewId = deriveAdmittedDetachedReviewIdV1(verified.binding);
             const scopedArtifactPath = `/v1/artifacts/${encodeURIComponent(scopedReviewId)}`;
             if (proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === scopedArtifactPath) return true;
             const body = proof.body !== null && typeof proof.body === 'object' && !Array.isArray(proof.body)
