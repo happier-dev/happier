@@ -1,5 +1,6 @@
+import { readWorkflowLocatorRepairTargetV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { WorkflowSkippedReasonV1Schema } from '@happier-dev/protocol/workflows/workflowSkippedReasonV1';
-import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowTestOutcomeV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -138,6 +139,7 @@ import {
 import {
   classifyWorkflowAbort,
   createWorkflowCoordinator,
+  currentWorkflowRows,
   hasCurrentWorkflowFailure,
   WorkflowControlBoundary,
   workflowInvocationKey,
@@ -2313,6 +2315,23 @@ async function readTriggerPublicationAccount(trigger: ReturnType<typeof readBoun
   return credential && 'service' in credential ? credential : undefined;
 }
 
+async function readAutomaticLocatorRepairOccurrences(
+  runId: string,
+  accepted: WorkflowAcceptedSnapshotV1,
+  store: WorkflowCoordinatorStore,
+): Promise<string[]> {
+  const occurrences: string[] = [];
+  for await (const { occurrence, insideFailedSetup, outerWorkflow } of currentWorkflowRows({ runId, deps: { store } }, 'failed')) {
+    if (insideFailedSetup || !outerWorkflow || readWorkflowTestOutcomeV1([{
+      index: outerWorkflow, progress: outerWorkflow.reason ? { reason: { code: outerWorkflow.reason } } : {},
+    }]) !== 'failed') continue;
+    if (readWorkflowLocatorRepairTargetV1(accepted.authoredDefinition, accepted.frozenChildren, occurrence.path, occurrence.reason)) {
+      occurrences.push(occurrence.recordId);
+    }
+  }
+  return occurrences;
+}
+
 export function createProductionWorkflowRunCoordinator(params: Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   token: string;
@@ -2372,6 +2391,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     run: WorkflowRunSummaryV1;
     result: WorkflowCoordinatorResult;
     publishPullRequest?: () => Promise<void>;
+    locatorRepair?: Readonly<{
+      accepted: WorkflowAcceptedSnapshotV1;
+      readOccurrences: () => Promise<string[]>;
+      signal?: AbortSignal;
+    }>;
     publicationRecovery?: true;
   }>) => Promise<WorkflowClaimFollowUps | void> | WorkflowClaimFollowUps | void;
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void> | void;
@@ -3688,10 +3712,26 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       && (accepted.definition.pullRequests?.status !== false || accepted.definition.pullRequests?.comment !== 'off')
       && pullRequestCause?.kind === 'trigger' && pullRequestCause.triggerKind === 'pluginEvent'
       && pullRequestCause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId;
+    function readPullRequestAdmission(store: DurableWorkflowCoordinatorStore) {
+      return store.readInvocationBindingRow(workflowAdmissionReviewIdV1(claim.runId));
+    }
+
+    async function allowsAutomaticLocatorRepair(store: DurableWorkflowCoordinatorStore): Promise<boolean> {
+      if (pullRequestCause?.kind !== 'trigger' || pullRequestCause.triggerKind !== 'pluginEvent') return true;
+      try {
+        const admission = await readPullRequestAdmission(store);
+        // The person's approval of the checkout covers running the tests.
+        return admission?.progress.review === undefined;
+      } catch (error) {
+        // Other plugin events have no pull request admission row.
+        return readAxiosResponseErrorCode(error) === 'run_not_found';
+      }
+    }
+
     async function readAdmittedPullRequest(store: DurableWorkflowCoordinatorStore) {
       if (!publishPullRequest || admittedPullRequest) return admittedPullRequest;
       try {
-        const admission = await store.readInvocationBindingRow(workflowAdmissionReviewIdV1(claim.runId));
+        const admission = await readPullRequestAdmission(store);
         const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(admission?.progress.input);
         if (admission?.index.lifecycle === 'completed' && facts.success && facts.data.occurrenceKey === pullRequestCause.occurrenceKey) {
           admittedPullRequest = facts.data;
@@ -3729,7 +3769,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       const publication = canPublish ? pullRequestPublication : undefined;
       if (publicationRecovery && !publication) return result;
+      const needsLocatorRepair = !publicationRecovery && run.workflowCustodyState === 'settled'
+        && result.state === 'failed' && result.reason === WORKFLOW_TESTS_FAILED
+        && accepted.definition.purpose === 'suite' && accepted.definition.automaticLocatorRepair !== false
+        && accepted.authorization.principal.kind !== 'api'
+        && await allowsAutomaticLocatorRepair(store);
       const followUps = await params.onCommittedTransition?.({ run, result,
+        ...(needsLocatorRepair ? { locatorRepair: {
+          accepted, signal: claim.storageSignal,
+          readOccurrences: () => readAutomaticLocatorRepairOccurrences(run.id, accepted, store),
+        } } : {}),
         ...(publication ? { publishPullRequest: () => publication.publishFinished({
           result,
           ...(accepted.definition.purpose === 'suite' && accepted.definition.pullRequests?.comment !== 'off'

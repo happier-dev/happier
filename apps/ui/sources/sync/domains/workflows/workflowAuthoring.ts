@@ -65,6 +65,7 @@ export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): Wo
     version: 1,
     ...(draft.pathPatterns === undefined ? {} : { pathPatterns: draft.pathPatterns }),
     ...(draft.purpose === undefined ? {} : { purpose: draft.purpose }),
+    ...(draft.automaticLocatorRepair === undefined ? {} : { automaticLocatorRepair: draft.automaticLocatorRepair }),
     inputs: draft.inputs.map(input => {
       if (input.unresolvedDefaultText === undefined) return input;
       const { unresolvedDefaultText: _unresolvedDefaultText, ...definition } = input;

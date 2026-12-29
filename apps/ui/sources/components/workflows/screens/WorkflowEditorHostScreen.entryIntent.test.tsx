@@ -862,7 +862,8 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
             { wrapper: EditorPaneWrapper });
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
         const { storeWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
-        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Release check copy', definition: savedDefinition().definition });
+        const optOutSuite = { ...savedDefinition().definition, purpose: 'suite' as const, automaticLocatorRepair: false };
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Release check copy', definition: optOutSuite });
 
         // Mis-bound producer handle: the real intake must refuse the source,
         // rather than presenting a different draft as the requested copy.
@@ -881,7 +882,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(copies).toHaveLength(1);
         const copy = await getWorkflowDefinition({ definitionId: copies[0]!.definitionId });
         expect(copy.metadata.title).toBe('Release check copy');
-        expect(copy.definition).toEqual(savedDefinition().definition);
+        expect(copy.definition).toEqual(optOutSuite);
     });
 
     it.each(['artifact reference', 'plain'] as const)('reviews a posted %s question when Ask each run is turned off', async questionKind => {

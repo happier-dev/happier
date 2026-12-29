@@ -1756,7 +1756,7 @@ async function reconcileAdmissionRefusal(context: ExecutionContext): Promise<voi
 }
 
 /** A row under a replaced attempt is historical even when its own slot has no replacement. */
-async function* currentWorkflowRows(
+export async function* currentWorkflowRows(
   context: Readonly<{ runId: string; deps: Readonly<{ store: WorkflowCoordinatorStore }> }>,
   lifecycle: 'failed' | 'completed', ownerKey?: string, includePriorBrowserMisses = false,
 ) {
@@ -1768,18 +1768,20 @@ async function* currentWorkflowRows(
     let row: WorkflowCoordinatorInvocation | undefined = occurrence;
     let underOwner = ownerKey === undefined;
     let insideFailedSetup = false;
+    let outerWorkflow: WorkflowCoordinatorInvocation | undefined;
     while (row && row.blockId !== '$root') {
       if (row.memberOrdinal === undefined) break;
       const selected = await context.deps.store.readCurrent({ runId: context.runId, blockId: row.blockId,
         scope: row.path.scope, memberOrdinal: row.memberOrdinal, ...(row.parentKey ? { parentKey: row.parentKey } : {}) });
       if (!selected || (selected.recordId !== row.recordId && !(priorBrowserMiss && row === occurrence
         && (selected.logicalInvocationRecordId ?? selected.recordId) === (row.logicalInvocationRecordId ?? row.recordId)))) break;
+      if (row.blockKind === 'workflow') outerWorkflow = row;
       if (row.parentKey === ownerKey) underOwner = true;
       if (row !== occurrence && row.blockKind === 'group' && row.lifecycle === 'failed'
         && row.reason === WORKFLOW_NOT_SET_UP) insideFailedSetup = true;
       row = row.parentKey ? await context.deps.store.read(row.parentKey) : undefined;
     }
-    if (underOwner && (row === undefined || row.blockId === '$root')) yield { occurrence, insideFailedSetup };
+    if (underOwner && (row === undefined || row.blockId === '$root')) yield { occurrence, insideFailedSetup, outerWorkflow };
   }
 }
 

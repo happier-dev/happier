@@ -1014,6 +1014,7 @@ const WorkflowTestFieldsSchema = lazyZodSchema(() => z.object({
   pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
   purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
   pullRequests: z.optional(WorkflowPullRequestPolicyV1Schema),
+  automaticLocatorRepair: z.optional(z.boolean()),
 }));
 
 export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({

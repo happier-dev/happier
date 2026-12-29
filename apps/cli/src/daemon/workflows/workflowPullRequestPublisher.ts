@@ -32,7 +32,9 @@ export type WorkflowPullRequestPublicationHandle = Readonly<{
   publishFinished: (finished: FinishedWorkflowPullRequestPublication) => Promise<void>;
 }>;
 
-export function workflowPullRequestActionExecution({ run, accepted, signal }: WorkflowPullRequestPublication) {
+export function workflowRunFollowUpActionExecution(
+  { run, accepted, signal }: Pick<WorkflowPullRequestPublication, 'run' | 'accepted' | 'signal'>,
+) {
   const policy = accepted.origin?.actionPolicy;
   const selection = resolveWorkflowApprovalProfileSelectionV1({
     workflow: accepted.definition.defaults.approvalProfileId,

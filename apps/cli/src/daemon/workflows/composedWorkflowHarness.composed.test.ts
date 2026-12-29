@@ -99,7 +99,7 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import {
   WorkflowRunStartRequestV1Schema, WorkflowRunSummariesRequestV1Schema,
 } from '@happier-dev/protocol/workflows/actionsV1';
-import { createWorkflowPullRequestPublisher, workflowPullRequestActionExecution } from './workflowPullRequestPublisher';
+import { createWorkflowPullRequestPublisher, workflowRunFollowUpActionExecution } from './workflowPullRequestPublisher';
 import { createWorkflowPullRequestPublicationTestkit } from './workflowPullRequestPublication.testkit';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
@@ -645,6 +645,7 @@ function workflowDaemonProcess(input: Readonly<{
   sessionStartup?: WorkflowSessionStartup;
   detachedRun?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['detachedRun'];
   action?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['action'];
+  readTryItView?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['readTryItView'];
   prepareAcceptedWorkspaceTarget?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['prepareAcceptedWorkspaceTarget'];
   copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
   resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
@@ -715,6 +716,7 @@ function workflowDaemonProcess(input: Readonly<{
         ? async params => await resolveWorkflowSessionConversation({ ...params, credentials: input.credentials ?? { token: 'token', encryption: null } })
         : async () => ({ sessionId: input.conversationSessionId ?? sessionId, machineId: workflowMachineId, directory: input.directory, agentTarget }),
       ...(input.sessionInput ? { sessionInput: input.sessionInput as never } : {}),
+      readTryItView: input.readTryItView,
       detachedRun: input.detachedRun ?? { actionExecutor: unusedRunActions as never, buildActionContext: actionContext as never },
     },
     // The daemon-applied plugin process is a real boundary. Exercise its real
@@ -8530,7 +8532,7 @@ describe('composed practical large Run without invented limits', () => {
   }, 120_000);
 });
 
-it('publishes the admitted requester’s QA suite through GitHub and edits its comment on the next commit', async () => {
+async function pullRequestPublicationFixture() {
   const directory = await projectDirectory();
   runGit(directory, ['init']);
   const commit = (title: string) => {
@@ -8551,6 +8553,15 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
     unready: test([{ kind: 'group', id: 'setup', purpose: 'setup', body: [step('readiness')] }, step('ready')]),
     green: test([step('green')]),
   };
+  const { BrowserAutomationActionRequestV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
+  const click = {
+    v: 1, automationRequestId: 'old-save', browserSessionId: 'ledger', viewId: 'ledger',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'workflow', id: 'qa' },
+    actionKind: 'click', timeoutMs: 1000, payload: { locator: { kind: 'css', selector: '#save' } },
+  };
+  const locatorTest = test([{ kind: 'action', id: 'save', actionId: 'browser.automation.click',
+    input: Object.fromEntries(Object.entries(click).map(([field, value]) => [field, { kind: 'literal', value }])),
+  }]);
   const definition: WorkflowDefinitionV1 = {
     version: 1, purpose: 'suite', pullRequests: { status: true }, inputs: [],
     defaults: retainedConversationDefaults(), alwaysAtEnd: [step('cleanup')],
@@ -8592,7 +8603,7 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
   });
   const diagnostics: Array<{ runId: string; code: string }> = [];
 
-  async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, signed = false) {
+  async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, signed = false, locatorFailure = false) {
     const token = `header.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: null };
     if (!artifact || artifactOwner !== owner || savedBy !== author) {
@@ -8634,7 +8645,7 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
       serverId: 'server-1', webappUrl: 'https://app.example.test', prepare: kit.prepare,
       note: (runId, code) => { diagnostics.push({ runId, code }); },
       buildContext: async publication => projectCliAccountCallerContext({
-        ...buildWorkflowActionContext(workflowPullRequestActionExecution(publication), {
+        ...buildWorkflowActionContext(workflowRunFollowUpActionExecution(publication), {
           serverId: 'server-1', accountId: owner, machineId, installationId: 'qa-test-installation',
         }),
         serverId: 'server-1', serverIdentityId: 'srv_qa-home',
@@ -8643,20 +8654,37 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
           machineId, installationId: 'qa-test-installation', role: 'use', encryptionMode: 'plain' }) } : {}),
       }, readAccountIdFromToken(credentials.token)),
     });
+    const repairHandoffs: string[][] = [];
     let notificationSeen = false;
     let published: Promise<void> | undefined;
     const interruption = new AbortController();
     if (restart) kit.provider.observePending(() => interruption.abort(new WorkflowRuntimeInterruption()));
     const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, accountId: owner, credentials,
       machineAdmissionTransport: async () => { throw new Error('Unexpected Machine relay for a retained Session'); },
+      ...(locatorFailure ? { action: {
+        executor: createActionExecutor({
+          ...createUnavailableActionTransportDeps(),
+          runtimeActionExecute: async ({ input }) => {
+            const request = BrowserAutomationActionRequestV1Schema.parse(input);
+            return {
+              v: 1, automationRequestId: request.automationRequestId, status: 'failed', errorCode: 'selector_not_found', durationMs: 1,
+              adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+              navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+            };
+          },
+        }),
+        buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+        observeRun: async () => { throw new Error('The Browser click does not start a Run'); },
+      } } : {}),
       readWorkflowDefinition: async ref => {
         if (ref.kind !== 'artifact') return null;
         const id = (Object.keys(refs) as Array<keyof typeof refs>).find(key => refs[key] === ref.artifactId);
-        return id ? { sourceKey: ref.artifactId, definition: WorkflowDefinitionV1Schema.parse(children[id]) } : null;
+        return id ? { sourceKey: ref.artifactId, definition: WorkflowDefinitionV1Schema.parse(id === 'red' && locatorFailure ? locatorTest : children[id]) } : null;
       },
       preparePullRequestPublication: publisher,
       onCommittedTransition: async transition => {
-        const { publishPullRequest } = transition;
+        const { publishPullRequest, locatorRepair } = transition;
+        if (locatorFailure && locatorRepair) repairHandoffs.push([...(await locatorRepair.readOccurrences())]);
         if (transition.publicationRecovery) {
           published = publishPullRequest?.();
           return published ? { followUps: published } : undefined;
@@ -8664,7 +8692,8 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
         await (async () => {
           expect(storage.run(), JSON.stringify(storage.run())).toMatchObject({ state: passes ? 'succeeded' : 'failed' });
           expect(sessionInput.enqueue.mock.calls.map(([input]) => leafLabel(input.text))).toEqual(
-            passes ? ['check', 'readiness', 'ready', 'green', 'cleanup'] : ['check', 'readiness', 'green', 'cleanup'],
+            locatorFailure ? ['readiness', 'green', 'cleanup']
+              : passes ? ['check', 'readiness', 'ready', 'green', 'cleanup'] : ['check', 'readiness', 'green', 'cleanup'],
           );
           expect(kit.provider.statuses.get(headSha)?.state).not.toBe(passes ? 'success' : 'failure');
           notificationSeen = true;
@@ -8715,7 +8744,7 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
           mode: 'use_result' },
         context: { surface: 'ui', authority: 'present_user' } });
       await expect(coordinate({ ...claim, expectedRevision: storage.run().revision }))
-        .resolves.toMatchObject({ state: 'succeeded' });
+        .resolves.toMatchObject({ state: passes ? 'succeeded' : 'failed' });
     } else if (restart) {
       await expect(coordinate({ ...claim, signal: interruption.signal })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
       kit.provider.observePending(undefined);
@@ -8735,12 +8764,31 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
     }
     expect(notificationSeen).toBe(true);
     await published;
+    if (locatorFailure) {
+      expect(storage.run()).toMatchObject({ state: 'failed', errorCode: 'workflow_tests_failed' });
+      const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(await readAccepted()),
+      });
+      expect(accepted).toMatchObject({ kind: 'available', content: { origin: {
+        actionPolicy: { approvalProfileId: null, approvalProfileSource: 'trigger' },
+      } } });
+      const missingControl = rowFor(storageFixture, 'save');
+      if (!missingControl) throw new Error('Expected the failed Browser click');
+      expect(openRowProgress(storageFixture, missingControl)).toMatchObject({ reason: { code: 'selector_not_found' } });
+      expect(repairHandoffs, fork ? 'fork after commit approval' : 'own pull request').toEqual(fork ? [] : [[missingControl.id]]);
+    }
     return { runId, readRun, replay: async () => {
       const result = await coordinate({ ...claim, expectedRevision: storage.run().revision, acceptedEnvelope: await readAccepted() });
       await published;
       return result;
     } };
   }
+  return { commit, diagnostics, kit, noSourceRequester, requester, run };
+}
+
+it('publishes the admitted requester’s QA suite through GitHub and edits its comment on the next commit', async () => {
+  const { commit, diagnostics, kit, noSourceRequester, requester, run } = await pullRequestPublicationFixture();
   expect(requester).not.toBe(accountId);
   const firstHead = commit('Failing test suite');
   kit.provider.setHead(firstHead);
@@ -8824,3 +8872,229 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
   expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status, status]);
   expect(kit.provider.statuses.get(forkHead)).toMatchObject({ state: 'success' });
 }, 120_000);
+
+it.each(['own pull request', 'approved fork'] as const)(
+  'applies automatic locator repair policy to a %s when the trigger runs by itself',
+  async source => {
+    const { commit, kit, requester, run } = await pullRequestPublicationFixture();
+    const fork = source === 'approved fork';
+    const head = commit(fork ? 'Missing control in admitted fork' : 'Missing control in own pull request');
+    kit.provider.setHead(head);
+    await run(head, requester, false, false, requester, false, fork, false, true);
+  },
+);
+
+it.each(['replacement verified', 'Agent not installed'] as const)('uses the schema-checked repair transport when %s', async scenario => {
+  const {
+    WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+    WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
+  } = await import('@happier-dev/protocol/actions/actionIds');
+  const { openWorkflowProgressStoredEnvelopeV1 } = await import('@happier-dev/protocol');
+  const { ExternalActionTargetV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { WorkflowDefinitionGetRequestV1Schema, WorkflowDefinitionUpdateRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+  const { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');
+  const {
+    readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairSearchRunIdV1, workflowLocatorRepairViewIdV1,
+    WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1,
+  } = await import('@happier-dev/protocol/workflows/workflowLocatorRepairV1');
+  const { BrowserAutomationActionRequestV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
+  const { createBrowserAutomationDaemonService } = await import('@/daemon/browser/automation/service');
+  const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const rootId = randomUUID();
+  const testId = randomUUID();
+  const searchRunId = workflowLocatorRepairSearchRunIdV1(runId);
+  const oldLocator = { kind: 'css', selector: '#save' };
+  const locator = { kind: 'css', selector: '#keep' };
+  const clickInput = {
+    v: 1, automationRequestId: 'save', browserSessionId: sessionId, viewId: 'suite',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'suite-agent' },
+    actionKind: 'click', timeoutMs: 1000, payload: { locator: oldLocator },
+  };
+  const test: WorkflowDefinitionV1 = {
+    version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'action', id: 'save', actionId: 'browser.automation.click',
+      input: Object.fromEntries(Object.entries(clickInput).map(([key, value]) => [key, { kind: 'literal', value }])) }],
+  };
+  const suite: WorkflowDefinitionV1 = {
+    ...test, purpose: 'suite', defaults: { agentTarget }, blocks: [{ kind: 'workflow', id: 'test', workflowRef: testId, input: {} }],
+  };
+  const definitions = new Map(([[rootId, suite], [testId, test]] as const).map(([id, definition]) => [id, {
+    definitionId: id, definition, revision: { headerVersion: 1, bodyVersion: 1 },
+    metadata: { title: id }, access: 'owner' as const,
+  } as const]));
+  const readDefinition = (id: string) => {
+    const current = definitions.get(id);
+    if (!current) throw Object.assign(new Error('definition_not_found'), { code: 'definition_not_found' });
+    return current;
+  };
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const placement = { kind: 'machine' as const, machineId, project: { machineId, directory } };
+  const context = { surface: 'ui' as const, authority: 'present_user' as const,
+    callerPermissionMode: 'safe-yolo' as const, externalActionTarget: placement };
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: async (operation, options) => {
+      const id = operation.operation === 'list' ? operation.request.runId : operation.runId;
+      const storage = id ? stores.get(id) : undefined;
+      if (!storage) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      return await storage.execute(operation, options);
+    } },
+    definitions: { get: async input => readDefinition(input.definitionId) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async leaf => scenario === 'Agent not installed'
+        && leaf.blockId === WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1
+        ? { code: 'target_unavailable', reason: 'agent_not_installed' } : true,
+      readWorkflowDefinition: async ref => ref.kind === 'artifact'
+        ? { definition: readDefinition(ref.artifactId).definition, sourceKey: ref.artifactId } : null,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const start = async (input: unknown, placementContext = context) => {
+    const request = WorkflowRunStartRequestV1Schema.parse(input);
+    if (!request.runId) throw new Error('test_expected_run_id');
+    stores.set(request.runId, createWorkflowRunStorageTestkit({ runId: request.runId, machineId, origin: { kind: 'direct' } }));
+    return await owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: request, context: placementContext });
+  };
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true,
+      definitions: unexpectedWorkflowDefinitions(), runs: owner }),
+    // Simulate the transport to the definition store and the selected Machine.
+    executeOrdinaryChildAction: async ({ actionId, input, context }) => {
+      const target = ExternalActionTargetV1Schema.parse(context.externalActionTarget);
+      if (target.kind !== 'machine') throw new Error('test_expected_machine_target');
+      if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+        return { ok: true, result: await start(input, { ...context, externalActionTarget: target }) };
+      }
+      if (actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1) {
+        const { definitionId } = WorkflowDefinitionGetRequestV1Schema.parse(input);
+        if (!definitionId) throw new Error('test_expected_saved_definition');
+        return { ok: true, result: readDefinition(definitionId) };
+      }
+      if (actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1) {
+        const request = WorkflowDefinitionUpdateRequestV1Schema.parse(input);
+        const current = readDefinition(request.definitionId);
+        if (request.expectedRevision.bodyVersion !== current.revision.bodyVersion) {
+          return { ok: false, error: 'currentness_conflict', errorCode: 'currentness_conflict' };
+        }
+        const updated = { ...current, definition: WorkflowDefinitionV1Schema.parse(request.definition),
+          revision: { ...current.revision, bodyVersion: current.revision.bodyVersion + 1 } };
+        definitions.set(request.definitionId, updated);
+        return { ok: true, result: updated };
+      }
+      throw new Error('test_unexpected_child_action');
+    },
+    runtimeActionExecute: async ({ input }) => {
+      const request = BrowserAutomationActionRequestV1Schema.parse(input);
+      const visible = request.actionKind === 'click' && JSON.stringify(request.payload.locator) === JSON.stringify(locator);
+      return {
+        v: 1, automationRequestId: request.automationRequestId,
+        ...(visible ? { status: 'succeeded' } : { status: 'failed', errorCode: 'selector_not_found' }),
+        durationMs: 1, adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+        navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+      };
+    },
+  });
+  const execute = async (id: string, extra?: Partial<Parameters<typeof workflowDaemonProcess>[0]>) => {
+    const storage = stores.get(id)!;
+    return await workflowDaemonProcess({ directory, storage, sessionInput: sessionInputBoundary(),
+      action: {
+        executor, buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+        observeRun: async () => { throw new Error('test_browser_click_started_a_run'); },
+      }, ...extra,
+    })({ runId: id, attempt: 0, expectedRevision: storage.run().revision,
+      accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! });
+  };
+
+  await start({ runId, source: { kind: 'saved', definitionId: rootId, revision: readDefinition(rootId).revision }, executionTarget: { kind: 'session' } });
+  await expect(execute(runId)).resolves.toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
+  const failure = stores.get(runId)?.rows().find(({ index, contentEnvelope }) => {
+    if (index.lifecycle !== 'failed') return false;
+    const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
+      v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id, sequence: index.sequence,
+      parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt,
+    }, envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope) });
+    if (progress.kind !== 'available') throw new Error('Workflow progress unavailable');
+    return progress.content.invocationPath.blockId === 'save';
+  });
+  expect(failure).toBeDefined();
+  const started = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, {
+    runId, occurrences: [failure!.index.id],
+  }, { ...context, actionRequestId: searchRunId });
+  if (scenario === 'Agent not installed') {
+    expect(started, JSON.stringify(started)).toMatchObject({
+      ok: false, errorCode: 'target_unavailable', details: { reason: 'agent_not_installed' },
+    });
+    expect(stores.get(searchRunId)?.acceptedEnvelope()).toBeNull();
+    expect(stores.get(runId)?.run()).toMatchObject({ state: 'failed', errorCode: 'workflow_tests_failed' });
+    return;
+  }
+  expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { run: { id: searchRunId } } });
+
+  await expect(executor.execute('workflow.run.list', { runId: searchRunId }, context))
+    .resolves.toMatchObject({ ok: true, result: { runs: [{ id: searchRunId }] } });
+  const searchStore = stores.get(searchRunId)!;
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+    mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: searchRunId },
+    envelope: parseWorkflowStoredContentEnvelopeV1(searchStore.acceptedEnvelope()!),
+  });
+  if (opened.kind !== 'available') throw new Error('test_missing_search_snapshot');
+  const search = readWorkflowLocatorRepairSearchStepV1(opened.content.authoredDefinition);
+  if (!search) throw new Error('test_missing_search_step');
+  const searchSessionId = 'repair-browser-session';
+  freshSessionBoundary = raw => {
+    const request = SpawnDaemonSessionRequestSchema.parse(raw);
+    if (request.sessionCreationTag) freshSessionCreationTags.set(request.sessionCreationTag, searchSessionId);
+    freshSessionRecords.set(searchSessionId, createSessionRecordFixture({
+      id: searchSessionId, active: true, encryptionMode: 'plain', machineId,
+      origin: { kind: 'run_step', runId: searchRunId }, workDepth: 1,
+      metadata: JSON.stringify({ ...buildCommittedLaunchMetadata({ options: request, directory, accountSettings: {} }),
+        machineId, runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
+    }));
+    return { type: 'success', sessionId: searchSessionId, sessionCreationOutcome: {
+      disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+    } };
+  };
+  const browser = createBrowserAutomationDaemonService({ adapter: {
+    adapterKind: 'chromiumSidecar', getNavigationGeneration: () => 1,
+    execute: async () => ({ status: 'succeeded', fidelity: 'cdp', trustedInput: true,
+      resultSummary: { check: { met: true, expected: '1', observed: '1' } } }),
+  } });
+  onTestFinished(() => browser.dispose());
+  const repairs = await Promise.all(search.marker.occurrences.map(async (occurrence, ordinal) => {
+    const requestId = `check-${ordinal}`;
+    const check = await browser.execute(BrowserAutomationActionRequestV1Schema.parse({
+      v: 1, automationRequestId: requestId, browserSessionId: searchSessionId, viewId: workflowLocatorRepairViewIdV1(ordinal),
+      navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'repair-agent' },
+      actionKind: 'check', payload: { locator, expect: { kind: 'count', value: 1 } },
+    }), { callerSessionId: searchSessionId }, BROWSER_AUTOMATION_CHECK_ACTION_ID_V1);
+    expect(check).toMatchObject({ status: 'succeeded' });
+    return { occurrence, locator, reason: 'The control was renamed.', requestId };
+  }));
+  const searchInputs = sessionInputBoundary({ [leafLabel(search.step.document.text)]: {
+    kind: 'final_text', text: JSON.stringify({ repairs }),
+  } }, { sessionId: searchSessionId });
+  await expect(execute(searchRunId, {
+    sessionInput: searchInputs,
+    readTryItView: async view => ({ recordings: [], actions: browser.readReviewActions(view) }),
+  })).resolves.toMatchObject({ state: 'succeeded' });
+
+  const searchRow = rowFor(searchStore, WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1);
+  if (!searchRow) throw new Error('Missing repair search result');
+  expect(openRowProgress(searchStore, searchRow).result).toMatchObject({
+    repairs: [{ kind: 'verified', locator }],
+  });
+
+  const accepted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
+    { runId: searchRunId, occurrences: repairs.map(repair => repair.occurrence) }, context);
+  expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }],
+    rerun: { admission: 'created' } } });
+  const rerun = [...stores.keys()].find(id => id !== runId && id !== searchRunId);
+  expect(rerun).toBeDefined();
+  await expect(execute(rerun!)).resolves.toMatchObject({ state: 'succeeded' });
+  expect(stores.get(runId)?.run()).toMatchObject({ state: 'failed', errorCode: 'workflow_tests_failed' });
+});

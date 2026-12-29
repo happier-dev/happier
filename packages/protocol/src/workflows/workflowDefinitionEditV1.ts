@@ -31,6 +31,7 @@ export type WorkflowDefinitionDraftV1 = Readonly<{
   name: string;
   purpose?: WorkflowDefinitionV1['purpose'];
   pullRequests?: WorkflowDefinitionV1['pullRequests'];
+  automaticLocatorRepair?: WorkflowDefinitionV1['automaticLocatorRepair'];
   inputs: readonly WorkflowInputDefinition[];
   defaults: WorkflowDefinitionV1['defaults'];
   blocks: readonly WorkflowBlock[];

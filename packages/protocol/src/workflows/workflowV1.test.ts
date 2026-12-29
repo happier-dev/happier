@@ -70,6 +70,18 @@ describe('Workflow failure and cleanup documents', () => {
     expect(normalizeWorkflowIngress(document.definition)).toMatchObject({ kind: 'parsed', definition: { pullRequests } });
   });
 
+  it('keeps an explicit automatic repair opt-out in the repository file and stored suite', async () => {
+    const document = { kind: 'happier.workflow', version: 1, definition: {
+      version: 1, purpose: 'suite', automaticLocatorRepair: false, inputs: [], defaults: {},
+      blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] } }],
+    } };
+    expect(await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1(document)))
+      .toEqual({ ok: true, document });
+    expect(parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1(document))).toEqual(document);
+    const stored = createStoredReadSchema(WorkflowDefinitionSchema).parse(document.definition);
+    expect(normalizeWorkflowIngress(stored)).toEqual({ kind: 'parsed', definition: document.definition });
+  });
+
   it('round-trips explicit handlers in JSON and YAML and refuses a finally alias', async () => {
     const wait = (id: string) => ({
       kind: 'wait', id, document: { text: id, references: [], attachments: [] },

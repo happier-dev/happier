@@ -18,18 +18,19 @@ import {
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import { stopsWorkflowOwnedWork } from './coordinator';
 export { buildWorkflowActionContext } from './workflowActionContext';
-import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readActionStartTargetUnavailableDetailsV1, type WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionInputCancelExactTurnResultV1Schema } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { workflowLocatorRepairSearchRunIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
@@ -43,7 +44,7 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { createWorkflowPullRequestPublisher, workflowPullRequestActionExecution } from './workflowPullRequestPublisher';
+import { createWorkflowPullRequestPublisher, workflowRunFollowUpActionExecution } from './workflowPullRequestPublisher';
 import { readInstallationIdentityIfExistsSync } from '../identity/store';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -577,10 +578,31 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           workflowActionMachineTransport: input.machineActionDirectTargetTransport,
         };
       };
+      const startLocatorRepair = async ({ run, locatorRepair }: Parameters<NonNullable<
+        Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition']
+      >>[0]) => {
+        if (!locatorRepair) return;
+        try {
+          const occurrences = await locatorRepair.readOccurrences();
+          if (occurrences.length === 0) return;
+          const context = await buildActionContext(workflowRunFollowUpActionExecution({ run, ...locatorRepair }));
+          const result = await actionExecutor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, { runId: run.id, occurrences }, {
+            ...context, actionRequestId: workflowLocatorRepairSearchRunIdV1(run.id), refuseOnApprovalRequired: true,
+          });
+          if (!result.ok) throw createActionExecuteFailureError(result);
+        } catch (error) {
+          const failure = parseActionExecuteFailure(error);
+          const cause = projectActionFailureCauseV1(error);
+          const availability = readActionStartTargetUnavailableDetailsV1(failure?.details);
+          logger.warnLocalFile('[WORKFLOW] Automatic locator repair unavailable', {
+            runId: run.id, code: failure?.errorCode ?? cause.errorCode, reason: cause.diagnostic?.reason ?? availability?.reason,
+          });
+        }
+      };
       const preparePullRequestPublication = createWorkflowPullRequestPublisher({
         webappUrl: configuration.webappUrl, serverId, prepare: actionExecutor.prepare,
         note: (runId, code) => logger.warnLocalFile('[WORKFLOW] Pull request publication failed', { runId, code }),
-        buildContext: publication => buildActionContext(workflowPullRequestActionExecution(publication)),
+        buildContext: publication => buildActionContext(workflowRunFollowUpActionExecution(publication)),
       });
       return createProductionWorkflowRunCoordinator({
         token: params.credentials.token,
@@ -596,11 +618,14 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               await notifyCommittedTransition(transition);
             }
           }
-          if (transition.publishPullRequest) return { followUps: transition.publishPullRequest().catch(() => {
+          const publication = transition.publishPullRequest?.().catch(() => {
             logger.warnLocalFile('[WORKFLOW] Pull request publication failed', {
               runId: transition.run.id, code: 'pull_request_publication_unavailable',
             });
-          }) };
+          });
+          if (!publication && !transition.locatorRepair) return;
+          const repair = startLocatorRepair(transition);
+          return { followUps: Promise.all([publication, repair]).then(() => {}) };
         },
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler(notices),
         resolveAccountEncryption: resolveRunEncryption,
