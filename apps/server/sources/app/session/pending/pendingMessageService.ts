@@ -688,6 +688,7 @@ export type ListPendingMessageLocalIdsResult =
 type ListPendingMessagesParams = {
     actorUserId: string;
     sessionId: string;
+    activationRequestId?: string;
     includeDiscarded?: boolean;
     includeNativeAnswers?: boolean;
     targetExecutionRunId?: string | null;
@@ -742,6 +743,26 @@ export async function listPendingMessages(
     if (decision.status !== "allowed") return { ok: false, error: projectPendingSessionAccessError(decision.status) };
 
     const visibility = params.includeNativeAnswers === true ? {} : { AND: ordinaryPendingMessageWhere() };
+    if (params.activationRequestId !== undefined) {
+        if (targetExecutionRunId !== null || localIdsOnly || includeDiscarded || params.includeNativeAnswers) {
+            return { ok: false, error: "invalid-params" };
+        }
+        if (decision.access.level !== 'owner') return { ok: false, error: 'forbidden' };
+        try {
+            const row = await db.sessionPendingMessage.findUnique({
+                where: {
+                    sessionId_localId: { sessionId, localId: params.activationRequestId },
+                    session: { pendingActivationStatus: 'waiting', pendingActivationRequestId: params.activationRequestId },
+                    ...visibility,
+                },
+                select: PENDING_MESSAGE_ROW_SELECT,
+            });
+            const pending = row ? await inReadSnapshot(tx => projectPendingMessageRows(tx, [row]), { singleStatementRead: true }) : [];
+            return { ok: true, pending };
+        } catch {
+            return { ok: false, error: 'internal' };
+        }
+    }
     const queuedWhere = { sessionId, targetExecutionRunId, status: "queued" as const, ...visibility };
     const discardedWhere = { ...buildVisiblePendingDiscardedWhere(sessionId, targetExecutionRunId), ...visibility };
 
@@ -2301,10 +2322,11 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             // doesn't yet, so the message of a person who didn't ask to wait asks for the start here.
             const asksStartingTarget = targetIsStarting && params.resumeWhenAvailable === undefined && params.nextTurnNote === undefined
                 && admission.kind === 'account' && admission.authentication.authority === 'present_user';
-            const activationTarget = targetExecutionRunId === null && !foreignDiscussionHold ? await armPendingActivationAuthorizationInTx({
+            const activationTarget = !foreignDiscussionHold ? await armPendingActivationAuthorizationInTx({
                 tx,
                 sessionId,
                 requestId: localId,
+                targetExecutionRunId,
                 currentAccess: access.access,
                 ...(inputAdmissionReceipt.admittedTarget === undefined
                     || isDeepStrictEqual(inputAdmissionReceipt.admittedTarget, transactionAdmittedTarget)
@@ -4545,21 +4567,23 @@ export type MarkPendingActivationFailedResult =
     | { ok: false; error: "session-not-found" | "forbidden" | "invalid-params" | "internal" };
 
 /** A failed resume proves no provider effect only while this input remains unclaimed. */
-async function blockUnclaimedPendingInputInTx(tx: Tx, sessionId: string, localId: string, reason: PendingDeliveryBlockedReason) {
+async function blockUnclaimedPendingInputInTx(tx: Tx, sessionId: string, localId: string, reason: PendingDeliveryBlockedReason,
+    recipient: 'foreground' | 'activation' = 'foreground') {
     const existing = await tx.sessionPendingMessage.findUnique({
-        where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId: null },
-        select: { status: true, deliveryState: true, deliveryBlockedReason: true, providerAction: true, updatedAt: true },
+        where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId },
+            ...(recipient === 'foreground' ? { targetExecutionRunId: null } : {}) },
+        select: { status: true, deliveryState: true, deliveryBlockedReason: true, providerAction: true, updatedAt: true, targetExecutionRunId: true },
     });
     if (!existing) return 'not-found' as const;
     if (existing.status === 'queued' && existing.deliveryState === 'blocked'
         && existing.deliveryBlockedReason === reason) return 'unchanged' as const;
     if (existing.status !== 'queued' || existing.deliveryState !== null || existing.providerAction !== null) return 'conflict' as const;
     const updated = await tx.sessionPendingMessage.updateMany({
-        where: { sessionId, localId, targetExecutionRunId: null, status: 'queued', deliveryState: null,
+        where: { sessionId, localId, targetExecutionRunId: existing.targetExecutionRunId, status: 'queued', deliveryState: null,
             providerAction: null, updatedAt: existing.updatedAt },
         data: { deliveryState: 'blocked', deliveryBlockedReason: reason, deliveryFailure: getActivePrismaRuntime().DbNull },
     });
-    return updated.count === 1 ? 'blocked' as const : 'conflict' as const;
+    return updated.count === 1 ? existing.targetExecutionRunId === null ? 'blocked' as const : 'blocked-run' as const : 'conflict' as const;
 }
 
 /** Marks only the exact current waiting activation terminal-failed; stale reports are no-ops. */
@@ -4648,11 +4672,14 @@ export async function markPendingActivationFailed(params: Readonly<{
             });
             const blockedReason = params.failureCode === 'runtime_start_failed' && params.failureDetails?.reason === 'spawn-rejected'
                 ? 'runtime_config_blocked' : 'session_input_target_unavailable';
-            if (didFail && !retainQueueForManualStart && params.failureCode === 'runtime_start_failed' && params.failureDetails
-                && await blockUnclaimedPendingInputInTx(tx, params.sessionId, params.requestId, blockedReason) === 'blocked') {
-                // Keep the exact failed activation stamp for diagnostics and retries.
-                const state = await applyPendingSessionStateChange({ tx, sessionId: params.sessionId, pendingBlockedCountDelta: 1 });
-                return { ok: true, didFail, ...state } as const;
+            if (didFail && !retainQueueForManualStart && params.failureCode === 'runtime_start_failed' && params.failureDetails) {
+                const blocked = await blockUnclaimedPendingInputInTx(tx, params.sessionId, params.requestId, blockedReason, 'activation');
+                if (blocked === 'blocked' || blocked === 'blocked-run') {
+                    // Keep the exact failed activation stamp for diagnostics and retries.
+                    const state = await applyPendingSessionStateChange({ tx, sessionId: params.sessionId,
+                        pendingBlockedCountDelta: blocked === 'blocked' ? 1 : 0 });
+                    return { ok: true, didFail, ...state } as const;
+                }
             }
             const session = await tx.session.findUniqueOrThrow({
                 where: { id: params.sessionId },

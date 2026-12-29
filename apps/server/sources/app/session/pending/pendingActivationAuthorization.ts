@@ -302,6 +302,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     tx: Tx;
     sessionId: string;
     requestId: string;
+    targetExecutionRunId?: string | null;
     /** Access resolved for this mutation's credential in the same transaction. */
     currentAccess: Pick<EffectiveSessionAccess, 'accountId' | 'sessionId' | 'level'>;
     now?: Date;
@@ -318,8 +319,9 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     }>;
 }>): Promise<(PendingActivationPublicationTarget & Readonly<{ authorization: PendingActivationAuthorizationV1 }>) | undefined> {
     if (params.currentAccess.sessionId !== params.sessionId) return undefined;
+    const targetExecutionRunId = params.targetExecutionRunId ?? null;
     const eligible = params.admittedInTransaction?.pending ?? await params.tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null,
+        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId,
             AND: ordinaryPendingMessageWhere() },
         select: ACTIVATION_ELIGIBILITY_SELECT,
     });
@@ -332,9 +334,11 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     ) return undefined;
     const requestedAction = parseStoredPendingRequestedActionFast(eligible.requestedAction);
     if (!requestedAction) return undefined;
+    if (targetExecutionRunId !== null && requestedAction.kind === 'recover_execution_run') return undefined;
     const resumeRequested = shouldArmPendingActivationAuthorization({
         requestedAction,
-        resumeWhenAvailable: params.resumeWhenAvailable,
+        resumeWhenAvailable: params.resumeWhenAvailable ?? (targetExecutionRunId !== null
+            ? params.admittedInTransaction?.session.active === false : undefined),
     });
     // The sender of a new message sees a running Session and asks for no start. It still needs one
     // when a cloud computer is powering off, or already gone, under its own wake rule, or when the
@@ -351,7 +355,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         );
         await acquireSessionAccountCursorLocksInTx(params.tx, [params.sessionId], controllerAccountIds);
         const currentEligible = await params.tx.sessionPendingMessage.findUnique({
-            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null,
+            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId,
                 AND: ordinaryPendingMessageWhere() },
             select: ACTIVATION_ELIGIBILITY_SELECT,
         });
@@ -371,12 +375,16 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         select: PENDING_ACTIVATION_ARMING_SESSION_SELECT,
     });
     if (params.currentAccess.level === 'owner' && session.accountId !== params.currentAccess.accountId) return undefined;
+    // An existing start brings the Run's queued inputs with it.
+    if (targetExecutionRunId !== null && session.pendingActivationStatus === 'waiting'
+        && session.pendingActivationRequestId !== params.requestId) return undefined;
     const ownerAdmission = readPendingSessionInputAdmission({ sessionId: params.sessionId, accountId: session.accountId, pending: eligible });
     if (!ownerAdmission) return undefined;
     // They ask only for a message sent that way. The owner's own message would end the owner's stop.
     if (params.askedWithLimitedAccess && params.currentAccess.level === 'owner'
         && !inputAdmissionReceipt.sentByEmbedVisitor && !inputAdmissionReceipt.callerInputConstraints) return undefined;
     const admittedTarget = ownerAdmission.admittedTarget;
+    if (targetExecutionRunId !== null && !admittedTarget) return undefined;
     // Authorize once: the admitting transaction already decided this exact target.
     if (admittedTarget && !params.admittedInTransaction
         && !await isCurrentSessionInputMachineTargetInTx(params.tx, admittedTarget)) return undefined;
@@ -476,7 +484,7 @@ export async function readPendingActivationTargetsInTx(tx: Tx, sessionIds: reado
         const waiting = sessions.filter(session => session.archivedAt === null && session.pendingActivationStatus === 'waiting'
             && session.pendingActivationRequestId && session.pendingActivationRequestedAt);
         if (!waiting.length) continue;
-        const pending = await tx.sessionPendingMessage.findMany({ where: { targetExecutionRunId: null, AND: ordinaryPendingMessageWhere(),
+        const pending = await tx.sessionPendingMessage.findMany({ where: { AND: ordinaryPendingMessageWhere(),
             OR: waiting.map(session => ({ sessionId: session.id, localId: session.pendingActivationRequestId! })) },
             select: { sessionId: true, localId: true, status: true, messageRole: true, deliveryState: true, providerAction: true,
                 authorAccountId: true, inputAdmissionReceipt: true } });

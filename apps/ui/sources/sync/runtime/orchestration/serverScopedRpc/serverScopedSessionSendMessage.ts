@@ -2,6 +2,7 @@ import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serv
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasRawSessionAttachmentSelectionV1, readIngressComposerAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { readSessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
@@ -333,10 +334,13 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         },
       };
       } catch (error) {
+        const errorCode = readActionErrorCodeV1(error);
         // The Session that took the files no longer runs. Nothing was sent, and the sender uploads them again.
-        if (readActionErrorCodeV1(error) === STALE_SESSION_ATTACHMENTS) {
+        if (errorCode === STALE_SESSION_ATTACHMENTS) {
           return { ok: false, errorCode: STALE_SESSION_ATTACHMENTS, error: STALE_SESSION_ATTACHMENTS };
         }
+        const held = readSessionInputHeldCauseV1(errorCode);
+        if (held) return { ok: false, errorCode: held, error: held };
         const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
           error && typeof error === 'object' && 'code' in error
             ? (error as Readonly<{ code?: unknown }>).code

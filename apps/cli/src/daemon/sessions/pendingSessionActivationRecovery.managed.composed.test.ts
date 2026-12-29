@@ -28,7 +28,7 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
-import { enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
+import { enqueuePendingExecutionRunMessageViaHttp, enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encrypt, getRandomBytes } from '@/api/encryption';
 import * as installationStore from '@/daemon/identity/store';
@@ -92,6 +92,9 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
   it.each([
     { name: 'wakes an own stopped encrypted SELF Session from its exact queued message on reconnect', source: 'self' },
     { name: 'wakes an idle-stopped Session once from a message sent while its computer was away, also after a daemon restart', source: 'away' },
+    { name: 'wakes the retired host for an attached Run without a foreground message', source: 'run' },
+    { name: 'wakes an idle encrypted Session for a guest’s attached Run input', source: 'guest-run' },
+    { name: 'does not wake an explicitly stopped Session for an attached Run', source: 'stopped-run' },
     { name: 'leaves a message queued that asked for no start', source: 'queue-only' },
     { name: 'holds the unreadable queued message for an own stopped encrypted Session on reconnect', source: 'unreadable' },
     { name: 'wakes a migrated Session under an older key kind via the sender Account proof', source: 'proof' },
@@ -154,7 +157,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const authoringEncryption = source === 'historical' ? oldEncryption : encryption;
       const guestEncryption = { type: 'legacy' as const, secret: getRandomBytes(32) };
       const guestContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(guestEncryption)).publicKey;
-      const ownComputerGuest = source === 'own-computer-guest' || source === 'own-computer-guest-stopped';
+      const ownComputerGuest = source === 'own-computer-guest' || source === 'own-computer-guest-stopped' || source === 'guest-run';
       const guest = source === 'guest' || source === 'unnamed-guest' || ownComputerGuest ? await db.account.create({ data: {
         ...createSignedAccountContentBinding(guestContentPublicKey, tweetnacl.sign.keyPair.fromSeed(guestEncryption.secret)),
         encryptionMode: 'e2ee',
@@ -230,7 +233,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         : source === 'other-session' ? { ...migrated.ownerMetadata, sessionId: randomUUID() }
         : { v: 1, sessionId, workspace: { machineId, ...(firstNoFolder ? {} : { path: directory }), ...(creation ? {} : { flavor: 'codex' }) },
           ...(creation ? { system: { sessionCreationCorrespondenceV1: creation } } : { nativeSession }),
-          ...(source === 'own-computer-guest-stopped' ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5,
+          ...(source === 'own-computer-guest-stopped' || source === 'stopped-run' ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5,
             sessionExplicitStopV1: { v: 1 as const, cause: 'explicit_stop' as const, requestId: 'own-stop', requestedAtMs: 6 } } } : {}),
           ...(guest && source !== 'own-computer-guest-stopped' ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5 } } : {}) };
       const sharedView = projectSessionSharedMetadataV1({ metadata: { flavor: agentId,
@@ -316,6 +319,13 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
               runtime: { hostPid: 4242, startedBy: 'daemon', lifecycleState: 'running', lifecycleStateSince: 9,
                 permissionMode: 'read-only', permissionModeUpdatedAt: 9 } })) } });
         }
+      } else if (source === 'run' || source === 'stopped-run' || source === 'guest-run') {
+        expect(await runWithServerHttpBaseUrl(serverUrl, () => enqueuePendingExecutionRunMessageViaHttp({
+          token, sessionId, executionAuthority: 'present_user', recipient: { kind: 'execution_run', runId: 'resting-delegate' },
+          body: { v: 1, localId, messageRole: 'user', content: { t: 'encrypted', c: stored.ciphertext! },
+            requestedAction, targetMachineId: machineId },
+        }))).toMatchObject({ didWrite: true, terminal: false, suppressed: false });
+        expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { pendingCount: true } })).toEqual({ pendingCount: 0 });
       } else {
         expect(await runWithServerHttpBaseUrl(serverUrl, () => enqueuePendingQueueV2MessageViaHttp({
           token, sessionId, executionAuthority: 'present_user',
@@ -325,6 +335,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       }
       const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
       expect(pending.inputAdmissionReceipt).toMatchObject({ admittedTarget: target });
+      if (source === 'guest-run') expect(pending.authorAccountId).toBe(guest?.id);
       const stamp = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
         pendingActivationRequestId: true, pendingActivationStatus: true,
       } });
@@ -429,6 +440,9 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         await runWithServerHttpBaseUrl(serverUrl, () => recovery.recoverAfterConnect());
         expect(outcomes.at(-1)).toMatchObject({ status: 'rejected', failureDetails: { runtimeReason: 'encryption_material_unavailable' } });
         expect(spawn).toHaveBeenCalledOnce();
+      } else if (source === 'stopped-run') {
+        expect(outcomes).toEqual([{ status: 'rejected', reason: 'ineligible', failureDetails: { reason: 'ineligible' } }]);
+        expect(spawn).not.toHaveBeenCalled();
       } else if (source === 'queue-only') {
         expect(outcomes).toEqual([]);
         expect(spawn).not.toHaveBeenCalled();

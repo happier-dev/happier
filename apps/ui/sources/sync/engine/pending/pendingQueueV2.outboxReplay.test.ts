@@ -57,6 +57,24 @@ describe('pendingQueueV2 requested-action replay', () => {
 
   beforeEach(async () => await resetPendingQueueState(outboxScope));
 
+  it('refuses a new Run message while the person holds the Session stopped', async () => {
+    const sessionId = 'held-run-message';
+    const localId = 'input-for-held-run';
+    const session = buildSession({ sessionId, overrides: {
+      active: false, serverId: outboxScope.serverId, encryptionMode: 'plain',
+      metadata: { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 42 } },
+    } });
+    const request = vi.fn(async () => currentPendingAck('enqueue', { localId }));
+
+    await expect(enqueuePendingMessageV2({
+      sessionId, session, localId, recipient: { kind: 'execution_run', runId: 'held-run' },
+      targetMachineId: 'computer', text: 'held input', encryption: null, outboxScope,
+      serverWireMode: 'pending_input_v5', request,
+    })).rejects.toMatchObject({ code: 'held_by_person' });
+    expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('only presents a pending send as queued once Home acknowledges it', async () => {
     const sessionId = 'pending-visible-acknowledgement';
     const localId = 'visitor-message';

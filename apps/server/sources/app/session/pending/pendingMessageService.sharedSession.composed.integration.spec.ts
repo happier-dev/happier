@@ -1701,7 +1701,7 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
     });
 
-    it("admits exact run input from a collaborator through the custodian Machine without main activation", async () => {
+    it("admits exact run input from a collaborator through the custodian Machine and starts its sleeping Session", async () => {
         const owner = await createAccount("target-admission-owner");
         const collaborator = await createAccount("target-admission-collaborator");
         const session = await createSession(owner.id);
@@ -1730,7 +1730,7 @@ describe("pendingMessageService (shared sessions)", () => {
         expect.soft(await listPendingMessages({ actorUserId: collaborator.id, sessionId: session.id })).toMatchObject({
             ok: true, pending: [],
         });
-        expect.soft(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingCount: 0, pendingActivationRequestId: null });
+        expect.soft(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingCount: 0, pendingActivationRequestId: request.localId });
         expect.soft(await enqueuePendingMessage(request)).toMatchObject({ ok: true, didWrite: false });
         expect.soft(await enqueuePendingMessage({ ...request, targetExecutionRunId: "run-b" })).toMatchObject({ ok: false, admissionRejectionCode: "session_input_idempotency_conflict" });
         expect.soft(await enqueuePendingMessage({ ...request, targetExecutionRunId: undefined })).toMatchObject({ ok: false, admissionRejectionCode: "session_input_idempotency_conflict" });

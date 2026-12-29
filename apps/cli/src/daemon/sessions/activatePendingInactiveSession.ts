@@ -210,9 +210,6 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   ) {
     return { status: 'not-needed', reason: 'snapshot-stale' };
   }
-  if ((rawSession.pendingCount ?? 0) < 1) {
-    return { status: 'not-needed', reason: 'pending-resolved' };
-  }
   if (authorization.managedWakeTargetV1 && params.waitForStartupAgentIsolation
     && !await params.waitForStartupAgentIsolation()) {
     return { status: 'not-needed', reason: 'spawn-retryable' };
@@ -281,9 +278,6 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     if (finalRawSession.archivedAt !== null && finalRawSession.archivedAt !== undefined) {
       return { ok: false as const, reason: 'authorization-stale' as const };
     }
-    if ((finalRawSession.pendingCount ?? 0) < 1) {
-      return { ok: false as const, reason: 'pending-resolved' as const };
-    }
 
     // This daemon is replaced as soon as the Account key arrives, and a Session started before then loses its
     // sign-in. The next daemon looks again and starts it with the key.
@@ -338,6 +332,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   const holdWithoutStart = async (): Promise<PendingInactiveSessionActivationResult> => {
     if (await params.isSessionStartedHere?.(params.sessionId)) return { status: 'not-needed', reason: 'already-running' };
     if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
+    if (pendingCandidate.targetsExecutionRun) return await rejectTerminal('ineligible');
     await updatePendingQueueV2RequestedAction({ token: params.credentials.token, sessionId: params.sessionId, localId: params.requestId,
       requestedAction: pendingCandidate.requestedAction, resumeWhenAvailable: false,
       resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${params.credentials.token}` }) });
@@ -348,6 +343,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   // Happier — External Sessions takeover owns that activation, and the Session
   // takes the message once it runs. An unresolved link waits the same way.
   if (isExternalSessionTakeoverRequiredV1(metadata)) return await holdWithoutStart();
+  if (pendingCandidate.targetsExecutionRun && !isSessionFreeOfStop(metadata)) return await holdWithoutStart();
   const ownerAccountId = finalAuthorization.admittedTarget?.accountId ?? readAccountIdFromToken(params.credentials.token);
   const guestAccountId = pendingCandidate.authorAccountId !== ownerAccountId ? pendingCandidate.authorAccountId : null;
   // The owner's message or press ends a Stop. A message of a guest, an Embed's visitor or a token with its own models or

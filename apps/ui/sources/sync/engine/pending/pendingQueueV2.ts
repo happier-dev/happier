@@ -124,6 +124,7 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import { assertValidPendingMessageId } from '@/sync/domains/pending/pendingMessageId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionStopHoldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { findMachineInCollection } from '@/sync/domains/machines/identity/machineCollection';
 import { resolveSessionMachinesForServerId } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
@@ -2758,6 +2759,10 @@ async function enqueuePendingMessageV2Owned(params: {
     }
     if (existingOutboxRow && !isPendingMessageForRecipient(existingOutboxRow.request, recipient)) {
         throw createPendingTargetConflictError();
+    }
+    if (recipient && !existingOutboxRow && ownerMetadata && session.active !== true) {
+        const code = readSessionStopHoldCauseV1(ownerMetadata);
+        if (code) throw Object.assign(new Error(code), { code });
     }
     const effectiveRequestedAction = existingOutboxRow
         ? readPendingEnqueueRequestedAction(existingOutboxRow.request.body)

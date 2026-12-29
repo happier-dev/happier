@@ -925,16 +925,18 @@ function fetchPendingQueueSnapshotCoalesced(params: Readonly<{
     /** Join discarded-inclusive custody reads only when both ask about the same observation. */
     custodyPendingVersion?: number;
     projection?: 'localIds';
+    activationRequestId?: string;
 }>): Promise<unknown> {
     params.signal?.throwIfAborted();
     const projection = params.projection ?? '';
-    const key = `${params.serverUrl}\0${params.token}\0${params.sessionId}\0${params.custodyPendingVersion ?? ''}\0${projection}`;
+    const key = `${params.serverUrl}\0${params.token}\0${params.sessionId}\0${params.custodyPendingVersion ?? ''}\0${projection}\0${params.activationRequestId ?? ''}`;
     let entry = inFlightPendingQueueReads.get(key);
     if (!entry) {
         const controller = new AbortController();
         const searchParams = new URLSearchParams();
         if (params.custodyPendingVersion !== undefined) searchParams.set('includeDiscarded', 'true');
         if (params.projection === 'localIds') searchParams.set('projection', 'localIds');
+        if (params.activationRequestId !== undefined) searchParams.set('activationRequestId', params.activationRequestId);
         const query = searchParams.toString();
         const url = `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending${query ? `?${query}` : ''}`;
         const promise = axios.get<unknown>(url, {
@@ -1045,6 +1047,7 @@ export type PendingQueueV2ActivationEligibility = 'eligible' | 'claimed' | 'miss
 
 type PendingActivationCandidate =
     | Readonly<{ status: 'eligible'; authorAccountId: string | null; content: SessionMessageContent | null;
+        targetsExecutionRun?: true;
         requestedAction: PendingRequestedActionV1; /** The Session's owner asked for this start, whoever wrote the message. */ startAskedByOwner: boolean;
         personMessageAt?: number;
         /** An Embed's visitor, or a token with its own models or permission modes, wrote it through the owner's Account. */ sentWithLimitedAccess: boolean }>
@@ -1066,6 +1069,7 @@ export async function readPendingQueueV2ActivationCandidateFromServer(params: {
         serverUrl,
         token: params.token,
         sessionId: params.sessionId,
+        activationRequestId: params.requestId,
     }) as { pending?: unknown } | null | undefined;
     const pending = Array.isArray(data?.pending) ? data.pending : [];
     for (const row of pending) {
@@ -1078,6 +1082,8 @@ export async function readPendingQueueV2ActivationCandidateFromServer(params: {
         if (!messageRole.success || messageRole.data !== 'user') return { status: 'ineligible' };
         if (deliveryStatus.status === 'queued') {
             return { status: 'eligible', authorAccountId: readNonBlankOpaqueIdentifier(record.authorAccountId), requestedAction,
+                ...(ParticipantExecutionRunRecipientRoutingIdentityV1Schema.safeParse(record.recipient).success
+                    ? { targetsExecutionRun: true as const } : {}),
                 startAskedByOwner: record.startAskedByOwner === true, sentWithLimitedAccess: record.sentWithLimitedAccess === true,
                 personMessageAt: readPendingPersonMessageAt(record),
                 content: SessionMessageContentSchema.safeParse(record.content).data ?? null };

@@ -558,6 +558,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             .union([z.literal("true"), z.literal("false"), z.literal("1"), z.literal("0")])),
                         projection: z.optional(z.literal("localIds")),
                         includeNativeAnswers: z.optional(z.literal('1')),
+                        activationRequestId: z.optional(z.string().check(z.minLength(1))),
                     })),
             },
             config: {
@@ -573,10 +574,11 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const projection: PendingMessageListProjection = request.query?.projection ?? "full";
 
             const authentication = readSessionAccessAuthenticationFromRequest(request);
+            const activationRequestId = request.query?.activationRequestId;
             const includeNativeAnswers = request.query?.includeNativeAnswers === '1' && projection === 'full'
                 && !request.params.runId && authentication.authority === 'present_user'
                 && !authentication.sessionRuntimePrincipal && !authentication.sentByEmbedVisitor;
-            const fastRes = !request.params.runId
+            const fastRes = !request.params.runId && activationRequestId === undefined
                 ? await tryListMainPendingMessagesPostgres({
                     actorUserId: request.userId,
                     sessionId,
@@ -591,6 +593,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 authentication,
                 sessionId,
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
+                ...(activationRequestId !== undefined ? { activationRequestId } : {}),
                 includeDiscarded,
                 includeNativeAnswers,
                 projection,

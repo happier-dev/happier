@@ -112,7 +112,7 @@ export async function readManagedWakeForPendingReplayInTx(tx: Tx, session: Manag
     if (retainedLocalId === pending.localId) return target;
 
     const origin = await tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId: session.id, localId: retainedLocalId }, targetExecutionRunId: null },
+        where: { sessionId_localId: { sessionId: session.id, localId: retainedLocalId } },
         select: { status: true, messageRole: true, authorAccountId: true, deliveryState: true, providerAction: true, inputAdmissionReceipt: true },
     });
     return sameManagedInput(replayTarget, readQueuedManagedWakeInputTarget(session, origin ?? undefined, target)) ? target : undefined;
@@ -135,11 +135,10 @@ export async function readPendingManagedWakeTargetsInTx(tx: Tx, sessions: readon
                 p."deliveryState", p."providerAction", p."inputAdmissionReceipt"
          FROM "SessionPendingMessage" p
          JOIN jsonb_to_recordset($1::jsonb) AS requested("sessionId" text, "localId" text)
-         ON p."sessionId" = requested."sessionId" AND p."localId" = requested."localId"
-         WHERE p."targetExecutionRunId" IS NULL`, JSON.stringify(pendingIds)));
-    else for (const ids of portableQueryChunks({ values: pendingIds, bindingsPerValue: 2, fixedBindings: 1 })) {
+         ON p."sessionId" = requested."sessionId" AND p."localId" = requested."localId"`, JSON.stringify(pendingIds)));
+    else for (const ids of portableQueryChunks({ values: pendingIds, bindingsPerValue: 2, fixedBindings: 0 })) {
         pendingRows.push(...await tx.sessionPendingMessage.findMany({
-            where: { OR: [...ids], targetExecutionRunId: null },
+            where: { OR: [...ids] },
             select: PENDING_MANAGED_WAKE_SELECT,
         }));
     }

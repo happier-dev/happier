@@ -575,6 +575,7 @@ async function materializePendingTargetInTx(
             pendingCount: true,
             pendingBlockedCount: true,
             pendingVersion: true,
+            pendingActivationRequestId: true,
             pendingPermissionRequestCount: true,
             pendingUserActionRequestCount: true,
             active: true,
@@ -1009,11 +1010,13 @@ async function materializePendingTargetInTx(
                     } as const;
                 }
 
-                if (params.targetExecutionRunId === null) await reconcilePendingActivationAuthorizationForRemovedRequestInTx({
-                    tx,
-                    sessionId,
-                    requestId: localId,
-                });
+                if (sessionBefore.pendingActivationRequestId === localId) {
+                    await reconcilePendingActivationAuthorizationForRemovedRequestInTx({
+                        tx,
+                        sessionId,
+                        requestId: localId,
+                    });
+                }
 
                 const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(tx, {
                     sessionId,

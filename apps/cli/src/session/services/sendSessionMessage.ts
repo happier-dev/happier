@@ -2147,6 +2147,13 @@ export async function sendSessionMessage(
   } as const;
 
   const explicitSessionSend = executionRunRecipient === undefined && params.explicitMessageSend === true;
+  if (executionRunRecipient !== undefined && sessionTarget.rawSession.active !== true) {
+    const code = (decryptedMetadata ? readSessionStopHoldCauseV1(decryptedMetadata) : null)
+      ?? (params.targetRunsHere?.stoppedByPerson ? 'held_by_person' : undefined);
+    if (code) {
+      return { ok: false, code, failureCause: projectActionFailureCauseV1({ code }, 'session.message.send', { allowUnknownErrorCode: true }) };
+    }
+  }
   const stop = !receiverControlled && !explicitSessionSend ? null
     : params.targetRunsHere ? params.targetRunsHere.stoppedByPerson ? { managerSessionId: undefined } : null
     : readSessionExplicitStopV1FromMetadata(decryptedMetadata);
