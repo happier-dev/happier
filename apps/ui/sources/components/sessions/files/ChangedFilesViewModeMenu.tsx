@@ -74,7 +74,8 @@ export const ChangedFilesViewModeMenu = React.memo((props: ChangedFilesViewModeM
         id: mode,
         title: getModeLabel(mode),
         icon: <Icon name={getModeIcon(mode)} size={14} color={props.theme.colors.text.secondary} />,
-    })), [props.theme.colors.text.secondary, selectableModes]);
+        checked: mode === selectedMode,
+    })), [props.theme.colors.text.secondary, selectableModes, selectedMode]);
 
     const onSelect = React.useCallback((itemId: string) => {
         if (
