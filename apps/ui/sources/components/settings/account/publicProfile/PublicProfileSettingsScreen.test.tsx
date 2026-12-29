@@ -56,7 +56,7 @@ const publishedRecord = {
   layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, publishedAtMs: 1_700_000_000_000,
 };
 
-async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean; record?: unknown; loseUnpublishReply?: boolean } = {}) {
+async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean; record?: unknown; loseUnpublishReply?: boolean; usernameReleased?: boolean } = {}) {
   const serverUrl = 'https://profile-restriction.test';
   const serverId = await harness.addHome({ name: 'Profile restriction', serverUrl,
     accountId: 'account-a', currentAccount: true });
@@ -81,19 +81,32 @@ async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean
     record: options.record ?? { ...unpublishedRecord, restriction: restricted ? restriction : null } });
   let withdrawn = false;
   harness.answer(serverId, 'GET /v1/account/public-profile', {
-    select: () => ({ body: withdrawn ? { kind: 'absent', context } : ownerRead }),
+    select: () => ({ body: options.usernameReleased
+      ? PublicProfileOwnerReadV1Schema.parse({ kind: 'absent', context: { ...context, handle: null } })
+      : withdrawn ? { kind: 'absent', context } : ownerRead }),
   });
   harness.answer(serverId, 'DELETE /v1/account/public-profile', { select: () => {
     withdrawn = true;
     return options.loseUnpublishReply ? { dispatchThenFail: true } : { body: { kind: 'updated', record: null } };
   } });
   primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+  if (options.usernameReleased) {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    storage.setState(state => ({ profile: { ...state.profile, username: 'leeroy' } }));
+  }
   const screen = await renderScreen(<PublicProfileSettingsScreen />);
   await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-loading')).toBeNull());
   return screen;
 }
 
 describe('PublicProfileSettingsScreen', () => {
+  it('offers to choose a username after Home releases the cached username', async () => {
+    const screen = await renderOwnerPage(false, { usernameReleased: true });
+
+    expect(screen.findByTestId('settings-public-profile-choose-username')).toBeTruthy();
+    expect(screen.findByTestId('settings-public-profile-preview')).toBeNull();
+  });
+
   it('tells the owner why their page was removed even after they unpublished it', async () => {
     const screen = await renderOwnerPage(true);
 

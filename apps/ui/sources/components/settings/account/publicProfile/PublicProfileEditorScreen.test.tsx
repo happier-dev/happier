@@ -294,11 +294,11 @@ it.each(['before response', 'after response'])('confirm Publish reads once when 
   } finally { await screen.unmount(); }
 });
 
-it('asks for a username first when the editor is opened without one', async () => {
+it.each([null, 'ada'])('asks for a username when Home has none and the cached username is %s', async cachedUsername => {
   const { screen, serverId } = await openEditor(false);
   await screen.unmount();
   const { storage } = await import('@/sync/domains/state/storageStore');
-  await act(async () => { storage.setState(state => ({ profile: { ...state.profile, username: null } })); });
+  await act(async () => { storage.setState(state => ({ profile: { ...state.profile, username: cachedUsername } })); });
   harness.answer(serverId, 'GET /v1/account/public-profile', { body: PublicProfileOwnerReadV1Schema.parse({ kind: 'absent',
     context: { handle: null, identity: { sinceMs: 1 }, service: { displayName: 'Profile Home', publicBaseUrl: 'https://profile-editor.test' }, urls: null } }) });
   const { renderScreen } = await import('@/dev/testkit/render/renderScreen');

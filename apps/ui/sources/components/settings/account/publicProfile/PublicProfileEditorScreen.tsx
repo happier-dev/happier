@@ -85,7 +85,6 @@ import { openUsageRecapComposer } from '@/components/settings/usage/widgets/reca
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
-import { useProfile } from '@/sync/domains/state/storage';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PublishRiseBand } from './publicProfilePublishRise';
 import { PublicProfileWidgetPreviewProvider, type PublicProfileWidgetPreview } from './PublicProfileWidgetSurface';
@@ -166,7 +165,6 @@ export function PublicProfileEditorScreen(): React.ReactElement {
 function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnType<typeof useAccountSettingsScope> }>): React.ReactElement {
   const RecapCommandBridge = useCurrentUiContextCommandBridge();
   const router = useRouter();
-  const profileUsername = useProfile((profile) => profile.username ?? null, ['username']);
   const execution = useMountedActionExecution(scope);
   const serverId = scope?.serverId ?? '';
   const { state, reload, acknowledge } = usePublicProfileOwnerRead(execution, scope);
@@ -590,7 +588,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     );
   }
   // A page has an address only with a username; without one there is nothing to prepare.
-  if (context && !(context.handle ?? profileUsername)) {
+  if (context && !context.handle) {
     return (
       <ItemList style={{ paddingTop: 0 }}>
         <SettingsPageHeader title={t('publicIdentity.editor.title')} />
