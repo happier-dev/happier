@@ -391,10 +391,9 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     const start = (sessionKey: string, ignoreFile: string, ready: ReturnType<typeof createDeferred<Duplex>>) => prepareSessionTargetWorkspace({
       sessionKey,
       target: {
-        ...f.target, helperPath: 'publish', id: 'guest', holderPath: '', socketDirectory: '',
+        ...f.target, helperPath: 'publish', id: 'guest', holderPath: '',
         home: f.root, lifetime: f.signal, platform: { os: 'linux', arch: 'x64', home: f.root },
         putFile: async () => { throw new Error('unexpected guest file write'); },
-        ensureWorkspaceRuntime: async () => { throw new Error('unexpected guest runtime install'); },
         openChannel: (argv, signal) => {
           // Pause the guest at the OS publication boundary with its own complete stage.
           const child = spawn('sh', ['-c', `${shell}\n${argv[2]}`], { signal, stdio: ['pipe', 'pipe', 'ignore', 'pipe'] });

@@ -348,7 +348,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         const spec = getActionSpec(actionId);
         const serverTransport = spec.serverTransport;
         if (!serverTransport) return failure('unsupported_action');
-        const hostedIntent = !('contentArtifactId' in input) && 'hostedCredential' in input
+        const hostedIntent = !('contentArtifactId' in input) && 'hostedCredential' in input && 'targetLinkId' in input
             && (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) ? input : null;
         const hostedCredential = hostedIntent?.hostedCredential;
         const deliverListArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
@@ -393,7 +393,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                         return failure('broker_signer_unavailable');
                     }
                     const brokerJob = await prepareInstalledBrokerPress(await broker.authority(), {
-                        ...broker.pin, operationId: context.actionRequestId, entries: [entry], actionId,
+                        ...broker.pin, operationId: context.actionRequestId ?? undefined, entries: [entry], actionId,
                         input: DeploymentHostedStopIntentV1Schema.parse({
                             originalOperationId: receipt.deploymentId, expectedReceiptRevision: receipt.expectedReceiptRevision,
                         }),
@@ -491,13 +491,15 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         };
         const isNativePreview = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
             && 'findPreview' in transportInput && transportInput.projection === 'findPreview';
+        type Inventory = z.output<typeof DeploymentEnvironmentListResultV1Schema> & { artifacts?: ArtifactHttpReadV1[] };
         const readInventory = async () => {
             const availability = 'includeNativePreviewAvailability' in transportInput && transportInput.includeNativePreviewAvailability === true;
             const nativeSelector = availability || isNativePreview;
             const options = { ...request, schema: deliverListArtifacts
                 ? DeploymentEnvironmentListWithArtifactsResultV1Schema : DeploymentEnvironmentListResultV1Schema,
                 ...(nativeSelector ? { errorSchema: DeploymentInvalidV1Schema.shape.error } : {}) };
-            const result = await requestHomeDomain(options);
+            type InventoryError = z.output<NonNullable<typeof options.errorSchema>>;
+            const result = await requestHomeDomain<Inventory, InventoryError>(options);
             if (result.ok) {
                 if (!result.value.ok || !result.value.nativePreviews?.some(row => 'candidate' in row)) return result;
                 const { includeArtifacts: _artifacts, ...repeatInput } = DeploymentEnvironmentListWithArtifactsInputV1Schema.parse(transportInput);
@@ -528,17 +530,17 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 const previous = bindHomeDomainHttpRequestV1({ transport: serverTransport,
                     inputSchema: DeploymentEnvironmentListWithArtifactsInputV1Schema,
                     input: { ...ordinaryInput, projection, findPreview: _preview } });
-                const compatible = await requestHomeDomain({ ...options, path: previous.path });
+                const compatible = await requestHomeDomain<Inventory, InventoryError>({ ...options, path: previous.path });
                 if (compatible.ok || compatible.failure.httpStatus !== 400 || compatible.failure.code !== 'deployment_invalid') return compatible;
             }
             const ordinary = bindHomeDomainHttpRequestV1({ transport: serverTransport,
                 inputSchema: DeploymentEnvironmentListWithArtifactsInputV1Schema,
                 input: { ...ordinaryInput, ...(projection === 'findPreview' ? {} : { projection }) } });
-            return requestHomeDomain({ ...options, path: ordinary.path });
+            return requestHomeDomain<Inventory, InventoryError>({ ...options, path: ordinary.path });
         };
         const response = deliverListArtifacts || isNativePreview
             ? await readInventory().then(result => {
-                if (!result.ok || !result.value.ok || !('artifacts' in result.value)) return result;
+                if (!result.ok || !result.value.ok || result.value.artifacts === undefined) return result;
                 const { artifacts, ...page } = result.value;
                 deliverListArtifacts?.(artifacts);
                 return { ...result, value: page };

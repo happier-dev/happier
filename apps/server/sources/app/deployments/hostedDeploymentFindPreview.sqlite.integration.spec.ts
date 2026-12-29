@@ -71,10 +71,11 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
         const ownerToken = await createAccountTokenForTests(owner.id, {
             kind: 'account', authority: 'present_user', ...(options.brokerEntry ? { signIn: 'new' } : {}),
         });
-        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+        const sourceResult = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
             serverId, requestKey: randomUUID(), name: 'Hosted backend', audience: [], repository: sourceRepository,
         }));
-        if (!source.ok) throw new Error(source.error);
+        if (!sourceResult.ok) throw new Error(sourceResult.error);
+        const { source } = sourceResult;
 
         const resourceId = randomUUID();
         const brokerEntry = await options.brokerEntry?.(owner.id, ownerToken, resourceId);
@@ -128,7 +129,7 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
                 headers: { authorization: `Bearer ${ownerToken}` },
                 payload: {
                     serverId,
-                    projectSourceId: source.source.id,
+                    projectSourceId: source.id,
                     requestKey: randomUUID(),
                     controllerMachineId: null,
                     name: 'Production',
@@ -165,7 +166,7 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
 
             return { environment: { id: createdEnv.environmentId }, targetLink: { id: linked.targetLinkId } };
         }
-        return { owner, ownerToken, source: source.source, ...await linkEnvironment(), linkContent, secret, linkEnvironment };
+        return { owner, ownerToken, source, ...await linkEnvironment(), linkContent, secret, linkEnvironment };
     }
 
     it('skips hosted lookup when the response closes during the Environment snapshot', async () => {

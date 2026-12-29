@@ -80,7 +80,8 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
         : await readPlainDeploymentTargetLinkContentInTx(tx, requesterAccountId, loaded.admission.owner, link);
     if (!targetClaim.ok) return targetClaim;
     const claim = targetClaim.content;
-    if (!claim || claim.sourceMethod !== 'gitIntegration' || claim.repositoryAccess?.status !== 'ready') {
+    if (!claim || claim.sourceMethod !== 'gitIntegration' || claim.repositoryAccess?.status !== 'ready'
+        || !claim.providerIdentity || !claim.providerEnvironment) {
         return deploymentFailure('unsupported_action');
     }
     const source = loaded.admission.source;
@@ -95,7 +96,9 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
         || principal.purpose.consumer.pluginId !== link.pluginId
         || principal.purpose.purpose !== readPlatformDeploymentTarget(target).purpose
         || (principal.target.kind !== 'account' && principal.target.kind !== 'hosted')) return deploymentFailure('deployment_access_denied');
-    return { ok: true as const, target, claim, principal: { ...principal, target: principal.target } };
+    return { ok: true as const, target,
+        claim: { ...claim, credentialPrincipal: principal, providerIdentity: claim.providerIdentity, providerEnvironment: claim.providerEnvironment },
+        principal: { ...principal, target: principal.target } };
 }
 
 export async function admitHostedDeploymentGrantMutationInTx(tx: Tx, requesterAccountId: string,

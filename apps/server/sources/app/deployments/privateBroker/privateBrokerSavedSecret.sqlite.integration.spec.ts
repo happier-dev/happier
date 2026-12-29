@@ -12,6 +12,7 @@ import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealSavedSecretResourceStoredContentV1, SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { DeploymentTargetHostedCheckInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { projectHostedDeploymentInspectionOperands } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { Pool } from 'pg';
@@ -141,9 +142,9 @@ it('uses the pinned Saved Secret revision for provider reads through its issuing
                     });
                     const key = readPlatformDeploymentContributionKey(target.pluginId, target.localId);
                     if (!key) throw new Error('Expected a hosted target');
-                    const request = { ...selection, target, fields,
+                    const request = DeploymentTargetHostedCheckInputV1Schema.parse({ ...selection, target, fields,
                         ...(target.pluginId === vercel.target.pluginId ? { branch: 'main' } : {}),
-                    };
+                    });
                     const job = await signRead({ kind: 'check', selection: request, operands: projectHostedDeploymentInspectionOperands({
                         selection: request, requesterAccountId: accountId, environment: undefined,
                         repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/backend' },

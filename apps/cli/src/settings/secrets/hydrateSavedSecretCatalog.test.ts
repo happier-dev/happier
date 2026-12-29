@@ -494,7 +494,7 @@ describe('Saved Secret catalog hydration', () => {
     const custody = createAccountPluginSecretCustodyRouter().resolve({
       pluginId: target.pluginId, declaration: { id: target.localId, custody: 'account' },
     });
-    if (!custody) throw new Error('Expected Account custody');
+    if (!custody?.readSavedSecret) throw new Error('Expected Account Saved Secret custody');
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [materialRow(inline)] } });
     await expect(custody.get(target.localId)).resolves.toMatchObject({ value });
     const signal = new AbortController().signal;

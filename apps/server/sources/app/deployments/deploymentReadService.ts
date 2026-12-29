@@ -345,7 +345,7 @@ export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: 
 
 /** Carry the exact credential material already available to its signed-in Account owner. */
 export async function projectHostedDeploymentBrokerEntryInTx(tx: Tx, actorAccountId: string,
-    authentication: DeploymentAuthentication, principal: DeploymentTargetLinkProviderContentV1['credentialPrincipal'],
+    authentication: DeploymentAuthentication, principal: DeploymentTargetLinkProviderContentV1['credentialPrincipal'] | undefined,
 ): Promise<HostedDeploymentBrokerEntryV1 | undefined> {
     if (authentication.authenticationAuthority !== 'present_user' || principal?.kind !== 'account'
         || principal.accountId !== actorAccountId || principal.target.kind !== 'hosted') return;

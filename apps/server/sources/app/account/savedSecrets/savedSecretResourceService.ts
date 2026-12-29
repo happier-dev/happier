@@ -351,7 +351,7 @@ async function qualifySavedSecretTeamsWithContextsInTx(
     input: Readonly<{
         teamIds: readonly string[];
         actorAccountId: string;
-        authentication?: TeamOperationAuthenticationContext;
+        authentication?: Partial<TeamOperationAuthenticationContext>;
     }>,
 ): Promise<Readonly<{
     qualifiedTeamIds: ReadonlySet<string>;
@@ -387,7 +387,7 @@ async function qualifiedSavedSecretTeamIdsInTx(
     input: Readonly<{
         teamIds: readonly string[];
         actorAccountId: string;
-        authentication?: TeamOperationAuthenticationContext;
+        authentication?: Partial<TeamOperationAuthenticationContext>;
     }>,
 ): Promise<ReadonlySet<string>> {
     return (await qualifySavedSecretTeamsWithContextsInTx(tx, input)).qualifiedTeamIds;
@@ -443,7 +443,7 @@ async function retainQualifiedSavedSecretRowsInTx<TRow extends SavedSecretTeamDe
     input: Readonly<{
         rows: readonly TRow[];
         accountId: string;
-        authentication?: TeamOperationAuthenticationContext;
+        authentication?: Partial<TeamOperationAuthenticationContext>;
     }>,
 ): Promise<Readonly<{ rows: readonly TRow[]; qualifiedTeamIds: ReadonlySet<string> }>> {
     const qualifiedTeamIds = await qualifiedSavedSecretTeamIdsInTx(tx, {
@@ -1506,7 +1506,7 @@ export type SavedSecretResourceEnvelopeCensusProjection = Readonly<{
  * (`forbidden`); every other caller gets the same answer as a missing resource.
  */
 async function refuseSavedSecretNonOwnerInTx(tx: Tx, input: Readonly<{
-    accountId: string; resourceId: string; authentication?: TeamOperationAuthenticationContext;
+    accountId: string; resourceId: string; authentication?: Partial<TeamOperationAuthenticationContext>;
 }>): Promise<"forbidden" | "resource_not_found"> {
     const rows = await tx.savedSecretResource.findMany({
         where: { id: input.resourceId },
@@ -1854,7 +1854,7 @@ function readHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: strin
 
 export async function readPinnedHostedDeploymentBrokerEntryDigestInTx(tx: Tx, requesterAccountId: string,
     pin: Readonly<{ resourceId: string; resourceRevision: number }>,
-    authentication?: TeamOperationAuthenticationContext,
+    authentication?: Partial<TeamOperationAuthenticationContext>,
 ) {
     const row = await tx.savedSecretResource.findUnique({
         where: { id: pin.resourceId, revision: pin.resourceRevision },

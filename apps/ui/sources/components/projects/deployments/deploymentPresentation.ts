@@ -657,14 +657,16 @@ export function readHostedDeploymentTarget(
   const principal = selected?.content?.credentialPrincipal;
   if (!selected?.content || principal?.kind !== 'account' || principal.target.kind !== 'hosted') return null;
   const { hostedCredential } = principal.target;
+  const { providerIdentity, providerEnvironment } = selected.content;
   const { revision: targetLinkRevision, source, targetKind } = selected.targetLink;
   const hostedBrokerEntry = targetLinkId === detail.runtimeTargetLink?.id ? detail.hostedBrokerEntry : undefined;
   return { targetLinkId, hostedCredential,
     ...(operation && hostedBrokerEntry ? { hostedBrokerEntry } : {}),
     ...privateDeploymentReview({ projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id, targetLinkId,
       expectedTargetLinkRevision: targetLinkRevision, hostedCredential, provider: selected.content }, operation),
-    ...(operation && source.kind === 'plugin' ? hostedDeploymentReview({
-      hostedCredential, claim: selected.content, source: facts?.source,
+    ...(operation && source.kind === 'plugin' && providerIdentity && providerEnvironment ? hostedDeploymentReview({
+      hostedCredential, claim: { ...selected.content, credentialPrincipal: principal, providerIdentity, providerEnvironment },
+      source: facts?.source,
       priorDeployment: facts?.priorDeployment, target: `${source.contribution.pluginId}/${targetKind}`,
       environmentRevision: detail.environment.revision, targetLinkRevision,
     }) : {}),

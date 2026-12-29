@@ -169,7 +169,7 @@ describe('SavedSecret catalog captured request boundary', () => {
                 { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key' },
             ] });
             installedPin.mockReturnValue({ ...config, happierCloudBrokerPin: {
-                homeOrigin, homeId, brokerId: 'private-broker', proofLifetimeMs: 55_000,
+                v: 1, homeOrigin, homeId, brokerId: 'private-broker', proofLifetimeMs: 55_000,
                 wrappingKey: { keyId: 'picker-fixture', publicKey: 'fixture' },
                 callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
             } });

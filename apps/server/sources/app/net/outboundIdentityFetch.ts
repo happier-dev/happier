@@ -34,7 +34,7 @@ import {
  */
 
 export type OutboundIdentityFetch = Readonly<{
-    fetch: (input: string | URL, init?: RequestInit) => Promise<Response>;
+    fetch: typeof globalThis.fetch;
     close: () => Promise<void>;
 }>;
 
@@ -122,8 +122,8 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
         },
     });
 
-    async function boundedFetch(target: string | URL, init?: RequestInit): Promise<Response> {
-        const url = target instanceof URL ? target : safeParseUrl(target);
+    const boundedFetch: OutboundIdentityFetch["fetch"] = async (target, init) => {
+        const url = target instanceof URL ? target : safeParseUrl(String(target));
         const endpoint = redactEndpoint(url);
 
         const urlDecision = evaluateOutboundUrl(policy, url);
@@ -175,7 +175,7 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
         } finally {
             clearTimeout(timer);
         }
-    }
+    };
 
     return Object.freeze({
         fetch: boundedFetch,

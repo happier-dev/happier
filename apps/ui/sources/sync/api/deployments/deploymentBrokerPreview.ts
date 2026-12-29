@@ -38,12 +38,17 @@ export async function resolveDeploymentBrokerPreviewRows(input: Readonly<{
     const { account, broker, accountCurrentness, rows, selection, signal } = input;
     const pending = rows.filter(row => 'candidate' in row);
     const settled = new Map<string, DeploymentNativePreviewLinkCompletedV1>();
+    const failedRow = ({ environmentId, targetLinkId }: (typeof pending)[number],
+        { automationNotices, ...failure }: ActionExecuteFailure,
+    ): DeploymentNativePreviewLinkCompletedV1 => ({
+        environmentId, targetLinkId,
+        failure: { ...failure, ...(automationNotices === undefined ? {} : { automationNotices: [...automationNotices] }) },
+    });
     const failRow = (row: (typeof pending)[number], failure: ActionExecuteFailure) =>
-        settled.set(linkKey(row), { environmentId: row.environmentId, targetLinkId: row.targetLinkId, failure });
+        settled.set(linkKey(row), failedRow(row, failure));
     const complete = (failure: ActionExecuteFailure) => rows.map(row => {
         if (!('candidate' in row)) return row;
-        const { environmentId, targetLinkId } = row;
-        return settled.get(linkKey(row)) ?? { environmentId, targetLinkId, failure };
+        return settled.get(linkKey(row)) ?? failedRow(row, failure);
     });
     if (!broker || Platform.OS === 'web' || account.credentialAuthorityKind !== 'account') return complete(cannotSign);
     const repository = selection.previewRepository && normalizeScmHostingRepositoryIdentity(selection.previewRepository);
