@@ -63,12 +63,14 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
   isThrownRefusal?: (error: unknown) => boolean;
   /** An Action's unfinished result when Home accepted and a required record change could not be saved. */
   recordWriteFailure?: () => ActionExecuteFailure;
+  recordUnavailable?: () => ActionExecuteFailure;
   /** The people a placement named as new, and what this press made. */
   readAdded?: (result: Result) => Readonly<{ gained: readonly string[]; createdId?: string }>;
 }>): Promise<Result | ActionExecuteFailure> {
+  const recordUnavailable = input.recordUnavailable ?? itemShareRecordUnavailableV1;
   let host: ItemShareRecordHost;
   try { host = await input.openRecord(shares.itemKind); }
-  catch { return itemShareRecordUnavailableV1(); }
+  catch { return recordUnavailable(); }
   if (host.mode === 'plain') return await input.callHome();
   const { narrow, widen, follows } = shares;
   if (follows && host.mode !== 'e2ee') return followRefused('Your record of whose Project this is can\'t be opened here. Nothing changed. Do this in your own Happier app or on your own computer.');
@@ -98,7 +100,7 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
       if (shares.preview || input.readFailure?.(result)) return result;
       return await store.edit(narrow).then(() => result, () => input.recordWriteFailure?.() ?? result);
     }
-    return itemShareRecordUnavailableV1();
+    return recordUnavailable();
   }
   const intended = widen?.(narrowed, []) ?? narrowed;
   if (shares.preview) return await input.callHome(intended);

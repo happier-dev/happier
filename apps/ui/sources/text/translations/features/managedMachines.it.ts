@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "Attiva la crittografia per il tuo account per usarlo.",
         accountGone: ({ provider }: { provider: string }) => `L’account ${provider} usato da questo preset non è più connesso.`,
         archiveFailed: "Impossibile archiviare questo preset.",
+        archiveShareRecordUnavailable: "Apri questo preset in Happier su un dispositivo che può leggere il tuo registro delle condivisioni e prova ad archiviarlo di nuovo.",
         ownerPersonal: "Tuo",
         futureOnly: "Le modifiche valgono per le nuove macchine. Quelle esistenti mantengono le loro scelte.",
         deadlineOmitted: "La preimpostazione non salverà questa scadenza.",

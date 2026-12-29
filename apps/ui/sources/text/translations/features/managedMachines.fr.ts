@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "Active le chiffrement de ton compte pour l’utiliser.",
         accountGone: ({ provider }: { provider: string }) => `Le compte ${provider} utilisé par ce préréglage n’est plus connecté.`,
         archiveFailed: "Impossible d’archiver ce préréglage.",
+        archiveShareRecordUnavailable: "Ouvre ce préréglage dans Happier sur un appareil qui peut lire ton registre de partage, puis réessaie de l’archiver.",
         ownerPersonal: "À toi",
         futureOnly: "Les modifications s’appliquent aux nouvelles machines. Les machines existantes gardent leurs choix.",
         deadlineOmitted: "Le préréglage n’enregistrera pas cette échéance.",

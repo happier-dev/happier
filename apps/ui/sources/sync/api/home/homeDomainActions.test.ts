@@ -574,6 +574,11 @@ describe('createHomeDomainActionExecutorForScope', () => {
 });
 
 describe('Home domain contributed-family failure decoding', () => {
+    it('carries the preset Archive share refusal to the scoped mutation surface', () => {
+        const details = { actionId: 'machines.presets.archive', resourceId: 'preset' };
+        expect(homeDomainFailureFromActionFailure({ errorCode: 'share_record_unavailable', details }, 'machines.presets.archive'))
+            .toMatchObject({ code: 'share_record_unavailable', details });
+    });
     it('preserves the Machine availability cause and remedy only for target unavailability', () => {
         const details = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
         expect(homeDomainFailureFromActionFailure({ errorCode: 'target_unavailable', details }))

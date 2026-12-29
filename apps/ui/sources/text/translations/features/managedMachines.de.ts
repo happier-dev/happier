@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "Aktiviere die Verschlüsselung für dein Konto, um sie zu nutzen.",
         accountGone: ({ provider }: { provider: string }) => `Das ${provider}-Konto, das diese Vorlage verwendet, ist nicht mehr verbunden.`,
         archiveFailed: "Diese Vorlage konnte nicht archiviert werden.",
+        archiveShareRecordUnavailable: "Öffne diese Vorlage in Happier auf einem Gerät, das deine Freigaben lesen kann, und versuche erneut, sie zu archivieren.",
         ownerPersonal: "Deine",
         futureOnly: "Änderungen gelten für neue Rechner. Bestehende behalten ihre Auswahl.",
         deadlineOmitted: "Diese Frist wird nicht in der Vorlage gespeichert.",

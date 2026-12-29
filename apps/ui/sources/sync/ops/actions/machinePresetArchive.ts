@@ -66,11 +66,11 @@ export async function prepareUiMachinePresetArchive(request: Parameters<NonNulla
 
 /** Common owns native absence, retained references and CAS; the UI owns Account transport and custody. */
 export async function executeUiMachinePresetArchive(request: ArchiveRequest, account: LazyActionAccountContext) {
-    const { input, context, signal } = request;
+    const { input, context, signal, withShareWithdrawal } = request;
     try {
         const client = createMachinePresetActionClient({ request: account.request });
         return await archiveManagedMachinePreset({
-            expectedRevision: input.expectedRevision, signal,
+            expectedRevision: input.expectedRevision, signal, withShareWithdrawal,
             storage: { read: () => readPreset(account, input, signal),
                 compareAndSwap: update => client.execute('machines.presets.update', {
                     homeId: input.homeId, id: input.id, expectedRevision: update.expectedRevision,

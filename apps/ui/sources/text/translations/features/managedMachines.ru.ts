@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "Включите шифрование для своей учётной записи, чтобы использовать его.",
         accountGone: ({ provider }: { provider: string }) => `Аккаунт ${provider}, который использует этот пресет, больше не подключён.`,
         archiveFailed: "Не удалось архивировать этот пресет.",
+        archiveShareRecordUnavailable: "Откройте этот пресет в Happier на устройстве, которое может прочитать журнал общего доступа, и попробуйте снова его архивировать.",
         ownerPersonal: "Ваш",
         futureOnly: "Изменения применяются к новым машинам. Существующие сохраняют свой выбор.",
         deadlineOmitted: "Этот срок не будет сохранён в шаблоне.",

@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "Ativa a encriptação da tua conta para a usares.",
         accountGone: ({ provider }: { provider: string }) => `A conta ${provider} usada por esta predefinição já não está conectada.`,
         archiveFailed: "Não foi possível arquivar esta predefinição.",
+        archiveShareRecordUnavailable: "Abra esta predefinição no Happier num dispositivo que possa ler o seu registo de partilhas e tente arquivá-la novamente.",
         ownerPersonal: "Sua",
         futureOnly: "As edições valem para novas máquinas. As existentes mantêm suas escolhas.",
         deadlineOmitted: "A predefinição não salvará este prazo.",

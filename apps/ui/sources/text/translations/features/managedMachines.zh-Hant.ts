@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "為你的帳戶開啟加密後即可使用。",
         accountGone: ({ provider }: { provider: string }) => `此預設組合使用的 ${provider} 帳戶已不再連線。`,
         archiveFailed: "無法封存此預設組合。",
+        archiveShareRecordUnavailable: "在能開啟你的共用記錄的裝置上，用 Happier 開啟此預設，然後再次嘗試封存。",
         ownerPersonal: "你的",
         futureOnly: "修改只適用於新機器。現有機器保留原本的選擇。",
         deadlineOmitted: "預設不會儲存此截止時間。",

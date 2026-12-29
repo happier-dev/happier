@@ -60,7 +60,7 @@ export async function executeCliMachinePresetArchive(request: Parameters<NonNull
         readPreparationCleanupHost?: (input: Readonly<{ machineId: string; context: ActionExecutorContext; signal?: AbortSignal }>) =>
             ReturnType<typeof readCurrentAccountMachinePreparationCleanupHost>;
         transport: NonNullable<ActionExecutorDeps['machinePresetAction']> }>) {
-    const { input, context, signal } = request;
+    const { input, context, signal, withShareWithdrawal } = request;
     const read = async () => {
         const raw = await host.transport({ actionId: 'machines.presets.get', input: { homeId: input.homeId, id: input.id }, context, signal });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
@@ -70,7 +70,7 @@ export async function executeCliMachinePresetArchive(request: Parameters<NonNull
         return result.preset;
     };
     return await archiveManagedMachinePreset({
-        expectedRevision: input.expectedRevision, signal,
+        expectedRevision: input.expectedRevision, signal, withShareWithdrawal,
         storage: { read, compareAndSwap: async update => PresetMutationResultV1Schema.parse(await host.transport({
             actionId: 'machines.presets.update', input: { homeId: input.homeId, id: input.id,
                 expectedRevision: update.expectedRevision, patch: { content: update.content, recipients: update.recipients } }, context, signal })) },

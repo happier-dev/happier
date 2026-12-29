@@ -1,3 +1,4 @@
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { ManagedMachinePresetV1, PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { ManagedMachinePresetPreparedV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
@@ -606,10 +607,11 @@ export async function archiveManagedMachinePreset<T>(input: Readonly<{
   resolveCleanup(prepared: ManagedMachinePresetPreparedV1): Promise<
     Readonly<{ invoke: ManagedNativeInvocation }> | Readonly<{ unavailable: NonNullable<OperationInput['cleanupUnavailable']> }>>;
   archive(expectedRevision: number): Promise<T>;
-}>): Promise<T | Extract<OperationResult, { kind: 'refused' | 'conflict' }>> {
+  withShareWithdrawal: <Result>(preset: Pick<ManagedMachinePresetV1, 'id' | 'owner'>, archive: () => Promise<Result>) => Promise<Result | ActionExecuteFailure>;
+}>): Promise<T | ActionExecuteFailure | Extract<OperationResult, { kind: 'refused' | 'conflict' }>> {
   const preset = await input.storage.read();
   if (preset.revision !== input.expectedRevision) return { kind: 'conflict', currentRevision: preset.revision };
-  return await input.withCustody(preset, async custody => {
+  const archive = () => input.withCustody(preset, async (custody): Promise<T | Extract<OperationResult, { kind: 'refused' | 'conflict' }>> => {
     const opened = await openManagedMachinePresetForPreparation(preset, custody);
     if ('kind' in opened) throw new ManagedMachineControllerError(opened.code);
     const prepared = opened.content.prepared;
@@ -631,4 +633,5 @@ export async function archiveManagedMachinePreset<T>(input: Readonly<{
       outcome.prepared.nativeCause ? { kind: 'managedNative', nativeCause: outcome.prepared.nativeCause } : undefined);
     return await input.archive(outcome.revision);
   });
+  return await input.withShareWithdrawal(preset, archive);
 }

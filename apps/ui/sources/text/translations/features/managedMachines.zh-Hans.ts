@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "为你的账户开启加密后即可使用。",
         accountGone: ({ provider }: { provider: string }) => `此预设使用的 ${provider} 账户已不再连接。`,
         archiveFailed: "无法归档此预设。",
+        archiveShareRecordUnavailable: "在能够打开你的共享记录的设备上，用 Happier 打开此预设，然后再次尝试归档。",
         ownerPersonal: "你的",
         futureOnly: "修改仅适用于新机器。现有机器保留原有选择。",
         deadlineOmitted: "预设不会保存此截止时间。",

@@ -648,6 +648,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "Włącz szyfrowanie na swoim koncie, aby go użyć.",
         accountGone: ({ provider }: { provider: string }) => `Konto ${provider}, którego używa to ustawienie maszyny, nie jest już połączone.`,
         archiveFailed: "Nie udało się zarchiwizować tego ustawienia.",
+        archiveShareRecordUnavailable: "Otwórz to ustawienie w Happier na urządzeniu, które może odczytać rejestr udostępnień, a następnie ponów archiwizację.",
         ownerPersonal: "Twoje",
         futureOnly: "Zmiany dotyczą nowych maszyn. Istniejące zachowują swoje wybory.",
         deadlineOmitted: "Ten termin nie zostanie zapisany w presecie.",

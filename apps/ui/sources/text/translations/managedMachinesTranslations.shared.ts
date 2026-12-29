@@ -664,6 +664,7 @@ export const managedMachinesEn = {
         encryptionOffReason: "Turn on encryption for your account to use it.",
         accountGone: ({ provider }: { provider: string }) => `The ${provider} account this preset uses is no longer connected.`,
         archiveFailed: "This preset couldn’t be archived.",
+        archiveShareRecordUnavailable: "Open this preset in Happier on a device that can open your share record, then try Archive again.",
         ownerPersonal: "Yours",
         futureOnly: "Edits apply to new machines. Existing machines keep their choices.",
         deadlineOmitted: "The preset won’t save this deadline.",

@@ -4410,6 +4410,8 @@ export type ActionExecutorDeps = Readonly<{
   /** The admitted Archive owner removes owned prepared artifacts before the ordinary archive mutation. */
   machinePresetArchive?: (args: Readonly<{
     input: MachinePresetActionInputV1<'machines.presets.archive'>;
+    withShareWithdrawal: <Result>(preset: Pick<import('../../machines/managed/managedMachinePresetV1.js').ManagedMachinePresetV1, 'id' | 'owner'>,
+      archive: () => Promise<Result>) => Promise<Result | ActionExecuteFailure>;
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<unknown>;

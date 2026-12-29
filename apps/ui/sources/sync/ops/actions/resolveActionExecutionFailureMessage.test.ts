@@ -29,6 +29,13 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('uses the preset archive recovery for the item share refusal', () => {
+        const failure = { ok: false as const, errorCode: 'share_record_unavailable' };
+        expect(resolveActionExecutionFailureMessage({ ...failure, details: { actionId: 'machines.presets.archive' } }, 'Fallback'))
+            .toBe(t('machinePresets.archiveShareRecordUnavailable'));
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback'))
+            .toBe(t('teams.credentials.share.memberCheckFailed'));
+    });
     it('tells readers where the machine owner can enable Local tools', () => {
         expect(resolveActionExecutionFailureMessage({
             ok: false, errorCode: RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE, details: { roleId: 'devices' },

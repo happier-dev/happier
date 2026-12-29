@@ -12,6 +12,7 @@ import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFa
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import { isManagedPowerOrDeleteActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -285,11 +286,18 @@ const databaseAccessRefusalKeys = {
     database_statistics_manage_required: 'plugins.database.failure.database_statistics_manage_required',
 } as const satisfies Record<DatabaseAccessRefusalV1, string>;
 
+export function describePresetArchiveShareRecordFailure(code: unknown, details: unknown): string | null {
+    return code === 'share_record_unavailable' && asRecord(details)?.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1
+        ? t('machinePresets.archiveShareRecordUnavailable') : null;
+}
+
 function readFailureMessage(value: unknown, options?: FailurePresentationOptions): string | null {
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
     if (!record) return null;
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    const archiveShareFailure = describePresetArchiveShareRecordFailure(code, record.details);
+    if (archiveShareFailure) return archiveShareFailure;
     const databaseRefusal = DatabaseAccessRefusalV1Schema.safeParse(code);
     if (databaseRefusal.success) return t(databaseAccessRefusalKeys[databaseRefusal.data]);
     const authorship = describeSavedContentAuthorshipRefusal(code, record.details ?? record);

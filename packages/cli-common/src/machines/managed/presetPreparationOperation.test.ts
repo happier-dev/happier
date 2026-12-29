@@ -157,6 +157,7 @@ describe('private preset preparation operation', () => {
         invoke: async role => role === 'preparationDestroy' ? { kind: 'confirmed' } : { kind: 'absent' },
       }),
       archive: async revision => ({ revision }),
+      withShareWithdrawal: (_preset, run) => run(),
     });
     const retiredRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(98));
     try {

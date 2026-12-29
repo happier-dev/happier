@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "使うには、アカウントの暗号化をオンにしてください。",
         accountGone: ({ provider }: { provider: string }) => `このプリセットが使う ${provider} アカウントは、もう接続されていません。`,
         archiveFailed: "このプリセットをアーカイブできませんでした。",
+        archiveShareRecordUnavailable: "共有記録を開けるデバイスで Happier のこのプリセットを開き、もう一度アーカイブしてください。",
         ownerPersonal: "自分",
         futureOnly: "変更は新しいマシンに適用されます。既存のマシンは選択を維持します。",
         deadlineOmitted: "この期限はプリセットに保存されません。",

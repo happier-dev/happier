@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "Activa el cifrado de tu cuenta para usarlo.",
         accountGone: ({ provider }: { provider: string }) => `La cuenta de ${provider} que usa este ajuste predefinido ya no está conectada.`,
         archiveFailed: "No se pudo archivar este ajuste predefinido.",
+        archiveShareRecordUnavailable: "Abre este ajuste en Happier en un dispositivo que pueda abrir tu registro de uso compartido y vuelve a intentar archivarlo.",
         ownerPersonal: "Tuyo",
         futureOnly: "Los cambios se aplican a máquinas nuevas. Las existentes conservan sus opciones.",
         deadlineOmitted: "El preajuste no guardará este plazo.",

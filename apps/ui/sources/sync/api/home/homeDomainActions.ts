@@ -11,6 +11,7 @@ import { projectConfirmedHomeActionRefusal } from '@happier-dev/protocol/actions
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedControllerRequestFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { AccountSettingsSavedSecretReferenceSchema, type AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretVaultStoreContinuationV1Schema } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
@@ -151,10 +152,14 @@ export function homeDomainFailureFromActionFailure(
     const sourceFailure = actionId?.startsWith('secrets.') && typeof domainDetails === 'object' && domainDetails !== null && 'repair' in domainDetails
         ? PluginSecretSourceFailureV1Schema.safeParse({ ok: false, code, repair: domainDetails.repair }) : null;
     const inUseReferences = readSavedSecretInUseReferences(code, domainDetails);
-    const details = storedVaultSource?.success ? storedVaultSource.data : parsedDetails?.code === code ? parsedDetails.details
+    const presetArchiveShare = code === 'share_record_unavailable' && actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1
+        && typeof domainDetails === 'object' && domainDetails !== null && 'actionId' in domainDetails && domainDetails.actionId === actionId
+        && 'resourceId' in domainDetails && typeof domainDetails.resourceId === 'string'
+        ? { actionId, resourceId: domainDetails.resourceId } : undefined;
+    const details = presetArchiveShare ?? (storedVaultSource?.success ? storedVaultSource.data : parsedDetails?.code === code ? parsedDetails.details
         : externalDetails.success && 'code' in externalDetails.data && externalDetails.data.code === code
             ? externalDetails.data : controllerDetails.success ? controllerDetails.data : availability?.success ? availability.data
-                : sourceFailure?.success ? { repair: sourceFailure.data.repair } : inUseReferences ? { references: inUseReferences } : undefined;
+                : sourceFailure?.success ? { repair: sourceFailure.data.repair } : inUseReferences ? { references: inUseReferences } : undefined);
     const withDetails = (value: HomeDomainFailure<string>): HomeDomainFailure<string> => Object.freeze({
         ...value,
         ...evidence,

@@ -647,6 +647,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         encryptionOffReason: "Activa el xifratge del teu compte per fer-lo servir.",
         accountGone: ({ provider }: { provider: string }) => `El compte de ${provider} que fa servir aquest valor predefinit ja no està connectat.`,
         archiveFailed: "No s’ha pogut arxivar aquest valor predefinit.",
+        archiveShareRecordUnavailable: "Obre aquest valor predefinit al Happier en un dispositiu que pugui obrir el teu registre de compartició i torna a provar d’arxivar-lo.",
         ownerPersonal: "Teu",
         futureOnly: "Els canvis s’apliquen a màquines noves. Les existents conserven les seves opcions.",
         deadlineOmitted: "El preajust no desarà aquesta data límit.",

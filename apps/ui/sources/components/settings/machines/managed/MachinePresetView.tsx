@@ -51,6 +51,7 @@ import { cloudComputerSizeText } from './managedSizePresentation';
 import { describeCloudComputerHours } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
+import { describePresetArchiveShareRecordFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { describeManagedPresetAvailabilityFailure, describeManagedPresetUnopened, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
 import { describeMachinePresenceLine, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { findPresetLastSavedFacts } from './managedPresetHistory';
@@ -245,7 +246,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     type EditPatch = Parameters<typeof detail.update>[0];
     const [pendingEdit, setPendingEdit] = React.useState<EditPatch | null>(null);
     const [savingEdit, setSavingEdit] = React.useState<EditPatch | null>(null);
-    const [mutationError, setMutationError] = React.useState<string | null>(null);
+    const [mutationError, setMutationError] = React.useState<{ code: string; details?: unknown } | null>(null);
     const revealArchiveFeedback = React.useRef(false);
     const busy = mutating || approval.approvalPending;
     const teamDenied = preset?.owner.kind === 'team' && (teamState?.team.capabilities.viewTeam === false
@@ -288,12 +289,12 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         setMutationError(null);
         try {
             const result = await mutation();
-            if (result.kind === 'failed') setMutationError(result.code);
+            if (result.kind === 'failed') setMutationError({ code: result.code, details: result.failure?.details });
             if (result.kind === 'failed' || (result.kind === 'succeeded' && result.value.kind !== 'saved')) {
                 setPendingEdit(null);
             }
         } catch {
-            setMutationError('request_failed');
+            setMutationError({ code: 'request_failed' });
             setPendingEdit(null);
         }
         finally { setMutating(false); }
@@ -442,7 +443,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             {conflict || mutationError || refusal ? <SurfaceStateCard testID="machine-preset.mutation-error" kind="error" size="line"
                 title={conflict ? t('machinePresets.conflict') : refusal === 'permission_denied' ? t('machinePresets.accessLost')
                     : revealArchiveFeedback.current ? t('machinePresets.archiveFailed') : t('machinePresets.loadFailed')}
-                diagnosticCode={mutationError ?? refusal ?? undefined} action={{ label: t(conflict ? 'managedMachines.actions.review' : 'common.retry'), onPress: () => { setMutationError(null); detail.refresh(); } }} /> : null}
+                reason={describePresetArchiveShareRecordFailure(mutationError?.code, mutationError?.details) ?? undefined}
+                diagnosticCode={mutationError?.code ?? refusal ?? undefined} action={{ label: t(conflict ? 'managedMachines.actions.review' : 'common.retry'), onPress: () => { setMutationError(null); detail.refresh(); } }} /> : null}
         </ItemGroup> : null}
         </>
     </RowArrivalReveal>;
