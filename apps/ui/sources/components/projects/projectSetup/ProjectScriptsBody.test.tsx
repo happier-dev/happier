@@ -1842,6 +1842,40 @@ describe('ProjectScriptsBody runs', () => {
     );
   });
 
+  it.each([false, true])('adds a found script with Shared setup and no valid repository file (invalid=%s)', async (invalid) => {
+    const inspection = {
+      definition: { basis: { kind: 'absent' }, document: null },
+      detection: { ...detection, entries: [{ source: nativeRef('lint'), usage: 'script' }] },
+      importCandidates: [],
+      effectiveDefinition: resolveProjectDefinitionV1({
+        repositoryManifest: null,
+        acceptedSharedSetup: {
+          sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 },
+          digest: hash, manifest: declared,
+        },
+      }),
+    };
+    shared.inspection = inspection;
+    shared.responses['projects.manifest.update'] = {
+      status: 'conflict', current: { basis: { kind: 'absent' }, document: null },
+    };
+    const screen = await render('page', 'scripts.found.header');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.found.header'); });
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.detected:0.add')).toBeTruthy());
+    if (invalid) shared.inspection = {
+      ...inspection, definition: { basis: { kind: 'present', hash }, document: readProjectManifestDocument('{') },
+    };
+    await act(async () => { await screen.pressByTestIdAsync('scripts.detected:0.add'); });
+    const updates = shared.calls.filter(call => call.actionId === 'projects.manifest.update');
+    if (invalid) {
+      expect(updates).toEqual([]);
+    } else {
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.input.expectedBasis).toEqual({ kind: 'absent' });
+      expect(JSON.parse(updates[0]?.input.bytes)).toEqual({ version: 1, scripts: { lint: { source: nativeRef('lint') } } });
+    }
+  });
+
   it('adds a found script to the project file with one guarded write of its reference', async () => {
     // The Scripts query excludes references already declared in the project file.
     const found = { ...detection, entries: [{ source: nativeRef('lint'), usage: 'script' }] };

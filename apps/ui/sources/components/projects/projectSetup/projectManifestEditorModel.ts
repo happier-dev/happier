@@ -75,10 +75,10 @@ type RetainedManifestDraft = Readonly<{
 // Back unmounts this editor. Retain only its dirty project-manifest draft, qualified
 // by Account, checkout and Personal Project row; file-pane drafts remain owned by persisted pane state.
 const retainedManifestDrafts = new Map<string, RetainedManifestDraft>();
-const creationBytes = '{\n  "version": 1\n}\n';
+export const PROJECT_MANIFEST_CREATION_BYTES = '{\n  "version": 1\n}\n';
 function bytesOf(definition: ProjectManifestEditorDefinition): string {
   // A Project with no personal changes yet starts from the empty setup, which is already "saved".
-  return definition.document?.bytes ?? (definition.basis.kind === 'personal' ? creationBytes : '');
+  return definition.document?.bytes ?? (definition.basis.kind === 'personal' ? PROJECT_MANIFEST_CREATION_BYTES : '');
 }
 /** Only a repository file that doesn't exist yet is unsaved before any edit. */
 function startsUnsaved(definition: ProjectManifestEditorDefinition): boolean {
@@ -119,7 +119,7 @@ export function createProjectManifestEditorModel(
   let originalText = restored?.originalText ?? (sameBasis(basis, input.definition.basis) ? bytesOf(input.definition) : null);
   let current = input.definition;
   const draft = readProjectManifestDocument(
-    restored?.text ?? input.definition.document?.bytes ?? creationBytes,
+    restored?.text ?? input.definition.document?.bytes ?? PROJECT_MANIFEST_CREATION_BYTES,
   );
   let snapshot: ProjectManifestEditorSnapshot = {
     draft,
@@ -369,7 +369,7 @@ export function createProjectManifestEditorModel(
         basis = definition.basis;
         originalText = bytesOf(definition);
         const next = readProjectManifestDocument(
-          definition.document?.bytes ?? creationBytes,
+          definition.document?.bytes ?? PROJECT_MANIFEST_CREATION_BYTES,
         );
         publish({
           ...snapshot,
@@ -402,7 +402,7 @@ export function createProjectManifestEditorModel(
       basis = current.basis;
       originalText = bytesOf(current);
       const next = readProjectManifestDocument(
-        current.document?.bytes ?? creationBytes,
+        current.document?.bytes ?? PROJECT_MANIFEST_CREATION_BYTES,
       );
       publish({
         ...snapshot,

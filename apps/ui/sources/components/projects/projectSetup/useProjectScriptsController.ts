@@ -24,6 +24,7 @@ import {
 import {
   editProjectManifestDocument,
   ProjectManifestFileSnapshotSchema,
+  readProjectManifestDocument,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import type { ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import type { ProjectNativeRefV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
@@ -42,6 +43,7 @@ import { managedMachineCreationIntent, readManagedMachineSelectionName, type Man
 import { runManagedMachineCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useProjectEnvironmentBindings } from './useProjectEnvironmentBindings';
+import { PROJECT_MANIFEST_CREATION_BYTES } from './projectManifestEditorModel';
 
 /** The setup review a preparation or run asked for: its digest, the safe resolved effect and any requested scope. */
 export type ProjectSetupConsent = Pick<ProjectSetupConsentRequiredV1, 'code' | 'reviewedEffectDigest'>
@@ -479,7 +481,9 @@ export function useProjectScriptsController(
         const inspection = await client.inspect({ kind: 'editor' });
         if (!binding?.isCurrent() || lifetime.signal.aborted) return null;
         const definition = ProjectManifestFileSnapshotSchema.parse(inspection.definition);
-        const document = definition.document;
+        const document = definition.basis.kind === 'absent'
+          ? readProjectManifestDocument(PROJECT_MANIFEST_CREATION_BYTES)
+          : definition.document;
         if (document?.status !== 'valid' || Object.hasOwn(document.manifest.scripts ?? {}, source.target)) return null;
         const next = editProjectManifestDocument(document, [{ kind: 'set', path: ['scripts', source.target], value: { source } }]);
         return client.update({ expectedBasis: definition.basis, bytes: next.bytes });
