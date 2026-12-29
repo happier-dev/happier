@@ -322,14 +322,14 @@ it('names each arrived file in its row and opens it once, however often the list
 
 it('shows the file, folder and size of a selected arrival, and what is locked when it cannot be opened', async () => {
   const { arrivals } = installFolderArrivals([
-    { runId: 'arrival-a', relativePath: 'march/invoice-0412.pdf', sizeBytes: 2_100_000 },
+    { runId: 'arrival-a', relativePath: 'march/budget\\draft.pdf', sizeBytes: 2_100_000 },
     { runId: 'arrival-c', relativePath: 'secret.pdf', sizeBytes: 10, locked: true },
   ]);
   const screen = await renderScreen(<WorkflowEventDetailPage eventKey={arrivals[0]!.eventKey} />);
   const header = () => screen.findAllByType(PageHeader).find(node => node.props.testID === 'workflow-events:detail:header')?.props.title;
   const carried = (key: string) => screen.findAllByType(Item).find(row => row.props.testID === `workflow-events:detail:carries:${key}`)?.props;
-  await expect.poll(header).toBe(t('workflows.events.fileArrived', { file: 'invoice-0412.pdf' }));
-  expect(carried('file')?.detail).toBe('march/invoice-0412.pdf');
+  await expect.poll(header).toBe(t('workflows.events.fileArrived', { file: 'budget\\draft.pdf' }));
+  expect(carried('file')?.detail).toBe('march/budget\\draft.pdf');
   expect(carried('source')?.title).toBe(t('workflows.events.folder'));
   expect(carried('size')?.detail).toMatch(/2/);
   await screen.update(<WorkflowEventDetailPage eventKey={arrivals[1]!.eventKey} />);

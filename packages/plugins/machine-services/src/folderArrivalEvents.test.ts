@@ -1,5 +1,4 @@
 import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
-import { normalizePluginAccountStorageJsonValueV1 } from '@happier-dev/protocol/plugins/data/accountKvValueV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, renameSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -12,9 +11,7 @@ import {
     type BackgroundServiceContext,
     type PluginCheckpointedEventSourceDefinitionV1,
 } from '@happier-dev/plugin-sdk/background-services';
-import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import {
     FOLDER_FILE_ARRIVED_EVENT,
     createFolderArrivalEventSourceAdapter,
@@ -44,7 +41,6 @@ afterEach(async () => {
 
 function createMemoryStorageContext() {
     const store = new Map<string, { version: number; value: unknown }>();
-    const legacy = new Map<string, { version: number; value: unknown }>();
     const routing = { serverIdentityId: 'srv_folder_home', machineId: 'machine-1', pluginId };
     const readExecutionRouting = vi.fn<() => Promise<typeof routing | null>>().mockResolvedValue(routing);
     const context = {
@@ -57,30 +53,10 @@ function createMemoryStorageContext() {
                     async get(key: string) { return store.get(key)?.value ?? null; },
                     async set(key: string, value: unknown) { store.set(key, { version: 1, value }); },
                 },
-                account: {
-                    kv: {
-                        async get(key: string) {
-                            return legacy.get(key) ?? null;
-                        },
-                        async set(...[key, value, options]: Parameters<AccountKvService['set']>) {
-                            normalizePluginAccountStorageJsonValueV1(value);
-                            const currentVersion = legacy.get(key)?.version;
-                            if (options.expectedVersion !== (currentVersion ?? 'absent')) {
-                                throw new PluginError({
-                                    code: 'plugin_account_kv_conflict',
-                                    message: 'Folder Watch checkpoint version changed',
-                                });
-                            }
-                            const nextVersion = currentVersion === undefined ? 0 : currentVersion + 1;
-                            legacy.set(key, { version: nextVersion, value });
-                            return { version: nextVersion };
-                        },
-                    },
-                },
             },
         },
     } as unknown as BackgroundServiceContext;
-    return { context, store, legacy, readExecutionRouting };
+    return { context, store, readExecutionRouting };
 }
 
 function makeDefinition(directoryPath: string, settleMs = 60): PluginCheckpointedEventSourceDefinitionV1 {
@@ -139,36 +115,22 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('reconciles an existing Account KV baseline into daemon storage before watching again', async () => {
+    it('starts watching a folder with only the Machine checkpoint store', async () => {
         const dir = await makeTempWatchDir();
-        const { context, legacy, store } = createMemoryStorageContext();
+        const { context, store } = createMemoryStorageContext();
         const definition = makeDefinition(dir);
         await writeFile(join(dir, 'existing.pdf'), 'existing');
-        const original = createFolderArrivalEventSourceAdapter();
-        const sub = original.subscribeWake!(async () => {});
-        const attempt = { context, definition, definitions: [definition], source: original.decode(definition)!,
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const subscription = adapter.subscribeWake!(async () => {});
+        const attempt = { context, definition, definitions: [definition], source: adapter.decode(definition)!,
             isCurrent: async () => true };
         try {
-            const baseline = (await original.observe(attempt)).checkpoint!.value;
-            const legacyKey = `folder-arrival:v1:${computeCanonicalDomainSeparatedDigest(
-                'happier.machine.folder.arrival.checkpoint.v1', [baseline.basis])}`;
-            legacy.set(legacyKey, { version: 1, value: baseline });
+            const baseline = await adapter.observe(attempt);
+            expect(baseline.observations).toHaveLength(0);
+            await adapter.save({ ...attempt, checkpoint: baseline.checkpoint! });
+            expect(Array.from(store.values())[0]?.value).toMatchObject({ files: { 'existing.pdf': { sizeBytes: 8 } } });
         } finally {
-            sub.dispose();
-        }
-        await writeFile(join(dir, 'missed.pdf'), 'arrived offline');
-        const restarted = createFolderArrivalEventSourceAdapter();
-        const restartedSub = restarted.subscribeWake!(async () => {});
-        try {
-            const recovered = await restarted.observe(attempt);
-            expect(recovered.observations).toHaveLength(0);
-            expect(recovered.status?.code).toBe('observation_gap');
-            await restarted.save({ ...attempt, checkpoint: recovered.checkpoint! });
-            expect(Object.keys((Array.from(store.values())[0]?.value as { files: object }).files).sort())
-                .toEqual(['existing.pdf', 'missed.pdf']);
-            expect((await restarted.observe(attempt)).observations).toHaveLength(0);
-        } finally {
-            restartedSub.dispose();
+            subscription.dispose();
         }
     });
 
@@ -413,7 +375,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             }
             vi.mocked(lstat).mockClear();
             const result = await adapter.readPending(reader, definitions);
-            expect.soft(vi.mocked(lstat)).toHaveBeenCalledTimes(32);
+            expect.soft(vi.mocked(lstat)).toHaveBeenCalledTimes(1000);
             expect.soft(checkpointReads).not.toHaveBeenCalled();
             expect(result).toMatchObject({
                 files: Array.from({ length: 20 }, (_, offset) => ({ relativePath: `arrival-${999 - offset}.pdf` })),
@@ -425,7 +387,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('ignores removed names and folders before limiting pending arrivals', async () => {
+    it('counts only pending regular arrivals, including beyond a full preview', async () => {
         const dir = await makeTempWatchDir();
         const { context } = createMemoryStorageContext();
         const reader = { ...context, chosenMachine: { machineId: 'machine-1', installationId: 'host-installation' } };
@@ -445,7 +407,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             const arrival = join(dir, 'transfer.pdf');
             await writeFile(arrival, 'transfer');
             watcher.emit('change', 'change', 'transfer.pdf');
-            for (let index = 0; index < 21; index += 1) {
+            for (let index = 0; index < 40; index += 1) {
                 const name = `other-${index}`;
                 if (index % 2 === 0) mkdirSync(join(dir, name));
                 else {
@@ -458,8 +420,16 @@ describe('settled machine-local folder file-arrival observer', () => {
             const preview = await adapter.readPending(reader, [definition]);
             expect.soft(preview.files).toMatchObject([{ relativePath: 'transfer.pdf' }]);
             expect.soft(preview.remainingCount).toBe(0);
-            await unlink(arrival);
-            expect(await adapter.readPending(reader, [definition])).toEqual({ files: [], remainingCount: 0 });
+            for (let index = 0; index < 20; index += 1) {
+                const name = `transfer-${index}.pdf`;
+                await writeFile(join(dir, name), 'transfer');
+                watcher.emit('change', 'change', name);
+            }
+
+            const full = await adapter.readPending(reader, [definition]);
+            expect(full.files.map(file => file.relativePath)).toEqual(
+                Array.from({ length: 20 }, (_, offset) => `transfer-${19 - offset}.pdf`));
+            expect(full.remainingCount).toBe(1);
         } finally {
             subscription.dispose();
         }

@@ -229,6 +229,7 @@ export function useResourceAutomationPreview(subject: AutomationSubjectV1, readT
         accountLifetime?.scope.accountId, titles, namesOwnSteps && sessionRead.status === 'loading');
     return {
         selectedRows, status: read.status, isComplete: read.attachedPage?.nextCursor === null,
+        ...(demanded && read.status === 'failed' && read.retryable !== false ? { retry: read.retry } : {}),
         ...(demanded && read.status === 'ready' && read.attachedPage?.nextCursor ? { loadMore: read.loadMore } : {}),
     };
 }

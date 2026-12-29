@@ -6,6 +6,8 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
@@ -54,7 +56,7 @@ function SessionWorkComingUpContent(
     () => ({ kind: 'session' as const, serverId: props.homeId, sessionId }),
     [props.homeId, sessionId],
   );
-  const { selectedRows, isComplete, loadMore } = useResourceAutomationPreview(subject);
+  const { selectedRows, isComplete, loadMore, retry } = useResourceAutomationPreview(subject);
   const preview = React.useMemo(
     () => projectComingUp(selectedRows),
     [selectedRows],
@@ -72,12 +74,23 @@ function SessionWorkComingUpContent(
     },
     [cockpitEnabled, router, serverId, sessionId],
   );
-  if (preview.listed.length === 0) return null;
+  const hasRows = preview.listed.length > 0;
+  if (!hasRows && !retry) return null;
+  const retryAction = retry ? {
+    testID: 'session-work-coming-up:retry',
+    label: t('workflows.triggers.popover.tryAgain'),
+    onPress: retry,
+  } : null;
+  const failureReason = retryAction ? t('workflows.triggers.section.accountLoadFailed') : undefined;
   return (
     <ItemGroup
       testID="session-work-coming-up"
       title={t('sessionWork.comingUp.title')}
     >
+      {retryAction && failureReason && (hasRows
+        ? <SurfaceFreshnessLine tone="warning" reason={failureReason} action={retryAction} />
+        : <SurfaceStateCard kind="error" size="line" title={failureReason} action={retryAction} />
+      )}
       {preview.listed.map(({ row, failedRunId, statusWord }) => (
         <Item
           key={`${row.automationId}:${row.triggerId ?? 'manual'}`}
@@ -104,18 +117,20 @@ function SessionWorkComingUpContent(
           }
         />
       ))}
-      <Item
-        testID="session-work-coming-up:all"
-        icon={
-          <Icon name="tree-structure" color={theme.colors.text.secondary} />
-        }
-        title={
-          isComplete && preview.hidden > 0
-            ? t('sessionWork.comingUp.more', { count: preview.hidden })
-            : t('sessionWork.comingUp.openAll')
-        }
-        onPress={props.onOpenAutomations ?? (() => openEditor())}
-      />
+      {hasRows && (
+        <Item
+          testID="session-work-coming-up:all"
+          icon={
+            <Icon name="tree-structure" color={theme.colors.text.secondary} />
+          }
+          title={
+            isComplete && preview.hidden > 0
+              ? t('sessionWork.comingUp.more', { count: preview.hidden })
+              : t('sessionWork.comingUp.openAll')
+          }
+          onPress={props.onOpenAutomations ?? (() => openEditor())}
+        />
+      )}
     </ItemGroup>
   );
 }

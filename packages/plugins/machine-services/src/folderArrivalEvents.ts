@@ -27,7 +27,6 @@ import {
     defineProtocolObject,
     defineProtocolString,
 } from '@happier-dev/plugin-sdk/protocol';
-import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import {
     readCheckpointedPluginEventSourcesV1,
     runCheckpointedPluginEventObserverV1,
@@ -557,12 +556,7 @@ export function createFolderArrivalEventSourceAdapter(
             candidates.sort((left, right) => right.pending.writeOrder - left.pending.writeOrder);
             const files: Array<FolderPendingReadResultV1['files'][number]> = [];
             let remainingCount = 0;
-            // Read only until the list is full; what is left unread counts as remaining.
             for (let offset = 0; offset < candidates.length; offset += SCAN_STAT_CONCURRENCY) {
-                if (files.length === limit) {
-                    remainingCount += candidates.length - offset;
-                    break;
-                }
                 const batch = candidates.slice(offset, offset + SCAN_STAT_CONCURRENCY);
                 const metadata = await Promise.all(batch.map(({ state, relativePath }) =>
                     readFolderFileInfo(state.directoryPath, relativePath).catch(() => null)));
@@ -640,14 +634,7 @@ export function createFolderArrivalEventSourceAdapter(
             const key = checkpointKey(basis);
             // A large folder's list doesn't fit into one Account value, so it stays on the Machine that watches.
             const storage = context.services.storage.daemon;
-            let retained = await storage.get(key, { signal: context.signal });
-            if (retained === null) {
-                const legacy = await requireAccountStorage(context, {
-                    code: 'folder_arrival_storage_unavailable',
-                    message: 'Folder arrival checkpoint storage is unavailable',
-                }).kv.get(key, { signal: context.signal });
-                if (legacy && !('deleted' in legacy)) retained = legacy.value;
-            }
+            const retained = await storage.get(key, { signal: context.signal });
             const stored = isStoredCheckpoint(retained) ? retained : null;
 
             const { state, newlyAttached, watcherDegraded } = await ensureNativeWatcher(basis, definition.sourceInstanceId, source);

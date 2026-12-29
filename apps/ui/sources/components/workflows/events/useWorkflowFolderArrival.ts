@@ -78,6 +78,6 @@ export function useWorkflowFolderArrival(
     const file = event.facts.find(({ key }) => key === 'file')?.value;
     if (!file) return UNAVAILABLE;
     const size = event.facts.find(({ key }) => key === 'size')?.value ?? null;
-    return { kind: 'opened', file, name: file.split(/[\\/]/).pop() || file, size };
+    return { kind: 'opened', file, name: file.split('/').pop() || file, size };
   }, [event]);
 }
