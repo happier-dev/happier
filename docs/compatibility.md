@@ -4045,7 +4045,10 @@ Bounded Usage analytics counts source observations in the requested period and
 the retained observations needed to reconcile its admitted subjects. Source
 freshness uses the latest admitted reading at or before the period end.
 Overlapping retention loss and current native completion can affect coverage
-independently of these counts. Queries with no start retain whole-history
+independently of these counts. A runtime source with an explicit observation
+clock can date accounting even when its history coverage is unknown. The
+Public profile uses that clock without claiming complete coverage.
+Queries with no start retain whole-history
 coverage. In unreleased 0.3, a Session-filtered query publishes source coverage
 from the requested Sessions. Older readings in the same replay subject can
 still establish the baseline for cumulative usage. The wire and storage

@@ -1855,13 +1855,24 @@ describe('native usage producer → ingest → query', () => {
                 for (const result of await Promise.all(writes)) expect(result).toMatchObject({ ok: true });
                 const privateResult = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] } }));
                 expect(privateResult.totals.tokens.total).toBe(12);
-                const publicResult = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({
-                    filters: { sessionIds: [session.id] }, population: 'public_eligible_personal' }));
+                const sourceTimes = privateResult.contributions!.map(row => row.observedAtMs);
+                const endMs = Date.now() + 1;
+                const query = normalizeUsageQuery({ population: 'public_eligible_personal',
+                    period: { startMs: Math.min(...sourceTimes), endMs }, session: [session.id] });
+                const publicResult = await querySettledUsage(account.id, usageQueryToAnalyticsRequest(query, endMs));
                 const eligible = subscriptionType !== 'team' && subscriptionType !== 'enterprise';
                 expect(publicResult.totals.tokens.total ?? 0).toBe(eligible ? 12 : 0);
-                if (eligible) expect(publicResult.contributions).toEqual(expect.arrayContaining([expect.objectContaining({
-                    turnId: 'claude-host-turn', providerAttribution: 'known', providerSource: 'native' })]));
-                else expect(publicResult.contributions?.some(row => row.turnId !== null)).toBe(false);
+                if (eligible) {
+                    expect(publicResult.contributions).toEqual(expect.arrayContaining([expect.objectContaining({
+                        turnId: 'claude-host-turn', providerAttribution: 'known', providerSource: 'native' })]));
+                    const observed = publicResult.coverage?.sources.find(source =>
+                        source.source === 'claude-assistant-usage' && source.path === 'runtime');
+                    expect(observed).toMatchObject({ status: 'unknown', asOfMs: expect.any(Number) });
+                    const queryResult = resolveUsagePageAggregation({ queries: [query], accounting: [{ query,
+                        status: 'available', value: publicResult }] }, bundledUsageModelPriceCatalog).results[0]!;
+                    expect(buildPublicProfileSnapshot({ queryResult, policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, nowMs: endMs }))
+                        .toMatchObject({ kind: 'ready', snapshot: { facts: { tokens: 12 } } });
+                } else expect(publicResult.contributions?.some(row => row.turnId !== null)).toBe(false);
             } finally { unsubscribe(); await operations.resetOrDisposeRuntime('runtime_recovery'); }
         } });
     });
