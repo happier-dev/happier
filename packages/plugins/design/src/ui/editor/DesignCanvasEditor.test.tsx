@@ -853,6 +853,20 @@ describe('DesignCanvasEditor', () => {
         'connect:desktop', 'connect:mobile',
       ]);
       expect(tiles().every(tile => tile.querySelector('.dpc-preview'))).toBe(true);
+      // Every frame stands whole inside the same box, whatever its shape.
+      for (const tile of tiles()) {
+        const page = tile.querySelector<HTMLElement>('.pg')!;
+        const [frameKey, viewportId] = tile.dataset.exportPlacement!.split(':');
+        const { width, height } = work.viewports.find(viewport => viewport.id === viewportId)!;
+        const drawn = { width: parseFloat(page.style.width), height: parseFloat((page.firstElementChild as HTMLElement).style.height) };
+        expect(drawn.width, frameKey).toBeLessThanOrEqual(96);
+        expect(drawn.height, frameKey).toBeLessThanOrEqual(120);
+        expect(Math.abs(drawn.width / drawn.height - width / height), frameKey).toBeLessThan(0.02);
+      }
+      // A frame drawn at several sizes is named by its size first; one with a single size by its title alone.
+      const names = (key: string) => [...tiles().find(tile => tile.dataset.exportPlacement === key)!.querySelectorAll('.cap')].map(cap => cap.textContent);
+      expect(names('pricing-page:mobile')).toEqual(['Mobile', names('pricing-page:desktop')[1]]);
+      expect(names('checkout:mobile')).toHaveLength(1);
       expect(tiles().filter(tile => tile.getAttribute('aria-checked') === 'true')).toHaveLength(1);
       // Said before the press: the draft's images are made on a Machine, the PNGs here.
       expect(editor.container.querySelector('.dce-xnote')?.textContent).toContain('connected Machine');

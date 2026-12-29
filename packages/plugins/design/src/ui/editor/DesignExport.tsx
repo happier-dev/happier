@@ -129,11 +129,13 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xnote.warn > svg{color:var(--happier-plugin-color-orange,#E0890B)}
 .dce-xtiles{display:flex;gap:10px;overflow-x:auto;scrollbar-width:thin;padding:2px 2px 4px;margin:-2px}
 .dce-xtile{position:relative;flex:none;width:96px;display:flex;flex-direction:column;gap:4px;min-width:0;text-align:left;color:var(--dce-text)}
-.dce-xtile .fr{display:block;border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px var(--dce-border)}
+/* One box for every tile; the whole frame stands inside it, whatever its shape. */
+.dce-xtile .fr{display:grid;place-items:center;height:120px;border-radius:6px;overflow:hidden;background:var(--dce-field);box-shadow:0 0 0 1px var(--dce-border)}
 .dce-xtile[aria-checked=false] .fr{opacity:.55}
 .dce-xtile .cb{position:absolute;top:6px;left:6px;z-index:1;width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--dce-base);box-shadow:inset 0 0 0 1.5px var(--dce-border);color:transparent}
 .dce-xtile[aria-checked=true] .cb{background:var(--dce-accent);box-shadow:none;color:var(--dce-on-accent)}
-.dce-xtile .cap{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dce-xtile .cap{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3)}
+.dce-xtile .cap.size{color:var(--dce-text2)}
 .dce-xlist{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none;font-size:var(--dce-body-size);line-height:var(--dce-body-line);color:var(--dce-text2)}
 .dce-xlist li{display:flex;gap:8px;align-items:flex-start}
 .dce-xlist li svg{flex:none;margin-top:3px;color:var(--dce-text3)}
@@ -160,8 +162,6 @@ export const DESIGN_EXPORT_CSS = `
 .dce-sheet .dce-xp > .acts:has(.dce-xnote){flex-wrap:wrap}
 .dce-sheet .dce-xp > .acts .dce-xnote{flex:1 0 100%}
 .dce-sheet .dce-xp > .acts .dce-btn{flex:1;height:44px;justify-content:center}
-.dce-sheet .dce-xp > .acts .dce-btn.icon{flex:none;width:44px;padding:0}
-.dce-sheet .dce-xp > .acts .dce-btn.icon .t{display:none}
 `;
 
 function DownloadMenu({ files, download, tone = 'primary' }: {
@@ -331,6 +331,9 @@ function RasterPreview({ image, transparent }: { image: Blob; transparent: boole
     </div>
   );
 }
+
+/** The box each Send to Social tile gives its frame. */
+const SOCIAL_TILE = { width: 96, height: 120 } as const;
 
 /** Draws a frame while it is near view in its strip, so scrolling through a large Work keeps only nearby previews mounted. */
 function NearFramePreview({ height, ...preview }: ComponentProps<typeof DesignFramePreview>) {
@@ -718,6 +721,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       <div className="dce-xtiles" role="group" aria-label={say('plugins.design.ui.framesToAttach', 'Frames to attach')}>
         {allPlacements.map(frame => {
           const on = chosen.has(frame.key);
+          const drawn = Math.min(SOCIAL_TILE.width / Math.max(1, frame.viewport.width), SOCIAL_TILE.height / Math.max(1, frame.viewport.height));
           return (
             <button key={frame.key} type="button" role="checkbox" aria-checked={on} className="dce-xtile" data-export-placement={frame.key}
               aria-label={`${frame.title} · ${frame.viewport.name}`}
@@ -729,11 +733,15 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
               })}>
               <span className="cb" aria-hidden="true"><DesignIcon name="check" size={12} /></span>
               <span className="fr">
-                <NearFramePreview work={work} frameId={frame.frameId} viewportId={frame.viewport.id} modeId={modeOf(frame.frameId) ?? null}
-                  height={Math.round(96 * frame.viewport.height / Math.max(1, frame.viewport.width))}
-                  {...(resolveAsset ? { resolveAsset } : {})} {...(fonts ? { fonts } : {})} />
+                <span className="pg" style={{ display: 'block', width: Math.round(frame.viewport.width * drawn) }}>
+                  <NearFramePreview work={work} frameId={frame.frameId} viewportId={frame.viewport.id} modeId={modeOf(frame.frameId) ?? null}
+                    height={Math.round(frame.viewport.height * drawn)}
+                    {...(resolveAsset ? { resolveAsset } : {})} {...(fonts ? { fonts } : {})} />
+                </span>
               </span>
-              <span className="cap">{frame.title}{(sizesOf.get(frame.frameId) ?? 0) > 1 ? ` · ${frame.viewport.name}` : ''}</span>
+              {/* A frame drawn at several sizes is told apart by its size, so that leads. */}
+              {(sizesOf.get(frame.frameId) ?? 0) > 1 ? <span className="cap size">{frame.viewport.name}</span> : null}
+              <span className="cap">{frame.title}</span>
             </button>
           );
         })}
@@ -748,8 +756,8 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
     <>
       <p className="dce-xnote"><DesignIcon name="info" size={14} />
         <span>{say('plugins.design.ui.socialImagesNeedAMachine', 'Images for Social are made on a connected Machine. Downloading PNGs works here.')}</span></p>
-      <button type="button" className="dce-btn secondary sm icon" title={say('plugins.design.ui.pngsKeepTheWorksFrame', 'PNGs keep the design’s frame order')} aria-label={say('plugins.design.ui.downloadPngs', 'Download PNGs')} disabled={checking || !selected.length}
-        onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} /><span className="t">{say('plugins.design.ui.downloadPngs', 'Download PNGs')}</span></button>
+      <button type="button" className="dce-btn secondary sm" title={say('plugins.design.ui.pngsKeepTheWorksFrame', 'PNGs keep the design’s frame order')} aria-label={say('plugins.design.ui.downloadPngs', 'Download PNGs')} disabled={checking || !selected.length}
+        onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} />{say('plugins.design.ui.downloadPngs', 'Download PNGs')}</button>
       <button type="button" className="dce-btn primary sm" disabled={checking || !selected.length}
         onClick={() => void run(say('plugins.design.ui.preparingSocialAttachments', 'Preparing Social attachments…'),
           (_scene, prepared) => prepared!.sendToSocial!(socialTargets),
