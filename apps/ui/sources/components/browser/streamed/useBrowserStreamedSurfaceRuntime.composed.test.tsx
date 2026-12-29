@@ -1596,6 +1596,17 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         expect(state.viewsById[view.viewId].automationController).toMatchObject({ controller: 'human', controlEpoch: 3 });
         expect(hook.getCurrent()?.input).toMatchObject(hints);
         expect(hook.getCurrent()?.playerState).toBe(before);
+        const hoveredLink = 'https://example.test/next';
+        const deliverHover = async (viewerHints: Record<string, unknown>, targetStreamId = streamId) => {
+            await act(async () => { for (const listener of boundary.listeners) listener(metadata([], targetStreamId, viewerHints)); });
+        };
+        await deliverHover({ hoveredLink }, 'foreign-stream');
+        expect(hook.getCurrent()?.input?.hoveredLink ?? null).toBeNull();
+        await deliverHover({ hoveredLink });
+        expect(hook.getCurrent()?.input?.hoveredLink).toBe(hoveredLink);
+        await deliverHover({ hoveredLink: null });
+        expect(hook.getCurrent()?.input?.hoveredLink).toBeNull();
+        await deliverHover({ hoveredLink });
         const navigationState = (navigationGeneration: number, title: string) => ({
             kind: 'navigationStateChanged', eventId: title, occurredAt: 1, browserSessionId: view.browserSessionId,
             viewId: view.viewId, navigationGeneration, title, loadingState: 'idle', canGoBack: true, canGoForward: false,
@@ -1605,7 +1616,9 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         };
         await deliverMetadata(navigationState(0, 'Updated title'));
         expect(hook.getCurrent()?.input?.editableTarget).toEqual(hints.editableTarget);
+        expect(hook.getCurrent()?.input?.hoveredLink).toBe(hoveredLink);
         await deliverMetadata(navigationState(1, 'Another page'));
+        expect(hook.getCurrent()?.input?.hoveredLink).toBeNull();
         expect(hook.getCurrent()?.input?.editableTarget).toBeNull();
         const freshTarget = { editable: true, inputMode: 'numeric', multiline: false, secret: false };
         await deliverMetadata(navigationState(2, 'Page with a focused field'), { editableTarget: freshTarget });
@@ -1619,9 +1632,12 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         await act(async () => { for (const listener of boundary.listeners) listener(metadata([], streamId,
             { ...hints, viewport: { ...hints.viewport, emulation: { kind: 'fitViewer' } } })); });
         expect(hook.getCurrent()?.input?.viewport?.emulation).toEqual({ kind: 'fitViewer' });
+        await deliverHover({ hoveredLink });
+        expect(hook.getCurrent()?.input?.hoveredLink).toBe(hoveredLink);
         await act(async () => { for (const listener of boundary.listeners) listener(metadata([controller], streamId,
             { viewerInput: { controlling: false, controlEpoch: 4 }, viewport: hints.viewport })); });
         expect(hook.getCurrent()?.input?.editableTarget).toBeNull();
+        expect(hook.getCurrent()?.input?.hoveredLink).toBeNull();
         await act(async () => { for (const listener of boundary.listeners) listener(metadata([{ kind: 'viewClosed', eventId: 'close', occurredAt: 2,
             browserSessionId: view.browserSessionId, viewId: view.viewId }])); });
         expect(state.viewsById[view.viewId]).toBeUndefined();

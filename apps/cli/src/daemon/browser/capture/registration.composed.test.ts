@@ -607,6 +607,26 @@ describe('browser live capture', () => {
                 expect(metadata.filter(frame => frame.batch.viewerInput?.controlling).every(frame => frame.batch.events.some(event =>
                     event.kind === 'controllerChanged' && event.state.controller === 'human'))).toBe(true);
             });
+            const reportHoveredLink = (url: string | null, sessionId = 'cdp-page') => {
+                for (const listener of listeners) listener({ method: 'Runtime.bindingCalled', sessionId,
+                    params: { name: '__happierHoveredLink', payload: JSON.stringify(url), executionContextId: 7 } });
+            };
+            reportHoveredLink('https://unrelated.test/', 'unrelated-page');
+            reportHoveredLink('https://example.test/first');
+            reportHoveredLink('https://example.test/first');
+            reportHoveredLink('https://example.test/second');
+            reportHoveredLink(null);
+            await vi.waitFor(() => {
+                const destinations = frames.filter(frame => frame.payloadKind === 'metadata').flatMap(frame => {
+                    const batch = BrowserEventBatchV1Schema.parse(JSON.parse(Buffer.from(frame.payloadBase64, 'base64').toString('utf8')));
+                    return 'hoveredLink' in batch ? [{ streamId: frame.streamId, url: batch.hoveredLink }] : [];
+                });
+                expect(destinations).toEqual([
+                    { streamId: 'controller', url: 'https://example.test/first' },
+                    { streamId: 'controller', url: 'https://example.test/second' },
+                    { streamId: 'controller', url: null },
+                ]);
+            });
             const broker = createBrowserDaemonControlBroker();
             broker.registerAdapter(adapter);
             const routes = createBrowserDaemonControlRoutes({ broker, automation: () => automation });

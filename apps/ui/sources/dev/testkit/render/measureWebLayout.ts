@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Page } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import { vi } from 'vitest';
 
 import { relativeLineHeight } from '@/components/ui/text/webUnistylesFontOverrides';
@@ -278,6 +278,8 @@ async function loadBrowserLayout(
 
 export async function measureWebLayout(container: HTMLElement, options: Readonly<{
     viewport: Readonly<{ width: number; height: number }>;
+    /** Reuse a browser owned by a composed test. The measurement closes only its own page. */
+    browser?: Browser;
     /** Text whose boxes the test needs (headings without a test id). */
     texts?: readonly string[];
     /** Single-line strings in `texts` whose actual inline baseline the test needs. */
@@ -305,8 +307,8 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
     const { chromium } = await import('playwright');
     const cdpUrl = process.env.HAPPIER_TEST_CHROMIUM_CDP_URL;
     const { minimumFontSize } = options;
-    if (minimumFontSize !== undefined && cdpUrl) {
-        throw new Error('measureWebLayout: minimumFontSize needs its own browser profile, not HAPPIER_TEST_CHROMIUM_CDP_URL');
+    if (minimumFontSize !== undefined && (cdpUrl || options.browser)) {
+        throw new Error('measureWebLayout: minimumFontSize needs its own browser profile');
     }
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     let profile: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
@@ -319,6 +321,8 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                 JSON.stringify({ webkit: { webprefs: { minimum_font_size: minimumFontSize } } }));
             const executablePath = resolveChromiumExecutable();
             profile = await chromium.launchPersistentContext(profileDir, executablePath === undefined ? {} : { executablePath });
+        } else if (options.browser) {
+            browser = options.browser;
         } else if (cdpUrl) {
             browser = await chromium.connectOverCDP(cdpUrl);
         } else {
@@ -512,7 +516,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
             await page?.close();
         } finally {
             // For connectOverCDP, Playwright closes only its transport, not the remote browser.
-            await browser?.close();
+            if (!options.browser) await browser?.close();
             await profile?.close();
             if (profileDir !== undefined) rmSync(profileDir, { recursive: true, force: true });
         }

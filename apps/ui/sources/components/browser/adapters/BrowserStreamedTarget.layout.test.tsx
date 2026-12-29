@@ -53,6 +53,29 @@ function watchedRuntime(viewport = { width: 1280, height: 800, deviceScaleFactor
   };
 }
 
+it('draws a controlling mouse viewer’s destination inside the picture and hides it on exit or a phone', async () => {
+  const view = (size: 'details' | 'phone', destination: string | null) => {
+    const runtime = watchedRuntime();
+    const input = { ...runtime.input!, viewerInput: { controlling: true, controlEpoch: 1 }, hoveredLink: destination };
+    return <SurfaceStateSizeProvider size={size}>
+      <BrowserStreamedTarget runtime={{ ...runtime, input }} agentName="Agent" testID="hover" />
+    </SurfaceStateSizeProvider>;
+  };
+  const screen = await renderScreen(view('details', null));
+  try {
+    await act(async () => screen.findHostByTestId('hover-live')!.props.onLayout({ nativeEvent: { layout: { width: 800, height: 500 } } }));
+    expect(screen.findByTestId('hover-hovered-link')).toBeNull();
+    await act(async () => screen.findHostByTestId('hover-live')!.props.onPointerEnter?.({ nativeEvent: { pointerType: 'mouse' } }));
+    await screen.update(view('details', 'https://hover.test/next'));
+    expect(screen.findByTestId('hover-hovered-link')).not.toBeNull();
+    await act(async () => screen.findHostByTestId('hover-live')!.props.onPointerLeave?.());
+    expect(screen.findByTestId('hover-hovered-link')).toBeNull();
+    await act(async () => screen.findHostByTestId('hover-live')!.props.onPointerEnter({ nativeEvent: { pointerType: 'mouse' } }));
+    await screen.update(view('phone', 'https://hover.test/next'));
+    expect(screen.findByTestId('hover-hovered-link')).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
 describe('BrowserStreamedTarget of a Chrome tab that ended', () => {
   const end = { end: 'tabClosed' as const, title: 'Tab closed in Chrome', detail: 'Reopen it to continue' };
 

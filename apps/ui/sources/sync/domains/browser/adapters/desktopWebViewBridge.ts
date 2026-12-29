@@ -1,4 +1,5 @@
 import { BrowserCookieApplyV1Schema, BrowserProfileLoginsImportResultV1Schema, type BrowserProfileLoginsImportResultV1 } from '@happier-dev/protocol/browser/profile/v1';
+import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 
 import { invokeDesktopHost, isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
@@ -163,6 +164,7 @@ export type DesktopBrowserPageInfoResult = Readonly<{
 export type DesktopBrowserViewEvent =
     | Readonly<{ kind: 'pageInfoChanged'; pageInfo: DesktopBrowserPageInfo; lifecycleChanged: boolean; navigationGeneration: number }>
     | Readonly<{ kind: 'diagnosticsAvailable' }>
+    | Readonly<{ kind: 'hoveredLinkChanged'; destination: string | null }>
     | Readonly<{ kind: 'keyboardShortcut'; event: NativeHardwareKeyboardEventLike }>;
 
 type DesktopBrowserViewListener = (event: DesktopBrowserViewEvent) => void;
@@ -186,6 +188,13 @@ function dispatchSharedBrowserViewEvent(payload: unknown): void {
     if (value.kind === 'keyboardShortcut') {
         const event = parseBrowserGuestKeyboardEvent(value.event);
         if (event) parsedEvent = { kind: 'keyboardShortcut', event };
+    } else if (value.kind === 'hoveredLinkChanged') {
+        if (value.destination === null) {
+            parsedEvent = { kind: 'hoveredLinkChanged', destination: null };
+        } else {
+            const destination = BrowserHttpUrlV1Schema.safeParse(value.destination);
+            if (destination.success) parsedEvent = { kind: 'hoveredLinkChanged', destination: destination.data };
+        }
     } else if (value.kind === 'diagnosticsAvailable') {
         parsedEvent = { kind: 'diagnosticsAvailable' };
     } else if (value.kind === 'pageInfoChanged' && typeof value.lifecycleChanged === 'boolean') {

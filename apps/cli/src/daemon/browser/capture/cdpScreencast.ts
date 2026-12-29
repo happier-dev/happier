@@ -1,3 +1,5 @@
+import { BROWSER_HOVERED_LINK_BINDING } from '@happier-dev/peer-mediation/browser/collector/build';
+import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 
 import type { BrowserSidecarContextCaptureSurface, BrowserSidecarCdpPageHandle } from '../sidecar/controlAdapter';
@@ -28,6 +30,7 @@ type Consumer = Readonly<{
     purpose?: 'humanViewer';
     onFrame: (frame: BrowserCdpScreencastFrame) => void;
     onError?: (error: unknown) => void;
+    onHoveredLink?: (destination: string | null) => void;
 }>;
 export type BrowserCdpScreencastSubscription = Readonly<{ stop(): Promise<void> }>;
 export type BrowserCdpScreencastProducer = Readonly<{
@@ -218,8 +221,19 @@ export function createBrowserCdpScreencastProducer(input: Readonly<{
                 created.consumers.add(consumer);
                 created.unsubscribe = subscribe((notification) => {
                     const handle = created.handle;
-                    if (created.closed || notification.method !== 'Page.screencastFrame' || notification.sessionId !== handle.sessionId) return;
+                    if (created.closed || notification.sessionId !== handle.sessionId) return;
                     const params = notification.params;
+                    if (notification.method === 'Runtime.bindingCalled' && params?.name === BROWSER_HOVERED_LINK_BINDING
+                        && typeof params.payload === 'string') {
+                        try {
+                            const value: unknown = JSON.parse(params.payload);
+                            const parsed = BrowserHttpUrlV1Schema.safeParse(value);
+                            const destination = parsed.success ? parsed.data : null;
+                            for (const subscriber of created.consumers) subscriber.onHoveredLink?.(destination);
+                        } catch { /* An invalid observation does not affect capture. */ }
+                        return;
+                    }
+                    if (notification.method !== 'Page.screencastFrame') return;
                     const sessionId = params?.sessionId;
                     if (typeof sessionId !== 'number' || !Number.isInteger(sessionId)) return;
                     try {

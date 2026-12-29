@@ -25,6 +25,7 @@ import type { StoreApi } from 'zustand/vanilla';
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
+import { BrowserHoveredLinkText } from '../BrowserHoveredLinkText';
 import { BROWSER_DRAWER_MAX_HEIGHT_FRACTION } from '../browserChromeDensity';
 import { BrowserDiagnosticsPanel } from './BrowserDiagnosticsPanel';
 import { BrowserAutomationTimelinePanel, type ReadBrowserAutomationTimeline } from './BrowserAutomationTimelinePanel';
@@ -161,6 +162,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minWidth: 0,
     },
+    hoveredLink: {
+        ...StyleSheet.absoluteFill,
+        justifyContent: 'center',
+        backgroundColor: theme.colors.surface.base,
+    },
     sectionBarContent: {
         alignItems: 'center',
     },
@@ -289,6 +295,8 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
      */
     surfaceHeightPx?: number;
     handleRef?: React.Ref<BrowserDiagnosticsDrawerHandle>;
+    hoveredLink?: string | null;
+    closedFooter?: React.ReactElement | null;
     testID?: string;
 }>): React.ReactElement | null {
     const testID = props.testID ?? 'browser-diagnostics-drawer';
@@ -467,7 +475,7 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
         [sections],
     );
 
-    if (!bodyVisible) return null;
+    if (!bodyVisible) return props.closedFooter ?? null;
 
     return (
         <View testID={`${testID}-container-${drawerState}`} style={[stylesheet.root, { minHeight: headerHeightPx }]}>
@@ -490,27 +498,32 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
                   * tablist, roving focus, the sliding thumb and target sizing.
                   */}
                 <View style={stylesheet.handleRow}>
-                    {activeSection !== null && tabs.length > 0 ? (
-                        <ScrollView
-                            testID={`${testID}-sections`}
-                            horizontal
-                            showsHorizontalScrollIndicator={false}
-                            style={stylesheet.sectionScroll}
-                            contentContainerStyle={stylesheet.sectionBarContent}
-                        >
-                            <SegmentedTabBar<SectionKey>
-                                testIDPrefix={`${testID}-tab`}
-                                tabs={tabs}
-                                activeTabId={activeSection}
-                                onSelectTab={section => { void commands.invoke(`section:${section}`); }}
-                                compact
-                                segmentSizing="content"
-                                accessibilityLabel={t('browserShell.devtools.title')}
-                            />
-                        </ScrollView>
-                    ) : (
-                        <View style={stylesheet.sectionScroll} />
-                    )}
+                    <View style={stylesheet.sectionScroll}>
+                        {activeSection !== null && tabs.length > 0 ? (
+                            <ScrollView
+                                testID={`${testID}-sections`}
+                                horizontal
+                                showsHorizontalScrollIndicator={false}
+                                style={stylesheet.sectionScroll}
+                                contentContainerStyle={stylesheet.sectionBarContent}
+                            >
+                                <SegmentedTabBar<SectionKey>
+                                    testIDPrefix={`${testID}-tab`}
+                                    tabs={tabs}
+                                    activeTabId={activeSection}
+                                    onSelectTab={section => { void commands.invoke(`section:${section}`); }}
+                                    compact
+                                    segmentSizing="content"
+                                    accessibilityLabel={t('browserShell.devtools.title')}
+                                />
+                            </ScrollView>
+                        ) : null}
+                        {props.hoveredLink ? (
+                            <View style={stylesheet.hoveredLink} pointerEvents="none">
+                                <BrowserHoveredLinkText destination={props.hoveredLink} testID={`${testID}-hovered-link`} />
+                            </View>
+                        ) : null}
+                    </View>
                     {drawerState === 'expanded' ? (
                         <IconButton
                             testID={`${testID}-collapse`}

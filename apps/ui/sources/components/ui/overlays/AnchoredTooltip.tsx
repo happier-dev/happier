@@ -80,11 +80,12 @@ export default function AnchoredTooltip(props: Readonly<{
 }
 
 /** The bubble's semantic body, independent of the Popover's placement lifecycle. */
-export const AnchoredTooltipBubble = React.memo(function AnchoredTooltipBubble(props: Readonly<{ label: string; content?: React.ReactNode; testID?: string }>) {
+export const AnchoredTooltipBubble = React.memo(function AnchoredTooltipBubble(props: Readonly<{ label: string; content?: React.ReactNode; testID?: string; singleLine?: boolean }>) {
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const textStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? TOOLTIP_TEXT_THEME_SURFACE : undefined);
     return <GlassSurface themeSurface={TOOLTIP_ROOT_THEME_SURFACE} surfaceGroup="floating" role="tooltip" testID={props.testID} style={styles.bubble}>
-        {props.content ?? <Text {...{ dataSet: TOOLTIP_TEXT_DATA_SET }} style={[styles.label, textStyle]}>{props.label}</Text>}
+        {props.content ?? <Text {...{ dataSet: TOOLTIP_TEXT_DATA_SET }} style={[styles.label, textStyle, props.singleLine ? styles.singleLineLabel : null]}
+            numberOfLines={props.singleLine ? 1 : undefined} ellipsizeMode={props.singleLine ? 'tail' : undefined}>{props.label}</Text>}
         <SurfaceRim role="floating" radius={TOOLTIP_RADIUS_PX} border={null} />
     </GlassSurface>;
 });
@@ -107,6 +108,7 @@ const styles = StyleSheet.create((theme) => {
             shadowStyle: shadowLevelStyle(theme.colors.shadowLevels[2]),
         }),
     },
+    singleLineLabel: { writingDirection: 'ltr' },
     label: {
 
         ...Typography.variant('meta'),

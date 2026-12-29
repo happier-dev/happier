@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 
@@ -113,6 +114,31 @@ function hostDiagnosticsFor(viewId: string): BrowserViewDiagnosticsProjection {
 }
 
 describe('BrowserDiagnosticsDrawer', () => {
+    it('uses the existing Diagnostics header for the desktop destination whenever the drawer stands', async () => {
+        const { BrowserDiagnosticsDrawer: Drawer } = await import('./BrowserDiagnosticsDrawer');
+        const handleRef = React.createRef<BrowserDiagnosticsDrawerHandle>();
+        const destination = 'https://guest.test/destination';
+        const render = (hoveredLink: string | null) => <Drawer handleRef={handleRef} testID="link-drawer"
+            diagnostics={hostDiagnosticsFor('desktop_link_header')}
+            {...{ hoveredLink, closedFooter: <View testID="desktop-fallback" /> }} />;
+        const screen = await renderScreen(render(destination));
+        try {
+            expect(screen.findByTestId('desktop-fallback')).not.toBeNull();
+            expect(screen.findByTestId('link-drawer-hovered-link')).toBeNull();
+            await act(async () => { handleRef.current?.open(); });
+            expect(screen.findByTestId('desktop-fallback')).toBeNull();
+            expect(screen.getTextContent()).toContain(destination);
+            await screen.pressByTestIdAsync('link-drawer-collapse');
+            expect(screen.findByTestId('link-drawer-hovered-link')).not.toBeNull();
+            await screen.update(render(null));
+            expect(screen.findByTestId('link-drawer-hovered-link')).toBeNull();
+            expect(screen.findByTestId('link-drawer-tab:console')).not.toBeNull();
+            await screen.pressByTestIdAsync('link-drawer-close');
+            expect(screen.findByTestId('desktop-fallback')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
     it('shows ordered automation outcomes without rendering the event details', async () => {
         const { BrowserDiagnosticsDrawer: Drawer } = await import('./BrowserDiagnosticsDrawer');
         const handleRef = React.createRef<BrowserDiagnosticsDrawerHandle>();

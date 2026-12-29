@@ -146,6 +146,32 @@ describe('DesktopWebViewEngine', () => {
         vi.restoreAllMocks();
     });
 
+    it('reports the desktop guest link to chrome only in the presented view', async () => {
+        const bridge = createBridge();
+        const onHoveredLinkChange = vi.fn<(url: string | null) => void>();
+        const element = (lifecycleState: 'visible' | 'hidden') => <DesktopWebViewEngine
+            view={createExternalDesktopView()} profileId="profile_1" testID="native-hover" bridge={bridge}
+            lifecycleState={lifecycleState} {...{ onHoveredLinkChange }} />;
+        const screen = await renderScreen(element('visible'));
+        const pageInfoResult = await bridge.readPageInfo();
+        const sendNativeHover = (destination: string | null) => bridge.subscribe.mock.calls[0]?.[1](
+            JSON.parse(JSON.stringify({ kind: 'hoveredLinkChanged', destination, pageInfo: pageInfoResult.pageInfo,
+                lifecycleChanged: false, navigationGeneration: 0 })),
+        );
+        try {
+            await flushHookEffects();
+            await act(async () => { sendNativeHover('https://example.test/next'); });
+            expect(onHoveredLinkChange).toHaveBeenLastCalledWith('https://example.test/next');
+            await screen.update(element('hidden'));
+            expect(onHoveredLinkChange).toHaveBeenLastCalledWith(null);
+            onHoveredLinkChange.mockClear();
+            await act(async () => { sendNativeHover('https://example.test/hidden'); });
+            expect(onHoveredLinkChange).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('returns address focus from a guest field through the configured keyboard owner and releases hidden views', async () => {
         const host = new JSDOM('<input id="address">', { url: 'https://host.test' });
         const guest = new JSDOM('<input id="page-field">', { url: 'https://page.test', runScripts: 'outside-only' });

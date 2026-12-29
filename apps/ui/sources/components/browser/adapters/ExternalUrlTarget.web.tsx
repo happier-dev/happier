@@ -53,6 +53,7 @@ export function ExternalUrlTarget(props: Readonly<{
     navigationCommand?: BrowserFrameNavigationCommand;
     onLifecycle?: BrowserViewLifecycleEmitter;
     lifecycleState?: BrowserSurfaceLifecycleState;
+    onHoveredLinkChange?: (destination: string | null) => void;
     nowMs?: () => number;
     reasonCode?: string;
     onOpenInSystemBrowser?: () => void;
@@ -97,6 +98,7 @@ export function ExternalUrlTarget(props: Readonly<{
                 navigationCommand={props.navigationCommand}
                 onLifecycle={onLifecycle}
                 lifecycleState={props.lifecycleState}
+                onHoveredLinkChange={props.onHoveredLinkChange}
                 onOpenInSystemBrowser={escapeAction}
                 nowMs={props.nowMs}
             />

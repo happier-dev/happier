@@ -436,6 +436,7 @@ export default {
         { icon: 'palette', href: '#mark-up', title: 'Attach page and markup', text: 'Pick the exact element, number the steps, draw, crop and blur, or use the browser extension to send a tab, selected element, or console error to a chosen Session or Side Chat on demand.' },
         { icon: 'browser', href: '#spotlights', title: 'Start a Session from a tab', text: 'Choose New group from this tab in the browser extension. Pick a Session in Happier, or send a first message from a new draft with the tab attached.' },
         { icon: 'search', href: '#devtools', title: 'DevTools built in', text: 'Console, network, elements, storage and performance, and send a summary straight to chat.' },
+        { icon: 'pointer', href: '#take-control', title: 'Check a link before opening it', text: 'Hover over a link in managed Browser or the desktop App to see its destination in the status bar.' },
         { icon: 'devices', href: '#sizes', title: 'Phone and laptop sizes', text: 'Switch between Pixel 7, Galaxy S5, Galaxy Tab S4, MacBook Air 13", Full HD, or Fit viewer.' },
         { icon: 'key', href: '#power-tabs', title: 'Saved logins', text: 'Bring your sign-ins over from Chrome, Firefox, Edge or Brave so the agent starts signed in.' },
         { icon: 'lock', href: '#password', title: 'Confidential password fill', text: 'Fill a password from your saved secrets; the agent never sees it and it is never logged.' },

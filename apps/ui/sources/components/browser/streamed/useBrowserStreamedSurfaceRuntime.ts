@@ -51,7 +51,7 @@ import { recoverBrowserSandbox } from './useBrowserSandboxAllowance';
 const BROWSER_STREAM_FAMILY = 'browser.streamed';
 /** No viewer-proposed ceilings: the registered source and the server grant own the policy. */
 const NO_VIEWER_CAPS: MachineLiveStreamCapsV1 = {};
-type ViewerMetadata = Pick<NonNullable<BrowserStreamedSurfaceRuntime['input']>, 'viewport' | 'viewerInput' | 'editableTarget' | 'interaction'>
+type ViewerMetadata = Pick<NonNullable<BrowserStreamedSurfaceRuntime['input']>, 'viewport' | 'viewerInput' | 'editableTarget' | 'interaction' | 'hoveredLink'>
     & Readonly<{ navigationGeneration: number | undefined }>;
 
 /** The retained picture owns the frame subscription; shell imports stay presentation-only. */
@@ -268,6 +268,9 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                     const samePage = !navigationTransition && navigationGeneration === current?.navigationGeneration;
                     const editableTarget = viewClosed || !viewerInput?.controlling ? null : batch.data.editableTarget
                         ?? (samePage && viewerInput.controlEpoch === current?.viewerInput?.controlEpoch ? current?.editableTarget ?? null : null);
+                    const hoveredLink = viewClosed || !viewerInput?.controlling ? null : batch.data.hoveredLink !== undefined
+                        ? batch.data.hoveredLink
+                        : samePage && viewerInput.controlEpoch === current?.viewerInput?.controlEpoch ? current?.hoveredLink ?? null : null;
                     const sameViewport = current?.viewport?.width === viewport?.width && current?.viewport?.height === viewport?.height
                         && current?.viewport?.deviceScaleFactor === viewport?.deviceScaleFactor
                         && current?.viewport?.emulation?.kind === viewport?.emulation?.kind
@@ -279,9 +282,9 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                     const sameTarget = oldTarget?.editable === editableTarget?.editable && (!oldTarget?.editable
                         || editableTarget?.editable && oldTarget.inputMode === editableTarget.inputMode
                             && oldTarget.multiline === editableTarget.multiline && oldTarget.secret === editableTarget.secret);
-                    if (current && sameViewport && sameViewer && sameTarget && interaction === current.interaction
+                    if (current && sameViewport && sameViewer && sameTarget && hoveredLink === current.hoveredLink && interaction === current.interaction
                         && navigationGeneration === current.navigationGeneration) return previous;
-                    return { sourceId, streamId, value: { viewport, viewerInput, editableTarget, interaction, navigationGeneration } };
+                    return { sourceId, streamId, value: { viewport, viewerInput, editableTarget, interaction, navigationGeneration, hoveredLink } };
                 });
             } catch { /* Malformed metadata never changes controller or view state. */ }
         },
@@ -463,8 +466,8 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
             onRetry: retry,
             input: sendControl && sourceId && streamId
                 ? { sourceId, streamId, viewerKey, send: sendControl, ...metadata, ...(sendInput ? { sendInput } : {}),
-                    saveDownload, clipboardShortcut }
+                    saveDownload, clipboardShortcut, ...(inputStopped ? { hoveredLink: null } : {}) }
                 : null,
         };
-    }, [closedAfterRestart, discoveredView, interactionEnabled, reopen, clipboardShortcut, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, playerState, retry, saveDownload, sendControl, sendInput, socket, socketFailure, sourceId, streamId, unavailableReason, view, viewerKey]);
+    }, [closedAfterRestart, discoveredView, interactionEnabled, reopen, clipboardShortcut, inputStopped, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, playerState, retry, saveDownload, sendControl, sendInput, socket, socketFailure, sourceId, streamId, unavailableReason, view, viewerKey]);
 }

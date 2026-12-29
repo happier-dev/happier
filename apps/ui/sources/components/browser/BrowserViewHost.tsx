@@ -316,6 +316,7 @@ function LocalPreviewView(props: Readonly<{
     profileId?: string | null;
     lifecycleState?: BrowserSurfaceLifecycleState;
     occlusionProbe?: () => boolean;
+    onHoveredLinkChange?: (destination: string | null) => void;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
     automation?: BrowserAutomationEngineBridgeConfig;
     navigationKey?: string;
@@ -405,6 +406,7 @@ function LocalPreviewView(props: Readonly<{
             profileId={props.profileId}
             lifecycleState={props.lifecycleState}
             occlusionProbe={props.occlusionProbe}
+            onHoveredLinkChange={props.onHoveredLinkChange}
             testID={`${testID}-frame`}
             navigationKey={props.navigationKey}
             navigationCommand={props.navigationCommand}
@@ -426,6 +428,7 @@ export function BrowserViewHost(props: Readonly<{
      */
     onViewLifecycle?: (target: BrowserViewLifecycleTarget, signal: BrowserViewLifecycleSignal) => void;
     lifecycleState?: BrowserSurfaceLifecycleState;
+    onHoveredLinkChange?: (destination: string | null) => void;
     /** The app draws over the page: a native child view would otherwise paint above that drawing. */
     occlusionProbe?: () => boolean;
     navigationEffect?: BrowserControlCommandEffect | null;
@@ -501,6 +504,7 @@ export function BrowserViewHost(props: Readonly<{
             profileId={props.browserProfile?.profileId}
             lifecycleState={props.lifecycleState}
             occlusionProbe={props.occlusionProbe}
+            onHoveredLinkChange={props.onHoveredLinkChange}
             testID={testID}
             navigationKey={frameNavigationKey}
             navigationCommand={frameNavigationCommand}
@@ -547,6 +551,7 @@ export function BrowserViewHost(props: Readonly<{
                 navigationCommand={frameNavigationCommand}
                 onLifecycle={onViewLifecycle}
                 lifecycleState={props.lifecycleState}
+                onHoveredLinkChange={props.onHoveredLinkChange}
                 occlusionProbe={props.occlusionProbe}
                 nowMs={props.nowMs}
                 reasonCode={resolveBrowserViewUnavailableReasonCode(view)}

@@ -1,11 +1,13 @@
 import * as React from 'react';
-import { Animated, Image, PixelRatio, Platform, View, type LayoutChangeEvent } from 'react-native';
+import { Animated, Image, PixelRatio, Platform, View, type LayoutChangeEvent, type PointerEvent } from 'react-native';
+import Reanimated, { FadeIn, ReduceMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
 import type { BrowserEventBatchV1 } from '@happier-dev/protocol/browser/events/v1';
 import { BrowserInputModifierV1Schema, type BrowserInputEventV1, type BrowserInteractionStateV1 } from '@happier-dev/protocol/browser/input/v1';
 
 import { RemoteViewerStage, remoteViewerFillTransform, useRemoteViewerFillsPane, type RemoteViewerStageControls, type RemoteViewerHostActions } from '@/components/stream/RemoteViewerStage';
+import { useHappierPrecisePrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { useRemoteViewerActions, type RemoteViewerKeyboard } from '@happier-dev/plugin-ui/presentation';
 import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 import type { RemoteViewerClipboardShortcut } from '@happier-dev/plugin-ui/presentation';
@@ -15,6 +17,7 @@ import type { LiveStreamInputGesture } from '@/sync/domains/machines/peer/mediat
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
+import { AnchoredTooltipBubble } from '@/components/ui/overlays/AnchoredTooltip';
 import { TextInput } from '@/components/ui/text/Text';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -54,6 +57,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     pictureFrame: {
         position: 'absolute',
+    },
+    hoveredLink: {
+        position: 'absolute',
+        left: 0,
+        bottom: 0,
+        maxWidth: '100%',
     },
     inputOverlay: {
         ...StyleSheet.absoluteFill,
@@ -129,6 +138,7 @@ export type BrowserStreamedSurfaceRuntime = Readonly<{
         viewport?: BrowserEventBatchV1['viewport'] | null;
         viewerInput?: BrowserEventBatchV1['viewerInput'] | null;
         editableTarget?: BrowserEventBatchV1['editableTarget'] | null;
+        hoveredLink?: BrowserEventBatchV1['hoveredLink'];
         /** The page's open dialog, file request and downloads, as the daemon last projected them. */
         interaction?: BrowserInteractionStateV1 | null;
         /** Answers the page as this viewer at the admitted control epoch; absent until one is known. */
@@ -237,6 +247,8 @@ export function BrowserStreamedConnecting(props: Readonly<{ testID: string; titl
         </View>
     );
 }
+
+const hoverLabelEntering = FadeIn.duration(motionTokens.guardMoment.wordCrossFadeMs).reduceMotion(ReduceMotion.System);
 
 function StreamedPicture(props: Readonly<{
     standing: PictureStanding;
@@ -464,6 +476,14 @@ export function BrowserStreamedTarget(props: Readonly<{
         sendViewport: next => sendInput?.({ kind: 'viewport', ...next }),
     });
     const phone = useSurfaceStateSize() === 'phone';
+    const precisePrimaryPointer = useHappierPrecisePrimaryPointer(Platform.OS);
+    const [mouseInPage, setMouseInPage] = React.useState(false);
+    const onPointerEnter = React.useCallback((event: PointerEvent) => {
+        setMouseInPage(event.nativeEvent.pointerType === 'mouse');
+    }, []);
+    const onPointerLeave = React.useCallback(() => setMouseInPage(false), []);
+    const canShowHoveredLink = !phone && precisePrimaryPointer && surfaceState === 'live';
+    const hoveredLink = canShowHoveredLink && controlling && pageRect && pageShape && mouseInPage ? input?.hoveredLink : null;
     const viewerActions = React.useRef<RemoteViewerHostActions | null>(null);
     const onRemoteActionsChange = React.useCallback((actions: RemoteViewerHostActions | null) => {
         viewerActions.current = actions;
@@ -557,7 +577,8 @@ export function BrowserStreamedTarget(props: Readonly<{
     const discoveryPresentation = discoveryFailure ? presentActionExecutionFailure(discoveryFailure,
         t('browserPresence.stream.unavailableBody', { agent: props.agentName }), { closedCodesOnly: true }) : null;
     return (
-        <View testID={`${props.testID}-${surfaceState}`} style={stylesheet.root} onLayout={onLayout}>
+        <View testID={`${props.testID}-${surfaceState}`} style={stylesheet.root} onLayout={onLayout}
+            onPointerEnter={canShowHoveredLink ? onPointerEnter : undefined} onPointerLeave={onPointerLeave}>
             {discoveryFailure && discoveryPresentation ? <SurfaceFreshnessLine testID={`${props.testID}-discovery-failure`} tone="warning"
                 reason={discoveryPresentation.reason} action={{ label: t('common.details'), onPress: () => showActionFailureDetails({
                     code: discoveryFailure.errorCode,
@@ -581,6 +602,11 @@ export function BrowserStreamedTarget(props: Readonly<{
                         ? { chunks: playerState.avccChunks }
                         : undefined}
                 />
+                {hoveredLink ? (
+                    <Reanimated.View style={stylesheet.hoveredLink} pointerEvents="none" entering={hoverLabelEntering}>
+                        <AnchoredTooltipBubble label={hoveredLink} singleLine testID={`${props.testID}-hovered-link`} />
+                    </Reanimated.View>
+                ) : null}
             </StreamedPicture>
             {letterboxed && pageRect ? <View style={[stylesheet.letterboxEdge, {left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height}]}
                 testID={`${props.testID}-letterbox`} /> : null}

@@ -28,6 +28,7 @@ export function LocalPreviewTarget(props: Readonly<{
     bridge?: DesktopWebViewEngineBridge;
     occlusionProbe?: () => boolean;
     lifecycleState?: BrowserSurfaceLifecycleState;
+    onHoveredLinkChange?: (destination: string | null) => void;
     navigationKey?: string;
     navigationCommand?: BrowserFrameNavigationCommand;
     onLoad?: () => void;
@@ -70,6 +71,7 @@ export function LocalPreviewTarget(props: Readonly<{
             bridge={props.bridge}
             occlusionProbe={props.occlusionProbe}
             lifecycleState={props.lifecycleState}
+            onHoveredLinkChange={props.onHoveredLinkChange}
             diagnostics={props.diagnostics}
             automation={props.automation}
             navigationCommand={props.navigationCommand}

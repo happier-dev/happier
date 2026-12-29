@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { buildDesktopBrowserKeyboardScript } from '@happier-dev/peer-mediation/browser/collector/build';
+import { buildBrowserHoveredLinkScript, buildDesktopBrowserKeyboardScript } from '@happier-dev/peer-mediation/browser/collector/build';
 import { useEmbeddedBrowserKeyboard } from '@/keyboard';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -169,6 +169,7 @@ export function DesktopWebViewEngine(props: Readonly<{
      * (FP-BRW-TABS-1); when absent the view stays shown and is closed only on a genuine unmount.
      */
     lifecycleState?: BrowserSurfaceLifecycleState;
+    onHoveredLinkChange?: (destination: string | null) => void;
     /** Host-overlay sample-point hit-test: true when an @/modal or Popover overlaps the preview. */
     occlusionProbe?: () => boolean;
     /** Pane/sidebar resize-drag signal; pointer passthrough engages while it is active. */
@@ -238,6 +239,15 @@ export function DesktopWebViewEngine(props: Readonly<{
     const presentationActive = props.lifecycleState === undefined || props.lifecycleState === 'visible';
     const presentationActiveRef = React.useRef(presentationActive);
     presentationActiveRef.current = presentationActive;
+    const onHoveredLinkChange = React.useRef(props.onHoveredLinkChange);
+    onHoveredLinkChange.current = props.onHoveredLinkChange;
+    const observesHoveredLink = Boolean(props.onHoveredLinkChange);
+    const syncHoveredLink = React.useCallback((enabled: boolean) => {
+        void bridge.evalScript({ ...commandTarget, script: buildBrowserHoveredLinkScript(
+            `destination => window.ipc?.postMessage('happier:browser-hovered-link:' + JSON.stringify(destination))`,
+            enabled,
+        ) });
+    }, [bridge, commandTarget]);
 
     const buildDiagnosticsInitScript = React.useCallback((diagnostics: BrowserDiagnosticsEngineBridgeConfig): string => (
         buildInjectedBrowserDiagnosticsScript({
@@ -438,7 +448,9 @@ export function DesktopWebViewEngine(props: Readonly<{
         bridge.subscribe(commandTarget, (event) => {
             if (disposed) return;
             if (event.kind === 'diagnosticsAvailable') void drainInjectedDiagnosticsRef.current();
-            else if (event.kind === 'keyboardShortcut') {
+            else if (event.kind === 'hoveredLinkChanged') {
+                if (presentationActiveRef.current) onHoveredLinkChange.current?.(event.destination);
+            } else if (event.kind === 'keyboardShortcut') {
                 if (presentationActiveRef.current) guestKeyboardRef.current.dispatch(event.event);
             }
             else {
@@ -448,8 +460,12 @@ export function DesktopWebViewEngine(props: Readonly<{
                     && desiredUrlRef.current !== lastObservedUrlRef.current;
                 if (supersededOpening) return;
                 publishNativePageInfoRef.current(event.pageInfo, event.lifecycleChanged, event.navigationGeneration);
-                if (event.lifecycleChanged && injectedDiagnosticsRef.current) void syncCollectorPresentation();
+                if (event.lifecycleChanged) {
+                    onHoveredLinkChange.current?.(null);
+                    if (injectedDiagnosticsRef.current) void syncCollectorPresentation();
+                }
                 if (event.lifecycleChanged && event.pageInfo.loadingState === 'finished') {
+                    if (presentationActiveRef.current && onHoveredLinkChange.current) syncHoveredLink(true);
                     void bridge.evalScript({ ...commandTarget, script: buildDesktopBrowserKeyboardScript(
                         presentationActiveRef.current ? guestKeyboardRef.current.signatures : [],
                     ) });
@@ -483,6 +499,7 @@ export function DesktopWebViewEngine(props: Readonly<{
         return () => {
             disposed = true;
             unsubscribe?.();
+            onHoveredLinkChange.current?.(null);
             lastRequestedUrlRef.current = null;
             lastObservedUrlRef.current = null;
             // The native view lifetime (hide vs close) is owned by `useDesktopWebViewSurfaceSync`:
@@ -490,12 +507,18 @@ export function DesktopWebViewEngine(props: Readonly<{
             // effect therefore no longer unconditionally closes on every unmount/re-open. Re-open
             // (a viewKey change) is handled natively — `open_view` replaces and drops the old view.
         };
-    }, [bridge, buildDiagnosticsInitScript, commandTarget, props.profileId, props.view.target.kind, syncCollectorPresentation, viewKey]);
+    }, [bridge, buildDiagnosticsInitScript, commandTarget, props.profileId, props.view.target.kind, syncCollectorPresentation, syncHoveredLink, viewKey]);
 
     React.useEffect(() => {
         if (openedViewKey !== viewKey) return;
         void bridge.evalScript({ ...commandTarget, script: buildDesktopBrowserKeyboardScript(presentationActive ? guestKeyboard.signatures : []) });
     }, [bridge, commandTarget, guestKeyboard.signatures, openedViewKey, presentationActive, viewKey]);
+
+    React.useEffect(() => {
+        if (openedViewKey !== viewKey || !observesHoveredLink) return;
+        if (!presentationActive) onHoveredLinkChange.current?.(null);
+        syncHoveredLink(presentationActive);
+    }, [observesHoveredLink, openedViewKey, presentationActive, syncHoveredLink, viewKey]);
 
     React.useEffect(() => {
         // The open effect seeds its URL and publishes readiness before later addresses are dispatched.

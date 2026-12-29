@@ -13,6 +13,7 @@ import { INJECTED_OBJECT_INSPECTOR_RUNTIME } from './objectInspector.js';
 import { INJECTED_SANITIZE_RUNTIME } from './sanitize.js';
 import { INJECTED_STORAGE_RUNTIME } from './storage.js';
 export { buildDesktopBrowserKeyboardScript } from './keyboard.js';
+export { BROWSER_HOVERED_LINK_BINDING, buildBrowserHoveredLinkScript } from './hoveredLink.js';
 
 export function buildInjectedBrowserDiagnosticsRuntimeScript(config: string): string {
     return [

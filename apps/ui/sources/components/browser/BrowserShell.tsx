@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Animated, Platform, View, type GestureResponderEvent } from 'react-native';
-import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { useHappierPrecisePrimaryPointer, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
     BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
@@ -110,6 +110,7 @@ import {
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 import { BrowserStatusBar } from './BrowserStatusBar';
+import { BrowserHoveredLinkText } from './BrowserHoveredLinkText';
 import { BrowserToolbar } from './BrowserToolbar';
 import type { BrowserViewportEmulationV1 } from '@happier-dev/protocol/browser/input/v1';
 import { BrowserViewportPicker, browserViewportChoices, selectedBrowserViewportChoiceId } from './BrowserViewportPicker';
@@ -207,6 +208,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexBasis: BROWSER_PAGE_BASIS,
         minHeight: 0,
         overflow: 'hidden',
+    },
+    desktopLinkLine: {
+        minHeight: 24,
+        justifyContent: 'center',
+        paddingHorizontal: theme.space.s8,
+        backgroundColor: theme.colors.surface.base,
     },
     pageContent: {
         flex: 1,
@@ -485,6 +492,13 @@ export function BrowserShell(props: Readonly<{
     });
     const showLaunchpad = !activeView;
     const streamedChrome = useBrowserStreamedChrome(props.streamedBrowserRuntime ?? null);
+    const pageIdentity = activeView ? JSON.stringify([activeView.browserSessionId, activeViewNavigationKey]) : null;
+    const [guestHover, setGuestHover] = React.useState<{ pageIdentity: string | null; destination: string } | null>(null);
+    const onGuestHover = React.useCallback((destination: string | null) => {
+        setGuestHover(previous => destination === null ? null
+            : previous?.pageIdentity === pageIdentity && previous.destination === destination
+                ? previous : { pageIdentity, destination });
+    }, [pageIdentity]);
     // Every command says which screen it comes from: whoever types an address or presses Back has the page.
     const viewerId = streamedChrome?.viewerId;
     const onShellCommand = props.onCommand;
@@ -850,6 +864,17 @@ export function BrowserShell(props: Readonly<{
     const addressNeedsMachine = props.platform === 'web' && props.managedBrowserAvailable === true;
     const navigateInPlace = props.interactionEnabled === false || addressNeedsMachine && machineReachability.unreachable
         ? undefined : props.onNavigateInPlace;
+    const pageVisible = !annotating && (props.lifecycleState === undefined || props.lifecycleState === 'visible');
+    const precisePrimaryPointer = useHappierPrecisePrimaryPointer(Platform.OS);
+    const observesGuestLinks = props.platform === 'desktop' && !phone && precisePrimaryPointer && activeView?.engineKind === 'desktopWebView';
+    const hoveredLink = observesGuestLinks && pageVisible && guestHover?.pageIdentity === pageIdentity
+        ? guestHover?.destination : null;
+    // The Wry child view covers App overlays. Keep the fallback's height independent of pointer movement.
+    const desktopLinkLine = observesGuestLinks ? (
+        <View testID={`${testID}-desktop-link-line`} style={stylesheet.desktopLinkLine}>
+            {hoveredLink ? <BrowserHoveredLinkText destination={hoveredLink} /> : null}
+        </View>
+    ) : null;
     const showAddressField = !annotating && !inViewer && (!phone || showPhoneChrome);
     const addressFieldDisabled = activeView ? !toolbar.canNavigate : !navigateInPlace;
     const focusAddressField = React.useCallback(() => urlFieldRef.current?.focus(), []);
@@ -1105,6 +1130,7 @@ export function BrowserShell(props: Readonly<{
                         testID={`${testID}-view`}
                         view={activeView}
                         onViewLifecycle={props.onViewLifecycle}
+                        onHoveredLinkChange={observesGuestLinks ? onGuestHover : undefined}
                         lifecycleState={props.lifecycleState}
                         occlusionProbe={annotating ? pageCoveredByApp : undefined}
                         localServicePreviewState={localServicePreviewState}
@@ -1199,9 +1225,11 @@ export function BrowserShell(props: Readonly<{
                     interaction={browserDiagnostics?.interaction}
                     surfaceHeightPx={chromeDensity.containerHeightPx ?? undefined}
                     handleRef={diagnosticsDrawerRef}
+                    hoveredLink={hoveredLink}
+                    closedFooter={desktopLinkLine}
                     testID={`${testID}-diagnostics`}
                 />
-            ) : null}
+            ) : desktopLinkLine}
             {props.panels}
             {/* An open preview keeps its last page when its computer goes; nothing else here would say why it stopped answering. */}
             {activeLocalPreviewMachineId !== null && activeLocalPreviewMachineId === props.machine?.machineId

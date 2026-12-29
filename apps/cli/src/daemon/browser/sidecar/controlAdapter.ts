@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BROWSER_HOVERED_LINK_BINDING, buildBrowserHoveredLinkScript } from '@happier-dev/peer-mediation/browser/collector/build';
 import type { BrowserDaemonViewV1 } from '@happier-dev/protocol/browser/control/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { BrowserEventV1Schema, BrowserTitleChangedEventV1Schema } from '@happier-dev/protocol/browser/events/v1';
@@ -438,6 +439,19 @@ export function createBrowserSidecarCdpControlAdapter(
         const tree = recordValue(await input.transport.dispatchPageCommand({ ...scope, ...page, method: 'Page.getFrameTree' }));
         const frame = recordValue(recordValue(tree?.frameTree)?.frame);
         if (frame) updateFrame(view, frame, 'bootstrap');
+        if (page.sessionId) {
+            const worldName = 'HappierBrowserHover';
+            const source = buildBrowserHoveredLinkScript(
+                `destination => globalThis[${JSON.stringify(BROWSER_HOVERED_LINK_BINDING)}]?.(JSON.stringify(destination))`,
+            );
+            // Chromium only installs a named binding in future contexts while Runtime is enabled.
+            void input.transport.dispatchPageCommand({ ...scope, ...page, method: 'Runtime.enable' })
+                .then(() => input.transport.dispatchPageCommand({ ...scope, ...page, method: 'Runtime.addBinding',
+                    params: { name: BROWSER_HOVERED_LINK_BINDING, executionContextName: worldName } }))
+                .then(() => input.transport.dispatchPageCommand({ ...scope, ...page,
+                    method: 'Page.addScriptToEvaluateOnNewDocument', params: { source, worldName, runImmediately: true } }))
+                .catch(() => undefined); // A page can still open without pointer metadata.
+        }
     }
 
     async function adoptPopup(opener: BoundView, targetId: string, url: unknown): Promise<void> {
