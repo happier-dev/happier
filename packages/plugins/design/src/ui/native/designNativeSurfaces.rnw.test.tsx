@@ -1019,30 +1019,32 @@ describe('Design Home (native)', () => {
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
-  it('chooses the folder in the same sheet, keeps it on Back and files the new Work before Studio', async () => {
+  it('chooses a nested folder in the shared picker and keeps the choice when reopening and cancelling', async () => {
+    const choose = vi.fn<NonNullable<Parameters<typeof mount>[4]>>()
+      .mockResolvedValueOnce({ kind: 'artifactFolder', folderId: 'social' })
+      .mockResolvedValueOnce({ kind: 'cancelled' });
     const view = await mount(renderHome, (id, input) => {
-      if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 5);
+      if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null], ['social', 'Social', 'launches']], [], 5);
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
       return catalog(id, input);
-    });
+    }, {}, undefined, choose);
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Open Graph', 'radio');
     await view.pressStarting('Folder');
-    expect(view.text()).toContain('Choose a folder');
-    expect(await view.page.queryByRole('button', { name: 'Create design' })).toBeUndefined();
-    await view.pressStarting('Launches', 'radio');
-    await view.press('Done');
-    expect(view.text()).toContain('FolderLaunches');
+    expect(choose).toHaveBeenNthCalledWith(1, expect.objectContaining({ request: {
+      hostAction: { action: 'artifact.folder.set', projection: 'artifactFolder' }, folderId: null,
+    } }));
+    expect(view.text()).toContain('Launches / Social');
     await view.pressStarting('Folder');
-    await view.press('Back');
-    expect(view.text()).toContain('FolderLaunches');
+    expect(choose).toHaveBeenNthCalledWith(2, expect.objectContaining({ request: expect.objectContaining({ folderId: 'social' }) }));
+    expect(view.text()).toContain('Launches / Social');
     expect((await view.page.getAllByRole('radio')).find(radio => radio.name?.startsWith('Open Graph'))).toMatchObject({ state: { checked: true } });
     expect(view.calls.some(call => call.id === DESIGN_ACTION_IDS.create)).toBe(false);
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create || call.id === 'artifact.folder.set')).toMatchObject([
       { id: DESIGN_ACTION_IDS.create, input: { title: 'Untitled design' } },
-      { id: 'artifact.folder.set', input: { artifactId: 'untitled', expectedRevision: 5, folderId: 'launches' } },
+      { id: 'artifact.folder.set', input: { artifactId: 'untitled', expectedRevision: 5, folderId: 'social' } },
     ]);
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
@@ -1064,25 +1066,24 @@ describe('Design Home (native)', () => {
   });
 
   it('leaves the new design unfiled when None is chosen again', async () => {
+    const choose = vi.fn<NonNullable<Parameters<typeof mount>[4]>>()
+      .mockResolvedValueOnce({ kind: 'artifactFolder', folderId: 'launches' })
+      .mockResolvedValueOnce({ kind: 'artifactFolder', folderId: null });
     const view = await mount(renderHome, (id, input) => {
       if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 5);
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
       return catalog(id, input);
-    });
+    }, {}, undefined, choose);
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
-    await view.pressStarting('Launches', 'radio');
-    await view.press('Done');
     await view.pressStarting('Folder');
-    await view.pressStarting('None', 'radio');
-    await view.press('Done');
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === 'artifact.folder.set')).toEqual([]);
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
-  it('goes back from the folder steps on a phone, where the footer drops its cancel', async () => {
+  it('keeps the phone create sheet when the shared picker is cancelled', async () => {
     const presentationHost = {
       renderMarkdown: () => null,
       renderCodeBlock: () => null,
@@ -1095,68 +1096,46 @@ describe('Design Home (native)', () => {
       <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={presentationHost}>
         {renderHome(context)}
       </PluginUiHostPresentationScope>
-    ), (id, input) => id === 'artifact.folders.list' ? folderList([['launches', 'Launches', null]], [], 5) : catalog(id, input));
+    ), catalog, {}, undefined, () => ({ kind: 'cancelled' }));
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
-    await view.press('New folder');
-    await view.press('Back');
-    expect(view.text()).toContain('Choose a folder');
-    await view.press('Back');
     expect(view.text()).toContain('Create a design');
-  });
-
-  it('files the new design in its new folder even when the folder list fails', async () => {
-    let created: { id: string; name: string } | undefined;
-    let listUnavailable = false;
-    const view = await mount(renderHome, (id, input) => {
-      if (id === 'artifact.folders.list' && listUnavailable) return { status: 'unavailable', reason: 'catalog_unavailable' };
-      if (id === 'artifact.folders.list') return folderList(created ? [[created.id, created.name, null]] : [], [], created ? 6 : 5);
-      if (id === 'artifact.folders.create') {
-        expect(input).toMatchObject({ name: 'Launches', parentId: null, expectedRevision: 5 });
-        created = { id: String(input.id), name: String(input.name) };
-        listUnavailable = true;
-        return { status: 'updated', revision: 6 };
-      }
-      if (id === 'artifact.folder.set') return { status: 'updated', revision: 7 };
-      return catalog(id, input);
-    });
-    await view.press('New design');
-    await view.pressStarting('Blank', 'menuitem');
-    await view.pressStarting('Folder');
-    await view.press('New folder');
-    await view.type('design.create.folder.new.name', ' Launches ');
-    await view.press('Create folder');
-    expect(view.text()).toContain('FolderLaunches');
-    await view.pressStarting('Folder');
-    expect(view.text()).toContain('Your folders could not be read.');
-    await view.press('Back');
-    listUnavailable = false;
-    await view.pressStarting('Folder');
-    await view.press('Done');
-    expect(view.calls.filter(call => call.id === 'artifact.folders.create')).toHaveLength(1);
-    expect(view.text()).toContain('FolderLaunches');
-    await view.press('Create design');
-    expect(view.calls.find(call => call.id === 'artifact.folder.set')?.input).toEqual(
-      { artifactId: 'untitled', expectedRevision: 6, folderId: created!.id });
-  });
-
-  it('says why the folders could not be read and still creates the design', async () => {
-    let choosing = false;
-    const view = await mount(renderHome, (id, input) => {
-      if (id === 'artifact.folders.list' && choosing) return { status: 'unavailable', reason: 'catalog_unavailable' };
-      return catalog(id, input);
-    });
-    await view.press('New design');
-    await view.pressStarting('Blank', 'menuitem');
-    choosing = true;
-    await view.pressStarting('Folder');
-    expect(view.text()).toContain('Your folders could not be read.');
-    await view.press('Back');
     await view.press('Create design');
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
+  it('files in a folder returned by the picker even if its display name could not be read', async () => {
+    let listUnavailable = false;
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.folders.list') return listUnavailable ? { status: 'unavailable', reason: 'catalog_unavailable' } : folderList([], [], 6);
+      if (id === 'artifact.folder.set') return { status: 'updated', revision: 7 };
+      return catalog(id, input);
+    }, {}, undefined, () => {
+      listUnavailable = true;
+      return { kind: 'artifactFolder', folderId: 'new-folder' };
+    });
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.pressStarting('Folder');
+    expect(view.text()).toContain('Chosen');
+    listUnavailable = false;
+    await view.press('Create design');
+    expect(view.calls.find(call => call.id === 'artifact.folder.set')?.input).toEqual(
+      { artifactId: 'untitled', expectedRevision: 6, folderId: 'new-folder' });
+  });
+
+  it('preserves the create sheet when the shared folder picker fails', async () => {
+    const view = await mount(renderHome, catalog, {}, undefined, () => {
+      throw new PluginError({ code: 'catalog_unavailable', message: 'Your folders could not be read.' });
+    });
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.pressStarting('Folder');
+    expect(view.text()).toContain('Your folders could not be read.');
+    await view.press('Create design');
+    expect(view.opened).toEqual([studio('work/untitled')]);
+  });
 
   it('keeps a failed New design on screen with its cause and creates the Work on Retry', async () => {
     let failures = 1;
@@ -1180,15 +1159,13 @@ describe('Design Home (native)', () => {
       if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 9);
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 10 };
       return catalog(id, input);
-    }, {}, undefined, undefined, undefined, subPath => {
+    }, {}, undefined, () => ({ kind: 'artifactFolder', folderId: 'launches' }), undefined, subPath => {
       attempts.push(subPath);
       if (attempts.length === 1) throw new Error('Studio is unavailable.');
     });
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
-    await view.pressStarting('Launches', 'radio');
-    await view.press('Done');
     await view.press('Create design');
     await view.press('Retry');
     expect(view.opened).toEqual([studio('work/untitled')]);
@@ -2533,11 +2510,9 @@ describe('Project Design tab (native)', () => {
       if (id === 'artifact.folders.list') return folderList([['project-folder', 'Project designs', null]], [], 9);
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 10 };
       return base(id, input);
-    }, { target });
+    }, { target }, undefined, () => ({ kind: 'artifactFolder', folderId: 'project-folder' }));
     await view.press('New work');
     await view.pressStarting('Folder');
-    await view.pressStarting('Project designs', 'radio');
-    await view.press('Done');
     await view.press('Create design');
     expect(
       view.calls.find((call) => call.id === DESIGN_ACTION_IDS.create)?.input,
