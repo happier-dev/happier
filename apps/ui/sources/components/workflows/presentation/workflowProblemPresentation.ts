@@ -16,6 +16,7 @@ import {
     type WorkflowReasonDetailsV1,
     type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { listWorkflowActionInputIssueFieldsV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
@@ -590,6 +591,7 @@ function resolveWorkflowProblemCopy(
         if (reason) return { ...describeWorkflowOperationProblem(code), message: reason };
     }
     if (code !== null) return describeWorkflowOperationProblem(code);
+    if (error instanceof WorkflowActionError && error.rawCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return present(null, UNAVAILABLE_TARGET);
     // A cloud computer that couldn't be made for the Run keeps its own reason.
     const creation = error instanceof WorkflowActionError && error.rawCode !== null
         ? describeMachinePoolRefusal(error.rawCode, error.rawDetails as WorkflowFullPoolDetails | undefined)

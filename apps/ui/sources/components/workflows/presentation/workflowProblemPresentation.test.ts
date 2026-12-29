@@ -107,6 +107,14 @@ describe('workflowProblemPresentation', () => {
             failure, actionFailure: failure, rawDetails: details })).message).toBe(message);
     });
 
+    it('says the computer is unavailable when it is away at the moment of a Start', () => {
+        const actionFailure = { ok: false, errorCode: 'RPC_METHOD_NOT_AVAILABLE', error: 'RPC method not available',
+            effectAttempted: false } as const;
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: actionFailure.error, rawCode: actionFailure.errorCode, actionFailure,
+        }), 'start')).toMatchObject({ message: 'workflows.problem.targetUnavailable', repair: 'retry' });
+    });
+
     it('names the unreachable Home when a waiting Workflow step cannot read currentness', () => {
         const failure = normalizeWorkflowActionThrownError(
             Object.assign(new Error('server_unreachable'), { code: 'server_unreachable' }),
