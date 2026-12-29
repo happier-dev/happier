@@ -9,7 +9,28 @@ import { ChildProcess } from 'node:child_process';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
-import { ProviderBoundModelRefSchema } from '@happier-dev/protocol';
+import { ProviderBoundModelRefSchema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { notifyDaemonConnectedServiceRuntimeAuthFailure, recoverExecutionRunConnectedServiceRuntimeFailure } from '@/daemon/controlClient';
+import { isValidConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { setImmediate } from 'node:timers/promises';
+import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
+import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
+import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
+import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from '../loop/lifecycle';
+import { createLifecycleParams } from '../loop/lifecycle.testkit';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { createConnectedServiceContinuationMessageDispatcher } from '@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
+import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from './agentRuntimeRunnerEnvironment';
 import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority } from './agentRuntimeDaemonServiceAuthority.testkit';
 
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
@@ -58,7 +79,8 @@ const roots: string[] = [];
 const processIdentityMock = vi.hoisted(() => vi.fn());
 const runnerIdentityMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@/daemon/processIdentity', () => ({
+vi.mock('@/daemon/processIdentity', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/processIdentity')>(),
   readProcessIdentityByPid: processIdentityMock,
 }));
 vi.mock('@/utils/loadUndici', async (importOriginal) => {
@@ -1257,7 +1279,341 @@ describe('current Agent runtime daemon service authority client', () => {
     }
   });
 
-  it('holds retained prompt preparation across the daemon attachment gap', async () => {
+  it.each([
+    { lostDaemons: 1, stop: false },
+    { lostDaemons: 2, stop: false },
+    { lostDaemons: 3, stop: false },
+    { lostDaemons: 2, stop: true },
+  ])('retains the refused turn with $lostDaemons lost daemons (Stop: $stop)', async ({ lostDaemons, stop }) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-refusal-'));
+    roots.push(happyHomeDir);
+    const command = 'happier runner --existing-session session-1';
+    const runner = { pid: process.pid, processStartTimeMs: 23_346,
+      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:runner-a' };
+    processIdentityMock.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    runnerIdentityMock.mockReturnValue({ status: 'known', comparableId: runner.snapshotIdentity });
+    const authority = await createTestAuthority({ happyHomeDir, runner });
+    const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
+    const previous = {
+      daemonStateFile: configuration.daemonStateFile, happyHomeDir: configuration.happyHomeDir,
+      publicReleaseRing: configuration.publicReleaseRing,
+    };
+    Object.assign(configuration, { daemonStateFile, happyHomeDir, publicReleaseRing: authority.publicReleaseRing });
+    const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+    const publishReadyDaemon = async (port: number, generation: number, token: string) => {
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: port, capability: String(generation).repeat(43) });
+      writeJsonAtomicSync(daemonStateFile, {
+        pid: process.pid, httpPort: port, controlToken: token, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+      });
+    };
+    const base = createLifecycleParams({ sessionId: authority.sessionId,
+      policyAgentId: 'happier.agent.antigravity/antigravity', runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+    Object.assign(base.session, { getProjectKey: () => null });
+    const queue = base.permissionModeState.messageQueue;
+    const mode = { permissionMode: 'default' as const };
+    const serviceId = 'happier.agent.antigravity/antigravity-account';
+    const classification = { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, quotaScope: 'account',
+      groupId: 'pool', profileId: 'a', resetsAtMs: null, retryAfterMs: null, rateLimits: null,
+      groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv', source: 'stable_provider_message' };
+    const vendorInputs: string[] = [];
+    let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    let sequence = 0;
+    const provider: AgentSessionRuntime = {
+      async send(request) {
+        vendorInputs.push(...request.inputIds);
+        const emit = (event: Record<string, unknown>) => listener?.(AgentSessionRuntimeEventV1Schema.parse({
+          sessionId: authority.sessionId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+        }));
+        const turnId = request.delivery.turnId;
+        emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+        emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+        if (request.inputIds.includes('message-2')) {
+          emit({ kind: 'turn-failed', turnId, diagnostic: {
+            code: 'provider_usage_limit', severity: 'error', message: 'Usage limit reached',
+            details: { v: 1, source: 'usage_limit', runtimeAuthClassification: classification },
+          } });
+        } else {
+          emit({ kind: 'turn-complete', turnId });
+        }
+        return { status: 'admitted' };
+      },
+      watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+      dispose() {},
+    };
+    const unset = { value: null, updatedAtMs: 0 };
+    const runtime = createNativeAgentSessionOperations(provider, authority.sessionId, undefined, undefined, undefined,
+      { mode: unset, model: unset, permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {} }, undefined, {
+        context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
+        cwd: '/tmp/project', connectedAccounts: [],
+        capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+        cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+      }, undefined, [], undefined, undefined, async () => ({ status: 'admitted' }));
+    let continuationId: string | undefined;
+    const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+      credentials: base.opts.credentials,
+      // Home transport boundary. Honor the real continuation admission mode and preserve its ID.
+      sendMessage: async input => {
+        if (input.pendingAdmissionMode !== undefined) throw new Error('continuation must precede queued input');
+        if (!input.localId) throw new Error('Expected the continuation identity');
+        continuationId = input.localId;
+        queue.unshift({ localId: input.localId, text: input.message }, mode);
+        return { ok: true, sessionId: authority.sessionId, localId: input.localId, waited: false };
+      },
+    });
+    const recover = vi.fn<NonNullable<Parameters<typeof createDaemonControlApp>[0]['handleConnectedServiceRuntimeAuthFailure']>>(
+      async input => {
+        await dispatcher.enqueueInterruptedOriginContinuation({
+          sessionId: input.sessionId, attemptId: input.interruptedOriginId!, interruptedOriginId: input.interruptedOriginId!,
+          interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'standard',
+        });
+        return { status: 'noop' };
+      });
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: Date.now, recover });
+    const successor = createDaemonControlApp({
+      getChildren: () => [], machineId: 'machine', controlToken: 'replacement-token',
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      handleConnectedServiceRuntimeAuthFailure: recover, runtimeAuthRecoveryScheduler: scheduler,
+    });
+    const broken = Array.from({ length: lostDaemons }, () => {
+      const report = Promise.withResolvers<unknown>();
+      const server = createServer(async request => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const disconnected = once(request.socket, 'close');
+        request.socket.destroy();
+        await disconnected;
+        report.resolve(JSON.parse(Buffer.concat(chunks).toString()));
+      });
+      return { server, report: report.promise };
+    });
+    const connect = async (index: number) => {
+      const { server } = broken[index]!;
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+      await publishReadyDaemon(address.port, index + 1, 'incumbent-token');
+    };
+    const selection = serializeConnectedServiceChildSelectionValues([{
+      kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'a', fallbackProfileId: 'a',
+      generation: 7, credentialRevision: 'csr_abcdefghijklmnopqrstuv', policy: null,
+    }]);
+    let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+    const control: { stop: Parameters<SessionLoopLifecycleParams['setAbortRequestedCallback']>[0] } = { stop: null };
+    let run: Promise<unknown> | undefined;
+    const registry = await pluginReloadController.acquireRuntimeRegistry({
+      resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry(), pluginIds: [] }),
+    });
+    try {
+      await connect(0);
+      queue.pushIsolate({ text: 'Question 2', localId: 'message-2' }, mode);
+      run = runInHostedSessionScope({ environment: {
+        [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: authority.path,
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: selection,
+      } }, () => runSessionLoopLifecycle({
+        ...base, runtime, hookRuntime: { ...runtime, readSessionStartupInstructionsSupport: () => false },
+        config: { ...base.config, lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
+        setAbortRequestedCallback(callback) { control.stop = callback; },
+        deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
+          termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller',
+            sessionExitReport: null, exit: () => undefined });
+          return termination;
+        } },
+      }));
+      const failureAccepted = vi.mocked(base.session.enqueueSessionTurnMutation!);
+      await vi.waitFor(() => {
+        expect(vendorInputs).toEqual(['message-2']);
+        expect(failureAccepted.mock.calls).toContainEqual([expect.objectContaining({
+          action: 'fail', issue: expect.objectContaining({ source: 'usage_limit' }),
+        })]);
+      });
+      const first = await Promise.race([
+        broken[0]!.report,
+        run.then(() => { throw new Error('Session ended before delivering the refusal'); }),
+      ]);
+      expect(first).toMatchObject({ reportId: expect.any(String), inputLocalId: 'message-2',
+        classification: { kind: 'usage_limit' } });
+      queue.pushIsolate({ text: 'Question 3', localId: 'message-3' }, mode);
+      queue.pushIsolate({ text: 'Question 4', localId: 'message-4' }, mode);
+      await setImmediate();
+      expect(vendorInputs).toEqual(['message-2']);
+      for (let index = 1; index < lostDaemons; index++) {
+        await connect(index);
+        expect(await broken[index]!.report).toEqual(first);
+        await setImmediate();
+        expect(vendorInputs).toEqual(['message-2']);
+      }
+      if (stop) {
+        if (!control.stop) throw new Error('Expected the Session Stop handler');
+        await control.stop();
+        expect(vi.mocked(base.session.settleExplicitStopTurn)).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(vendorInputs).toEqual(['message-2', 'message-3', 'message-4']));
+      }
+      const successorAddress = await successor.listen({ port: 0, host: '127.0.0.1' });
+      await publishReadyDaemon(Number(new URL(successorAddress).port), lostDaemons + 1, 'replacement-token');
+      await vi.waitFor(() => {
+        if (stop) {
+          expect(recover).not.toHaveBeenCalled();
+          expect(vendorInputs).toEqual(['message-2', 'message-3', 'message-4']);
+        } else {
+          expect(recover).toHaveBeenCalledOnce();
+          expect(continuationId).toBeTruthy();
+          expect(vendorInputs).toEqual(['message-2', continuationId, 'message-3', 'message-4']);
+        }
+      });
+    } finally {
+      termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+      await run?.catch(() => undefined);
+      Object.assign(configuration, previous);
+      restoreHttp();
+      await registry.release();
+      scheduler.dispose();
+      await successor.close();
+      for (const { server } of broken) {
+        server.closeAllConnections();
+        if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    }
+  }, 15_000);
+
+  it('returns the running daemon refusal after one dropped connection', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-running-refusal-'));
+    roots.push(happyHomeDir);
+    const command = 'happier runner --existing-session session-1';
+    const runner = { pid: process.pid, processStartTimeMs: 23_346,
+      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:runner-a' };
+    processIdentityMock.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    runnerIdentityMock.mockReturnValue({ status: 'known', comparableId: runner.snapshotIdentity });
+    const authority = await createTestAuthority({ happyHomeDir, runner });
+    const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
+    const previous = {
+      daemonStateFile: configuration.daemonStateFile, happyHomeDir: configuration.happyHomeDir,
+      publicReleaseRing: configuration.publicReleaseRing,
+    };
+    Object.assign(configuration, { daemonStateFile, happyHomeDir, publicReleaseRing: authority.publicReleaseRing });
+    const reports: Array<{ reportId?: string }> = [];
+    const daemon = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      reports.push(JSON.parse(Buffer.concat(chunks).toString()));
+      if (reports.length === 1) return request.socket.destroy();
+      response.writeHead(503, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ ok: false, errorCode: 'connected_service_runtime_auth_recovery_intake_failed' }));
+    });
+    const lifetime = new AbortController();
+    try {
+      daemon.listen(0, '127.0.0.1');
+      await once(daemon, 'listening');
+      const address = daemon.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability: 'r'.repeat(43) });
+      writeJsonAtomicSync(daemonStateFile, {
+        pid: process.pid, httpPort: address.port, controlToken: 'running-token', startedAt: Date.now(), startedWithCliVersion: 'fixture',
+      });
+      await expect(runInHostedSessionScope({
+        environment: { [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: authority.path },
+      }, () => notifyDaemonConnectedServiceRuntimeAuthFailure({
+        reportId: 'report-1', sessionId: authority.sessionId, modelSourceFailure: { runtimeIssueFingerprint: 'issue-1' },
+      }, { timeoutMs: null, signal: lifetime.signal }))).resolves.toMatchObject({
+        errorCode: 'connected_service_runtime_auth_recovery_intake_failed',
+      });
+      expect(reports.map(report => report.reportId)).toEqual(['report-1', 'report-1']);
+    } finally {
+      lifetime.abort();
+      daemon.closeAllConnections();
+      await new Promise<void>(resolve => daemon.close(() => resolve()));
+      Object.assign(configuration, previous);
+    }
+  });
+
+  it.each(['reset', 'quiescing'] as const)('delivers the same retained Run failure after %s', async loss => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-run-'));
+    roots.push(happyHomeDir);
+    const command = 'happier runner --existing-session session-1';
+    const runner = { pid: process.pid, processStartTimeMs: 23_346,
+      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:runner-a' };
+    processIdentityMock.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    runnerIdentityMock.mockReturnValue({ status: 'known', comparableId: runner.snapshotIdentity });
+    const authority = await createTestAuthority({ happyHomeDir, runner });
+    const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
+    const previous = {
+      daemonStateFile: configuration.daemonStateFile, happyHomeDir: configuration.happyHomeDir,
+      publicReleaseRing: configuration.publicReleaseRing,
+    };
+    Object.assign(configuration, { daemonStateFile, happyHomeDir, publicReleaseRing: authority.publicReleaseRing });
+    const publishReadyDaemon = async (port: number, token: string) => {
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: port, capability: token[0]!.repeat(43) });
+      writeJsonAtomicSync(daemonStateFile, {
+        pid: process.pid, httpPort: port, controlToken: token, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+      });
+    };
+    const body = {
+      activationId: '5bea8fb2-79e4-4a3f-9f8c-f7875ba6b95c', runId: 'workflow-step-run', runnerPid: process.pid,
+      nativeResumeId: 'native-session', interruptedOriginId: 'failed-turn', diagnostic: { code: 'provider_usage_limit' },
+    };
+    const answer = { status: 'continue' as const, input: 'Continue the interrupted step', rematerialize: true };
+    const recover = vi.fn(async () => answer);
+    const unexpectedRecovery = vi.fn(async () => answer);
+    const createDaemon = (token: string, handler: typeof recover, admissionDrain?: ReturnType<typeof createDaemonAdmissionDrain>) =>
+      createDaemonControlApp({
+        getChildren: () => [], machineId: 'machine', controlToken: token, admissionDrain,
+        stopSession: async () => ({ status: 'not_found' }),
+        spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+        requestShutdown: () => {}, onHappySessionWebhook: () => {},
+        verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, token),
+        recoverConnectedServiceRuntimeFailureForExecutionRun: handler,
+      });
+    const drain = createDaemonAdmissionDrain();
+    drain.beginShutdown();
+    const incumbent = createDaemon('incumbent-token', unexpectedRecovery, drain);
+    const successor = createDaemon('replacement-token', recover);
+    const received = Promise.withResolvers<unknown>();
+    incumbent.addHook('onResponse', async request => { received.resolve(request.body); });
+    const broken = createServer(async request => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const disconnected = once(request.socket, 'close');
+      request.socket.destroy();
+      await disconnected;
+      received.resolve(JSON.parse(Buffer.concat(chunks).toString()));
+    });
+    const lifetime = new AbortController();
+    try {
+      let port: number;
+      if (loss === 'reset') {
+        broken.listen(0, '127.0.0.1');
+        await once(broken, 'listening');
+        const address = broken.address();
+        if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+        port = address.port;
+      } else {
+        port = Number(new URL(await incumbent.listen({ port: 0, host: '127.0.0.1' })).port);
+      }
+      await publishReadyDaemon(port, 'incumbent-token');
+      const pending = runInHostedSessionScope({
+        environment: { [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: authority.path },
+      }, () => recoverExecutionRunConnectedServiceRuntimeFailure(body, {
+        signal: lifetime.signal, onRecoveryWaiting: vi.fn(),
+      }));
+      expect(await received.promise).toEqual(body);
+      expect(unexpectedRecovery).not.toHaveBeenCalled();
+      const address = await successor.listen({ port: 0, host: '127.0.0.1' });
+      await publishReadyDaemon(Number(new URL(address).port), 'replacement-token');
+      await expect(pending).resolves.toEqual(answer);
+      expect(recover).toHaveBeenCalledExactlyOnceWith(body, expect.any(AbortSignal), expect.any(Function));
+    } finally {
+      lifetime.abort();
+      await incumbent.close();
+      await successor.close();
+      broken.closeAllConnections();
+      if (broken.listening) await new Promise<void>(resolve => broken.close(() => resolve()));
+      Object.assign(configuration, previous);
+    }
+  });
+
+  it.each(['refused', 'broken'] as const)('holds retained prompt preparation across a %s daemon connection', async disconnect => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-turn-'));
     roots.push(happyHomeDir);
     const authority = await createTestAuthority({
@@ -1270,11 +1626,16 @@ describe('current Agent runtime daemon service authority client', () => {
       },
     });
     const requests: unknown[] = [];
-    const startDaemon = async () => {
+    const startDaemon = async (breakDuringReplacement = false) => {
       const server = createServer(async (request, response) => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(chunk);
-        requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        requests.push(body);
+        if (breakDuringReplacement && body.operation.requestId === 'during-replacement') {
+          request.socket.destroy();
+          return;
+        }
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({
           ok: true,
@@ -1294,7 +1655,7 @@ describe('current Agent runtime daemon service authority client', () => {
         }),
       };
     };
-    const incumbent = await startDaemon();
+    const incumbent = await startDaemon(disconnect === 'broken');
     const replacement = await startDaemon();
     const lifetime = new AbortController();
     const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
@@ -1312,22 +1673,25 @@ describe('current Agent runtime daemon service authority client', () => {
       publishReadyDaemon(incumbent.port);
       const prepared = { kind: 'transformAgentContext', payload: { input: 'prepared' } };
       await expect(prepare('before-replacement')).resolves.toEqual(prepared);
-      await incumbent.close();
+      if (disconnect === 'refused') await incumbent.close();
 
       const pending = prepare('during-replacement');
       const settled = vi.fn();
       void pending.then(settled, settled);
-      // Give the old loopback connection time to refuse while attachment is held.
+      // Observe the failed connection while the replacement's readiness is still withheld.
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(settled).not.toHaveBeenCalled();
-      expect(requests).toHaveLength(1);
+      const incumbentRequests = disconnect === 'broken' ? 2 : 1;
+      expect(requests).toHaveLength(incumbentRequests);
 
       await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: replacement.port, capability: 'B'.repeat(43) });
-      expect(requests).toHaveLength(1);
+      expect(requests).toHaveLength(incumbentRequests);
       publishReadyDaemon(replacement.port);
       await expect(pending).resolves.toEqual(prepared);
       expect(requests).toEqual([
         expect.objectContaining({ operation: expect.objectContaining({ requestId: 'before-replacement' }) }),
+        ...(disconnect === 'broken'
+          ? [expect.objectContaining({ operation: expect.objectContaining({ requestId: 'during-replacement' }) })] : []),
         expect.objectContaining({ operation: expect.objectContaining({ requestId: 'during-replacement' }) }),
       ]);
 
@@ -1337,7 +1701,7 @@ describe('current Agent runtime daemon service authority client', () => {
       await new Promise(resolve => setTimeout(resolve, 100));
       lifetime.abort();
       await cancelledAssertion;
-      expect(requests).toHaveLength(2);
+      expect(requests).toHaveLength(incumbentRequests + 1);
     } finally {
       lifetime.abort();
       Object.assign(configuration, { daemonStateFile: previousDaemonStateFile });

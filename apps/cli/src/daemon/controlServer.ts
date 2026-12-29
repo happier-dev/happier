@@ -3256,10 +3256,14 @@ export function createDaemonControlApp({
 
   typed.post(CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH, {
     schema: { body: ConnectedServiceRunRuntimeFailureRecoveryRequestSchema,
-      response: { 200: ConnectedServiceRunRuntimeFailureRecoveryResultSchema, 401: authSchema401 } },
+      response: { 200: ConnectedServiceRunRuntimeFailureRecoveryResultSchema,
+        401: authSchema401, 503: ConnectedServiceRunRuntimeFailureRecoveryResultSchema } },
     preHandler: requireRunMaterializeAuth,
   }, async (request, reply) => {
-    if (admissionDrain.isPublicationQuiescing() || !recoverConnectedServiceRuntimeFailureForExecutionRun) {
+    if (admissionDrain.isPublicationQuiescing()) {
+      return reply.code(503).send({ status: 'failed', reason: 'runtime_recovery_unavailable' });
+    }
+    if (!recoverConnectedServiceRuntimeFailureForExecutionRun) {
       return { status: 'failed' as const, reason: 'runtime_recovery_unavailable' };
     }
     const lifetime = createDaemonControlRequestLifetime(request, reply);

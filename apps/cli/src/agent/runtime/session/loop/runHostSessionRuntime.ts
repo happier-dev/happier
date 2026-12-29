@@ -2615,6 +2615,7 @@ async function runHostedSessionRuntime(
         || classification.connectedServiceRecovery === 'unavailable') return;
       const admission = { serviceId: classification.serviceId, groupId: classification.groupId,
         epochId: `${outcome.localId}:${outcome.occurredAt}` };
+      const signal = readHostTurnAbortSignal?.() ?? startupRegistrationLifetime.signal;
       const clear = inputConsumer && holdProviderInputForRecovery(inputConsumer, admission);
       return retired => {
         if (!retired) {
@@ -2627,6 +2628,7 @@ async function runHostedSessionRuntime(
           const { reportConnectedServiceRuntimeAuthFailureToDaemon } = await import('@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon');
           await reportConnectedServiceRuntimeAuthFailureToDaemon({
             sessionId,
+            signal,
             resumePromptMode: 'off',
             classification: { ...classification, rejectedInput: { localId: outcome.localId, occurredAt: outcome.occurredAt } },
           });

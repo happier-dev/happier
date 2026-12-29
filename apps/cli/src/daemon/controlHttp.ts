@@ -14,7 +14,8 @@ export type DaemonControlRequestOptions = {
   target?: Readonly<{ pid: number; httpPort: number; controlToken?: string }>;
 };
 
-type DaemonPostOptions = DaemonControlRequestOptions & {
+type DaemonPostOptions = Omit<DaemonControlRequestOptions, 'target'> & {
+  target?: DaemonControlRequestOptions['target'] | null;
   authorityCeiling?: 'account_automation';
   homeProfileId?: string;
   mutation?: boolean;
@@ -54,6 +55,11 @@ function getSharedDaemonControlDispatcher(Agent: LoadedUndiciAgentCtor): LoadedU
   return dispatcher;
 }
 
+/** A local listener can vanish before connecting or while the response is in flight. */
+export function isDaemonControlConnectionLost(code: unknown): boolean {
+  return code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'UND_ERR_SOCKET';
+}
+
 export async function closeDaemonControlHttpDispatcher(): Promise<void> {
   const entry = sharedDaemonControlDispatcher;
   sharedDaemonControlDispatcher = null;
@@ -79,7 +85,7 @@ async function readDaemonStateStatKey(stateFilePath: string): Promise<string | n
   }
 }
 
-async function resolveDaemonControlState(): Promise<Readonly<{ pid: number; httpPort: number; controlToken?: string }> | null> {
+export async function resolveDaemonControlState(): Promise<Readonly<{ pid: number; httpPort: number; controlToken?: string }> | null> {
   const [{ configuration }, persistence] = await Promise.all([
     import('@/configuration'),
     import('@/persistence'),
@@ -190,7 +196,7 @@ export function resolveDaemonStopAcknowledgementTimeoutMs(
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 10_000;
 }
 
-async function resolveTimeout(path: string, options: DaemonControlRequestOptions): Promise<number | null> {
+async function resolveTimeout(path: string, options: Pick<DaemonControlRequestOptions, 'timeoutMs'>): Promise<number | null> {
   if (options.timeoutMs === null) return null;
   if (options.timeoutMs !== undefined) {
     // An explicit deadline belongs to the containing caller, not this phase.
@@ -232,7 +238,7 @@ async function logControlError(message: string): Promise<void> {
 // HTTP JSON is an untyped external boundary. Existing control callers validate
 // their own domain responses; new callers must do the same before consuming it.
 export async function daemonPost(path: string, body?: unknown, options: DaemonPostOptions = {}): Promise<any> {
-  const state = options.target ?? await resolveDaemonControlState();
+  const state = options.target === undefined ? await resolveDaemonControlState() : options.target;
   if (!state?.httpPort) {
     const error = 'No daemon running, no state file found';
     await logControlError(error);

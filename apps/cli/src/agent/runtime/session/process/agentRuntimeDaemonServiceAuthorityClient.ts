@@ -39,7 +39,7 @@ import {
   type AgentRuntimeDaemonServiceAuthorityDocumentV2,
   type AgentRuntimeDaemonServiceAuthorityExpectedInput,
 } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import { buildDaemonControlHttpHeaders, readDaemonControlHttpResponse } from '@/daemon/controlHttp';
+import { buildDaemonControlHttpHeaders, isDaemonControlConnectionLost, readDaemonControlHttpResponse } from '@/daemon/controlHttp';
 import {
   createNativeAgentSessionEffectBoundaryError,
   NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE,
@@ -1033,11 +1033,28 @@ type DaemonServiceDispatchInput = Readonly<{
 
 const runningTurnAdmissions = new Map<string, Promise<unknown>>();
 
+/** Capture the retained runner before posting its report through the ordinary control route. */
+export async function prepareRunnerRuntimeAuthReportReplacement(signal: AbortSignal, sessionId?: string) {
+  const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  if (!path) return null;
+  const { happyHomeDir, publicReleaseRing } = configuration;
+  const authority = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
+    happyHomeDir, publicReleaseRing, path, expectedSessionId: sessionId,
+  });
+  if (!authority) return null;
+  const expected = { happyHomeDir, publicReleaseRing, path, sessionId: authority.sessionId,
+    runner: authority.runner, retainedAgent: authority.retainedAgent };
+  return async (incumbent: Readonly<{ httpPort: number; controlToken?: string }> | null) => {
+    const replacement = await waitForReplacementRunnerAuthority(expected, incumbent, signal);
+    return replacement?.state ?? null;
+  };
+}
+
 async function waitForReplacementRunnerAuthority(
   expected: AgentRuntimeDaemonServiceAuthorityExpectedInput,
-  incumbent: AgentRuntimeDaemonServiceAuthorityDocumentV2,
+  incumbent: Readonly<{ httpPort: number; capability?: string; controlToken?: string }> | null,
   signal: AbortSignal,
-): Promise<AgentRuntimeDaemonServiceAuthorityDocumentV2 | null> {
+) {
   const statePath = configuration.daemonStateFile;
   signal.throwIfAborted();
   try {
@@ -1058,12 +1075,15 @@ async function waitForReplacementRunnerAuthority(
         // The bootstrap publishes its listener after retained attachment and
         // its currentness fence. The authority file alone is published earlier.
         const current = await readAgentRuntimeDaemonServiceAuthority(expected);
+        const samePort = state.data.httpPort === incumbent?.httpPort;
+        const sameListener = samePort && (incumbent?.controlToken === undefined
+          || state.data.controlToken === incumbent.controlToken);
         if (current?.httpPort === state.data.httpPort
-          && (current.httpPort !== incumbent.httpPort || current.capability !== incumbent.capability)) {
-          return current;
+          && (!sameListener || (incumbent?.capability !== undefined && current.capability !== incumbent.capability))) {
+          return { authority: current, state: state.data };
         }
         // A successor ready without this runner's authority is a refusal.
-        return state.data.httpPort === incumbent.httpPort ? undefined : null;
+        return sameListener ? undefined : null;
       };
       const attachment = await readAttachment();
       if (attachment !== undefined) return attachment;
@@ -1164,8 +1184,9 @@ async function dispatchAtAuthority(
 
   const operation = request.operation;
   if ('witness' in operation && operation.kind !== 'turn.admission.authorize') await runningTurnAdmissions.get(input.authority.path);
+  const isTurnPreparation = isTurnPreparationOperation(operation);
   const waitForAttachment = allowAttachmentWait && input.signal && !executionRunSnapshotId
-    && (isTurnPreparationOperation(operation)
+    && (isTurnPreparation
       || (operation.kind === 'plugin_services.managed_provider.read_shared_gateway_access_v1' && !operation.outage));
 
   try {
@@ -1203,7 +1224,7 @@ async function dispatchAtAuthority(
         && 'errorCode' in settledCandidate && settledCandidate.errorCode === 'daemon_shutting_down';
       if (daemonShuttingDown && waitForAttachment && signal) {
         const replacement = await waitForReplacementRunnerAuthority(input.authority, authority, signal);
-        if (replacement) return await dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
+        if (replacement) return await dispatchAtAuthority(input, replacement.authority, signal, timeoutSignal, false);
       }
       if (await didCurrentRunnerAuthorityRotate({
         expected: input.authority,
@@ -1276,9 +1297,13 @@ async function dispatchAtAuthority(
     ) {
       throw error;
     }
-    if (waitForAttachment && signal && !signal.aborted && readNormalizedConnectionErrorCode(error) === 'ECONNREFUSED') {
+    const connectionCode = readNormalizedConnectionErrorCode(error);
+    // A turn waiting on preparation has not reached the provider, even if the
+    // old daemon handled the request before losing its response.
+    if (waitForAttachment && signal && !signal.aborted
+      && (connectionCode === 'ECONNREFUSED' || (isTurnPreparation && isDaemonControlConnectionLost(connectionCode)))) {
       const replacement = await waitForReplacementRunnerAuthority(input.authority, authority, signal);
-      if (replacement) return dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
+      if (replacement) return dispatchAtAuthority(input, replacement.authority, signal, timeoutSignal, false);
       return unavailableResponse(undefined, projectActionFailureCauseV1(error, 'agent_runtime.daemon_connect'));
     }
     if (await didCurrentRunnerAuthorityRotate({

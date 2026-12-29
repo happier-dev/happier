@@ -870,7 +870,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId, modelSourceFailure: { runtimeIssueFingerprint },
               ...(inputLocalId && issue.source === 'usage_limit' ? { inputLocalId } : {}),
               ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
-            }, { timeoutMs: null });
+            }, { timeoutMs: null, signal });
           } catch {
             logger.warn('[connected-services] Failed-turn report for the model source could not complete');
           }
@@ -882,6 +882,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
             sessionId: params.session.sessionId,
             classification,
+            signal,
             ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
             ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
           });

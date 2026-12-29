@@ -57,7 +57,7 @@ import type {
   TakeoverAdmissionMode,
 } from './spawn/persistedTakeoverAdmission';
 import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
-import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, type DaemonControlRequestOptions } from './controlHttp';
+import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, isDaemonControlConnectionLost, resolveDaemonControlState, type DaemonControlRequestOptions } from './controlHttp';
 export type { DaemonControlRequestOptions } from './controlHttp';
 import {
   createPublishedDaemonOwnerObservation,
@@ -448,7 +448,8 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
   }>,
   options: DaemonControlRequestOptions = {},
 ): Promise<{ error?: string } | any> {
-  return await daemonPost('/connected-service-runtime-auth/failure', {
+  const path = '/connected-service-runtime-auth/failure';
+  const report = {
     reportId: body.reportId,
     sessionId: body.sessionId,
     switchesThisTurn: body.switchesThisTurn ?? 0,
@@ -457,7 +458,44 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
     ...(body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
     ...(body.modelSourceFailure ? { modelSourceFailure: body.modelSourceFailure } : { classification: body.classification }),
-  }, options);
+  };
+  if (body.requestedSwitch) return await daemonPost(path, report, options);
+  return await postRuntimeAuthFailureFromRetainedRunner(path, report, options, body.sessionId);
+}
+
+async function postRuntimeAuthFailureFromRetainedRunner(
+  path: string,
+  report: unknown,
+  options: NonNullable<Parameters<typeof daemonPost>[2]>,
+  sessionId?: string,
+  hasStreamedResult?: () => boolean,
+): ReturnType<typeof daemonPost> {
+  const { signal } = options;
+  if (!signal || options.target) return await daemonPost(path, report, options);
+  const { prepareRunnerRuntimeAuthReportReplacement } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
+  const waitForReplacement = await prepareRunnerRuntimeAuthReportReplacement(signal, sessionId);
+  if (!waitForReplacement) return await daemonPost(path, report, options);
+
+  let target = await resolveDaemonControlState();
+  let askedAgain = false;
+  for (;;) {
+    const result = await daemonPost(path, report, { ...options, target, includeFailureDiagnostics: true });
+    const connectionLost = isDaemonControlConnectionLost(result.transportErrorCode);
+    // A running daemon can also refuse a report. Only one that is going away has a successor.
+    const daemonLeaving = !target || connectionLost || result.errorCode === 'daemon_shutting_down'
+      || (result.httpStatus === 503 && result.response?.reason === 'runtime_recovery_unavailable')
+      || (result.result?.status === 'daemon_lifecycle_unavailable' && result.result.reason === 'recovery_deferred_shutdown');
+    if (!daemonLeaving || signal.aborted || hasStreamedResult?.()) return result;
+    if (connectionLost && !askedAgain) {
+      // One connection can drop while its daemon keeps running.
+      askedAgain = true;
+      continue;
+    }
+    const replacement = await waitForReplacement(target);
+    if (!replacement) return result;
+    target = replacement;
+    askedAgain = false;
+  }
 }
 
 export async function notifyDaemonConnectedServiceTurnLifecycle(
@@ -1050,7 +1088,7 @@ export async function recoverExecutionRunConnectedServiceRuntimeFailure(
   } = await import('./connectedServices/runs/materializeContract');
   let showedWait = false;
   const streamed: { result?: ConnectedServiceRunRuntimeFailureRecoveryResult } = {};
-  const response = await daemonPost(CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH, request, {
+  const response = await postRuntimeAuthFailureFromRetainedRunner(CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH, request, {
     authScope: 'connected-service-run-materialize', timeoutMs: null, signal: options.signal, includeFailureDiagnostics: true,
     ...(options.onRecoveryWaiting ? { onJsonLine(value: unknown) {
       const frame = ConnectedServiceRunRuntimeFailureRecoveryFrameSchema.safeParse(value);
@@ -1062,7 +1100,7 @@ export async function recoverExecutionRunConnectedServiceRuntimeFailure(
         streamed.result = frame.data.result;
       }
     } } : {}),
-  });
+  }, undefined, () => streamed.result !== undefined);
   if (streamed.result) return streamed.result;
   const frame = ConnectedServiceRunRuntimeFailureRecoveryFrameSchema.safeParse(response);
   const parsed = ConnectedServiceRunRuntimeFailureRecoveryResultSchema.safeParse(frame.success && frame.data.type === 'result' ? frame.data.result : response);

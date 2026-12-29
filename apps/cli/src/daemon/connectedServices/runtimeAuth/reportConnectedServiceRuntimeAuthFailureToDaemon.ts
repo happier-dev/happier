@@ -33,6 +33,7 @@ type RuntimeAuthFailureNotifyBody = Readonly<{
 
 type RuntimeAuthFailureNotifyOptions = Readonly<{
   timeoutMs?: number | null;
+  signal?: AbortSignal;
 }>;
 
 type RuntimeAuthFailureNotify = (
@@ -145,6 +146,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
   requestedSwitch?: true;
   usageLimitContinuation?: true;
   inputLocalId?: string;
+  signal?: AbortSignal;
   notify?: RuntimeAuthFailureNotify;
   logger?: RuntimeAuthFailureLogger;
   logPrefix?: string;
@@ -181,6 +183,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     try {
       const report = await notify(reportBody, {
         timeoutMs: CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_REPORT_TIMEOUT_MS,
+        ...(input.signal ? { signal: input.signal } : {}),
       });
       const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report, reportedServiceId);
       const projection = normalizeConnectedServiceRuntimeAuthRecoveryProjection({
