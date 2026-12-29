@@ -3553,7 +3553,8 @@ const ca: Copy = {
     keepEncryptionKeyAction: 'Conserva les claus i continua',
     keepEncryptionKeyFailed: 'No s\'ha pogut actualitzar aquest dispositiu. Torna-ho a provar.',
     rotateRecoveryKey: "Substitueix la clau",
-    rotateRecoveryKeyConsequence: "Es tancarà la teva sessió en tots els dispositius, inclòs aquest. Hauràs de tornar a vincular les teves màquines, i els teus tokens d’API i incrustacions deixaran de funcionar.",
+    rotateRecoveryKeyConsequence: "Es tancarà la teva sessió en tots els dispositius, inclòs aquest. Hauràs de tornar a vincular les teves màquines, i els teus tokens d’API i incrustacions deixaran de funcionar. Els fluxos de treball programats que Happier inicia en ordinadors al núvol s’aturen fins que tornis a desar els seus activadors.",
+    rotateRecoveryKeyOutcomeUnknown: "Conserva totes dues claus de recuperació fins que, en iniciar sessió, vegis quina funciona.",
     rotateRecoveryKeyBackupDescription: "La clau de recuperació nova s’activarà quan premis «L’he desat». Fins llavors, la clau actual continuarà funcionant.",
     rotateRecoveryKeyFailed: "No s’ha pogut canviar la clau de recuperació.",
     rotateRecoveryKeyBackupInvalid: "Comprova el format de la clau de recuperació actual i torna-ho a provar.",
@@ -4396,7 +4397,7 @@ const apiTokenSettingsTranslations = { ca: translated({
             signOutEverywhere: {
                 title: 'Tanca la sessió a tot arreu',
                 subtitle: 'Tanca la sessió d’aquest compte en tots els dispositius.',
-                body: 'El compte es desconnectarà de tots els navegadors i dispositius. Els dispositius conserven el que ja han baixat i la clau de recuperació no canvia.',
+                body: 'El compte es desconnectarà de tots els navegadors i dispositius. Els dispositius conserven el que ja han baixat i la clau de recuperació no canvia. Els fluxos de treball programats que Happier inicia en ordinadors al núvol s’aturen fins que tornis a desar els seus activadors.',
                 revokeApiTokens: 'Revoca també tots els tokens d’API',
                 revokeApiTokensDescription: 'Els scripts i les integracions que els utilitzen deixaran de funcionar.',
                 confirm: 'Tanca la sessió a tot arreu',

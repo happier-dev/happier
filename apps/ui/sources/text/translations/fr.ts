@@ -9711,6 +9711,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · actuellement sur ${machine}`,
     goesOnFromRecap: ({ machine }: { machine: string }) => `L’agent continue sur ${machine} à partir d’un résumé. Tous les messages restent dans cette session. Tes fichiers et tes modifications restent dans leur dossier d’origine.`,
     goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `L’agent continue sur ${machine} à partir d’un résumé. Tous les messages restent dans cette session.`,
+    keepOpenForFileMove: "Laisse Happier ouvert jusqu’à la fin du transfert.",
+    keepOpenForCopyOnce: "Laisse Happier ouvert jusqu’à la fin du transfert et garde à l’esprit que la copie unique peut laisser de côté les modifications de fichiers des dernières secondes.",
     route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
     routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine} (nouvelle)`,
     managedTarget: {

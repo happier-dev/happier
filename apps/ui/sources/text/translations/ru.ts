@@ -1276,6 +1276,8 @@ const sessionHandoffTranslationExtensions = {
     sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · сейчас на ${machine}`,
     goesOnFromRecap: ({ machine }: { machine: string }) => `Агент продолжит на ${machine} по краткому пересказу. Все сообщения останутся в этой сессии. Твои файлы и изменения останутся в исходной папке.`,
     goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `Агент продолжит на ${machine} по краткому пересказу. Все сообщения останутся в этой сессии.`,
+    keepOpenForFileMove: "Не закрывайте Happier, пока перенос не завершится.",
+    keepOpenForCopyOnce: "Не закрывайте Happier до завершения переноса и помните, что при однократном копировании изменения файлов за последние секунды могут остаться на исходном компьютере.",
     route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
     routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine} (новая)`,
     managedTarget: {

@@ -3448,7 +3448,8 @@ const es: Copy = {
     keepEncryptionKeyAction: 'Conservar claves y continuar',
     keepEncryptionKeyFailed: 'No se pudo actualizar este dispositivo. Inténtalo de nuevo.',
     rotateRecoveryKey: "Reemplazar clave",
-    rotateRecoveryKeyConsequence: "Se cerrará tu sesión en todos los dispositivos, incluido este. Tendrás que volver a vincular tus máquinas, y tus tokens de API e inserciones dejarán de funcionar.",
+    rotateRecoveryKeyConsequence: "Se cerrará tu sesión en todos los dispositivos, incluido este. Tendrás que volver a vincular tus máquinas, y tus tokens de API e inserciones dejarán de funcionar. Los flujos de trabajo programados que Happier inicia en ordenadores en la nube se detendrán hasta que vuelvas a guardar sus disparadores.",
+    rotateRecoveryKeyOutcomeUnknown: "Conserva ambas claves de recuperación hasta que puedas comprobar cuál funciona al iniciar sesión.",
     rotateRecoveryKeyBackupDescription: "Tu nueva clave de recuperación se activará cuando pulses «Lo guardé». Hasta entonces, tu clave actual seguirá funcionando.",
     rotateRecoveryKeyFailed: "No se pudo cambiar tu clave de recuperación.",
     rotateRecoveryKeyBackupInvalid: "Comprueba el formato de tu clave de recuperación actual e inténtalo de nuevo.",
@@ -4291,7 +4292,7 @@ const apiTokenSettingsTranslations = { es: translated({
             signOutEverywhere: {
                 title: 'Cerrar sesión en todas partes',
                 subtitle: 'Cierra la sesión de esta cuenta en todos los dispositivos.',
-                body: 'Se cerrará el acceso a esta cuenta en todos los navegadores y dispositivos. Los dispositivos conservan lo que ya descargaron y tu clave de recuperación sigue siendo la misma.',
+                body: 'Se cerrará el acceso a esta cuenta en todos los navegadores y dispositivos. Los dispositivos conservan lo que ya descargaron y tu clave de recuperación sigue siendo la misma. Los flujos de trabajo programados que Happier inicia en ordenadores en la nube se detendrán hasta que vuelvas a guardar sus disparadores.',
                 revokeApiTokens: 'Revocar también todos los tokens de API',
                 revokeApiTokensDescription: 'Los scripts y las integraciones que los usan dejarán de funcionar.',
                 confirm: 'Cerrar sesión en todas partes',

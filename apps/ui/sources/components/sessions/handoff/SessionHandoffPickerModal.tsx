@@ -848,6 +848,10 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                     </ItemGroup> : null}
                     {!sourceWithoutFolder && !recapWithoutFiles ? <ItemGroup
                         title={t('settingsSession.handoff.groupTitle')}
+                        description={!parsedWorkspaceAction || parsedWorkspaceAction.kind === 'none' ? undefined
+                            : t(parsedWorkspaceAction.kind === 'copy_once'
+                                ? 'sessionHandoff.keepOpenForCopyOnce'
+                                : 'sessionHandoff.keepOpenForFileMove')}
                     >
                         <WorkspaceActivationModeField
                             open={openWorkspaceSyncModeMenu}

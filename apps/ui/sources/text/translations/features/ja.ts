@@ -3511,7 +3511,8 @@ const ja: Copy = {
     keepEncryptionKeyAction: '鍵を保持して続行',
     keepEncryptionKeyFailed: 'このデバイスを更新できませんでした。もう一度お試しください。',
     rotateRecoveryKey: "キーを置き換える",
-    rotateRecoveryKeyConsequence: "この端末を含むすべての端末からサインアウトします。マシンは再ペアリングが必要になり、API トークンと埋め込みは使えなくなります。",
+    rotateRecoveryKeyConsequence: "この端末を含むすべての端末からサインアウトします。マシンは再ペアリングが必要になり、API トークンと埋め込みは使えなくなります。 Happier がクラウドコンピューターで開始するスケジュール済みワークフローは、トリガーを再度保存するまで停止します。",
+    rotateRecoveryKeyOutcomeUnknown: "サインインしてどちらが使えるか確認できるまで、両方の復旧キーを保管してください。",
     rotateRecoveryKeyBackupDescription: "「保存しました」を選ぶと、新しいリカバリーキーが有効になります。それまでは現在のキーを使えます。",
     rotateRecoveryKeyFailed: "復旧キーを変更できませんでした。",
     rotateRecoveryKeyBackupInvalid: "現在の復旧キーの形式を確認して、もう一度お試しください。",
@@ -4355,7 +4356,7 @@ const apiTokenSettingsTranslations = { ja: translated({
             signOutEverywhere: {
                 title: 'すべての場所でサインアウト',
                 subtitle: 'すべてのデバイスでこのアカウントからサインアウトします。',
-                body: 'すべてのブラウザとデバイスでこのアカウントからサインアウトします。デバイスにダウンロード済みのデータは残り、リカバリーキーは変わりません。',
+                body: 'すべてのブラウザとデバイスでこのアカウントからサインアウトします。デバイスにダウンロード済みのデータは残り、リカバリーキーは変わりません。 Happier がクラウドコンピューターで開始するスケジュール済みワークフローは、トリガーを再度保存するまで停止します。',
                 revokeApiTokens: 'すべての API トークンも取り消す',
                 revokeApiTokensDescription: 'これらのトークンを使うスクリプトや連携は動作しなくなります。',
                 confirm: 'すべての場所でサインアウト',

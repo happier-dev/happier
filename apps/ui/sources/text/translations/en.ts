@@ -10319,6 +10319,8 @@ const enSessionHandoff = {
   sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · now on ${machine}`,
   goesOnFromRecap: ({ machine }: { machine: string }) => `The agent goes on from a recap on ${machine}. All messages stay in this session. Your files and changes stay in their original folder.`,
   goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `The agent goes on from a recap on ${machine}. All messages stay in this session.`,
+  keepOpenForFileMove: "Keep Happier open until the move is done.",
+  keepOpenForCopyOnce: "Keep Happier open until the move is done, and remember that Copy once can leave last-second file changes behind.",
   route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
   routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → new ${machine}`,
   managedTarget: {

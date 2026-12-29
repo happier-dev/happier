@@ -9826,6 +9826,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · jetzt auf ${machine}`,
         goesOnFromRecap: ({ machine }: { machine: string }) => `Der Agent macht auf ${machine} mit einer Zusammenfassung weiter. Alle Nachrichten bleiben in dieser Session. Deine Dateien und Änderungen bleiben im ursprünglichen Ordner.`,
         goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `Der Agent macht auf ${machine} mit einer Zusammenfassung weiter. Alle Nachrichten bleiben in dieser Session.`,
+        keepOpenForFileMove: "Lass Happier geöffnet, bis der Wechsel abgeschlossen ist.",
+        keepOpenForCopyOnce: "Lass Happier bis zum Ende des Wechsels geöffnet und beachte, dass beim einmaligen Kopieren Dateiänderungen der letzten Sekunden zurückbleiben können.",
         route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
         routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine} (neu)`,
         managedTarget: {

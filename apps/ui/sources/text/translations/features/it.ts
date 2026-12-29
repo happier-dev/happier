@@ -3560,7 +3560,8 @@ const it: Copy = {
     keepEncryptionKeyAction: 'Conserva le chiavi e continua',
     keepEncryptionKeyFailed: 'Impossibile aggiornare questo dispositivo. Riprova.',
     rotateRecoveryKey: "Sostituisci la chiave",
-    rotateRecoveryKeyConsequence: "Verrai disconnesso da tutti i dispositivi, compreso questo. Dovrai associare di nuovo le tue macchine, e i tuoi token API e incorporamenti smetteranno di funzionare.",
+    rotateRecoveryKeyConsequence: "Verrai disconnesso da tutti i dispositivi, compreso questo. Dovrai associare di nuovo le tue macchine, e i tuoi token API e incorporamenti smetteranno di funzionare. I flussi di lavoro pianificati avviati da Happier sui computer nel cloud si fermano finché non salvi di nuovo i relativi trigger.",
+    rotateRecoveryKeyOutcomeUnknown: "Conserva entrambe le chiavi di recupero finché l’accesso non ti mostra quale funziona.",
     rotateRecoveryKeyBackupDescription: "La nuova chiave di recupero si attiva quando premi «L’ho salvato». Fino ad allora, la chiave attuale resta valida.",
     rotateRecoveryKeyFailed: "Impossibile cambiare la chiave di recupero.",
     rotateRecoveryKeyBackupInvalid: "Controlla il formato della chiave di recupero attuale e riprova.",
@@ -4404,7 +4405,7 @@ const apiTokenSettingsTranslations = { it: translated({
             signOutEverywhere: {
                 title: 'Esci ovunque',
                 subtitle: 'Disconnetti questo account da tutti i dispositivi.',
-                body: 'Questo account sarà disconnesso da tutti i browser e i dispositivi. I dispositivi conservano i dati già scaricati e la chiave di recupero resta la stessa.',
+                body: 'Questo account sarà disconnesso da tutti i browser e i dispositivi. I dispositivi conservano i dati già scaricati e la chiave di recupero resta la stessa. I flussi di lavoro pianificati avviati da Happier sui computer nel cloud si fermano finché non salvi di nuovo i relativi trigger.',
                 revokeApiTokens: 'Revoca anche tutti i token API',
                 revokeApiTokensDescription: 'Gli script e le integrazioni che li usano smetteranno di funzionare.',
                 confirm: 'Esci ovunque',

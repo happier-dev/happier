@@ -1280,6 +1280,8 @@ const sessionHandoffTranslationExtensions = {
     sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · 当前在 ${machine}`,
     goesOnFromRecap: ({ machine }: { machine: string }) => `智能体会在 ${machine} 上根据摘要继续。所有消息都保留在此会话中。你的文件和修改会留在原来的文件夹中。`,
     goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `智能体会在 ${machine} 上根据摘要继续。所有消息都保留在此会话中。`,
+    keepOpenForFileMove: "请保持 Happier 打开，直到迁移完成。",
+    keepOpenForCopyOnce: "请保持 Happier 打开直到迁移完成，并注意仅复制一次可能会遗漏最后几秒的文件更改。",
     route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
     routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → 新的 ${machine}`,
     managedTarget: {

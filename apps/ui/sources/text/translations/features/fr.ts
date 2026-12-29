@@ -3589,7 +3589,8 @@ const fr: Copy = {
     keepEncryptionKeyAction: 'Conserver les clés et continuer',
     keepEncryptionKeyFailed: 'Impossible de mettre à jour cet appareil. Réessayez.',
     rotateRecoveryKey: "Remplacer la clé",
-    rotateRecoveryKeyConsequence: "Tu seras déconnecté sur tous tes appareils, y compris celui-ci. Tes machines devront être associées de nouveau, et tes jetons d’API et tes intégrations ne fonctionneront plus.",
+    rotateRecoveryKeyConsequence: "Tu seras déconnecté sur tous tes appareils, y compris celui-ci. Tes machines devront être associées de nouveau, et tes jetons d’API et tes intégrations ne fonctionneront plus. Les workflows planifiés que Happier lance sur des ordinateurs cloud s’arrêtent jusqu’à ce que tu enregistres à nouveau leurs déclencheurs.",
+    rotateRecoveryKeyOutcomeUnknown: "Garde les deux clés de récupération jusqu’à ce qu’une connexion te montre laquelle fonctionne.",
     rotateRecoveryKeyBackupDescription: "Ta nouvelle clé de récupération sera activée quand tu appuieras sur « Je l’ai enregistré ». D’ici là, ta clé actuelle fonctionnera toujours.",
     rotateRecoveryKeyFailed: "Impossible de changer ta clé de récupération.",
     rotateRecoveryKeyBackupInvalid: "Vérifie le format de ta clé de récupération actuelle et réessaie.",
@@ -4431,7 +4432,7 @@ const apiTokenSettingsTranslations = { fr: translated({
             signOutEverywhere: {
                 title: 'Se déconnecter partout',
                 subtitle: 'Déconnecte ce compte sur tous les appareils.',
-                body: 'Ce compte sera déconnecté de tous les navigateurs et appareils. Les appareils conservent les données déjà téléchargées et ta clé de récupération reste la même.',
+                body: 'Ce compte sera déconnecté de tous les navigateurs et appareils. Les appareils conservent les données déjà téléchargées et ta clé de récupération reste la même. Les workflows planifiés que Happier lance sur des ordinateurs cloud s’arrêtent jusqu’à ce que tu enregistres à nouveau leurs déclencheurs.',
                 revokeApiTokens: 'Révoquer aussi tous les jetons API',
                 revokeApiTokensDescription: 'Les scripts et intégrations qui les utilisent cesseront de fonctionner.',
                 confirm: 'Se déconnecter partout',

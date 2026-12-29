@@ -3565,7 +3565,8 @@ const pl: Copy = {
     keepEncryptionKeyAction: 'Zachowaj klucze i kontynuuj',
     keepEncryptionKeyFailed: 'Nie udało się zaktualizować tego urządzenia. Spróbuj ponownie.',
     rotateRecoveryKey: "Zastąp klucz",
-    rotateRecoveryKeyConsequence: "Nastąpi wylogowanie na wszystkich urządzeniach, także na tym. Trzeba będzie ponownie sparować maszyny, a tokeny API i osadzenia przestaną działać.",
+    rotateRecoveryKeyConsequence: "Nastąpi wylogowanie na wszystkich urządzeniach, także na tym. Trzeba będzie ponownie sparować maszyny, a tokeny API i osadzenia przestaną działać. Zaplanowane przepływy pracy, które Happier uruchamia na komputerach w chmurze, zostaną wstrzymane do ponownego zapisania ich wyzwalaczy.",
+    rotateRecoveryKeyOutcomeUnknown: "Zachowaj oba klucze odzyskiwania, dopóki logowanie nie pokaże, który z nich działa.",
     rotateRecoveryKeyBackupDescription: "Nowy klucz odzyskiwania zacznie działać po wybraniu „Zapisałem go”. Do tego czasu nadal działa obecny klucz.",
     rotateRecoveryKeyFailed: "Nie udało się zmienić klucza odzyskiwania.",
     rotateRecoveryKeyBackupInvalid: "Sprawdź format bieżącego klucza odzyskiwania i spróbuj ponownie.",
@@ -4409,7 +4410,7 @@ const apiTokenSettingsTranslations = { pl: translated({
             signOutEverywhere: {
                 title: 'Wyloguj wszędzie',
                 subtitle: 'Wyloguj to konto ze wszystkich urządzeń.',
-                body: 'To konto zostanie wylogowane ze wszystkich przeglądarek i urządzeń. Urządzenia zachowają pobrane dane, a Twój klucz odzyskiwania pozostanie bez zmian.',
+                body: 'To konto zostanie wylogowane ze wszystkich przeglądarek i urządzeń. Urządzenia zachowają pobrane dane, a Twój klucz odzyskiwania pozostanie bez zmian. Zaplanowane przepływy pracy, które Happier uruchamia na komputerach w chmurze, zostaną wstrzymane do ponownego zapisania ich wyzwalaczy.',
                 revokeApiTokens: 'Unieważnij również wszystkie tokeny API',
                 revokeApiTokensDescription: 'Skrypty i integracje, które ich używają, przestaną działać.',
                 confirm: 'Wyloguj wszędzie',

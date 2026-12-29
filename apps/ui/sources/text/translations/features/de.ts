@@ -3566,7 +3566,8 @@ const de: Copy = {
     keepEncryptionKeyAction: 'Schlüssel behalten und fortfahren',
     keepEncryptionKeyFailed: 'Dieses Gerät konnte nicht aktualisiert werden. Versuche es erneut.',
     rotateRecoveryKey: "Schlüssel ersetzen",
-    rotateRecoveryKeyConsequence: "Du wirst auf allen Geräten abgemeldet, auch auf diesem. Deine Computer müssen erneut gekoppelt werden, und deine API-Tokens und Einbettungen funktionieren nicht mehr.",
+    rotateRecoveryKeyConsequence: "Du wirst auf allen Geräten abgemeldet, auch auf diesem. Deine Computer müssen erneut gekoppelt werden, und deine API-Tokens und Einbettungen funktionieren nicht mehr. Geplante Workflows, die Happier auf Cloud-Computern startet, bleiben ausgesetzt, bis du ihre Auslöser erneut speicherst.",
+    rotateRecoveryKeyOutcomeUnknown: "Behalte beide Wiederherstellungsschlüssel, bis du beim Anmelden siehst, welcher funktioniert.",
     rotateRecoveryKeyBackupDescription: "Dein neuer Wiederherstellungsschlüssel wird aktiv, wenn du „Ich habe ihn gespeichert“ auswählst. Bis dahin bleibt dein aktueller Schlüssel gültig.",
     rotateRecoveryKeyFailed: "Dein Wiederherstellungsschlüssel konnte nicht geändert werden.",
     rotateRecoveryKeyBackupInvalid: "Prüfe das Format deines aktuellen Wiederherstellungsschlüssels und versuche es erneut.",
@@ -4408,7 +4409,7 @@ const apiTokenSettingsTranslations = { de: translated({
             signOutEverywhere: {
                 title: 'Überall abmelden',
                 subtitle: 'Dieses Konto auf allen Geräten abmelden.',
-                body: 'Dieses Konto wird in allen Browsern und auf allen Geräten abgemeldet. Geräte behalten bereits heruntergeladene Daten. Dein Wiederherstellungsschlüssel bleibt gleich.',
+                body: 'Dieses Konto wird in allen Browsern und auf allen Geräten abgemeldet. Geräte behalten bereits heruntergeladene Daten. Dein Wiederherstellungsschlüssel bleibt gleich. Geplante Workflows, die Happier auf Cloud-Computern startet, bleiben ausgesetzt, bis du ihre Auslöser erneut speicherst.',
                 revokeApiTokens: 'Auch alle API-Tokens widerrufen',
                 revokeApiTokensDescription: 'Skripte und Integrationen, die sie verwenden, funktionieren dann nicht mehr.',
                 confirm: 'Überall abmelden',

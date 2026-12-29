@@ -3456,7 +3456,8 @@ const zhHans: Copy = {
     keepEncryptionKeyAction: '保留密钥并继续',
     keepEncryptionKeyFailed: '无法更新此设备。请重试。',
     rotateRecoveryKey: "更换密钥",
-    rotateRecoveryKeyConsequence: "你将在所有设备上退出登录，包括此设备。你的机器需要重新配对，API 令牌和嵌入也将失效。",
+    rotateRecoveryKeyConsequence: "你将在所有设备上退出登录，包括此设备。你的机器需要重新配对，API 令牌和嵌入也将失效。 Happier 在云端电脑上启动的定时工作流会暂停，直到你重新保存它们的触发器。",
+    rotateRecoveryKeyOutcomeUnknown: "请保留两把恢复密钥，直到登录时确认哪一把可用。",
     rotateRecoveryKeyBackupDescription: "点击“我已保存”后，新的恢复密钥才会生效。在此之前，当前密钥仍可使用。",
     rotateRecoveryKeyFailed: "无法更换恢复密钥。",
     rotateRecoveryKeyBackupInvalid: "请检查当前恢复密钥的格式，然后重试。",
@@ -4300,7 +4301,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             signOutEverywhere: {
                 title: '在所有位置退出登录',
                 subtitle: '在所有设备上退出此帐户。',
-                body: '所有浏览器和设备都会退出此帐户。设备会保留已下载的数据，你的恢复密钥保持不变。',
+                body: '所有浏览器和设备都会退出此帐户。设备会保留已下载的数据，你的恢复密钥保持不变。 Happier 在云端电脑上启动的定时工作流会暂停，直到你重新保存它们的触发器。',
                 revokeApiTokens: '同时撤销所有 API 令牌',
                 revokeApiTokensDescription: '使用这些令牌的脚本和集成将停止工作。',
                 confirm: '在所有位置退出登录',

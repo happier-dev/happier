@@ -3477,7 +3477,8 @@ const zhHant: Copy = {
     keepEncryptionKeyAction: '保留金鑰並繼續',
     keepEncryptionKeyFailed: '無法更新此裝置。請再試一次。',
     rotateRecoveryKey: "更換金鑰",
-    rotateRecoveryKeyConsequence: "你將在所有裝置上登出，包括此裝置。你的機器需要重新配對，API 權杖和嵌入也將失效。",
+    rotateRecoveryKeyConsequence: "你將在所有裝置上登出，包括此裝置。你的機器需要重新配對，API 權杖和嵌入也將失效。 Happier 在雲端電腦上啟動的排程工作流程會暫停，直到你重新儲存它們的觸發條件。",
+    rotateRecoveryKeyOutcomeUnknown: "請保留兩把復原金鑰，直到登入時確認哪一把可用。",
     rotateRecoveryKeyBackupDescription: "點選「我已儲存」後，新的復原金鑰才會生效。在此之前，仍可使用目前的金鑰。",
     rotateRecoveryKeyFailed: "無法更換復原金鑰。",
     rotateRecoveryKeyBackupInvalid: "請檢查目前復原金鑰的格式，然後再試一次。",
@@ -4321,7 +4322,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
             signOutEverywhere: {
                 title: '在所有位置登出',
                 subtitle: '在所有裝置上登出此帳戶。',
-                body: '所有瀏覽器和裝置都會登出此帳戶。裝置會保留已下載的資料，你的復原金鑰維持不變。',
+                body: '所有瀏覽器和裝置都會登出此帳戶。裝置會保留已下載的資料，你的復原金鑰維持不變。 Happier 在雲端電腦上啟動的排程工作流程會暫停，直到你重新儲存它們的觸發條件。',
                 revokeApiTokens: '同時撤銷所有 API 權杖',
                 revokeApiTokensDescription: '使用這些權杖的指令碼和整合功能將停止運作。',
                 confirm: '在所有位置登出',
