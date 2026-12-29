@@ -4,13 +4,14 @@ import { Dimensions, Text } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   ReviewReviewerSelectionV1,
-  ReviewStepV1,
 } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { renderScreen } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { createReviewTryItStep, type ReviewDraftStep as ReviewStepV1 } from './reviewTryItDraft';
 import {
   ReviewStartSteps,
   type ReviewStartReviewerPresentation,
@@ -59,6 +60,7 @@ function Harness(
     initial: readonly ReviewStepV1[];
     transcriptAvailable?: boolean;
     focusInComposer?: boolean;
+    offersTryIt?: boolean;
     onSteps?: (steps: readonly ReviewStepV1[]) => void;
     onWhoDemandChange?: (demanded: boolean) => void;
   }>,
@@ -80,6 +82,7 @@ function Harness(
       )}
       transcriptAvailable={props.transcriptAvailable ?? false}
       focusInComposer={props.focusInComposer}
+      renderTryIt={props.offersTryIt ? stepIndex => <Text testID={`try-it:${stepIndex}`}>shared</Text> : undefined}
     />
   );
 }
@@ -297,6 +300,37 @@ describe('ReviewStartSteps', () => {
       (menu.props.onSelect as (id: string) => void)('remove');
     });
     expect(seen.at(-1)).toEqual([TWO_STEPS[0]]);
+    await screen.unmount();
+  });
+
+  it('offers one Try it step beside another review, with its own words and line', async () => {
+    const seen: (readonly ReviewStepV1[])[] = [];
+    const screen = await renderScreen(<Harness initial={[TWO_STEPS[0]!]} offersTryIt onSteps={steps => seen.push(steps)} />);
+    expect(screen.getTextContent()).toContain('Try it, or another review');
+    const add = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-add-step:list')!;
+    await screen.pressByTestIdAsync('review-start-add-step');
+    expect(add().props.open).toBe(true);
+    await act(async () => { add().props.onSelect('try'); });
+    expect(seen.at(-1)).toEqual([TWO_STEPS[0], createReviewTryItStep()]);
+    expect(screen.getTextContent()).toContain('Step 2 · Try it');
+    expect(screen.findHostByTestId('try-it:1')).not.toBeNull();
+    expect(screen.findHostByTestId('try-it:0')).toBeNull();
+    expect(add().props.items.map((item: { id: string }) => item.id)).toEqual(['verify', 'review']);
+    await screen.unmount();
+  });
+
+  it('becomes Run QA when the reviewers go, and takes a review back in front', async () => {
+    const seen: (readonly ReviewStepV1[])[] = [];
+    const tried = { ...createReviewTryItStep(), reviewers: [session('s1')] };
+    const screen = await renderScreen(<Harness initial={[TWO_STEPS[0]!, tried]} offersTryIt onSteps={steps => seen.push(steps)} />);
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-step:0:menu:list')!;
+    expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['remove']);
+    await act(async () => { menu.props.onSelect('remove'); });
+    expect(seen.at(-1)).toEqual([tried]);
+    expect(screen.findHostByTestId('review-start-step:0:header')).toBeNull();
+    expect(screen.getTextContent()).toContain('What to check');
+    await screen.pressByTestIdAsync('review-start-add-step');
+    expect(seen.at(-1)?.map(step => step.kind)).toEqual(['review', 'try']);
     await screen.unmount();
   });
 });

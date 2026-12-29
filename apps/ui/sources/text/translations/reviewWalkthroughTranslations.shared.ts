@@ -69,6 +69,39 @@ export type ReviewWalkthroughTranslations = {
         scopeRepositoryOnly: string;
         scopeChangesOnly: string;
         whoReviews: string;
+        tryIt: {
+            title: string;
+            who: string;
+            noTesters: string;
+            addLine: string;
+            addOrReview: string;
+            line: (params: Readonly<{ app: string | null; address: string; signIn: string | null }>) => string;
+            chooseApp: string;
+            everyTesterTitle: string;
+            everyTesterLine: string;
+            app: string;
+            anotherAddress: string;
+            address: string;
+            addressInvalid: string;
+            notReady: string;
+            signInAs: string;
+            noSignIn: string;
+            savedSignInGone: string;
+            browser: string;
+            browserSizes: string;
+            sizeCount: (params: Count) => string;
+            phone: string;
+            smallPhone: string;
+            tablet: string;
+            laptop: string;
+            desktop: string;
+            whatToTry: string;
+            whatToCheck: string;
+            whatToCheckPlaceholder: string;
+            description: string;
+            runQa: string;
+            runQaDescription: (params: Readonly<{ machine: string | null }>) => string;
+        };
         step: (params: Readonly<{ n: number; title: string }>) => string;
         kindReview: string;
         kindVerify: string;
@@ -464,6 +497,39 @@ export const en: ReviewWalkthroughTranslations = {
         scopeRepositoryOnly: 'Whole repository only. Start it from a Hunt.',
         scopeChangesOnly: 'Reviews changes, not the whole repository.',
         whoReviews: 'Who reviews',
+        tryIt: {
+            title: 'Try it',
+            who: 'Who tries it',
+            noTesters: 'No testers yet',
+            addLine: 'Testers use your app and report what works',
+            addOrReview: 'Try it, or another review',
+            line: ({ app, address, signIn }) => `Try ${app ? `${app} on ${address}` : address}${signIn ? `, signed in as ${signIn}` : ', with no sign-in'}`,
+            chooseApp: 'Choose the app to try',
+            everyTesterTitle: 'What every tester uses',
+            everyTesterLine: 'The same app and sign-in for everyone in Try it.',
+            app: 'App',
+            anotherAddress: 'Another address…',
+            address: 'Address',
+            addressInvalid: 'Enter a web address, such as localhost:5173',
+            notReady: 'Choose the app the testers try',
+            signInAs: 'Sign in as',
+            noSignIn: 'No sign-in',
+            savedSignInGone: 'Saved sign-in not found',
+            browser: 'Browser',
+            browserSizes: 'Browser sizes',
+            sizeCount: ({ count }) => `${count} ${count === 1 ? 'size' : 'sizes'}`,
+            phone: 'Phone',
+            smallPhone: 'Small phone',
+            tablet: 'Tablet',
+            laptop: 'Laptop',
+            desktop: 'Desktop',
+            whatToTry: 'What to try',
+            whatToCheck: 'What to check',
+            whatToCheckPlaceholder: 'Renaming a saved filter keeps its results',
+            description: 'Reviewers read the changes, testers try them on your Machine, and both report here.',
+            runQa: 'Run QA',
+            runQaDescription: ({ machine }) => machine ? `Testers try the changes on ${machine} and report what passed, with a recording.` : 'Testers try the changes and report what passed, with a recording.',
+        },
         step: ({ n, title }) => `Step ${n} · ${title}`,
         kindReview: 'Review the changes',
         kindVerify: 'Double-check',

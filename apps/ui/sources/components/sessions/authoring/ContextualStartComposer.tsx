@@ -333,7 +333,7 @@ function WhoFactButton(props: Omit<React.ComponentProps<typeof SelectionListTile
  * under the list.
  * Change opens that recipe there too and sets the question aside until it closes.
  */
-export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, presentationKey, whoCommandScope, choice = 'multiple', form = 'full' }: Readonly<{
+export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, added, presentationKey, whoCommandScope, choice = 'multiple', form = 'full' }: Readonly<{
     model: ContextualStartComposerModel;
     /**
      * `short` (lab T3-A): a few mixed rows, each naming its kind, as a list until the person sets tiles; the search,
@@ -358,6 +358,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     whoContent?: React.ReactNode;
     whoAccessory?: Readonly<{ label: string; render: (close: () => void) => React.ReactNode }>;
     details?: ReadonlyMap<string, () => React.ReactNode>;
+    /** The host's own options of an agent the person added: said on its line and drawn over its recipe. */
+    added?: Readonly<{ line: (index: number, recipe: string) => string; render: (index: number) => React.ReactNode }>;
 }>) {
     const { theme } = useUnistyles();
     const { source } = model;
@@ -407,6 +409,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     // once, so the list's own rows can carry them.
     const addedSelections = React.useMemo(() => (participants?.input.selected ?? [])
         .filter((selection): selection is ModelSelection => selection.kind === 'model'), [participants?.input.selected]);
+    const latestAdded = React.useRef(addedSelections);
+    latestAdded.current = addedSelections;
     const addedServerId = addedSelections[0]?.launch.executionTarget.serverId ?? null;
     const addedLabels = useExecutableParticipantLabels(addedSelections, addedServerId, addedSelections.length > 0);
     const addedMachines = useMachineListForServer(addedServerId ?? '', addedSelections.length > 0);
@@ -415,11 +419,11 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         const agentSections = model.rootStep.sections.filter(section => categoryOf.get(section.id) !== 'person');
         const peopleSections = model.rootStep.sections.filter(section => categoryOf.get(section.id) === 'person');
         // Agents the person added lead the list, checked, their recipe as the row's line and Change at its end.
-        const added = addedSelections;
-        const addedOptions: SelectionListOption[] = added.map((selection, index) => {
+        const addedOptions: SelectionListOption[] = addedSelections.map((selection, index) => {
             const { launch } = selection;
             const shown = resolveExecutableModelParticipantDisplay(launch, addedMachines ?? []);
-            const recipeSummary = formatRecipeSummary(launch, addedMachines ?? []);
+            const recipe = formatRecipeSummary(launch, addedMachines ?? []);
+            const recipeSummary = added?.line(index, recipe) ?? recipe;
             return {
                 id: `who:added:${index}`,
                 icon: <SessionAgentCatalogIdentityIcon agentId={shown.agentId ?? launch.agentTarget.identity.localId}
@@ -437,7 +441,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                         accessibilityLabel={t('common.change')}
                         disabled={busy || openRecipe !== null}
                         onPress={() => { openOptions(`who:added:${index}`); setRecipe('change');
-                            editModel?.(selection, next => onReplace?.(selection, next)); }} /></View>,
+                            // The host's own options can change this agent while its recipe is open.
+                            editModel?.(selection, next => onReplace?.(latestAdded.current[index] ?? selection, next)); }} /></View>,
             };
         });
         const addRow = addAgent ? whoAddAgentOption({ testID: hostAddAgent?.testID, color: theme.colors.text.secondary, short,
@@ -566,7 +571,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             sections: [...chosenFirst(lead),
                 ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
                 commandSection] }, selectedIds };
-    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);
@@ -666,10 +671,11 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             {/* Add an agent opens its recipe here, under the list. */}
             {openRecipe === 'change' ? null : editor}
             {/* A tile's options (its setup, its fix, a chosen agent's recipe) hang from its fact line. */}
-            <AgentInputContentPopover open={optionsOpen} anchorRef={optionsAnchorRef}
+            <AgentInputContentPopover open={optionsOpen} anchorRef={optionsAnchorRef} anchor="field"
                 testID="contextual-start-options.popover" onRequestClose={closeOptions}
                 header={{ title: optionsLabel, placement: 'label' }} keyboardShouldPersistTaps="handled"
-                content={() => openRecipe === 'change' ? editor : detailId ? details?.get(detailId)?.() : null} />
+                content={() => openRecipe === 'change' ? <>{optionsId?.startsWith('who:added:')
+                    ? added?.render(Number(optionsId.slice('who:added:'.length))) : null}{editor}</> : detailId ? details?.get(detailId)?.() : null} />
             {/* Its menu stands on the shared anchored popover's own surface, hanging from the field. */}
             {whoAccessory ? <AgentInputContentPopover open={accessoryOpen} anchorRef={accessoryAnchorRef} anchor="field"
                 testID="contextual-start-who-accessory.popover" onRequestClose={closeAccessory}

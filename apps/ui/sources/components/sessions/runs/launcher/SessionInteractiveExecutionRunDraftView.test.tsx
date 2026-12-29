@@ -59,6 +59,7 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { ReviewTryItApp } from '@/components/reviews/start/ReviewTryItApp';
 import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -5018,10 +5019,44 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(text).toContain('runPage.launcher.descriptions.review(folder=agentStart.thisFolder)');
         expect(text).not.toContain('ae25695df0afc126');
     });
+    const addReviewStep = async (kind: 'review' | 'verify' | 'try') => {
+        await screen.pressByTestIdAsync('review-start-add-step');
+        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-add-step:list')!;
+        await act(async () => { menu.props.onSelect(kind); });
+        await settle();
+    };
+    it('keeps a Try it step and its app when the draft reopens, and starts what it shows', async () => {
+        // A Session keeps its start draft; a Review started without one begins anew.
+        await mount({ intent: 'review' });
+        await reviewers(['claude']);
+        await addReviewStep('try');
+        const whoLists = () => screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who');
+        const codex = (whoLists()[1]!.props.rootStep.sections as readonly SelectionListSectionDescriptor[])
+            .flatMap(section => section.kind === 'static' ? section.options : []).find(row => row.testID === 'contextual-start-agent:codex')!;
+        await act(async () => { codex.onSelect!(); });
+        await settle();
+        // Nothing runs and no address was typed, so the start says what is missing.
+        expect(startFoot()).toBe(t('reviewWalkthrough.start.tryIt.notReady'));
+        await act(async () => { screen.findByType(ReviewTryItApp).props.onAppChange('http://localhost:5173/'); });
+        await settle();
+        await screen.unmount();
+
+        await mount({ intent: 'review' });
+        // Later steps reopen folded.
+        await waitFor(() => expect(screen.findByTestId('review-start-step:1:header')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-start-step:1:header');
+        await waitFor(() => expect(screen.findByType(ReviewTryItApp).props.appUrl).toBe('http://localhost:5173/'));
+        expect([...whoLists().at(-1)!.props.selection.selectedIds]).toHaveLength(1);
+        await send('Check the rename');
+        expect(relayedReviewStarts).toMatchObject([{ steps: [
+            { kind: 'review', reviewers: [{ kind: 'engine', engineId: 'claude' }] },
+            { kind: 'try', reviewers: [{ kind: 'model' }], tryIt: { app: { url: 'http://localhost:5173/' }, targets: [{ targetId: 'laptop', kind: 'browser' }] } },
+        ] }]);
+    });
     it('authors independent review steps in the live launcher and retains them when folded', async () => {
         await mount({ intent: 'review' });
         await reviewers(['claude']);
-        await screen.pressByTestIdAsync('review-start-add-step');
+        await addReviewStep('verify');
         expect(screen.findByTestId('review-start-step:1:header')).not.toBeNull();
         const lists = screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who');
         expect(lists).toHaveLength(2);

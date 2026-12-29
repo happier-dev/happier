@@ -2,6 +2,7 @@ import * as React from 'react';
 import { matchReviewEngineInventoryIdV1, selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { compileReviewTryItStep, isReviewTryItStep, withoutReviewTesterTargets, type ReviewDraftStep } from '@/components/reviews/start/reviewTryItDraft';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { joinList } from '@/utils/text/joinList';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
@@ -13,7 +14,6 @@ import {
     type ReviewEngineReviewerSelectionV1,
     type ReviewReviewerSelectionInputV1,
     type ReviewReviewerSelectionV1,
-    type ReviewStepV1,
 } from '@happier-dev/protocol/reviews/reviewStart';
 
 const configurationKeys = Object.keys(ReviewEngineReviewerSelectionV1Schema.shape)
@@ -107,8 +107,8 @@ export function useReviewLauncherEngineConfiguration(input: Record<string, unkno
 }
 
 /** Steps are authored by ReviewStartSteps; empty focus inherits the submitted request. */
-export function readReviewLauncherSteps(input: Record<string, unknown>): readonly ReviewStepV1[] {
-    return Array.isArray(input.steps) ? input.steps as ReviewStepV1[]
+export function readReviewLauncherSteps(input: Record<string, unknown>): readonly ReviewDraftStep[] {
+    return Array.isArray(input.steps) ? input.steps as ReviewDraftStep[]
         : [{ kind: 'review', reviewers: readReviewLauncherReviewers(input), instructions: '' }];
 }
 
@@ -209,14 +209,45 @@ export function updateReviewLauncherStepInput(input: Record<string, unknown>, st
     return { ...input, steps: next, reviewers: next[0]?.reviewers ?? [] };
 }
 
+/** Run QA: testers alone, with no reviewer before them. */
+export function reviewLauncherRunsOnlyTryIt(input: Record<string, unknown>): boolean {
+    return readReviewLauncherSteps(input).every(isReviewTryItStep);
+}
+
+/** Where an authored step stands in the start itself, which leaves out a Try it step nobody tries. */
+export function reviewLauncherStartStepIndex(input: Record<string, unknown>, stepIndex: number): number {
+    return readReviewLauncherSteps(input).slice(0, stepIndex).filter(step => !isReviewTryItStep(step) || step.reviewers.length > 0).length;
+}
+
+/** Some tester would start with no address to open. */
+export function reviewLauncherNeedsTryItApp(input: Record<string, unknown>, shownAppUrl: string | null): boolean {
+    return readReviewLauncherSteps(input).some(step => isReviewTryItStep(step) && step.reviewers.length > 0
+        && !step.tryIt.app && shownAppUrl === null);
+}
+
+/** The app the sheet names by itself becomes the start's own, so what starts (or is saved) is what was shown. */
+export function settleReviewLauncherTryItApp(input: Record<string, unknown>, shownAppUrl: string | null): Record<string, unknown> {
+    if (!shownAppUrl || !readReviewLauncherSteps(input).some(isReviewTryItStep)) return input;
+    return { ...input, steps: readReviewLauncherSteps(input).map(step => isReviewTryItStep(step)
+        ? { ...step, tryIt: { app: { url: shownAppUrl }, ...step.tryIt } } : step) };
+}
+
 export function compileReviewLauncherInput(input: Record<string, unknown>, instructions: string,
     sourceSession: Readonly<{ serverId: string; sessionId: string }> | null,
 ): Record<string, unknown> {
-    const { steps: _steps, outputs, ...rest } = input;
-    const steps = readReviewLauncherSteps(input).map(step => ({ ...step, instructions: step.instructions.trim() || instructions }));
-    return { ...rest, ...(Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
-        reviewers: steps[0]?.reviewers ?? [],
-        ...(steps.length > 1 ? { steps } : {}),
+    const { steps: _steps, outputs, then, ...rest } = input;
+    const steps = readReviewLauncherSteps(input).flatMap((step): ReviewDraftStep[] => {
+        if (!isReviewTryItStep(step)) return [{ ...step, instructions: step.instructions.trim() || instructions }];
+        const tried = compileReviewTryItStep(step, { appUrl: null, instructions });
+        return tried ? [tried] : [];
+    });
+    // Run QA asks neither what follows the findings nor for a walkthrough, so neither is sent.
+    const reviews = !reviewLauncherRunsOnlyTryIt(input);
+    return { ...rest, ...(reviews && then !== undefined ? { then } : {}),
+        ...(reviews && Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
+        // Only a step has targets; the start's own roster names the same people without them.
+        reviewers: (steps[0]?.reviewers ?? []).map(withoutReviewTesterTargets),
+        ...(steps.length > 1 || steps.some(isReviewTryItStep) ? { steps } : {}),
         ...(sourceSession && steps.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person'
             && reviewer.includeSessionTranscript === true)) ? { sourceSession } : {}),
     };

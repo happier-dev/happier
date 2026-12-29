@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ReviewStartInputSchema, type ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { applyExecutionRunChildSelection, selectReviewLauncherRunner, setExecutionRunOptionValue } from './executionRunChildChoice';
-import { compileReviewLauncherInput, readReviewLauncherCostConsents, updateReviewLauncherEngineConfiguration, updateReviewLauncherStepInput, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, selectReviewLauncherEngines } from './reviewLauncherSelection';
+import { createReviewTryItStep, setReviewTesterSizes } from '@/components/reviews/start/reviewTryItDraft';
+import { compileReviewLauncherInput, reviewLauncherNeedsTryItApp, reviewLauncherStartStepIndex, settleReviewLauncherTryItApp, readReviewLauncherCostConsents, updateReviewLauncherEngineConfiguration, updateReviewLauncherStepInput, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, selectReviewLauncherEngines } from './reviewLauncherSelection';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
 
 describe('review launcher submission', () => {
@@ -171,5 +172,33 @@ describe('review launcher submission', () => {
         const parsed = ReviewStartInputSchema.parse(compileReviewLauncherInput({ reviewers: [{ kind: 'engine', engineId: 'claude' }], outputs: [] }, 'Inspect', null));
         expect(parsed.steps).toBeUndefined();
         expect(parsed.sourceSession).toBeUndefined();
+    });
+    const tester = (sessionId: string) => ({ kind: 'session' as const, session: { serverId: 'home', sessionId } });
+    const review = { kind: 'review' as const, reviewers: [{ kind: 'engine' as const, engineId: 'claude' }], instructions: '' };
+    it('starts testers with the app the sheet showed and the sizes each one was given', () => {
+        const tried = setReviewTesterSizes({ ...createReviewTryItStep(), reviewers: [tester('a'), tester('b')] }, 1, ['phone']);
+        const input = { reviewers: review.reviewers, steps: [review, tried] };
+        expect(reviewLauncherNeedsTryItApp(input, null)).toBe(true);
+        const parsed = ReviewStartInputSchema.parse(compileReviewLauncherInput(
+            settleReviewLauncherTryItApp(input, 'http://localhost:5173/'), 'Inspect', null));
+        expect(parsed.steps).toMatchObject([{ kind: 'review' }, { kind: 'try', instructions: 'Inspect',
+            reviewers: [{ targetIds: ['laptop'] }, { targetIds: ['phone'] }],
+            tryIt: { app: { url: 'http://localhost:5173/' }, targets: [
+                { targetId: 'phone', viewport: { width: 412, height: 839 } }, { targetId: 'laptop', viewport: { width: 1280, height: 800 } }] } }]);
+    });
+    it('leaves out a Try it step nobody tries, and keeps the later step’s place', () => {
+        const input = { reviewers: review.reviewers, steps: [review, createReviewTryItStep(), { ...review, kind: 'verify' }] };
+        expect(reviewLauncherNeedsTryItApp(input, null)).toBe(false);
+        expect(ReviewStartInputSchema.parse(compileReviewLauncherInput(input, 'Inspect', null)).steps?.map(step => step.kind)).toEqual(['review', 'verify']);
+        expect(reviewLauncherStartStepIndex(input, 2)).toBe(1);
+        expect(ReviewStartInputSchema.parse(compileReviewLauncherInput({ steps: input.steps.slice(0, 2) }, 'Inspect', null)).steps).toBeUndefined();
+    });
+    it('runs QA as Try it alone, without what its sheet does not ask', () => {
+        const tried = setReviewTesterSizes({ ...createReviewTryItStep(), reviewers: [tester('a'), tester('b')], instructions: 'Rename a filter' }, 0, ['phone', 'tablet']);
+        const parsed = ReviewStartInputSchema.parse(compileReviewLauncherInput(settleReviewLauncherTryItApp(
+            { steps: [tried], then: 'fix', outputs: ['walkthrough'] }, 'http://localhost:5173/'), 'Inspect', null));
+        expect(parsed).toMatchObject({ instructions: 'Rename a filter', reviewers: [tester('a'), tester('b')], steps: [{ kind: 'try' }] });
+        expect(parsed.then).toBeUndefined();
+        expect(parsed.outputs).toBeUndefined();
     });
 });

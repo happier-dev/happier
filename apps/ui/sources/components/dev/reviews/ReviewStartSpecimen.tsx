@@ -1,12 +1,20 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type {
-  ReviewReviewerSelectionV1,
-  ReviewStepV1,
-} from '@happier-dev/protocol/reviews/reviewStart';
+import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { presentReviewImplementationDestination } from '@/components/reviews/detail/ReviewImplementationOptions';
+import { describeReviewTester, ReviewTesterOptions } from '@/components/reviews/start/ReviewTesterOptions';
+import { ReviewTryItApp } from '@/components/reviews/start/ReviewTryItApp';
+import {
+  createReviewTryItStep,
+  isReviewTryItStep,
+  readReviewTesterSizes,
+  setReviewTesterSizes,
+  withoutReviewTesterTargets,
+  type ReviewDraftStep,
+  type ReviewTryItStep,
+} from '@/components/reviews/start/reviewTryItDraft';
 import { ReviewStartOptions } from '@/components/reviews/start/ReviewStartOptions';
 import { ReviewStartSubject, type ReviewStartSubjectValue } from '@/components/reviews/start/ReviewStartSubject';
 import {
@@ -152,13 +160,26 @@ function withoutTranscript(
   reviewer: ReviewReviewerSelectionV1,
 ): ReviewReviewerSelectionV1 {
   if (reviewer.kind === 'person') return reviewer;
-  const { includeSessionTranscript: _drop, ...rest } = reviewer;
+  const rest = Object.assign({}, withoutReviewTesterTargets(reviewer));
+  if (rest.kind !== 'person') delete rest.includeSessionTranscript;
   return rest;
 }
 
 const pick = (...ids: string[]) =>
   ids.map((id) => FIXTURES.find((fixture) => fixture.id === id)!.reviewer);
-const SCENES: Readonly<Record<string, readonly ReviewStepV1[]>> = {
+/** Two testers with sizes of their own (lab qa-1216 `start:twoqa`, `start:twopop`). */
+const SPECIMEN_TRY_IT: ReviewTryItStep = setReviewTesterSizes({ ...createReviewTryItStep(), reviewers: pick('claude', 'codex') }, 1, ['phone']);
+const SPECIMEN_SERVICES = [
+  { url: 'http://localhost:5173/', name: 'ledger-web' },
+  { url: 'http://localhost:4000/', name: 'ledger-api' },
+] as const;
+const SPECIMEN_SIGN_INS = [{ profileId: 'ledger-dev', name: 'ledger-dev' }] as const;
+
+const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
+  'try-it': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }, SPECIMEN_TRY_IT],
+  'try-it-offered': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
+  'try-it-no-app': [{ kind: 'review', reviewers: pick('claude'), instructions: '' }, { ...createReviewTryItStep(), reviewers: pick('codex') }],
+  'run-qa': [{ ...SPECIMEN_TRY_IT, instructions: 'Renaming a saved filter keeps its results' }],
   sheet: [
     { kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' },
     {
@@ -184,6 +205,10 @@ const SCENES: Readonly<Record<string, readonly ReviewStepV1[]>> = {
     },
     { kind: 'review', reviewers: pick('mika'), instructions: '' },
   ],
+  'shared-checkers': [
+    { kind: 'review', reviewers: pick('deepsec'), instructions: '' },
+    { kind: 'verify', reviewers: pick('claude', 'codex'), instructions: '', shareFindings: true },
+  ],
   'count-stopped': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   'count-error': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   'option-defaults': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
@@ -197,6 +222,7 @@ const SCENES: Readonly<Record<string, readonly ReviewStepV1[]>> = {
   ],
 };
 
+const TESTERS_ADMISSIBLE: ContextualStartAdmissibleSet = { who: ['session', 'bot'], machine: 'fixed', folder: 'fixed' };
 const ADMISSIBLE: ContextualStartAdmissibleSet = {
   who: ['session', 'bot', 'person', 'engine'],
   machine: 'fixed',
@@ -228,14 +254,22 @@ const SPECIMEN_OPTION_PROFILE = {
 /** One step's Who list: the shared composer over fixture rows, its checks bound to the step's reviewers. */
 function SpecimenWho(
   props: Readonly<{
-    step: ReviewStepV1;
+    step: ReviewDraftStep;
     showOptionDefaults: boolean;
+    onTesterSizes: (tester: number, sizes: ReturnType<typeof readReviewTesterSizes>) => void;
     onToggle: (reviewer: ReviewReviewerSelectionV1) => void;
   }>,
 ) {
   const [query, setQuery] = React.useState('');
   const [options, setOptions] = React.useState<Record<string, unknown>>({ limit: 20 });
-  const { step, onToggle } = props;
+  const { step, onToggle, onTesterSizes } = props;
+  const testers = new Map(isReviewTryItStep(step) ? step.reviewers.flatMap((reviewer, index) => {
+    const id = fixtureFor(reviewer)?.id;
+    return id ? [[id, index] as const] : [];
+  }) : []);
+  const testerDetails = isReviewTryItStep(step) ? new Map([...testers].map(([id, index]) => [id, () => <ReviewTesterOptions
+    testID={`review-start-tester:${index}:sizes`} sizes={readReviewTesterSizes(step, index)}
+    onSizesChange={sizes => onTesterSizes(index, sizes)} />] as const)) : undefined;
   const source = React.useMemo<ContextualStartSource>(() => {
     const selected = new Set(
       step.reviewers
@@ -245,7 +279,8 @@ function SpecimenWho(
     const option = (fixture: Fixture): SelectionListOption => ({
       id: fixture.id,
       label: fixture.name,
-      subtitle: fixture.line,
+      subtitle: isReviewTryItStep(step) && testers.has(fixture.id)
+        ? describeReviewTester(fixture.name === 'Codex' ? 'GPT-6 Sol' : 'Sonnet 5', readReviewTesterSizes(step, testers.get(fixture.id)!)) : fixture.line,
       icon: fixture.mark(),
       // An engine that can't run yet is offered with its reason, never chosen (the host's unavailable rule).
       ...(fixture.warning ? { disabled: true } : { onSelect: () => onToggle(fixture.reviewer) }),
@@ -275,16 +310,16 @@ function SpecimenWho(
       search: { value: query, onChange: setQuery },
       where: null,
     };
-  }, [onToggle, query, step.reviewers]);
-  const model = useContextualStartComposer(source, ADMISSIBLE);
+  }, [onToggle, query, step]);
+  const model = useContextualStartComposer(source, isReviewTryItStep(step) ? TESTERS_ADMISSIBLE : ADMISSIBLE);
   return (
     <ContextualStartComposerBody
       model={model}
-      whoLabel={t('reviewWalkthrough.start.whoReviews')}
+      whoLabel={t(isReviewTryItStep(step) ? 'reviewWalkthrough.start.tryIt.who' : 'reviewWalkthrough.start.whoReviews')}
       question={null}
       details={props.showOptionDefaults ? new Map([['deepsec', () => <ExecutionRunProfileOptionFields
         profile={SPECIMEN_OPTION_PROFILE} options={options} editable
-        onPatch={setOptions} onUseDefaults={() => setOptions({})} />]]) : undefined}
+        onPatch={setOptions} onUseDefaults={() => setOptions({})} />]]) : testerDetails}
     />
   );
 }
@@ -312,16 +347,18 @@ const noop = () => {};
 
 function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: string | null }>) {
   const gutterPx = useFlowSheetGutterPx();
-  // The start's footer (lab r16): Cancel, Save as workflow and the one primary; nothing starts here.
-  useModalCardChrome(props.setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(),
-    footer: <ModalCardFooterActions cancel={{ onPress: props.onClose }}>
-      <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>
-      <RoundButton title={t('runPage.launcher.start.review', { count: 1 })} onPress={noop} />
-    </ModalCardFooterActions> }), [props.onClose]));
   const scene = props.scene && SCENES[props.scene] ? props.scene : 'sheet';
-  const [steps, setSteps] = React.useState<readonly ReviewStepV1[]>(
+  const [steps, setSteps] = React.useState<readonly ReviewDraftStep[]>(
     SCENES[scene]!,
   );
+  const offersTryIt = scene.startsWith('try-it') || scene === 'run-qa';
+  const kind = steps.every(isReviewTryItStep) ? 'qa' : steps.some(isReviewTryItStep) ? 'reviewAndTry' : 'review';
+  // The start's footer (lab r16): Cancel, Save as workflow and the one primary; nothing starts here.
+  useModalCardChrome(props.setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(undefined, { kind, machine: 'MacBook Pro' }),
+    footer: <ModalCardFooterActions cancel={{ onPress: props.onClose }}>
+      <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>
+      <RoundButton title={kind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQa') : t('runPage.launcher.start.review', { count: 1 })} onPress={noop} />
+    </ModalCardFooterActions> }), [kind, props.onClose]));
   const [then, setThen] = React.useState<'report' | 'fix'>('report');
   const [subject, setSubject] = React.useState<ReviewStartSubjectValue>('uncommitted');
   const [walkthrough, setWalkthrough] = React.useState(false);
@@ -355,15 +392,19 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
     },
     [],
   );
+  const updateTryIt = React.useCallback((stepIndex: number, change: (step: ReviewTryItStep) => ReviewTryItStep) =>
+    setSteps(latest.current.map((step, index) => index === stepIndex && isReviewTryItStep(step) ? change(step) : step)), []);
+  const services = scene === 'try-it-no-app' ? [] : SPECIMEN_SERVICES;
   const renderWho = React.useCallback(
     (stepIndex: number) => (
       <SpecimenWho
         step={latest.current[stepIndex]!}
         showOptionDefaults={scene === 'option-defaults'}
+        onTesterSizes={(tester, sizes) => updateTryIt(stepIndex, step => setReviewTesterSizes(step, tester, sizes))}
         onToggle={(reviewer) => toggleReviewer(stepIndex, reviewer)}
       />
     ),
-    [scene, toggleReviewer],
+    [scene, toggleReviewer, updateTryIt],
   );
   const hasDeepSec = steps.some((step) =>
     step.reviewers.some(
@@ -374,16 +415,23 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
 
   return (
       <View testID="review-start-specimen-body" style={[styles.body, { paddingHorizontal: gutterPx }]}>
-        <ReviewStartSubject options={['uncommitted', 'committed']} value={subject} onChange={setSubject}
+        <ReviewStartSubject onlyTried={kind === 'qa'} options={['uncommitted', 'committed']} value={subject} onChange={setSubject}
           changes={SPECIMEN_SUBJECT_CHANGES} />
         <ReviewStartSteps
           steps={steps}
           onStepsChange={setSteps}
           presentReviewer={present}
           renderWho={renderWho}
+          renderTryIt={offersTryIt ? (stepIndex, step) => <ReviewTryItApp testID="review-start-try-it" services={services} signIns={SPECIMEN_SIGN_INS}
+            appUrl={step.tryIt.app?.url ?? services[0]?.url ?? null} signInId={step.tryIt.signIn?.profileId ?? null}
+            onAppChange={url => updateTryIt(stepIndex, value => ({ ...value, tryIt: { ...value.tryIt, app: { url } } }))}
+            onSignInChange={profileId => updateTryIt(stepIndex, value => {
+              const { signIn: _previous, ...tryIt } = value.tryIt;
+              return { ...value, tryIt: profileId ? { ...tryIt, signIn: { profileId } } : tryIt };
+            })} /> : undefined}
           transcriptAvailable
         />
-        <ReviewStartOptions
+        {kind === 'qa' ? null : <ReviewStartOptions
           then={then}
           onThenChange={setThen}
           walkthrough={walkthrough}
@@ -403,7 +451,7 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
                 }]
               : []
           }
-        />
+        />}
       </View>
   );
 }

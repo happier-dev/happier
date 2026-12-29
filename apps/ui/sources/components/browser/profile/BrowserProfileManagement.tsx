@@ -24,6 +24,8 @@ import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { HappyError } from '@/utils/errors/errors';
 
+import { readSavedBrowserProfiles } from './readSavedBrowserProfiles';
+
 export type BrowserProfileManagementModel = Readonly<{
     actions: Pick<ReturnType<typeof useMountedActionExecution>, 'executeValue' | 'ready'>;
     source: Readonly<{
@@ -80,10 +82,7 @@ export function BrowserProfileManagement(props: Readonly<{
     const [failed, setFailed] = React.useState<ReturnType<typeof presentActionExecutionFailure> | null>(null);
     const refresh = useEventCallback(async () => {
         try {
-            const result = PUBLIC_ACTION_OUTPUT_SCHEMAS['browser.profile.list'].parse(
-                await executeValue('browser.profile.list', { machineId: source.machineId }, operation));
-            if (result.status !== 'ready') throw new HappyError(result.code, false, { code: result.code });
-            setProfiles(result.profiles);
+            setProfiles(await readSavedBrowserProfiles(executeValue, source.machineId));
             setFailed(null);
         } catch (error) {
             setFailed(error instanceof HappyError && error.code
