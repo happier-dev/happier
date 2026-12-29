@@ -747,6 +747,7 @@ export async function runCliAccountServiceSetupEntry(
   const continueMachineAndService: CliAccountServiceHomeEntryPorts['continueMachineAndService'] = input.continueMachineAndService
     ?? (async () => ({ kind: 'failed' as const }));
 
+  const target = { endpoint: service.endpoint, expectedServerIdentityId: service.serverIdentityId };
   const authenticateExactMethod: CliAccountServiceHomeEntryPorts['authenticateExactMethod'] = async ({ method, key, signal, timeoutMs }) => {
     const auth = await session.authenticate({
       service,
@@ -796,7 +797,8 @@ export async function runCliAccountServiceSetupEntry(
       const outcome = typeof auth.error === 'object' && auth.error !== null && 'outcome' in auth.error
         ? (auth.error as { outcome?: unknown }).outcome
         : null;
-      if (outcome === RestrictedMachineRecoveryKeySignInError.code || outcome === 'key_required' || outcome === 'account-not-found' || outcome === 'signup-disabled') return { kind: outcome };
+      if (outcome === 'key_required') return { kind: 'key_required', service: target };
+      if (outcome === RestrictedMachineRecoveryKeySignInError.code || outcome === 'account-not-found' || outcome === 'signup-disabled') return { kind: outcome };
       if (outcome === 'update_required') return { kind: 'update_required' };
       if (outcome === 'account_service_unavailable') return { kind: 'account_service_unavailable' };
       if (outcome === 'identity_mismatch') return { kind: 'identity_mismatch' };
@@ -807,7 +809,6 @@ export async function runCliAccountServiceSetupEntry(
     return { kind: 'authenticated', target: service, credential: auth.credential };
   };
 
-  const target = { endpoint: service.endpoint, expectedServerIdentityId: service.serverIdentityId };
   const waitOptions = {
     ...(input.signal ? { signal: input.signal } : {}),
     ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),

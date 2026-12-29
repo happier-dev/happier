@@ -86,11 +86,12 @@ describe('runCliAccountServiceHomeEntry', () => {
 
   it('returns key_required without attempting authentication when the selected key method has no key', async () => {
     const ports = createPorts();
+    const service = { endpoint: 'https://accounts.example', expectedServerIdentityId: 'account-service-1' };
 
     await expect(runCliAccountServiceHomeEntry({
-      service: { endpoint: 'https://accounts.example' },
+      service,
       method: { kind: 'key' },
-    }, ports)).resolves.toEqual({ kind: 'key_required' });
+    }, ports)).resolves.toEqual({ kind: 'key_required', service });
 
     expect(ports.authenticateExactMethod).not.toHaveBeenCalled();
     expect(ports.runDirectoryJourney).not.toHaveBeenCalled();

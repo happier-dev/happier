@@ -1,6 +1,6 @@
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
-import { USAGE } from './serviceHelp';
+import { describeAccountServiceKeyRequired, USAGE } from './serviceHelp';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 
 import { resolveCliSelectedAccountServicePresentation } from '@/auth/accountService/cliAccountServicePresentation';
@@ -33,7 +33,7 @@ function describeUnfinishedSignIn(outcome: Exclude<CliAccountServiceSetupEntryOu
     case RestrictedMachineRecoveryKeySignInError.code:
       return RestrictedMachineRecoveryKeySignInError.message;
     case 'key_required':
-      return 'That account needs its account key to sign in on this computer.';
+      return describeAccountServiceKeyRequired(outcome.service.endpoint);
     case 'signup-disabled':
       return 'This sign-in service does not allow creating an account with that method.';
     case 'account-not-found':

@@ -2272,6 +2272,90 @@ describe('production CLI Account Service approval continuation', () => {
     });
   });
 
+  it('carries the chosen service from an encrypted browser return into account-key sign-in', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-browser-return-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    const ready = readyAccountServiceFeatures(accountService);
+    fetchServerFeaturesSnapshotMock.mockResolvedValue({
+      ...ready,
+      features: { ...ready.features, capabilities: {
+        ...ready.features.capabilities,
+        auth: { ...ready.features.capabilities.auth, methods: [
+          { id: 'github', actions: [{ id: 'login', enabled: true, mode: 'keyless' }] },
+          ...ready.features.capabilities.auth.methods,
+        ] },
+        oauth: { providers: { github: { configured: true, enabled: true } } },
+      } },
+    });
+    promptMultipleChoiceMock.mockResolvedValueOnce('provider:github:login:keyless');
+    const requests: URL[] = [];
+    const keyToken = createJwtWithSub('account-1', 'account-key-sign-in');
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      requests.push(url);
+      if (url.pathname === '/v1/auth/external/github/params') {
+        return Response.json({
+          url: 'https://provider.example.test/authorize',
+          purpose: 'account_directory', credentialTarget: 'account_directory',
+          endpointUrl: accountService.endpoint, endpointServerIdentityId: accountService.serverIdentityId,
+          canonicalServerUrl: accountService.canonicalServerUrl,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
+      if (url.pathname === '/v1/auth/external/github/finalize-keyless') {
+        return Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+      }
+      if (url.pathname === '/v1/auth/account-directory/challenge') {
+        return Response.json({
+          challengeId: 'directory-challenge', nonce: 'bm9uY2U',
+          audience: { origin: accountService.endpoint, serverIdentityId: accountService.serverIdentityId },
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
+      if (url.pathname === '/v1/auth/account-directory') return Response.json({ token: keyToken });
+      if (url.pathname === '/v1/account-directory/me') return Response.json(directoryAccountSummary('e2ee'));
+      return new Response(null, { status: 404 });
+    });
+    const authenticate = authenticateCliAccountServiceActual.fn!;
+    const authenticateWithBrowser: Parameters<typeof authenticateCliAccountServiceMock.mockImplementationOnce>[0] = (input, deps) => authenticate(
+      input as Parameters<typeof authenticate>[0],
+      {
+        ...(deps as Parameters<typeof authenticate>[1]),
+        runBrowserCallback: async ({ expected, resolveAuthorizationUrl }) => {
+          await resolveAuthorizationUrl('http://127.0.0.1:34567');
+          return { pending: 'browser-return', ...expected };
+        },
+      },
+    );
+
+    authenticateCliAccountServiceMock.mockImplementationOnce(authenticateWithBrowser).mockImplementationOnce(authenticateWithBrowser);
+
+    const options = {
+      stopAfter: 'sign_in' as const,
+      promptInputFn: async () => '',
+      builtInNoTargetDefault: { endpoint: 'https://default.example.test' },
+      timeoutMs: 10_000,
+    };
+    const result = await runCliAccountServiceSetupEntry({ ...options, endpoint: accountService.endpoint });
+    expect(result).toEqual({ kind: 'key_required', service: {
+      endpoint: accountService.endpoint, expectedServerIdentityId: accountService.serverIdentityId,
+    } });
+    if (result.kind !== 'key_required') throw new Error('Missing recovery destination');
+    promptMultipleChoiceMock.mockResolvedValueOnce('key:login:keyed');
+    await expect(runCliAccountServiceSetupEntry({
+      ...options,
+      ...result.service,
+      promptSecretInputFn: async () => formatRecoveryKey(new Uint8Array(32).fill(13)),
+    })).resolves.toEqual({ kind: 'signed_in', endpoint: accountService.endpoint });
+    expect([...new Set(requests.map(({ origin }) => origin))]).toEqual([accountService.endpoint]);
+    expect(requests.map(({ pathname }) => pathname)).toContain('/v1/auth/account-directory');
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await expect(session.readSelection()).resolves.toEqual(accountServiceAuthority);
+    await expect(session.readCredential(accountService)).resolves.toMatchObject({ token: keyToken });
+  });
+
   it('stores the OAuth refresh handoff in the selected Account Service session', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-refresh-'));
     roots.push(happyHomeDir);

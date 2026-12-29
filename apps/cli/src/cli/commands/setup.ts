@@ -62,6 +62,7 @@ import type {
     BackgroundServiceSetupGuidanceCancellationReason,
 } from '@happier-dev/cli-common/systemTasks';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
+import { describeAccountServiceKeyRequired } from './auth/serviceHelp';
 
 
 function takeFlag(args: readonly string[], flag: string): Readonly<{ present: boolean; rest: string[] }> {
@@ -174,7 +175,7 @@ function describeAccountServiceEntryOutcome(result: AccountServiceEntryOutcome):
         case RestrictedMachineRecoveryKeySignInError.code:
             return RestrictedMachineRecoveryKeySignInError.message;
         case 'key_required':
-            return 'That account needs its account key to sign in on this computer. You can still connect directly to a Home.';
+            return describeAccountServiceKeyRequired(result.service.endpoint);
         case 'signup-disabled':
             return 'This sign-in service does not allow creating an account with that method.';
         case 'account-not-found':
@@ -1082,6 +1083,7 @@ export async function handleSetupCommand(
             && result.kind !== 'direct_home_selected'
             && result.kind !== 'home_entered'
             && result.kind !== 'home_material_required'
+            && result.kind !== 'key_required'
             && !(result.kind === 'failure' && result.homeCredentialCommitted);
         if (result.kind === 'direct_home_selected' || targetedServiceFallback) {
             if ('refusal' in result) console.log(warn(result.refusal.message));

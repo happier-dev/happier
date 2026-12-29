@@ -1443,6 +1443,9 @@ function withoutAgentCliPathOverrides(): () => void {
             const { CliAccountModeDowngradeUnverifiedError } = await import('@/api/client/accountModeAdmission');
             throw new CliAccountModeDowngradeUnverifiedError('account_service');
           }
+          if (kind === 'key_required') {
+            return { kind, service: { endpoint: 'https://accounts.example.test', expectedServerIdentityId: 'srv_accounts' } };
+          }
           return { kind };
         },
         runHappyCliStepFn: async (argv) => { calls.push([...argv]); return 0; },
@@ -1450,6 +1453,7 @@ function withoutAgentCliPathOverrides(): () => void {
 
       const rendered = stripAnsi(output.logs.join('\n'));
       expect(prompts.join('\n')).toContain(sentence);
+      if (kind === 'key_required') expect(prompts.join('\n').replace(/\s+/gu, ' ')).toContain('auth service use https://accounts.example.test');
       expect(prompts.join('\n')).toContain('Create a Personal Home on this computer');
       expect(rendered).not.toContain('Setup could not enter a Home.');
       expect(calls).toEqual([['home', 'create']]);
