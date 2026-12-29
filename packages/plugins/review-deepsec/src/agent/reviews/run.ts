@@ -128,7 +128,7 @@ export type RunDeepSecReviewParams = Readonly<{
   signal?: AbortSignal;
   invocationSignal?: AbortSignal;
   observeUsage?: (event: DeepSecUsageEvent) => void;
-  onProgress?: (label: string) => void;
+  onProgress?: (progress: Readonly<{ index: number; total: number }>) => void;
   onFindings?: (entries: readonly DeepSecExportFinding[], hashes: ReadonlyMap<string, string>) => Promise<void>;
   /** Report cleanup separately so it cannot replace the review result. */
   onCleanupFailure?: () => void;
@@ -516,8 +516,8 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
           batchFailure ??= failure;
           openAiSecurityRefusal ||= failure?.includes(OPENAI_SECURITY_REFUSAL_TEXT) === true;
           directFindingExit ||= DIRECT_FINDING_EXIT.test(line);
-          const batch = /^Batch \d+\/\d+(?=:)/u.exec(line)?.[0];
-          if (batch) params.onProgress?.(batch);
+          const batch = /^Batch (\d+)\/(\d+)(?=:)/u.exec(line);
+          if (batch) params.onProgress?.({ index: Number(batch[1]), total: Number(batch[2]) });
           if (BATCH_COMPLETE.test(line)) {
             finishedBatch = true;
             readBatch();

@@ -87,6 +87,8 @@ export function projectExecutionRunPublicState(
     ...(run.intent === 'review' && run.sessionId === null && run.launch?.reviewChoicesReceipt
       ? { reviewChoicesReceipt: run.launch.reviewChoicesReceipt } : {}),
     ...(readRetryableSavedReviewWorkCwd(run) ? { reviewSavedWorkAvailable: true } : {}),
+    ...(run.status === 'running' && controller?.kind === 'backend' && controller.reviewProgress
+      ? { reviewProgress: controller.reviewProgress } : {}),
     ...(run.inputTurns ? { inputTurns: run.inputTurns } : {}),
     ...(run.status === 'running' && controller?.kind === 'backend' && controller.recoveryWait
       ? { usageLimitRecovery: controller.recoveryWait.display } : {}),

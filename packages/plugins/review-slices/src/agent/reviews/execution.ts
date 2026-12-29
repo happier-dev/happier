@@ -104,9 +104,12 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
               // supported Codex override to the host's already-admitted Role.
               ...(request.configuration?.workspaceWrites === 'deny' ? { CLAWPATCH_CODEX_SANDBOX: 'read-only' } : {}) },
             onProgress: progress => {
-              emit({ kind: 'run-progress' });
-              if (progress) emit({ kind: 'output-delta', channel: 'reasoning',
-                text: `${progress.phase === 'start' ? 'Started' : 'Finished'} slice ${progress.featureId} (${progress.index}/${progress.total}).\n` });
+              if (!progress) {
+                emit({ kind: 'run-progress' });
+                return;
+              }
+              const { phase, index, total } = progress;
+              emit({ kind: 'run-progress', reviewProgress: { kind: 'slice', phase, index, total } });
             },
           });
           if (result.status === 'failed' && result.findings.length === 0) return { status: 'failed',

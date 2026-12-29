@@ -1,3 +1,4 @@
+import { ExecutionRunReviewProgressV1Schema } from '../../runtime/agentExecutionRunV1.js';
 import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -402,6 +403,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     lifecycle: z.ZodMiniOptional<typeof ExecutionRunLifecycleV1Schema>;
     reviewChoicesReceipt: z.ZodMiniOptional<ReturnType<typeof z.base64>>;
     reviewSavedWorkAvailable: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    reviewProgress: z.ZodMiniOptional<typeof ExecutionRunReviewProgressV1Schema>;
     availableActionIds: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniString<string>>>;
     resumeHandle: z.ZodMiniOptional<typeof ExecutionRunResumeHandleSchema>;
     transcript: z.ZodMiniOptional<typeof ExecutionRunTranscriptSchema>;
@@ -456,6 +458,8 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   /** A settled finite reviewer has prepared work that may be retried in a new round. */
   reviewChoicesReceipt: z.optional(z.base64()),
   reviewSavedWorkAvailable: z.optional(z.literal(true)),
+  /** Latest native progress for the live Review. Carries counts only. */
+  reviewProgress: z.optional(ExecutionRunReviewProgressV1Schema),
   availableActionIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   resumeHandle: z.optional(ExecutionRunResumeHandleSchema),
   transcript: z.optional(ExecutionRunTranscriptSchema),

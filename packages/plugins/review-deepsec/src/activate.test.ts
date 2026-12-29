@@ -352,8 +352,9 @@ describe('activate', () => {
     const events: AgentExecutionRunEvent[] = [];
     opened.watch(event => events.push(event));
     try {
-      await vi.waitFor(() => expect(events.some(event =>
-        event.kind === 'output-delta' && event.channel === 'reasoning' && event.text === 'Batch 40/900\n')).toBe(true));
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+        kind: 'run-progress', reviewProgress: { kind: 'scan', index: 40, total: 900 },
+      })));
       expect(events.some(event => event.kind === 'run-complete')).toBe(false);
       release();
       await vi.waitFor(() => expect(events.at(-1)?.kind).toBe('run-complete'));

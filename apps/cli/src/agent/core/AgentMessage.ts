@@ -51,6 +51,7 @@ export interface ModelOutputMessage {
 export interface StatusMessage {
   type: 'status';
   status: AgentStatus;
+  reviewProgress?: Extract<AgentExecutionRunEventV1, { kind: 'run-progress' }>['reviewProgress'];
   /** Additional details (e.g., error message) */
   detail?: string;
 }

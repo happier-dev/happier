@@ -75,6 +75,7 @@ export type ExecutionRunBackendController = {
   /** Stable identity for this exact controller lifetime, including resume replacements. */
   controllerOccurrenceId: string;
   backend: ExecutionRunHostRuntime;
+  reviewProgress?: import('@happier-dev/protocol').ExecutionRunPublicState['reviewProgress'];
   recoveryWait?: Readonly<{
     turnId: string;
     display: NonNullable<import('@happier-dev/protocol').ExecutionRunPublicState['usageLimitRecovery']>;

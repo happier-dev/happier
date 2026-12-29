@@ -6,6 +6,7 @@ import { failureSignal } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import type { ExecutionRunState } from '../executionRunTypes';
+import { projectExecutionRunPublicState, projectExecutionRunSessionUpdateState } from '../publicState';
 import { createExecutionRunControllerMessageHandler, createExecutionRunTranscriptProjection } from './sessionStateEmission';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
@@ -102,6 +103,30 @@ function createRunningRun(): ExecutionRunState {
 }
 
 describe('createExecutionRunControllerMessageHandler', () => {
+  it('pushes the latest structured review progress and preserves it across heartbeats', () => {
+    const run = createRunningRun();
+    const ctrl = createController();
+    const updates: unknown[] = [];
+    const handler = createExecutionRunControllerMessageHandler({
+      ctrl, runId: run.runId, sidechainId: run.sidechainId, computeSidechainStreamText: () => null,
+      sendAcp: async () => {},
+      parentProvider: 'codex', runs: new Map([[run.runId, run]]),
+      backendSupportsResume: true, writeActivityMarker: async () => {}, getNowMs: () => 123,
+      onPublicStateUpdated: () => updates.push(projectExecutionRunSessionUpdateState(projectExecutionRunPublicState(run, ctrl))),
+    });
+    const first = { kind: 'slice', phase: 'start', index: 2, total: 3 } as const;
+    const second = { ...first, phase: 'done' } as const;
+    handler({ type: 'status', status: 'running', reviewProgress: first });
+    handler({ type: 'status', status: 'running' });
+    handler({ type: 'status', status: 'running', reviewProgress: second });
+    expect(updates).toEqual([
+      expect.objectContaining({ reviewProgress: first }),
+      expect.objectContaining({ reviewProgress: second }),
+    ]);
+    expect(projectExecutionRunPublicState(run, ctrl).reviewProgress).toEqual(second);
+    expect(projectExecutionRunPublicState({ ...run, status: 'succeeded' }, ctrl).reviewProgress).toBeUndefined();
+  });
+
   it('publishes a child answer on its own sidechain in the attached Session transcript', async () => {
     const ctrl = createController();
     const stored: ACPMessageData[] = [];

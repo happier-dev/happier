@@ -202,6 +202,12 @@ persistence and native-provider limits belong to those boundary owners. Run
 markers retain the result's byte size as a nonnegative safe integer independently
 of its content size.
 
+A finite Review can attach `reviewProgress` to an existing `run-progress` event.
+The live Run header and Session update expose the latest positions as
+`{ kind: 'slice', phase: 'start' | 'done', index, total }` for Clawpatch or
+`{ kind: 'scan', index, total }` for DeepSec. These producer-reported counts
+carry no paths or log text. The controller keeps the snapshot for the active Run.
+
 In 0.3 development, a native finite Run or conversation send that throws a
 typed `PluginError` publishes its code, message, details, cause and remediation
 through the existing terminal diagnostic. The finite Run's fallback mapper

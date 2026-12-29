@@ -758,11 +758,11 @@ describe('native clawpatch review', () => {
     }); });
     try {
       await vi.waitFor(() => {
-        const progress = events.filter(event => event.kind === 'output-delta' && event.channel === 'reasoning');
-        expect(progress).toHaveLength(4);
-        expect(progress).toMatchObject([
-          { text: expect.stringContaining('slice-a (1/2)') }, { text: expect.stringContaining('slice-a (1/2)') },
-          { text: expect.stringContaining('slice-b (2/2)') }, { text: expect.stringContaining('slice-b (2/2)') },
+        expect(events.flatMap(event => event.kind === 'run-progress' && event.reviewProgress ? [event.reviewProgress] : [])).toEqual([
+          { kind: 'slice', phase: 'start', index: 1, total: 2 },
+          { kind: 'slice', phase: 'done', index: 1, total: 2 },
+          { kind: 'slice', phase: 'start', index: 2, total: 2 },
+          { kind: 'slice', phase: 'done', index: 2, total: 2 },
         ]);
       });
       expect(events.some(event => event.kind === 'run-complete' || event.kind === 'run-failed'

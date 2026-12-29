@@ -455,10 +455,7 @@ function createRuntime(
         signal,
         invocationSignal: context.signal,
         observeUsage: emit,
-        onProgress: label => {
-          emit({ kind: 'run-progress' });
-          emit({ kind: 'output-delta', channel: 'reasoning', text: `${label}\n` });
-        },
+        onProgress: progress => emit({ kind: 'run-progress', reviewProgress: { kind: 'scan', ...progress } }),
         onFindings: async (entries, hashes) => {
           const next = await normalize(entries, hashes);
           signal.throwIfAborted();

@@ -217,7 +217,7 @@ type AgentExecutionRunEventInput = AgentExecutionRunEvent extends infer Event
   : never;
 
 export type AgentFiniteExecutionRunProgressEvent =
-  | Readonly<{ kind: 'run-progress' }>
+  | Extract<AgentExecutionRunEventInput, { kind: 'run-progress' }>
   | Readonly<{
       kind: 'output-delta';
       channel: 'assistant' | 'reasoning';

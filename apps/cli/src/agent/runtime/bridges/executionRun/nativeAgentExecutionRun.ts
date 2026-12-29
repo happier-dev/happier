@@ -825,8 +825,10 @@ function toHostMessage(
 ): AgentMessage | null {
     switch (event.kind) {
         case 'run-start':
-        case 'run-progress':
             return { type: 'status', status: 'running' };
+        case 'run-progress':
+            return { type: 'status', status: 'running',
+                ...(event.reviewProgress ? { reviewProgress: event.reviewProgress } : {}) };
         case 'output-delta':
             return event.channel === 'assistant'
                 ? { type: 'model-output', textDelta: event.text,

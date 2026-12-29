@@ -358,6 +358,12 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       void args.writeActivityMarker(args.runId, args.getNowMs());
     }
 
+    if (msg.type === 'status' && msg.reviewProgress && args.runs.get(args.runId)?.intent === 'review') {
+      args.ctrl.reviewProgress = msg.reviewProgress;
+      // The update is live. There is no change to the retained Run record.
+      args.onPublicStateUpdated?.(args.runId, { alreadyRetained: true });
+    }
+
     if (msg.type === 'permission-request') {
       const run = args.runs.get(args.runId) ?? null;
       if (!run) return;
