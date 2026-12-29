@@ -453,7 +453,7 @@ describe('W30-G pane subscription & shell isolation cost contracts', () => {
                 result: null,
             } as unknown as ToolCall;
 
-            const terminalRef = { current: null };
+            const getSelection = () => null;
             const subscribeSelection = () => () => {};
 
             let askCommits = 0;
@@ -481,7 +481,7 @@ describe('W30-G pane subscription & shell isolation cost contracts', () => {
                                     workspaceScope: { serverId, machineId: 'm-1', rootPath: '/repo' },
                                     sessionId,
                                 }}
-                                terminalRef={terminalRef}
+                                getSelection={getSelection}
                                 subscribeSelection={subscribeSelection}
                                 active
                             />

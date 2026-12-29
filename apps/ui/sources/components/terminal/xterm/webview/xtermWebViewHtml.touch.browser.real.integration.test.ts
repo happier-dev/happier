@@ -21,7 +21,7 @@ async function withGuest(output: string, run: (page: Page) => Promise<void>) {
             }),
         }));
         await page.addInitScript(() => {
-            const host = window as HostWindow;
+            const host = window as unknown as HostWindow;
             host.guestMessages = [];
             host.ReactNativeWebView = { postMessage: raw => host.guestMessages.push(JSON.parse(raw)) };
         });
@@ -38,7 +38,7 @@ async function withGuest(output: string, run: (page: Page) => Promise<void>) {
 }
 
 function messages(page: Page, type: string) {
-    return page.evaluate(kind => (window as HostWindow).guestMessages.filter(message => message.type === kind).map(message => message.payload), type);
+    return page.evaluate(kind => (window as unknown as HostWindow).guestMessages.filter(message => message.type === kind).map(message => message.payload), type);
 }
 
 async function screenPoint(page: Page) {

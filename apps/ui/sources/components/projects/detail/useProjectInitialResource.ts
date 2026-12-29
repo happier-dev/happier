@@ -57,7 +57,7 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
     }, [isNativeFileRoute, navigation]);
     const backToStash = React.useCallback(() => {
         const previous = readNativeFilePredecessor();
-        if (!previous || readProjectPaneRouteTarget(previous.params ?? {})?.kind !== 'scmStash') return false;
+        if (!previous || readProjectPaneRouteTarget((previous.params ?? {}) as Readonly<Record<string, unknown>>)?.kind !== 'scmStash') return false;
         // Keep the shared Details pane mounted while this file uncovers the stash.
         navigation?.goBack();
         return true;

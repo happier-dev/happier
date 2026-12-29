@@ -228,7 +228,7 @@ describe('buildXtermWebViewHtml', () => {
             constructor(options: ConstructorParameters<typeof Terminal>[0]) { super(options); terminal = this; }
             open() {}
             focus() {}
-            onSelectionChange() {}
+            override readonly onSelectionChange: Terminal['onSelectionChange'] = () => ({ dispose() {} });
             write(data: string | Uint8Array, callback?: () => void) {
                 parsed.push(new Promise<void>((resolve) => super.write(data, () => {
                     if (callback) completions.push(callback);
