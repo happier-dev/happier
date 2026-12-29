@@ -105,7 +105,7 @@ vi.mock('@/text', async () => {
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
-beforeAll(loadSyncSingletonForTests);
+beforeAll(() => loadSyncSingletonForTests());
 // Install genuine network leaves before these real owners bind their scoped transport.
 const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
 const { WorkflowBuiltinEditorHostScreen } = await import('./WorkflowCatalogEditorHostScreen');
@@ -747,6 +747,58 @@ describe('editor workflow composer', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it('ends a trusted repository row with its newest result on the branch checked out there', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
+        const { createScmCapabilities } = await import('@happier-dev/protocol/scm');
+        const { ScmWorkingSnapshotSchema } = await import('@happier-dev/protocol/scm/workingSnapshot');
+        const { deriveRepositoryWorkflowLookupKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { WorkflowRepositorySection, WorkflowRepositoryTarget } = await import('../library/WorkflowRepositorySection');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const project = { machineId: 'repository-machine', directory: '/repository', workspaceRefId: 'repository-checkout' };
+        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [{ id: project.workspaceRefId, projectKey: 'shop', serverId: appliedHome.serverId,
+            machineId: project.machineId, rootPath: project.directory, label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const checkout = { serverId: appliedHome.serverId, machineId: project.machineId, rootPath: project.directory };
+        const checkedOut = (head: string | null) => ScmWorkingSnapshotSchema.parse({
+            projectKey: 'repository', fetchedAt: Date.now(), repo: { isRepo: true, rootPath: project.directory, backendId: 'git', mode: '.git' },
+            capabilities: createScmCapabilities({ readStatus: true }), branch: { head, upstream: null, ahead: 0, behind: 0, detached: head === null }, hasConflicts: false, entries: [],
+            totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+        });
+        const workflows = ['checkout', 'search'].map(name => `repo:.happier/workflows/${name}.yaml`);
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.list',
+            execute: () => ({ definitions: [], repoWorkflows: workflows.map(workflow => ({
+                status: 'available', workflow, path: workflow.slice('repo:'.length), digest: 'a'.repeat(64), consent: 'trusted' })) }),
+        }));
+        const failedOnMain = deriveRepositoryWorkflowLookupKeyV1({ homeId: getServerProfileById(appliedHome.serverId)!.serverIdentityId!, accountId: lifetime.scope.accountId,
+            projectIdentity: 'shop', branch: 'main', normalizedRef: workflows[0]! }, { mode: 'plain' });
+        home.answer(appliedHome.serverId, storageRoute, { select: input => {
+            const keys = (input as { request: { repositoryWorkflowLookupKeys: string[] } }).request.repositoryWorkflowLookupKeys;
+            return { body: { remainingRepositoryWorkflowLookupKeys: [], repositorySummaries: keys.map(repositoryWorkflowLookupKey => ({
+                repositoryWorkflowLookupKey, lastRun: repositoryWorkflowLookupKey === failedOnMain
+                    ? { runId: 'run-checkout', state: 'failed', errorCode: 'workflow_tests_failed' } : null })) } };
+        } });
+        projectManager.updateWorkspaceScmSnapshot(checkout, checkedOut('main'));
+        const screen = await renderScreen(<WorkflowRepositorySection lifetime={lifetime} needle="" onNewWorkflow={() => {}} />);
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const bars = () => {
+            const list = screen.findAllByType(HostCollection).find(node => node.props.scroll === 'page')?.props;
+            return list?.model.sections.flatMap((section: { items: unknown[] }) => section.items)
+                .map((row: unknown) => list.anatomy.listFact(row)?.props.strip.cells.at(-1));
+        };
+        try {
+            await act(async () => screen.root.findByType(WorkflowRepositoryTarget).props.onChange(project));
+            await waitForHomeGovernance(() => expect(bars()).toEqual([
+                { kind: 'failed', runId: 'run-checkout' }, { kind: 'none', runId: null }]));
+            await act(async () => projectManager.updateWorkspaceScmSnapshot(checkout, checkedOut(null)));
+            await waitForHomeGovernance(() => expect(bars()).toEqual([
+                { kind: 'none', runId: null }, { kind: 'none', runId: null }]));
+        } finally { await screen.unmount(); }
     });
 
     it('rereads an open repository catalog once for its workflow directory and never for unrelated invalidations', async () => {

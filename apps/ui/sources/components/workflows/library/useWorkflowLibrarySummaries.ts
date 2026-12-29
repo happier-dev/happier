@@ -1,12 +1,14 @@
 import * as React from 'react';
 
 import type { WorkflowRunSourceSummariesResultV1, WorkflowRunAutomationSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { isWorkflowNotSetUpCodeV1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { summarizeWorkflowRuns, summarizeWorkflowAutomationRuns, summarizeWorkflowCombinedRuns } from '@/sync/domains/workflows/workflowRunListActions';
+import { summarizeRepositoryWorkflowRuns, summarizeWorkflowRuns, summarizeWorkflowAutomationRuns, summarizeWorkflowCombinedRuns,
+    summarizeWorkflowTestRuns, type WorkflowTestRunSummary, type RepositoryWorkflowRunSource, type RepositoryWorkflowRunSummary } from '@/sync/domains/workflows/workflowRunListActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -15,10 +17,17 @@ import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } 
 
 import { WORKFLOW_RUN_STRIP_LENGTH } from './workflowRunStrip';
 
-export type WorkflowLibraryRunSummary = WorkflowRunSourceSummariesResultV1['summaries'][number];
+type SourceSummary = WorkflowRunSourceSummariesResultV1['summaries'][number];
+/** Why a test's or a suite's Run did not pass, once {@link useWorkflowTestRunSummaries} has read it. */
+export type WorkflowTestRunStop = Pick<WorkflowTestRunSummary, 'errorCode' | 'failedStepTitle'>;
+export type WorkflowLibraryRunSummary = Omit<SourceSummary, 'recent'> & Readonly<{ recent: readonly (SourceSummary['recent'][number] & WorkflowTestRunStop)[] }>;
+export type RepositoryWorkflowTestSummary = Readonly<{
+    source: RepositoryWorkflowRunSource;
+    lastRun: (NonNullable<RepositoryWorkflowRunSummary['lastRun']> & Pick<WorkflowTestRunSummary, 'failedStepTitle'>) | null;
+}>;
 export type WorkflowAutomationRunSummary = WorkflowRunAutomationSummariesResultV1['automationSummaries'][number];
-type SummaryKind = 'source' | 'automation';
-type Summary = WorkflowLibraryRunSummary | WorkflowAutomationRunSummary;
+type SummaryKind = 'source' | 'automation' | 'repository' | 'run';
+type Summary = WorkflowLibraryRunSummary | WorkflowAutomationRunSummary | RepositoryWorkflowRunSummary | WorkflowTestRunSummary;
 type SummaryMap<T> = ReadonlyMap<string, T>;
 export type SummaryRead<T> = Readonly<{
     summaries: SummaryMap<T> | null;
@@ -37,6 +46,24 @@ const AUTOMATION_SELECTION: SummarySelection<WorkflowAutomationRunSummary> = {
     kind: 'automation', empty: new Map(),
     select: summary => 'automationId' in summary ? summary : undefined,
 };
+const REPOSITORY_SELECTION: SummarySelection<RepositoryWorkflowRunSummary> = {
+    kind: 'repository', empty: new Map(),
+    select: summary => 'source' in summary ? summary : undefined,
+};
+const RUN_SELECTION: SummarySelection<WorkflowTestRunSummary> = {
+    kind: 'run', empty: new Map(),
+    select: summary => 'runId' in summary ? summary : undefined,
+};
+
+/** Names one repository Workflow in {@link useRepositoryWorkflowSummaries}: its Project, branch and file reference. */
+export function repositoryWorkflowSummaryId({ projectIdentity, branch, normalizedRef }: RepositoryWorkflowRunSource): string {
+    return JSON.stringify([projectIdentity, branch, normalizedRef]);
+}
+function readRepositoryWorkflowSource(id: string): RepositoryWorkflowRunSource {
+    // Encoded by repositoryWorkflowSummaryId above.
+    const [projectIdentity, branch, normalizedRef] = JSON.parse(id) as [string, string | null, string];
+    return { projectIdentity, branch, normalizedRef };
+}
 const subscribeInactive = (_listener: () => void) => () => {};
 
 function isCombinedSummaryValidationRefusal(error: unknown): boolean {
@@ -66,15 +93,18 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
             if (!lifetime.isCurrent()) return;
             for (const key of pending) if (!demands.has(key)) pending.delete(key);
             const keys = [...pending].filter(key => !inFlight.has(key));
-            const sourceKeys = keys.filter(key => key.startsWith('source:'));
-            const automationKeys = keys.filter(key => key.startsWith('automation:'));
+            let sourceKeys = keys.filter(key => key.startsWith('source:'));
+            let automationKeys = keys.filter(key => key.startsWith('automation:'));
             if (supportsCombined && sourceKeys.length > 0 && automationKeys.length > 0) {
                 const controller = new AbortController();
                 for (const key of [...sourceKeys, ...automationKeys]) { pending.delete(key); inFlight.set(key, controller); }
                 void readCombined(sourceKeys, automationKeys, controller);
-                return;
+                sourceKeys = [];
+                automationKeys = [];
             }
-            for (const [kind, selected] of [['source', sourceKeys], ['automation', automationKeys]] as const) {
+            const repositoryKeys = keys.filter(key => key.startsWith('repository:'));
+            const runKeys = keys.filter(key => key.startsWith('run:'));
+            for (const [kind, selected] of [['source', sourceKeys], ['automation', automationKeys], ['repository', repositoryKeys], ['run', runKeys]] as const) {
                 if (selected.length === 0) continue;
                 const controller = new AbortController();
                 for (const key of selected) { pending.delete(key); inFlight.set(key, controller); }
@@ -89,6 +119,17 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
         controller: AbortController,
         collected: Map<string, Summary>,
     ): Promise<void> {
+        if (kind === 'repository') {
+            const read = await summarizeRepositoryWorkflowRuns({ sources: initialIds.map(readRepositoryWorkflowSource),
+                signal: controller.signal, accountLifetime: lifetime });
+            for (const summary of read) collected.set(`repository:${repositoryWorkflowSummaryId(summary.source)}`, summary);
+            return;
+        }
+        if (kind === 'run') {
+            const read = await summarizeWorkflowTestRuns({ runIds: initialIds, signal: controller.signal, accountLifetime: lifetime });
+            for (const summary of read) collected.set(`run:${summary.runId}`, summary);
+            return;
+        }
         let remaining = [...initialIds];
         while (remaining.length > 0) {
             const page = kind === 'source'
@@ -255,6 +296,10 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
                         for (const target of change.summaryTargets) {
                             demandTarget('source', target.sourceArtifactId);
                             demandTarget('automation', target.automationId);
+                            // A Run of a repository file names no saved Workflow, and the Home can't say which file it was.
+                            if (target.sourceArtifactId === null) {
+                                for (const key of demands.keys()) if (key.startsWith('repository:')) pending.add(key);
+                            }
                         }
                     } else if (change.sourceArtifactIds) {
                         for (const id of change.sourceArtifactIds) demandTarget('source', id);
@@ -343,6 +388,30 @@ function useWorkflowSummaries<T>(requestedIds: readonly string[], selector: Summ
 
 export function useWorkflowLibrarySummaries(sourceArtifactIds: readonly string[], options?: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; demanded?: boolean; observed?: boolean }>): SummaryRead<WorkflowLibraryRunSummary> {
     return useWorkflowSummaries(sourceArtifactIds, SOURCE_SELECTION, options?.accountLifetime, options?.demanded !== false, options?.observed !== false);
+}
+
+/**
+ * The newest settled Run of each repository Workflow on screen, keyed by {@link repositoryWorkflowSummaryId}. One read
+ * answers every mounted consumer. `lastRun: null` is "no result yet"; an absent id is still unread or failed.
+ */
+export function useRepositoryWorkflowSummaries(sources: readonly RepositoryWorkflowRunSource[],
+    options?: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; demanded?: boolean }>): SummaryRead<RepositoryWorkflowTestSummary> {
+    const read = useWorkflowSummaries(sources.map(repositoryWorkflowSummaryId), REPOSITORY_SELECTION, options?.accountLifetime, options?.demanded !== false);
+    // Only a stopped test names its step; the Home can't, so that is read on this device.
+    const { summaries: stops } = useWorkflowTestRunSummaries([...read.summaries?.values() ?? []].flatMap(({ lastRun }) =>
+        lastRun?.state === 'failed' && isWorkflowTestStopCode(lastRun.errorCode) ? [lastRun.runId] : []), options);
+    return React.useMemo(() => read.summaries === null ? { ...read, summaries: null } : { ...read, summaries: new Map([...read.summaries].map(([id, summary]) => {
+        const failedStepTitle = summary.lastRun ? stops?.get(summary.lastRun.runId)?.failedStepTitle : undefined;
+        return [id, summary.lastRun && failedStepTitle ? { ...summary, lastRun: { ...summary.lastRun, failedStepTitle } } : summary] as const;
+    })) }, [read, stops]);
+}
+
+const isWorkflowTestStopCode = (code: string | null) => code === WORKFLOW_TESTS_FAILED || isWorkflowNotSetUpCodeV1(code);
+
+/** How the named Runs of tests and suites ended. Ask only for those that failed: a passed one has nothing more to say. */
+export function useWorkflowTestRunSummaries(runIds: readonly string[],
+    options?: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; demanded?: boolean; observed?: boolean }>): SummaryRead<WorkflowTestRunSummary> {
+    return useWorkflowSummaries(runIds, RUN_SELECTION, options?.accountLifetime, options?.demanded !== false, options?.observed !== false);
 }
 
 export function useWorkflowAutomationSummaries(automationIds: readonly string[], options?: Readonly<{ demanded?: boolean; observed?: boolean }>): SummaryRead<WorkflowAutomationRunSummary> {

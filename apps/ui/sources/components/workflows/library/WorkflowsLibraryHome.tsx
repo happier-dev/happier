@@ -497,6 +497,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                             <AddressedAccountTriggers triggerLinkAnchor={libraryFrame} />
                         </>}
                         <WorkflowRepositorySection lifetime={libraryView.lifetime} needle={needle}
+                            showRecentRuns={resolveWorkflowRowDetails(display.details).recentRuns}
                             onNewWorkflow={newWorkflow} />
                         {firstVisit ? (
                             <View style={styles.importLine}>
@@ -658,7 +659,7 @@ function useLibraryAnatomy(
             const trigger = !rowDetails.trigger ? null
                 : readWorkflowLibraryLineTrigger(readFacts(row)) ?? (row.group === 'fromPlugins' ? row.plugin.description ?? null : null);
             const extension = readCollectionPluginDetails(extensions.details, details, row, 'context');
-            return [trigger, extension].filter(Boolean).join(' · ') || null;
+            return [rowDetails.recentRuns ? readFacts(row).testStop : null, trigger, extension].filter(Boolean).join(' · ') || null;
         },
         // Lines 3 (scene 8 "Lines × details"): the row's opt-in details on their own line.
         listDetail: lines === 3 && !table ? (row) => {
@@ -689,7 +690,7 @@ function useLibraryAnatomy(
         }),
         // A plugin row's read-only fact is its group's description, not a per-row note (F9). The table draws no Reason
         // column: its rows keep one height, so the reason follows the name on its line, quiet (UI refinements 21:44Z, 6b).
-        ...(table ? { titleSuffix: readLibraryRowReason } : { reason: readLibraryRowReason }),
+        ...(table ? { titleSuffix: (row: LibraryRow) => readLibraryRowReason(row) ?? (rowDetails.recentRuns ? readFacts(row).testStop : null) } : { reason: readLibraryRowReason }),
         // The compact trigger cell keeps one line. The row announces the full summary and opens the trigger details.
         accessibilityLabel: (row) => {
             const title = rowTitle(row);

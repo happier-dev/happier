@@ -7,7 +7,7 @@ import { workflowDefinitionPreviewReviewScopesV1 } from '@happier-dev/protocol/w
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { hasWorkingWorkflowLibraryRun } from './workflowRunStrip';
 import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from './workflowLibraryReads';
-import { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, type WorkflowLibraryRunSummary } from './useWorkflowLibrarySummaries';
+import { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, useWorkflowTestRunSummaries, type WorkflowLibraryRunSummary, type WorkflowTestRunStop } from './useWorkflowLibrarySummaries';
 import { projectWorkflowLibraryRecords, readHostedViewTitleArtifactId, type WorkflowLibraryRecordRow } from './workflowLibraryCollection';
 import { useWorkflowSections } from './useWorkflowSections';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
@@ -73,6 +73,16 @@ export function workflowLibraryRowFilterFacts(row: WorkflowLibraryRow | Readonly
             ? { triggered: row.definition.triggers.length > 0 } : {}),
         ...(summary ? { running: hasWorkingWorkflowLibraryRun(summary) } : {}),
     };
+}
+
+/** Every other summary keeps its identity, so only the rows of stopped tests draw again. */
+function withWorkflowTestRunStops(summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null, stops: ReadonlyMap<string, WorkflowTestRunStop> | null) {
+    if (!summaries || !stops?.size) return summaries;
+    return new Map([...summaries].map(([id, summary]) => [id, !summary.recent.some(run => stops.has(run.runId)) ? summary : { ...summary,
+        recent: summary.recent.map(run => {
+            const { errorCode, failedStepTitle } = stops.get(run.runId) ?? {};
+            return { ...run, ...(errorCode ? { errorCode } : {}), ...(failedStepTitle ? { failedStepTitle } : {}) };
+        }) }]));
 }
 
 function resolveLibraryViews(rows: readonly WorkflowLibraryRow[], summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null) {
@@ -151,7 +161,13 @@ export function useWorkflowLibraryView(presented: boolean, observesSummaries = t
         [enabled, split.library, split.sharedWithYou]);
     const summaryObservation = enabled && observesSummaries ? (activePresentation && !inventoryPending ? DEMANDED : UNDEMANDED) : UNOBSERVED;
     const sourceSummaries = useWorkflowLibrarySummaries(summaryIds, summaryObservation);
-    const { summaries } = sourceSummaries;
+    // Which saved Runs are a test's or a suite's is known here; those that failed also say why.
+    const stoppedTestRunIds = React.useMemo(() => [...split.library, ...split.sharedWithYou].flatMap(definition =>
+        definition.contentStatus === 'available' && (definition.purpose === 'test' || definition.purpose === 'suite')
+            ? (sourceSummaries.summaries?.get(definition.definitionId)?.recent ?? []).flatMap(run => run.state === 'failed' ? [run.runId] : []) : []),
+        [sourceSummaries.summaries, split.library, split.sharedWithYou]);
+    const { summaries: testRuns } = useWorkflowTestRunSummaries(stoppedTestRunIds, summaryObservation);
+    const summaries = React.useMemo(() => withWorkflowTestRunStops(sourceSummaries.summaries, testRuns), [sourceSummaries.summaries, testRuns]);
     const automationIds = React.useMemo(() => enabled ? accountWorkflows.sets.map(set => set.automationId) : EMPTY_STRING_IDS,
         [enabled, accountWorkflows.sets]);
     const automationSummaries = useWorkflowAutomationSummaries(automationIds, summaryObservation);

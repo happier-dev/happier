@@ -69,7 +69,7 @@ export const WorkflowColumnRow = React.memo(function WorkflowColumnRow(
     : readWorkflowLibraryRowMarks(facts, props.row).filter(mark => !(hideStart && mark.kind === 'trigger'));
   const pluginContext = lines === 1 ? null : readCollectionPluginDetails(pluginDetails, stored, props.row, 'context');
   const pluginMark = readCollectionPluginDetails(pluginDetails, stored, props.row, 'mark');
-  const line = lines === 1 ? null : [trigger, pluginContext].filter(Boolean).join(' · ') || null;
+  const line = lines === 1 ? null : [details.recentRuns ? facts.testStop : null, trigger, pluginContext].filter(Boolean).join(' · ') || null;
   const stateWord = readWorkflowLibraryStateWord(facts.state);
   const queued = facts.state === 'queued';
   const stateText = stateWord === null ? null

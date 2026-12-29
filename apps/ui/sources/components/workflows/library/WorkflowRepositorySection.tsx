@@ -17,6 +17,9 @@ import { Text } from '@/components/ui/text/Text';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { isWorkflowProjectTarget, resolveWorkflowProjectWorkspaceRefId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
+import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsMachineListSettled, useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -30,28 +33,43 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
 import { repositoryWorkflowStatus } from '../presentation/repositoryWorkflowPresentation';
+import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useRepositoryWorkflowCatalog, type RepositoryWorkflowCatalogRow } from './useRepositoryWorkflowCatalog';
+import { repositoryWorkflowSummaryId, useRepositoryWorkflowSummaries, type RepositoryWorkflowTestSummary } from './useWorkflowLibrarySummaries';
+import { describeWorkflowLastTestStop, projectRepositoryWorkflowRunStrip } from './workflowRunStrip';
+import { WorkflowRunStripView } from './WorkflowRunStripView';
 
 const COMPLETE = { kind: 'complete' } as const;
 const passThroughPageScroller = (children: React.ReactNode) => children;
-const rowKey = (row: RepositoryWorkflowCatalogRow) => row.workflow;
+/** A file of the checkout with what it last did on the branch checked out there. */
+type RepositoryRow = RepositoryWorkflowCatalogRow & Readonly<{ run: RepositoryWorkflowTestSummary | undefined }>;
+const rowKey = (row: RepositoryRow) => row.workflow;
 
 /** Only a file that needs the person speaks (review, a change since approval, invalid YAML); a trusted file stays quiet. */
 const speaks = (row: RepositoryWorkflowCatalogRow) => row.status !== 'available' || row.consent !== 'trusted';
 
-const anatomy: CollectionAnatomy<RepositoryWorkflowCatalogRow> = {
-    rowRole: 'catalogRow',
+const rowLine = ({ duplicateTitleFile, run }: RepositoryRow) =>
+    [duplicateTitleFile, run?.lastRun ? describeWorkflowLastTestStop([run.lastRun]) : null].filter(Boolean).join(' · ') || null;
+/** A list row keeps a second line beside its strip: how the last Run ended, also when it went well. */
+const rowByline = (row: RepositoryRow) => rowLine(row)
+    ?? (row.run ? row.run.lastRun ? describeWorkflowRunState(row.run.lastRun).label : t('runs.empty') : null);
+const rowStrip = ({ workflow, run }: RepositoryRow) => run
+    ? <WorkflowRunStripView testID={`workflow-repository-row:${workflow}:strip`} strip={projectRepositoryWorkflowRunStrip(run)} /> : null;
+
+const anatomy: CollectionAnatomy<RepositoryRow> = {
     // Every file would repeat the same mark, so none draws one and the names start on the sheet's text edge, as the
     // Library rows above do.
     glyph: () => null,
     loadingGlyph: false,
     title: row => row.displayTitle,
-    description: row => row.duplicateTitleFile ?? null,
-    descriptionLines: 1,
     reason: row => speaks(row) ? repositoryWorkflowStatus(row) : null,
-    listFact: row => speaks(row) ? null : repositoryWorkflowStatus(row),
-    accessibilityLabel: row => [row.displayTitle, row.duplicateTitleFile, repositoryWorkflowStatus(row)].filter(Boolean).join(' · '),
+    // The saved rows' own places: beside the name and in a column of the table, under the name and at the end of a list row.
+    byline: rowByline,
+    titleSuffix: rowLine,
+    listFact: rowStrip,
+    fields: [{ key: 'lastRun', title: t('workflows.destination.columns.lastRun'), minWidth: 76, priority: 0, render: rowStrip }],
+    accessibilityLabel: row => [row.displayTitle, rowByline(row), repositoryWorkflowStatus(row)].filter(Boolean).join(' · '),
     testID: row => `workflow-repository-row:${row.workflow}`,
     columnTitles: { title: t('workflows.destination.columns.workflow') },
 };
@@ -108,6 +126,8 @@ export function WorkflowRepositoryTarget(props: Readonly<{
 export function WorkflowRepositorySection(props: Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     needle: string;
+    /** The person's Row details for the rows above: off leaves the run strips out here too. */
+    showRecentRuns?: boolean;
     onNewWorkflow: () => void;
 }>) {
     const router = useRouter();
@@ -132,21 +152,35 @@ export function WorkflowRepositorySection(props: Readonly<{
             source: { kind: 'folder', path: checkout.directory }, materialization: { kind: 'attach' } } }), { tag: 'workflows.repository.addProject' });
     };
     const catalog = useRepositoryWorkflowCatalog(project, props.lifetime, presented);
-    const rows = React.useMemo(() => props.needle ? catalog.rows.filter(row =>
-        row.displayTitle.toLowerCase().includes(props.needle) || row.path.toLowerCase().includes(props.needle)) : catalog.rows,
-        [catalog.rows, props.needle]);
+    // A file's Runs are remembered by its Project, branch and name, so each row shows what this checkout's branch last did.
+    const projectIdentity = useProjectAccountRows(rows => {
+        const found = project && rows ? resolveWorkspaceRefById(rows.workspaceRefs, project.workspaceRefId) : null;
+        return found?.kind === 'resolved' ? projectWorkspaceRefV1(found.ref).projectKey : null;
+    }, presented && project !== null);
+    const checkoutScope = React.useMemo(() => project && scope
+        ? { serverId: scope.serverId, machineId: project.machineId, rootPath: project.directory } : null, [project, scope]);
+    const { snapshot } = useWorkspaceScmSnapshotController(checkoutScope, { detail: 'summary' });
+    const branch = snapshot ? snapshot.branch.detached ? null : snapshot.branch.head : undefined;
+    const runs = useRepositoryWorkflowSummaries(projectIdentity === null || branch === undefined ? []
+        : catalog.rows.map(({ workflow }) => ({ projectIdentity, branch, normalizedRef: workflow })), { accountLifetime: props.lifetime, demanded: presented });
+    // The result travels in the row: the table decides which columns to draw from its rows.
+    const rows = React.useMemo(() => catalog.rows.filter(row => !props.needle
+        || row.displayTitle.toLowerCase().includes(props.needle) || row.path.toLowerCase().includes(props.needle)).map((row): RepositoryRow => ({ ...row,
+            run: props.showRecentRuns === false || projectIdentity === null || branch === undefined ? undefined
+                : runs.summaries?.get(repositoryWorkflowSummaryId({ projectIdentity, branch, normalizedRef: row.workflow })) })),
+        [branch, catalog.rows, projectIdentity, props.needle, props.showRecentRuns, runs.summaries]);
     const open = React.useCallback((workflow: string | null) => {
         if (workflow && project && props.lifetime?.isCurrent()) {
             router.push(createRepositoryWorkflowEditorRoute({ project, workflow }, props.lifetime) as never);
         }
     }, [project, props.lifetime, router]);
-    const model = useHappierCollection<RepositoryWorkflowCatalogRow>({ items: rows, keyOf: rowKey,
+    const model = useHappierCollection<RepositoryRow>({ items: rows, keyOf: rowKey,
         window: COMPLETE, openKey: null, onOpenChange: open });
     if (props.needle && rows.length === 0) return null;
     const problem = catalog.failure ? resolveWorkflowProblemPresentation(catalog.failure) : null;
     return <ItemGroup testID="workflows-home:repository" title={t('workflows.destination.repository.title')}
         action={project && !problem ? <RoundButton size="small" display="inverted" title={t('common.refresh')}
-            onPress={catalog.retry} disabled={catalog.loading} /> : undefined}>
+            onPress={() => { catalog.retry(); runs.retry(); }} disabled={catalog.loading} /> : undefined}>
         {/* The checkout leads the section as its chip row; what it holds (a state, the files) follows on the sheet. */}
         <WorkflowRepositoryTarget testID="workflow-repository:choose" presentation="chips" target={target} lifetime={props.lifetime}
             onChange={target => setSelection({ lifetime: props.lifetime, target })} />
@@ -162,7 +196,7 @@ export function WorkflowRepositorySection(props: Readonly<{
                 title={t('workflows.destination.repository.empty')} reason={WORKFLOW_REPOSITORY_DIRECTORY_V1}
                 action={{ label: t('workflows.newWorkflow'), onPress: props.onNewWorkflow }} /> : null}
             {project && (catalog.loading || rows.length > 0) ? <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
-                <Collection<RepositoryWorkflowRow> model={model} anatomy={anatomy}
+                <Collection<RepositoryRow> model={model} anatomy={anatomy}
                     minListWidth={WORKFLOW_LIBRARY_MIN_WIDTH_PX} minDetailWidth={WORKFLOW_LIBRARY_MIN_WIDTH_PX} preferredListRatio={1}
                     accessibilityLabel={t('workflows.destination.repository.title')} loading={catalog.loading && !rows.length} detail="none" scroll="page" />
             </CoreCollectionScope> : null}

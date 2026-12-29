@@ -6,9 +6,12 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { deriveAccountContentRootV2, deriveRepositoryWorkflowLookupKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { encodeBase64 } from '@/encryption/base64';
 import { createWorkflowAutomationLastRunSummaryFixture as lastRunSummary } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 const home = createHomeGovernanceHarness();
@@ -21,7 +24,7 @@ const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { resetWorkflowLibraryReadsForTests } = await import('./workflowLibraryReads');
-const { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries } = await import('./useWorkflowLibrarySummaries');
+const { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, useRepositoryWorkflowSummaries, repositoryWorkflowSummaryId } = await import('./useWorkflowLibrarySummaries');
 const { WorkflowLastRun } = await import('../editor/WorkflowRecentRuns');
 const { t } = await import('@/text');
 /** Each answered Automation's last Run, as the summary owner reports it (null when it has none). */
@@ -626,6 +629,56 @@ describe('workflow library run summaries', () => {
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:legacy-refresh']); });
         await waitForHomeGovernance(() => expect(requests).toHaveLength(2));
         expect(requests.some(req => 'sourceArtifactIds' in req && 'automationIds' in req)).toBe(false);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('answers every repository Workflow of a %s Account with one read per wake', async mode => {
+        const secret = new Uint8Array(32).fill(7);
+        const [homeId, accountId] = [`srv_repository-${mode}`, `repository-${mode}`];
+        const token = createAccountTokenForTests(accountId, { currentAccount: true });
+        const credentials = mode === 'plain' ? { token } : { token, secret: encodeBase64(secret, 'base64url') };
+        const repositoryHome = await home.addHome({ name: 'Repository Home', serverUrl: `https://repository-${mode}.test`, accountId,
+            serverIdentityId: homeId, active: false, currentAccount: true, accountEncryptionMode: mode, credentials });
+        if (mode === 'e2ee') home.answer(repositoryHome, '/v1/account/encryption/currentness', {
+            body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(repositoryHome);
+        const onMain = { projectIdentity: 'shop', branch: 'main', normalizedRef: 'repo:.happier/workflows/checkout.yaml' };
+        const onBranch = { ...onMain, branch: 'fix-cart' };
+        const detached = { ...onMain, branch: null };
+        const keyOf = (source: typeof onMain) => deriveRepositoryWorkflowLookupKeyV1({ homeId, accountId, ...source },
+            mode === 'plain' ? { mode } : { mode, contentRoot: deriveAccountContentRootV2(secret) });
+        const requests: string[][] = [];
+        let branchRun: unknown = null;
+        home.answer(repositoryHome, '/v3/automations/runs/workflow-storage', { select: input => {
+            const { repositoryWorkflowLookupKeys: [first, ...rest] } = (input as { request: { repositoryWorkflowLookupKeys: string[] } }).request;
+            requests.push([first!, ...rest]);
+            // One row per page: the reader follows what is left.
+            return { body: { repositorySummaries: [{ repositoryWorkflowLookupKey: first,
+                lastRun: first === keyOf(onMain) ? { runId: 'run-main', state: 'failed', errorCode: 'workflow_tests_failed' } : branchRun }],
+                remainingRepositoryWorkflowLookupKeys: rest } };
+        } });
+        const hook = await renderHook(() => useRepositoryWorkflowSummaries([onMain, onBranch, detached], { accountLifetime: account.accountLifetime }));
+        const lastRunIds = () => [onMain, onBranch, detached].map(source => {
+            const summary = hook.getCurrent().summaries?.get(repositoryWorkflowSummaryId(source));
+            return summary ? summary.lastRun?.runId ?? null : undefined;
+        });
+        await waitForHomeGovernance(() => expect(lastRunIds()).toEqual(['run-main', null, null]));
+        expect(requests).toEqual([[keyOf(onMain), keyOf(onBranch)], [keyOf(onBranch)]]);
+        expect(hook.getCurrent().failed).toBe(false);
+
+        const wake = (summary: { sourceArtifactId: string | null; automationId: string | null }) => act(async () => publishHomeAccountChange(repositoryHome,
+            ['workflow-run:changed'], { changeKinds: ['account'], workflowRunChanges: new Map([['workflow-run:changed',
+                { summary, attentionChanged: true, previousCursor: null }]]) }));
+        requests.length = 0;
+        await wake({ sourceArtifactId, automationId: null });
+        await flushHookEffects({ cycles: 10 });
+        expect(requests).toEqual([]);
+        branchRun = { runId: 'run-branch', state: 'succeeded', errorCode: null };
+        await wake({ sourceArtifactId: null, automationId: null });
+        await waitForHomeGovernance(() => expect(lastRunIds()).toEqual(['run-main', 'run-branch', null]));
+        expect(requests).toHaveLength(2);
+        account.dispose();
     });
 
     it('continues partial combined summary pages cleanly across remaining sources and Automations', async () => {

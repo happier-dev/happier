@@ -31,6 +31,7 @@ import { resolveTriggerEventGroup } from '../triggers/triggerEventGroups';
 import type { WorkflowLibraryRow } from './useWorkflowLibraryView';
 import type { WorkflowLibraryRecordRowState } from './workflowLibraryCollection';
 import {
+  describeWorkflowLastTestStop,
   projectWorkflowRunStrip,
   WORKFLOW_RUN_STRIP_LENGTH,
   type WorkflowRunStrip,
@@ -80,6 +81,8 @@ export type WorkflowLibraryRowFacts = Readonly<{
   lastRunAt: number | null;
   /** Null where no Run is known for the row. Account workflows report only their last Run. */
   strip: WorkflowRunStrip | null;
+  /** Why a test or a suite did not pass last time; null for every other row. */
+  testStop: string | null;
   state: WorkflowLibraryRowState;
   needsYouRunId: string | null;
   /** The Run behind `queued`: what its computer does says more than that it waits. */
@@ -124,6 +127,7 @@ export function readWorkflowLibraryRowFacts(
         needsYouCount: lastRunNeedsYou ? 1 : 0,
         needsYouRunId: lastRunNeedsYou ? lastRun.id : null,
       }),
+      testStop: null,
       state: row.state,
       needsYouRunId: row.reviewRequired
         ? null
@@ -144,6 +148,7 @@ export function readWorkflowLibraryRowFacts(
       steps: workflowDefinitionPreviewStepsV1(blocks),
       lastRunAt: null,
       strip: null,
+      testStop: null,
       state: null,
       needsYouRunId: null,
       queuedRunId: null,
@@ -164,6 +169,7 @@ export function readWorkflowLibraryRowFacts(
     steps: available ? (definition.previewSteps ?? EMPTY_STEPS) : EMPTY_STEPS,
     lastRunAt: readStartedAt(summary?.lastRun?.startedAt),
     strip: summary === undefined ? null : projectWorkflowRunStrip(summary),
+    testStop: summary === undefined ? null : describeWorkflowLastTestStop(summary.recent),
     state: row.state,
     needsYouRunId: summary?.needsYouRunId ?? null,
     queuedRunId: summary?.recent.find(run => run.state === 'queued')?.runId ?? null,
@@ -515,7 +521,7 @@ export function buildWorkflowLibraryCard(
     },
     facts: (row) => {
       const facts = readFacts(row);
-      const lastRun = formatLastRun(facts.lastRunAt);
+      const lastRun = (details.recentRuns ? facts.testStop : null) ?? formatLastRun(facts.lastRunAt);
       return (
         <View style={styles.cardFoot}>
           {details.icons ? (

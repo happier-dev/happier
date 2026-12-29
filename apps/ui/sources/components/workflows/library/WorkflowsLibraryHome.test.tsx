@@ -2846,6 +2846,60 @@ describe('workflow library page anatomy', () => {
         await screen.unmount();
     });
 
+    it('says where a saved test stopped and never calls one that was not set up a failure', async () => {
+        const { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } =
+            await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } = await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+        const tests = [
+            { definitionId: '10000000-0000-4000-8000-000000000081', runId: 'run-stopped', code: 'workflow_tests_failed' },
+            { definitionId: '10000000-0000-4000-8000-000000000082', runId: 'run-not-set-up', code: 'workflow_not_set_up' },
+        ];
+        const definition = createWorkflowDefinitionFixture({ purpose: 'test', blocks: [{ kind: 'wait', id: 'pay', name: 'Pay the order',
+            document: { text: 'Pay', references: [], attachments: [] } }] });
+        const storage = await createWorkflowRunListStorageFixture({ definition, runs: tests.map(({ runId, code }) => createWorkflowRunSummaryFixture({
+            id: runId, ownerAccountId: 'account-a', state: 'failed', errorCode: code, origin: { kind: 'direct' } })) });
+        const failedRow = (runId: string, id: string, parentRecordId: string | null, blockId: string, blockKind: 'root' | 'wait', code: string) => {
+            const index = createWorkflowInvocationIndexFixture({ id, runId, parentRecordId, sequence: parentRecordId ? '1' : '0', lifecycle: 'failed' });
+            return { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-a', runId, recordId: id, sequence: index.sequence,
+                    parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+                progress: { kind: 'happier.workflow-progress.v1', blockKind, invocationPath: { blockId, scope: [] }, attempt: index.attempt,
+                    logicalInvocationRecordId: id, reason: { code, message: 'It stopped.' } } })) };
+        };
+        const invocationProgressByRunId = Object.fromEntries(tests.map(({ runId, code }) => [runId, [
+            failedRow(runId, `${runId}-root`, null, '$root', 'root', code), failedRow(runId, `${runId}-pay`, `${runId}-root`, 'pay', 'wait', code)]]));
+        const detailRequests: string[][] = [];
+        execute.mockImplementation(async (actionId: string, input: { runIds?: string[] }) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: tests.map(({ definitionId, runId }) => ({
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: runId }, ownerAccountId: 'account-a', access: 'owner', purpose: 'test',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null })) } };
+            if (actionId === 'workflow.run.summaries' && input.runIds) {
+                detailRequests.push(input.runIds);
+                return { ok: true, result: { ...storage, invocationProgressByRunId } };
+            }
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { remainingSourceArtifactIds: [], summaries: tests.map(({ definitionId, runId }) => ({
+                sourceArtifactId: definitionId, lastRun: null, needsYouCount: 0, needsYouRunId: null,
+                recent: [recent({ runId, state: 'failed', failureUnseen: true, attentionRequired: true }), recent({ runId: `${runId}-before`, state: 'succeeded' })] })) } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
+        const screen = await renderScreen(<WorkflowsColumn />, { wrapper: Wrapper });
+        try {
+            const { WorkflowColumnRow } = await import('../column/WorkflowColumnRow');
+            const { WorkflowRunStripView } = await import('./WorkflowRunStripView');
+            const { readWorkflowLibraryRowFacts } = await import('./workflowLibraryCells');
+            const newest = () => screen.findAllByType(WorkflowRunStripView).map(node => node.props.strip.cells.at(-1));
+            await vi.waitFor(() => expect(newest()).toEqual([{ kind: 'failed', runId: 'run-stopped' }, { kind: 'ok', runId: 'run-not-set-up' }]));
+            expect(screen.findAllByType(WorkflowColumnRow).map(node => readWorkflowLibraryRowFacts(node.props.row).testStop))
+                .toEqual(['workflowSuites.headline.failedAt(step=Pay the order)', 'workflowSuites.headline.stepStoppedTest(step=Pay the order)']);
+            expect(screen.getTextContent()).toContain('workflowSuites.headline.failedAt(step=Pay the order)');
+            // Passed Runs have nothing more to say, so only the stopped ones are asked about, once.
+            expect(detailRequests).toEqual([['run-stopped', 'run-not-set-up']]);
+        } finally { await screen.unmount(); }
+    });
+
     it('presents saved workflows in one table and gives built-ins their own action and purpose mark', async () => {
         const definitionIds = ['10000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000006', '10000000-0000-4000-8000-000000000007'];
         execute.mockImplementation(async (actionId: string) => {
