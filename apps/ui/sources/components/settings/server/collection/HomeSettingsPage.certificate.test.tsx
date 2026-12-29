@@ -7,6 +7,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { HomeClientCertificateDisplay, NativeCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 
 const routes = createExpoRouterMock();
@@ -41,6 +42,7 @@ const device = vi.hoisted(() => ({
     managedPolicy: null as string | null,
     readsAndroidPolicy: false,
     removed: [] as string[],
+    beforeRemove: null as (() => Promise<void>) | null,
     listeners: new Set<(event: { origin: string }) => void>(),
     policyListeners: new Set<(event: Record<string, never>) => void>(),
 }));
@@ -53,6 +55,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
         async choose() { return { status: 'cancelled' }; },
         async cancel() {},
         async removeBinding(origin: string) {
+            await device.beforeRemove?.();
             device.removed.push(origin);
             device.bindings.delete(origin);
             // Like the iOS and Android modules, a committed removal publishes `bindingChanged` for the origin.
@@ -98,6 +101,7 @@ beforeEach(async () => {
     device.bindings.clear();
     device.managedBinding = null;
     device.removed.length = 0;
+    device.beforeRemove = null;
     device.managedPolicy = null;
     await home.addHome({ name: 'Harbor', serverUrl: ORIGIN, accountId: null, active: true });
 });
@@ -133,11 +137,26 @@ describe('A saved Home’s certificate on this device', () => {
         expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.forAddress', { address: 'harbor.example.test:8443' }));
         expect(cardAction(screen, 'replace')).toBeTruthy();
 
-        // The press only starts Remove (confirm, then the saved change), so it is not awaited inside act.
+        const removing = createDeferred<void>();
+        const release = createDeferred<void>();
+        device.beforeRemove = () => {
+            removing.resolve();
+            return release.promise;
+        };
+
+        // Pause at the device boundary after the person confirms removal.
         act(() => { cardAction(screen, 'remove')?.onPress(); });
-        await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(1));
-        await vi.waitFor(() => expect(device.removed).toEqual([ORIGIN]), { timeout: 15_000 });
-        await vi.waitFor(() => expect(screen.findByTestId(CARD)).toBeNull());
+        try {
+            await removing.promise;
+            expect(modal.confirm).toHaveBeenCalledTimes(1);
+            expect(screen.findByTestId(CARD)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.checking'));
+            expect(screen.findByTestId(`${CARD}.cancel`)).toBeNull();
+        } finally {
+            await act(async () => { release.resolve(); });
+            await vi.waitFor(() => expect(device.removed).toEqual([ORIGIN]), { timeout: 15_000 });
+            await vi.waitFor(() => expect(screen.findByTestId(CARD)).toBeNull());
+        }
     });
 
     it.each(['remove', 'forget'] as const)('can %s the certificate at the saved Home’s admitted gateway', async operation => {

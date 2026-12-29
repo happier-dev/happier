@@ -66,7 +66,7 @@ export function HomeAddressCertificatePanel(props: Readonly<{
             onChoose={onChoose}
             onRemove={onRemove ?? certificate.cancel}
             // A saved Home's replacement is checked with the Home before it is kept: it can be stopped while that runs.
-            onCancelCheck={onRemove ? certificate.cancel : undefined}
+            onCancelCheck={onRemove && certificate.candidate ? certificate.cancel : undefined}
             testID={`${testID}.card`}
         />
     ) : null;
