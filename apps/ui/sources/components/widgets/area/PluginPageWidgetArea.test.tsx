@@ -48,7 +48,12 @@ installDisconnectedServerSocketBoundary();
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const routeBoundary = vi.hoisted(() => ({ resetParams: () => {} }));
+vi.mock('expo-router', async () => {
+    const router = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
+    routeBoundary.resetParams = router.resetParams;
+    return router.module;
+});
 // The signed-in viewer is the area's Account: a widget never reads for another viewer.
 const viewer = vi.hoisted(() => ({ serverId: 'home', accountId: 'viewer' }));
 const widgetDemand = vi.hoisted(() => ({ active: new Set<string>(), reads: [] as string[], opens: 0, releases: 0 }));
@@ -251,7 +256,7 @@ it.each(['available', 'unavailable'] as const)('rechecks a declarative area when
     expect(screen.findByTestId(outcome === 'available' ? 'prs.pinned.empty' : 'prs.pinned.unavailable')).not.toBeNull();
 });
 
-it('keeps a named declarative layout through readiness and resets it for a different page', async () => {
+it('keeps a named plugin page layout after a reload and uses the default on a different page', async () => {
     const fixture = createArea();
     const anotherPage = createArea({ pageId: 'activity' });
     const dispatchFor = (hostApi: PluginUiHostApi) =>
@@ -265,7 +270,7 @@ it('keeps a named declarative layout through readiness and resets it for a diffe
         <DeclarativeWidgetArea area="pinned" context={{ repository: 'repo-a' }} testID="prs.pinned"
             binding={{ dispatch: other ? anotherDispatch : dispatch, surfaceName: 'Test page',
                 machineConnectionPending: pending, machineExecutionReady: !pending }} />);
-    const screen = await renderScreen(render(false));
+    let screen = await renderScreen(render(false));
     const layout = () => screen.findByType(WidgetArea)?.props.layout.state;
     const owner = () => layout()?.status === 'ready' ? layout().surface.owner : null;
     try {
@@ -279,10 +284,17 @@ it('keeps a named declarative layout through readiness and resets it for a diffe
         await flushHookEffects({ cycles: 8 });
         expect(owner()).toMatchObject({ pageId: 'overview', layoutId: 'empty' });
 
+        await screen.unmount();
+        screen = await renderScreen(render(false));
+        await vi.waitFor(() => expect(owner()).toMatchObject({ pageId: 'overview', layoutId: 'empty' }));
+
         await screen.update(render(false, true));
         await vi.waitFor(() => expect(owner()).toMatchObject({ pageId: 'activity' }));
         expect(owner()).not.toHaveProperty('layoutId');
-    } finally { await screen.unmount(); }
+    } finally {
+        await screen.unmount();
+        routeBoundary.resetParams();
+    }
 });
 
 it('retries the same edited area after a failed layout read without resetting its saved widgets', async () => {
