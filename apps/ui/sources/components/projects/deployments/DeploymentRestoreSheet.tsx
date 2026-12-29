@@ -452,12 +452,12 @@ function DeploymentRestoreSheet(
     </ItemGroup>
   ) : null;
 
-  const openableRecovery = (failure: ActionExecuteFailure | null | undefined) => {
+  const openableRecovery = (failure: ActionExecuteFailure | null | undefined, backupVaultRead = false) => {
     if (!failure) return null;
     const databaseDown = failure.errorCode === 'restore_destination_not_running';
     const service = databaseDown ? target?.backup?.service : undefined;
     const restoreInCopy = service && !target?.keptByRestore ? props.onRestoreInCopy?.(service, target?.backup?.restoreBackupId) : null;
-    const recovery = readDeploymentRefusalRecovery(failure.errorCode, failure.details, { restoreInCopy: Boolean(restoreInCopy) }, undefined,
+    const recovery = readDeploymentRefusalRecovery(failure.errorCode, failure.details, { restoreInCopy: Boolean(restoreInCopy), backupVaultRead }, undefined,
       { failureCause: failure.failureCause, machine: props.machine });
     if (!recovery) return null;
     const { destination, label } = recovery.nextAction;
@@ -468,7 +468,7 @@ function DeploymentRestoreSheet(
         : destination === 'logs' && service && onOpenServiceLogs
           ? () => onOpenServiceLogs(service) : null;
     if (destination !== 'registryCredentials' && destination !== 'backupSetup' && destination !== 'deploy'
-      && !databaseDown) return null;
+      && destination !== 'databaseRecovery' && !databaseDown) return null;
     return { remedy: recovery.remedy, action: open
       ? { label, onPress: () => { onClose(); open(); } } : undefined };
   };
@@ -479,7 +479,7 @@ function DeploymentRestoreSheet(
   }, 'deployment', deploymentActionRefusalRemedy(refusal.code)) : null;
   if (step.kind === 'choose') {
     const loadFailure = choices.status === 'failed' ? choices.failure : null;
-    const loadRecovery = openableRecovery(loadFailure);
+    const loadRecovery = openableRecovery(loadFailure, true);
     const loadFailurePresentation = loadFailure ? presentActionFailureOutcome(loadFailure, 'deployment') : null;
     const { onOpenRecovery } = props;
     const elsewhereRecovery = readDeploymentRefusalRecovery('backup_destination_changed');

@@ -1,7 +1,8 @@
 import type { DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentPreMigrationBackupReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import { PluginError, BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
+import { PluginError, isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
@@ -116,7 +117,13 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
             input.vaultInitializes ? password => verifyVaultRecoveryRepository({ ...requester, password,
                 termsAcceptance: input.termsAcceptance, signal: input.signal }) : undefined)
         : requester && custody && vaultOperation === 'prune' ? await custody.read(requester.accountId) : undefined;
-    const vaultAccess = await openVault?.(vaultOperation === 'backup' ? 1 : 0, vaultOperation === 'prune' ? 'prune' : undefined);
+    const vaultAccess = await openVault?.(vaultOperation === 'backup' ? 1 : 0, vaultOperation === 'prune' ? 'prune' : undefined)
+        .catch(error => {
+            if (vaultOperation === 'read' && isPluginError(error) && error.code === 'vault_entitlement_required') {
+                throw new PluginError({ code: 'vault_read_entitlement_required' });
+            }
+            throw error;
+        });
     if (isBackupVaultDestinationRefV1(ref) && !vaultAccess) return refuse('backup_required');
     const action = descriptor.definition.actions.open;
     await registry.activateContributionsOnDemand([{ ...action, family: 'actions' }]);

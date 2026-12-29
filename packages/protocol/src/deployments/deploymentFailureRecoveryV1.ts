@@ -249,6 +249,7 @@ const recoveries = {
     backup_repository_missing: recovery('The backup folder or bucket has no backups any more. If it is on another disk, connect that disk and try again. Otherwise set up backups again to start new ones there.', 'backupSetup', 'Open backup settings'),
     vault_quota_exceeded: recovery('The Backup Vault is full. Choose another writable backup destination.', 'backupSetup', 'Open backup settings'),
     vault_entitlement_required: recovery('The Backup Vault subscription no longer allows new backups. Renew it, or choose another writable backup destination.', 'backupSetup', 'Open backup settings'),
+    vault_read_entitlement_required: recovery('Backup Vault can no longer be read. Use another backup if you have one.', 'databaseRecovery', 'Review database options'),
     vault_unavailable: recovery('Happier could not open your Backup Vault. Try again later, or choose another writable backup destination.', 'backupSetup', 'Open backup settings'),
     backup_source_not_running: recovery('Nothing was backed up, because the services that hold the data aren\'t running. Get them running again, or leave them out in the backup settings.', 'settings', 'Open backup settings'),
     backup_integrity_failed: recovery('The backup could not be verified. Check its details and choose a verified backup before restoring.', 'settings', 'Review backup verification'),
@@ -400,7 +401,7 @@ function sourceFileRecovery(details: Record<string, unknown>, phase: unknown) {
 }
 
 /** What the press asked for, supplied by the caller that made the request; never inferred from the refusal. */
-export type DeploymentRefusalRequestV1 = Readonly<{ pullRequestHead?: boolean; restoreInCopy?: boolean }>;
+export type DeploymentRefusalRequestV1 = Readonly<{ pullRequestHead?: boolean; restoreInCopy?: boolean; backupVaultRead?: boolean }>;
 export const DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1 = 'deployment.source.acquire.pull_request_head';
 // An exact pull-request head the Source can't supply is that head's problem, not the Source's setup.
 const pullRequestHeadRecovery = recovery('This pull request head could not be fetched for deploy. The pull request may be merged, closed or from a fork. Read its latest head again, or deploy its branch.', 'source', 'Open Source details');
@@ -606,6 +607,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
             `This app’s files are only on ${machine}. Build on ${machine}, or use a repository.`,
             'settings', recoveries[code].nextAction.label);
     }
+    if (code === 'vault_entitlement_required' && request?.backupVaultRead) return recoveries.vault_read_entitlement_required;
     if (code === 'restore_destination_not_running' && request?.restoreInCopy) return cases.restore_in_copy;
     if (code === 'stateful_service_multi_machine') {
         const selected = recoveries.stateful_service_multi_machine;
@@ -781,6 +783,7 @@ export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unk
                 : authored === 'wait_for_maintenance_window' ? recoveries.outside_window.remedy
                 // The press's own request mode outranks the generic Source sentence a refusal may have stored.
                 : supersededRemedies.has(authored) || authored === fallback.remedy
+                    || selected === recoveries.vault_read_entitlement_required
                     || selected === pullRequestHeadRecovery || selected === previewParentRecovery || selected === cases.restore_in_copy
                     ? selected.remedy : authored,
         nextAction: selected.nextAction, ...(selected.remedyIsCause ? { remedyIsCause: true } : {}) };
