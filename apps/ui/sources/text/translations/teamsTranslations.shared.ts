@@ -16,6 +16,7 @@ export const english = {
             receiptEmailRefused: "That email can’t be used for receipts. Try another one.",
             memberLimit: 'This Team has reached the Home’s member limit.',
             freeLimit: 'This Team needs paid seats to add more people.',
+            guestCapacity: "No guest places are left. Remove a guest or cancel a pending guest invitation to free one.",
             joinCapacity: 'This Team is full',
             joinRetry: 'Ask a Team owner to make room, then try this invitation again.',
             joinPending: "Your seat is being set up. If a Team owner still has to approve it, you join once they do.",

@@ -20212,6 +20212,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             receiptEmailRefused: "此電子郵件無法用於接收收據。請換一個。",
             memberLimit: "此團隊已達到 Home 的成員上限。",
             freeLimit: "此團隊需要付費席位才能新增更多人。",
+            guestCapacity: "訪客名額已滿。移除一位訪客或取消待處理的訪客邀請即可騰出名額。",
             joinCapacity: "此團隊已滿",
             joinRetry: "請團隊擁有者騰出名額，然後再次使用此邀請。",
             joinPending: "正在準備你的席位。如果還需要團隊擁有者批准，批准後你會加入。",

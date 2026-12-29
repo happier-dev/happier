@@ -20328,6 +20328,7 @@ const catalan: TeamsTranslationRoot = {
             receiptEmailRefused: "Aquest correu no es pot fer servir per als rebuts. Prova’n un altre.",
             memberLimit: "Aquest equip ha assolit el límit de membres de la Home.",
             freeLimit: "Aquest equip necessita places de pagament per afegir més persones.",
+            guestCapacity: "No queden places per a convidats. Treu un convidat o cancel·la una invitació pendent per alliberar-ne una.",
             joinCapacity: "Aquest equip és ple",
             joinRetry: "Demana a un propietari de l’equip que faci lloc i torna a provar aquesta invitació.",
             joinPending: "La teva plaça s’està preparant. Si un propietari de l’equip encara l’ha d’aprovar, t’hi uniràs després.",

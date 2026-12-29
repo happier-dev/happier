@@ -89,8 +89,10 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
      */
     const [issued, setIssued] = React.useState<TeamInvitationCreateResultV1 | null>(null);
     const isIssued = issued !== null;
-    const error = failure ? teamMutationFailureLabel(failure) : null;
-    const canBuySeats = failure?.code === 'team_seats_required'
+    const seatsRequired = failure?.code === 'team_seats_required';
+    const guestLimitReached = seatsRequired && role === 'guest' && (seatsRead.value?.paidSeats ?? 0) > 0;
+    const error = guestLimitReached ? t('teams.seats.guestCapacity') : failure ? teamMutationFailureLabel(failure) : null;
+    const canBuySeats = seatsRequired && seatsRead.value?.checkoutAvailable === true
         && context.team.capabilities.manageOwners && context.canMutate && supportsHostedCheckout();
     const signInRecovery = !isIssued && failure && error
         ? teamSignInFailureAction(failure, context.address, (href) => router.push(href), 'team-invite-refusal')

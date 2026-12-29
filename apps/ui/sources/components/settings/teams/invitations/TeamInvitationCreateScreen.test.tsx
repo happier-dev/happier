@@ -180,12 +180,11 @@ describe('TeamInvitationCreateScreen', () => {
         const open = vi.fn();
         vi.stubGlobal('open', open);
         try {
-            const serverId = await addManagedHome();
-            harness.answer(serverId, TEAM_GET_PATH, {
-                body: teamSummaryFixture({
-                    capabilities: teamCapabilitiesFixture({ manageInvitations: true, manageOwners: true }),
-                }),
-            });
+            const serverId = await addManagedHome('available', 'available', { manageMembers: true, manageOwners: true });
+            harness.answer(serverId, '/v1/teams/billing/seats', { body: {
+                freeSeats: 3, paidSeats: 0, activeMemberCount: 3, activeGuestCount: 0,
+                checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [], monthlyPrice: null,
+            } });
             harness.answer(serverId, INVITATION_CREATE_PATH, {
                 status: teamErrorHttpStatusV1('team_seats_required'),
                 body: { error: 'team_seats_required', details: { current: 3, free: 3 } },
@@ -225,6 +224,33 @@ describe('TeamInvitationCreateScreen', () => {
         } finally {
             Platform.OS = previousPlatform;
             vi.unstubAllGlobals();
+        }
+    });
+
+    it.each([4, 5])('keeps the guest-limit refusal in the invitation when a paid Team with %i active guests has no guest place left', async (activeGuests) => {
+        const previousPlatform = Platform.OS;
+        Platform.OS = 'web';
+        try {
+            const serverId = await addManagedHome('available', 'available', { manageMembers: true, manageOwners: true });
+            harness.answer(serverId, '/v1/teams/billing/seats', { body: {
+                freeSeats: 0, paidSeats: 1, activeMemberCount: activeGuests + 1, activeGuestCount: activeGuests,
+                checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [],
+                monthlyPrice: { amountMinor: 2400, currency: 'usd' },
+            } });
+            harness.answer(serverId, INVITATION_CREATE_PATH, {
+                status: teamErrorHttpStatusV1('team_seats_required'),
+                body: { error: 'team_seats_required', details: { current: 5, free: 5 } },
+            });
+            const screen = await renderCreateScreen(serverId);
+            await waitForTestId(screen, 'team-invite-submit');
+            await screen.pressByTestIdAsync('team-invite-role:guest');
+            await screen.pressByTestIdAsync('team-invite-submit');
+            await waitForTestId(screen, 'team-invite-status');
+            expect(harness.requestsFor(INVITATION_CREATE_PATH)[0]?.input).toMatchObject({ role: 'guest' });
+            expect(harness.requestsFor('/v1/teams/billing/seats')).toHaveLength(1);
+            expect(screen.findByTestId('team-invite-checkout')).toBeNull();
+        } finally {
+            Platform.OS = previousPlatform;
         }
     });
 

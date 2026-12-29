@@ -1973,6 +1973,32 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(polar.charges(teamId)).toHaveLength(3);
     });
 
+    it.each([4, 5])("refuses another paid Team guest with %i guests and all guest places taken", async (activeGuests) => {
+        const owner = await createAccount();
+        const teamId = await createTeam("Paid Team at its guest limit", owner, []);
+        await buy(teamId, owner);
+        for (let index = 0; index < activeGuests; index++) {
+            const added = await post("/v1/teams/members/add", owner, {
+                v: 1, teamId, accountId: await createAccount(), role: "guest", historyAccess: "from_membership",
+            });
+            expect(added.statusCode, added.body).toBe(200);
+        }
+        const invite = () => post("/v1/teams/invitations/create", owner, {
+            v: 1, teamId, role: "guest", historyAccess: "from_membership", recipientEmail: null, requestKey: randomUUID(),
+        });
+        if (activeGuests === 4) {
+            const held = await invite();
+            expect(held.statusCode, held.body).toBe(200);
+        }
+
+        const refused = await invite();
+        expect(refused.json()).toMatchObject({ error: "team_seats_required", details: { current: 5, free: 5 } });
+        expect((await readSeats(teamId, owner)).checkoutAvailable).toBe(false);
+        const checkout = await post(`/v1/teams/${teamId}/billing/checkout`, owner);
+        expect(checkout.statusCode, checkout.body).toBe(409);
+        expect(polar.charges(teamId).map(charge => charge.reason)).toEqual(["subscription_create"]);
+    });
+
     it("adds everyone let through after Polar failed once for the first of them", async () => {
         const owner = await createAccount();
         const teamId = await createTeam("Interrupted Team", owner, []);

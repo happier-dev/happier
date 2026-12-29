@@ -20388,6 +20388,7 @@ const french: TeamsTranslationRoot = {
             receiptEmailRefused: "Cette adresse e-mail ne peut pas servir pour les reçus. Essaies-en une autre.",
             memberLimit: "Cette équipe a atteint la limite de membres du Home.",
             freeLimit: "Cette équipe a besoin de places payantes pour ajouter d’autres personnes.",
+            guestCapacity: "Il n’y a plus de place pour un invité. Retire un invité ou annule une invitation en attente pour en libérer une.",
             joinCapacity: "Cette équipe est complète",
             joinRetry: "Demande à un propriétaire de l’équipe de faire de la place, puis réessaie cette invitation.",
             joinPending: "Ta place est en préparation. Si un propriétaire de l’équipe doit encore l’approuver, tu rejoindras l’équipe ensuite.",

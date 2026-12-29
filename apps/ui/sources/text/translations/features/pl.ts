@@ -20343,6 +20343,7 @@ const polish: TeamsTranslationRoot = {
             receiptEmailRefused: "Tego adresu e-mail nie można użyć do potwierdzeń. Spróbuj innego.",
             memberLimit: "Ten zespół osiągnął limit członków Home.",
             freeLimit: "Ten zespół potrzebuje płatnych miejsc, aby dodać więcej osób.",
+            guestCapacity: "Nie ma już miejsc dla gości. Usuń gościa lub anuluj oczekujące zaproszenie, aby zwolnić miejsce.",
             joinCapacity: "Ten zespół jest pełny",
             joinRetry: "Poproś właściciela zespołu o zwolnienie miejsca, a potem spróbuj ponownie użyć tego zaproszenia.",
             joinPending: "Twoje miejsce jest przygotowywane. Jeśli właściciel zespołu musi je jeszcze zatwierdzić, dołączysz zaraz potem.",

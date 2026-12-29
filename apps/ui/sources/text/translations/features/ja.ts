@@ -20251,6 +20251,7 @@ const japanese: TeamsTranslationRoot = {
             receiptEmailRefused: "このメールアドレスは領収書に使えません。別のアドレスをお試しください。",
             memberLimit: "このチームはHomeのメンバー数の上限に達しています。",
             freeLimit: "これ以上メンバーを追加するには、このチームに有料シートが必要です。",
+            guestCapacity: "ゲストの空きがありません。ゲストを削除するか、保留中のゲスト招待を取り消すと空きができます。",
             joinCapacity: "このチームは満員です",
             joinRetry: "チームのオーナーに空きを作ってもらってから、もう一度この招待をお試しください。",
             joinPending: "シートを準備しています。チームのオーナーの承認が必要な場合は、承認後に参加します。",

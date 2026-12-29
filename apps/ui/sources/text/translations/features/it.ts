@@ -20315,6 +20315,7 @@ const italian: TeamsTranslationRoot = {
             receiptEmailRefused: "Questa email non può essere usata per le ricevute. Provane un’altra.",
             memberLimit: "Questo team ha raggiunto il limite di membri della Home.",
             freeLimit: "Questo team ha bisogno di posti a pagamento per aggiungere altre persone.",
+            guestCapacity: "Non ci sono più posti per gli ospiti. Rimuovi un ospite o annulla un invito in sospeso per liberarne uno.",
             joinCapacity: "Questo team è al completo",
             joinRetry: "Chiedi a un proprietario del team di liberare posto, poi riprova questo invito.",
             joinPending: "Il tuo posto è in preparazione. Se un proprietario del team deve ancora approvarlo, entrerai subito dopo.",

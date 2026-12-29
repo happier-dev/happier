@@ -397,7 +397,9 @@ authorize the guest's limited Team content access. Team Free admits at most thre
 active people in total, including guests. Self-hosted Teams keep their configured
 membership limit without Hosted seat billing.
 On a supported browser or desktop client, a Team owner can open paid-seat checkout from
-Seats or from the invitation sheet after the Home refuses an invitation for lack of seats.
+Seats or from the invitation sheet after the Home refuses an invitation for lack of seats
+and confirms checkout is available. To make room for a paid Team's guests, free a
+guest place or add a seated person through the normal seat request flow.
 The daily billing worker discovers missed first payments through the configured
 Polar Team product and reconciles each matching Team. An archived Team goes
 through the existing durable cancellation path.

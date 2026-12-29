@@ -20114,6 +20114,7 @@ const german: TeamsTranslationRoot = {
             receiptEmailRefused: "Diese E-Mail-Adresse kann nicht für Belege verwendet werden. Versuche eine andere.",
             memberLimit: "Dieses Team hat das Mitgliederlimit des Home erreicht.",
             freeLimit: "Dieses Team braucht bezahlte Plätze, um weitere Personen hinzuzufügen.",
+            guestCapacity: "Alle Gastplätze sind belegt. Entferne einen Gast oder ziehe eine offene Gasteinladung zurück, um einen freizumachen.",
             joinCapacity: "Dieses Team ist voll",
             joinRetry: "Bitte einen Team-Eigentümer, Platz zu schaffen, und versuche diese Einladung dann erneut.",
             joinPending: "Dein Platz wird eingerichtet. Muss ein Team-Eigentümer ihn noch bestätigen, trittst du danach bei.",
