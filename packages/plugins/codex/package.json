@@ -404,11 +404,6 @@
       "types": "./dist/agent/auth/services/openai/cloud/authFile.d.ts",
       "default": "./dist/agent/auth/services/openai/cloud/authFile.js"
     },
-    "./agent/auth/services/openai/cloud/refreshBridge": {
-      "happier-source": "./src/agent/auth/services/openai/cloud/refreshBridge.ts",
-      "types": "./dist/agent/auth/services/openai/cloud/refreshBridge.d.ts",
-      "default": "./dist/agent/auth/services/openai/cloud/refreshBridge.js"
-    },
     "./agent/auth/services/openai/cloud/tokenRefresh": {
       "happier-source": "./src/agent/auth/services/openai/cloud/tokenRefresh.ts",
       "types": "./dist/agent/auth/services/openai/cloud/tokenRefresh.d.ts",

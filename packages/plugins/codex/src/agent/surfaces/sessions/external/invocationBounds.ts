@@ -35,33 +35,6 @@ export function throwIfCodexExternalSessionInvocationStopped(
   }
 }
 
-/** Signal-only reads use the SDK's scan-owned descriptor. Explicit invocation
- * checkpoints still need the filesystem boundary between indivisible rows. */
-export function createCodexExternalSessionJsonlScannerFileSystem(
-  bounds: CodexExternalSessionInvocationBounds,
-): JsonlScannerFileSystem | undefined {
-  if (bounds.deadlineAtMs === undefined && !bounds.onProgress && !bounds.preparation) return undefined;
-  return {
-    async stat(filePath) {
-      throwIfCodexExternalSessionInvocationStopped(bounds);
-      const metadata = await stat(filePath);
-      throwIfCodexExternalSessionInvocationStopped(bounds);
-      return metadata;
-    },
-    async read(filePath, position, length) {
-      throwIfCodexExternalSessionInvocationStopped(bounds);
-      const handle = await open(filePath, 'r');
-      try {
-        throwIfCodexExternalSessionInvocationStopped(bounds);
-        const buffer = Buffer.allocUnsafe(length);
-        const { bytesRead } = await handle.read(buffer, 0, length, position);
-        throwIfCodexExternalSessionInvocationStopped(bounds);
-        return buffer.subarray(0, bytesRead);
-      } finally { await handle.close(); }
-    },
-  };
-}
-
 /**
  * Reuses one open FileHandle per scanned path across all bounded JSONL reads in
  * `run` while preserving invocation stop/deadline checks around every syscall.
