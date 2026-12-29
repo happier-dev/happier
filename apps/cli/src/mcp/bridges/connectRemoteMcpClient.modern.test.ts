@@ -137,6 +137,11 @@ async function withMcpEndpoint(
         send('notifications/subscriptions/acknowledged', { notifications: body.params.notifications });
         const uri = body.params.notifications?.resourceSubscriptions?.[0];
         if (uri) events.once('update', () => send('notifications/resources/updated', { uri }));
+        if (uri) {
+          const update = () => send('notifications/resources/updated', { uri });
+          events.on(`update:${uri}`, update);
+          reply.once('close', () => events.off(`update:${uri}`, update));
+        }
         if (body.params.notifications?.eventsListChanged === true) {
           const notifyCatalogChanged = () => send('notifications/events/list_changed');
           events.on('catalog-changed', notifyCatalogChanged);
@@ -170,15 +175,19 @@ function connect(url: string) {
   );
 }
 
+function publicStdioBridge(url: string) {
+  return new StdioClientTransport({
+    command: process.execPath,
+    args: ['--conditions=happier-source', '--import',
+      fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
+      fileURLToPath(new URL('./happierMcpStdioBridge.ts', import.meta.url)), '--url', url],
+    env: { TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../tsconfig.json', import.meta.url)) },
+  });
+}
+
 it('keeps a watch open across the public stdio bridge and closes its upstream HTTP stream on cancellation', async () => {
   await withMcpEndpoint('modern', async (url, wire, events) => {
-    const bridge = new StdioClientTransport({
-      command: process.execPath,
-      args: ['--conditions=happier-source', '--import',
-        fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
-        fileURLToPath(new URL('./happierMcpStdioBridge.ts', import.meta.url)), '--url', url],
-      env: { TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../tsconfig.json', import.meta.url)) },
-    });
+    const bridge = publicStdioBridge(url);
     const clientInfo = { name: 'watch-client', version: '1' };
     const transport = createOutboundMcpStdioTransport(bridge, { clientInfo, capabilities: {} });
     const client = new Client(clientInfo);
@@ -212,6 +221,36 @@ it('keeps a watch open across the public stdio bridge and closes its upstream HT
     }
   });
 });
+
+it('forwards two modern HTTP resource updates exactly once to a 2025 stdio client', async () => {
+  await withMcpEndpoint('modern', async (url, _wire, peer) => {
+    const client = new Client({ name: 'legacy-watch-client', version: '1' }, { supportedProtocolVersions: ['2025-11-25'] });
+    const first = 'test://first';
+    const second = 'test://second';
+    const updates: string[] = [];
+    client.setNotificationHandler('notifications/resources/updated', ({ params }) => { updates.push(params.uri); });
+    try {
+      await client.connect(publicStdioBridge(url));
+      expect(client.getNegotiatedProtocolVersion()).toBe('2025-11-25');
+      await client.subscribeResource({ uri: first });
+      await client.subscribeResource({ uri: second });
+      peer.emit(`update:${first}`);
+      await expect.poll(() => updates).toEqual([first]);
+      peer.emit(`update:${second}`);
+      await expect.poll(() => updates).toEqual([first, second]);
+
+      const closed = once(peer, 'stream-closed');
+      await client.unsubscribeResource({ uri: first });
+      await closed;
+      expect(peer.listenerCount(`update:${first}`)).toBe(0);
+      peer.emit(`update:${first}`);
+      peer.emit(`update:${second}`);
+      await expect.poll(() => updates).toEqual([first, second, second]);
+    } finally {
+      await client.close();
+    }
+  });
+}, 30_000);
 
 function declaredPluginConnection(transport: Extract<Parameters<DeclaredTransportConnector>[0]['declaration']['definition'], { kind: 'static' }>['transport']): Parameters<DeclaredTransportConnector>[0] {
   return {

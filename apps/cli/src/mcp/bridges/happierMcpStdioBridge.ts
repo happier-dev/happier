@@ -13,6 +13,7 @@
 
 import '../../configureZodLocale';
 import { Client } from "@/mcp/sdk/client";
+import type { McpServerFactory } from '@/mcp/sdk/server';
 import { serveMcpStdio } from '@/mcp/sdk/protocolBoundary';
 import type { StdioServerHandle } from '@/mcp/sdk/serverStdio';
 import { StdioServerTransport } from "@/mcp/sdk/serverStdio";
@@ -58,6 +59,7 @@ async function main() {
     resources: Map<string, ResourceWatch>;
   }>;
   let httpClientPromise: Promise<HttpUpstream> | null = null;
+  let forwardLegacyResourceUpdate: ((uri: string) => Promise<void>) | undefined;
 
   async function ensureHttpClient(): Promise<HttpUpstream> {
     if (httpClientPromise) return await httpClientPromise;
@@ -70,7 +72,10 @@ async function main() {
       try {
         const resources = new Map<string, ResourceWatch>();
         client.setNotificationHandler('notifications/resources/updated', async notification => {
-          await resources.get(notification.params.uri)?.notify({ ...notification, jsonrpc: '2.0' });
+          const { uri } = notification.params;
+          const watch = resources.get(uri);
+          if (watch) await watch.notify({ ...notification, jsonrpc: '2.0' });
+          else await forwardLegacyResourceUpdate?.(uri);
         });
         await client.connect(transport);
         return { client, transport, resources };
@@ -88,7 +93,7 @@ async function main() {
     }
   }
 
-  const createServer = () => createForwardingMcpServer({
+  const createForwarder = () => createForwardingMcpServer({
     upstream: async operation => await operation((await ensureHttpClient()).client),
     listen: async (params, { signal, onNotification }) => {
       const upstream = await ensureHttpClient();
@@ -136,6 +141,11 @@ async function main() {
     ...(toolNameMaxLength === undefined ? {} : { toolNameMaxLength }),
     forwardResources: true,
   });
+  const createServer: McpServerFactory = ({ era }) => {
+    const server = createForwarder();
+    forwardLegacyResourceUpdate = era === 'legacy' ? uri => server.server.sendResourceUpdated({ uri }) : undefined;
+    return server;
+  };
 
   let serving: StdioServerHandle | undefined;
   const requestedSignal = await runMcpStdioBridgeLifecycle({
