@@ -12,6 +12,8 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { parseToken } from '@/utils/auth/parseToken';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
+import { PLUGIN_MANIFEST as seoManifest } from '@happier-dev/plugins-seo/manifest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema } from '../../../../../../packages/protocol/src/automations/automationActionOccurrenceV1';
@@ -2944,6 +2946,39 @@ describe('current UI context Voice tool port', () => {
             expect(await execute('action.spec.get', {
                 id: formatQualifiedPluginActionId({ pluginId: ACTION_ID.pluginId, localId: 'missing' }), includeOutputSchema: false,
             }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false });
+        } finally { unregister(); }
+    });
+
+    it('describes the SEO crawl activity and progress through the App Action spec', async () => {
+        const crawl = seoManifest.contributes.actions?.find(action => action.id === SEO_ACTION_IDS.crawlRun)!;
+        const identity = { pluginId: SEO_PLUGIN_ID, localId: crawl.id };
+        const key = `${identity.pluginId}/${identity.localId}`;
+        const id = formatQualifiedPluginActionId(identity);
+        const projection = createDaemonActionProjection();
+        const declared = PluginProjectedActionV2Schema.parse({
+            id: crawl.id, pluginId: SEO_PLUGIN_ID, occurrenceId: 'seo-crawl-occurrence',
+            title: crawl.title, scopes: crawl.scopes, surfaces: crawl.surfaces, execution: crawl.execution,
+            dangerLevel: crawl.dangerLevel, confirmation: crawl.confirmation, operation: crawl.operation, available: true,
+        });
+        const origin = { ...ACTION_ORIGIN, executionOrigin: { ...ACTION_ORIGIN.executionOrigin,
+            materializationRef: { ...ACTION_ORIGIN.executionOrigin.materializationRef, pluginId: SEO_PLUGIN_ID } } };
+        const crawlProjection: PluginUiProjectionModel = {
+            ...projection, actionsById: { [key]: { ...declared, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: origin } },
+        };
+        actionSchemasByQualifiedId.set(key, { inputSchema: { type: 'object' } });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readNavigationBinding: () => null,
+            readProjection: () => crawlProjection,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+        }));
+        try {
+            expect(await createDefaultActionExecutor().execute('action.spec.get', { id, includeOutputSchema: false },
+                { surface: 'ui', authority: 'present_user' })).toMatchObject({
+                ok: true, result: { actionSpec: { id, operation: {
+                    version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' },
+                } } },
+            });
         } finally { unregister(); }
     });
 
