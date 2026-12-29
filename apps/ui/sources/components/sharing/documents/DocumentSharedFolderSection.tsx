@@ -230,7 +230,9 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
         action={placementIssue.retryable ? { label: t('common.retry'), onPress: readPlacement } : undefined} />,
     }] : [];
     if (!editable) {
-      if (!currentFolder) return NO_SECTIONS;
+      if (!currentFolder) {
+        return placementIssue ? [{ kind: 'static', id: 'shared-folder', options: placementErrors }] : NO_SECTIONS;
+      }
       return [{ kind: 'static', id: 'shared-folder', options: [{ id: 'shared-folder-via', testID: 'document-shared-folder.via',
         label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, disabled: true }, ...inherited, ...placementErrors] }];
     }

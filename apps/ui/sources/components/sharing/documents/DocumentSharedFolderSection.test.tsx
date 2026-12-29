@@ -78,6 +78,33 @@ afterEach(async () => {
 });
 
 describe('DocumentSharedFolderSection', () => {
+  it('lets a viewer retry the first placement read and see the folder audience', async () => {
+    const viewer = 'view-only-account';
+    const folder = { id: 'planning', name: 'Planning', parentId: null, projectKey: null,
+      ownerAccountId: accountId, access: 'view' };
+    let reads = 0;
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://view-folder.test', accountId: viewer, currentAccount: true }],
+      route: request => {
+        if (request.method !== 'GET' || request.path !== '/v1/artifacts/art-1/folder') return undefined;
+        if (++reads === 1) return Response.json({}, { status: 503 });
+        return Response.json({ folder, inheritedAudience: [{ folderId: folder.id, folderName: folder.name, grants: [] }] });
+      },
+    });
+    const screen = await renderScreen(<DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId: viewer }} artifactId="art-1" editable={false} />);
+    try {
+      const retry = 'document-shared-folder.error-action';
+      await vi.waitFor(() => expect(screen.findByTestId(retry)).not.toBeNull());
+      expect(screen.findByTestId('document-shared-folder.via')).toBeNull();
+      await screen.pressByTestIdAsync(retry);
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.via')).not.toBeNull());
+      expect(screen.getTextContent()).toContain('Planning');
+      expect(screen.findByTestId(retry)).toBeNull();
+      expect(screen.findByTestId('document-shared-folder.remove')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('distinguishes empty, refused, and failed folder lists', async () => {
     served = await serveActionHomes({
       homes: [
