@@ -14,13 +14,13 @@ import { createKeyChallengeProofSigningInputV3, createMtlsAccountEnrollmentConti
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readCliHomeCertificateMethods } from '@/auth/cliHomeCertificateSignIn';
-import { readStoredCredentials } from '@/persistence';
+import { clearCredentials, hasDeliberateHomeSignOut, readStoredCredentials } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
-import { doAuth } from './auth';
+import { authAndSetupMachineIfNeeded, doAuth } from './auth';
 
 const terminal = vi.hoisted(() => ({
   choice: 'certificate-enroll',
@@ -71,9 +71,10 @@ afterEach(() => {
 });
 
 it.each([
-  { name: 'waits for a manual choice during forced reauthentication even when the Home offers automatic certificate entry', automatic: false },
-  { name: 'does not move this Machine to a sign-in that automatic certificate entry made without a person', automatic: true },
-])('$name', async ({ automatic }) => {
+  { name: 'waits for a manual choice during forced reauthentication even when the Home offers automatic certificate entry', automatic: false, force: true },
+  { name: 'does not move this Machine to a sign-in that automatic certificate entry made without a person', automatic: true, force: false },
+  { name: 'keeps a deliberate sign-out when the sign-in chooser is cancelled', automatic: false, force: false },
+])('$name', async ({ automatic, force }) => {
   const root = await createTempDir('happier-cli-mtls-force-');
   const gateway = 'https://forced-certificate-entry.example.test';
   const previousPolicy = configuration.organizationPolicy;
@@ -118,7 +119,7 @@ it.each([
       }));
     } else if (request.url === '/v1/auth/entry') {
       response.setHeader('content-type', 'application/json').end(JSON.stringify({
-        v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: instruction,
+        v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: automatic || force ? instruction : null,
         actions: [{ ...instruction, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Client certificate' } }],
       }));
     } else {
@@ -144,6 +145,9 @@ it.each([
       }) },
     }) });
     const { handleAuthLogin } = await import('@/cli/commands/auth/login');
+    const serverId = configuration.activeServerId;
+    await clearCredentials({ serverId, deliberateSignOut: true });
+    await expect(hasDeliberateHomeSignOut(serverId)).resolves.toBe(true);
     if (automatic) {
       const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
       await updateMachineRegistration(() => ({ accountId: 'certificate-account', machineId: 'existing-machine', confirmedByServer: true }));
@@ -153,13 +157,17 @@ it.each([
       expect(registrations, `Reached Home paths: ${seen.join(', ')}`).toHaveLength(1);
       expect(registrations[0]).toMatchObject({ id: 'existing-machine' });
       expect(registrations[0]).not.toHaveProperty('rePairSignIn');
+      await expect(readStoredCredentials()).resolves.not.toBeNull();
+      await expect(hasDeliberateHomeSignOut(serverId)).resolves.toBe(false);
       return;
     }
-    await expect(handleAuthLogin(['--force', '--no-daemon-start'])).rejects.toThrow('test-command-exit');
+    await expect(handleAuthLogin(force ? ['--force', '--no-daemon-start'] : ['--no-daemon-start'])).rejects.toThrow('test-command-exit');
     expect(seen).toContain('/v1/auth/entry');
     expect(seen).not.toContain('/v1/auth/mtls');
     expect(terminal.offered).toContain('certificate');
     await expect(readStoredCredentials()).resolves.toBeNull();
+    await expect(hasDeliberateHomeSignOut(serverId)).resolves.toBe(true);
+    await expect(authAndSetupMachineIfNeeded()).rejects.toThrow('You are signed out of this Home.');
   } finally {
     if (rawMode) Object.defineProperty(process.stdin, 'setRawMode', rawMode);
     else delete (process.stdin as { setRawMode?: unknown }).setRawMode;

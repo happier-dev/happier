@@ -2,7 +2,7 @@ import os from 'node:os';
 
 import { configuration } from '@/configuration';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
-import { clearCredentials, clearDeliberateHomeSignOut, hasDeliberateHomeSignOut, readStoredCredentials } from '@/persistence';
+import { clearCredentials, readStoredCredentials } from '@/persistence';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import { ensureLocalMachineId, readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -97,11 +97,6 @@ export async function handleAuthLogin(
 
   if (waitTimeoutSeconds !== null) {
     process.env.HAPPIER_AUTH_WAIT_TIMEOUT_MS = String(waitTimeoutSeconds * 1000);
-  }
-
-  const selectedHomeProfileId = configuration.activeServerId;
-  if (await hasDeliberateHomeSignOut(selectedHomeProfileId)) {
-    await clearDeliberateHomeSignOut(selectedHomeProfileId);
   }
 
   const confirmReplacingSignIn = () => confirmSignInRemoval({
@@ -215,6 +210,7 @@ export async function handleAuthLogin(
     if (callerIntent === 'standalone') warnAboutPrivateHomeHttp(configuration.apiServerUrl);
     const result = await authAndSetupMachineIfNeeded({
       callerIntent,
+      explicitSignIn: true,
       ...(daemonWaitingForSignIn ? { deferDaemonAutostart: true } : {}),
       ...(requireManualSignIn ? { requireManualSignIn: true } : {}),
       ...(requireAccountMaterial ? { requireAccountMaterial: true } : {}),

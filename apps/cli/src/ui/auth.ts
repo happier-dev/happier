@@ -400,8 +400,7 @@ export async function doAuth(options: Readonly<{
                 createdWith?.fill(0);
             }
         };
-        const automaticAllowed = !options.requireManualSignIn && (offered.automatic || offered.oauthAutomatic)
-            && !await hasDeliberateHomeSignOut(serverId);
+        const automaticAllowed = !options.requireManualSignIn && (offered.automatic || offered.oauthAutomatic);
         if (automaticAllowed && offered.oauthAutomatic) {
             const { signInWithAutomaticCliHomeOAuth } = await import('@/auth/cliHomeOAuthSignIn');
             const result = await signInWithAutomaticCliHomeOAuth({
@@ -1155,6 +1154,7 @@ type AuthAndMachineSetupOptions = Readonly<{
     /** Session dispatch applies the selected Agent policy before daemon startup. */
     deferDaemonAutostart?: boolean;
     callerIntent?: AuthCallerIntent;
+    explicitSignIn?: true;
     requireManualSignIn?: true;
     requireAccountMaterial?: boolean;
     rePair?: MachineSignInRePairTarget;
@@ -1240,7 +1240,7 @@ async function authAndPrepareMachineIfNeeded(
     }
 
     if (!credentials || accountMaterialRecoveryRequired) {
-        if (!credentials && await hasDeliberateHomeSignOut(configuration.activeServerId)) {
+        if (!credentials && !opts.explicitSignIn && await hasDeliberateHomeSignOut(configuration.activeServerId)) {
             throw new Error(`You are signed out of this Home. Run ${readCliToolName()} auth login to continue.`);
         }
         logger.debug('[AUTH] No credentials found, starting authentication flow...');

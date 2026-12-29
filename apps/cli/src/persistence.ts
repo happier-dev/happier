@@ -1539,7 +1539,7 @@ export async function writeCredentialsTokenOnly(
   });
 }
 
-/** Refresh a profile bearer, preserving genuine same-Account key material and its custody. */
+/** Save a new sign-in of an exact profile, preserving genuine same-Account key material and its custody. */
 export async function writeCredentialsTokenOnlyForServerId(
   serverIdRaw: string,
   credentials: Readonly<{ token: string; refreshCredential?: string }>,
@@ -1547,11 +1547,11 @@ export async function writeCredentialsTokenOnlyForServerId(
 ): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(serverId, path, await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options));
+    await writeProfileCredentialFile(serverId, path, await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options), { forSignIn: true });
   });
 }
 
-/** Writes an exact profile credential without changing the active Home. */
+/** Saves a new sign-in of an exact profile without changing the active Home. */
 export async function writeStoredCredentialsForServerId(
   serverIdRaw: string,
   credentials: StoredCredentials,
@@ -1559,7 +1559,7 @@ export async function writeStoredCredentialsForServerId(
   const serverId = String(serverIdRaw ?? '').trim();
   const token = String(credentials.token ?? '').trim();
   if (!token) throw new Error('Invalid server credential target.');
-  await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(serverId, path, { ...credentials, token }));
+  await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(serverId, path, { ...credentials, token }, { forSignIn: true }));
 }
 
 /** Rotate one stored sign-in only while its exact token and refresh credential still match. */
@@ -1680,6 +1680,7 @@ async function writeProfileCredentialFile(
     fsync: options.fsync,
     writeTemporaryFile: (temporaryPath) => writeFile(temporaryPath, contents, { mode: 0o600 }),
   });
+  if (options.forSignIn) await unlinkIfPresent(homeSignOutMarkerPath(path));
 }
 
 async function removeMigratedCloudCredentials(

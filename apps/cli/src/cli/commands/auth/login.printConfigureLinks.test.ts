@@ -242,7 +242,7 @@ describe('happier auth login', () => {
     try {
       const { handleAuthLogin } = await import('./login');
       await handleAuthLogin(['--no-daemon-start']);
-      expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({ callerIntent: 'setup-managed' });
+      expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({ callerIntent: 'setup-managed', explicitSignIn: true });
     } finally {
       consoleSpy.mockRestore();
     }
@@ -256,6 +256,7 @@ describe('happier auth login', () => {
       await handleAuthLogin(['--no-daemon-start'], controller.signal);
       expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({
         callerIntent: 'setup-managed',
+        explicitSignIn: true,
         signal: controller.signal,
       });
     } finally {
@@ -277,6 +278,7 @@ describe('happier auth login', () => {
       expect(clearCredentialsMock).not.toHaveBeenCalled();
       expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({
         callerIntent: 'setup-managed',
+        explicitSignIn: true,
         requireAccountMaterial: true,
       });
     } finally {
@@ -297,7 +299,7 @@ describe('happier auth login', () => {
     try {
       const { handleAuthLogin } = await import('./login');
       await expect(handleAuthLogin(['--no-daemon-start'])).rejects.toThrow('process.exit:1');
-      expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({ callerIntent: 'setup-managed' });
+      expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({ callerIntent: 'setup-managed', explicitSignIn: true });
       expect(exitSpy).toHaveBeenCalledWith(1);
     } finally {
       exitSpy.mockRestore();
