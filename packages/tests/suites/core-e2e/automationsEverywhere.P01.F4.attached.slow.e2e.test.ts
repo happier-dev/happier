@@ -509,6 +509,6 @@ describe('Automations everywhere: selected attached summaries', () => {
     expect(WorkflowTriggerListResultV1Schema.parse(afterMachineWithdrawal.result).attached?.map(row => row.triggerId).sort())
       .toEqual(visible.slice(1).sort());
     // Selected reads must never request the Account's body-bearing inventory.
-    expect(fixture.takeRequestObservations().filter(row => row.method === 'GET' && row.path === '/v3/automations')).toEqual([]);
+    expect(fixture.takeRequestObservations().filter(row => row.method === 'GET' && row.path.split('?', 1)[0] === '/v3/automations')).toEqual([]);
   });
 });
