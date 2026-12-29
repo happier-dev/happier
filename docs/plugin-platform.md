@@ -7488,6 +7488,13 @@ frames without a sharing scope retain their own local lifetime. Credential
 selection and its invalidation remain the invoking domain's admission contract;
 execution-origin equality alone does not prove credential equivalence.
 
+The same in-process scope offers optional `acquireAccountBound` for client-local
+presentation data shared by independently admitted Artifacts of one plugin and
+Account. Task draft handoffs use this acquisition and navigate with an opaque
+address. The host retains its existing Account lifetime and plugin retirement
+rules. The operation grants no execution custody and adds no wire field or
+persisted format.
+
 Optional Account hosting no longer waits for its network upload before verified
 React Native or native hosted content can render. The existing publication helper
 first captures the complete verified file snapshot, then the existing Account

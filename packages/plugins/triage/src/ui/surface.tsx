@@ -128,11 +128,11 @@ function TriageTasksSurface(context: RenderContext): React.ReactElement {
     return parsed.status === 'valid' ? parsed.input : undefined;
   }, [context.launchInput]);
   const draft = useTriageTaskDraftLaunch(context.launchInput);
-  if (draft.status === 'unavailable') return draft.notice;
   return <TriageListShell tasksPage {...(context.subPath === undefined ? {} : { subPath: context.subPath })}
     {...(context.launch === undefined ? {} : { pageLaunch: context.launch })}
     {...(launch === undefined ? {} : { launch })}
-    {...(draft.status === 'ready' ? draft.shellProps : {})} />;
+    {...(draft.status === 'ready' ? draft.shellProps : {})}
+    {...(draft.status === 'unavailable' ? { launchNotice: draft.notice } : {})} />;
 }
 
 export const renderSurface: RenderSurface = defineUiSurface(context => {

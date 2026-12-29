@@ -290,7 +290,7 @@ it.each([
   } finally { await fixture.dispose(); shared.retire(); }
 });
 
-it('discards a refused navigation and never resolves a draft in a different Account/generation', async () => {
+it('discards a refused navigation and never resolves a draft in a different Account', async () => {
   const { declaration, handler } = await registeredDraftAction();
   const shared = createTriageEphemeralSharedScopeOriginFixture();
   const other = createTriageEphemeralSharedScopeOriginFixture();

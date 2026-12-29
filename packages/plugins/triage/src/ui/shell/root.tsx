@@ -361,6 +361,7 @@ const TRIAGE_FILL_STYLE_V1 = Object.freeze({
 const TRIAGE_LIST_STYLE_V1 = Object.freeze({ flex: 1, minHeight: 0 });
 export type TriageListShellProps = Readonly<{
   tasksPage?: boolean;
+  launchNotice?: React.ReactElement;
   createDraft?: import('../../actions/tasksProtocol.js').TriageTaskDraftV1;
   createDraftId?: string;
   onCreateDraftClose?: () => void;
@@ -3082,6 +3083,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   return (
     <Screen safeArea style={TRIAGE_FILL_STYLE_V1}>
       <Stack gap="small" style={TRIAGE_FILL_STYLE_V1}>
+      {props.launchNotice}
       {entryOpenFailure === null || entryOpenFailure.routed ? null : <>
         <Banner tone="warning"
           title={text('plugins.triage.surface.detail.noConnection.title', 'No connection to open this through')}

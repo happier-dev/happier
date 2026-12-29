@@ -866,7 +866,8 @@ function resolveDaemonTargetAction(
     };
 }
 
-it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Machine Action to Account Tasks', 'unavailable', 'already settled', 'published before subscription', 'cancelled while cold'] as const)(
+it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Machine Action to Account Tasks',
+    'independent Machine Artifact to Account Tasks', 'unavailable', 'already settled', 'published before subscription', 'cancelled while cold'] as const)(
     'settles Tasks draft custody through the client Action and destination (%s)', async mode => {
         const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-triage/manifest');
         const { activate } = await import('@happier-dev/plugins-triage/happier-plugin-ui/triage-mounted-ui-action-native');
@@ -889,13 +890,16 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
         if (!registered) throw new Error('Expected the Tasks handler');
         const handler = vi.fn(registered as PluginClientActionHandler);
         const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
-        const accountDestination = mode === 'Machine Action to Account Tasks';
+        const accountDestination = mode === 'Machine Action to Account Tasks'
+            || mode === 'independent Machine Artifact to Account Tasks';
+        const accountArtifact = mode === 'independent Machine Artifact to Account Tasks'
+            ? { ...CLIENT_ACTION_ARTIFACT_GRAPH, digest: `sha256:${'c'.repeat(64)}` as const } : CLIENT_ACTION_ARTIFACT_GRAPH;
         const pinned = mode === 'pinned Machine mount';
         const machineProjection = pinned || accountDestination;
         const uiSlots = accountDestination ? [{
             contributionId: declaration.id, tier: 'reactNative' as const, platform: 'web' as const,
-            artifactId: CLIENT_ACTION_ARTIFACT_GRAPH.artifactId, artifactDigest: CLIENT_ACTION_ARTIFACT_GRAPH.digest,
-            hostUiApiRange: CLIENT_ACTION_ARTIFACT_GRAPH.hostUiApiRange, artifactGraph: CLIENT_ACTION_ARTIFACT_GRAPH,
+            artifactId: accountArtifact.artifactId, artifactDigest: accountArtifact.digest,
+            hostUiApiRange: accountArtifact.hostUiApiRange, artifactGraph: accountArtifact,
         }] : [];
         // Use the release owner's custody for Account client projections.
         publishClientActionAvailabilityFixture(lifetime.scope, manifest);
@@ -948,7 +952,7 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
         expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
         let publication = activation;
         const dispatch = (expectedOccurrence = pinned ? activation.action.occurrenceId : undefined) => dispatchPluginSurfaceAction({
-            action: identity, input: { originReview: { reviewId: 'cold-review', findingIds: ['selected-finding'] } },
+            action: identity, input: { title: 'Finding from Review', originReview: { reviewId: 'cold-review', findingIds: ['selected-finding'] } },
             signal: memory.signal, invocationSurface: 'ui', clientAction: { openSurface: open },
             actionAccountLifetime: lifetime, pluginUiProjection: publication.projection,
             resolveContributedAction: candidate => resolveExactClientAction(publication.action)(candidate),
@@ -1030,6 +1034,7 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
             const mounted = await renderScreen(React.createElement(Tasks, { account: lifetime }));
             try {
                 expect(mounted.getTextContent()).toContain('Where does it belong?');
+                expect(mounted.getTextContent()).toContain('From Review');
                 if (accountDestination) expect(mounted.getTextContent()).not.toContain('This task draft is no longer available');
             } finally {
                 await mounted.unmount();
@@ -1042,6 +1047,8 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
                 const isolated = await renderScreen(React.createElement(Tasks, { account: other }));
                 try {
                     expect(isolated.getTextContent()).toContain('This task draft is no longer available');
+                    expect(isolated.getTextContent()).not.toContain('From Review');
+                    expect(isolated.findAll(node => node.props.testID === 'triage-shell-list-region').length).toBeGreaterThan(0);
                 } finally {
                     await isolated.unmount();
                 }

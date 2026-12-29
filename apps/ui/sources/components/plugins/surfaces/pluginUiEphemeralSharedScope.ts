@@ -31,7 +31,7 @@ type OccurrenceScope = {
 type PluginScopeRecord = {
     /** Per-transport currentness fences; execution-bound acquisitions also qualify by this origin. */
     readonly origins: Map<string, { current: OccurrenceScope | null }>;
-    /** Opaque values belong to the Account, plugin and admitted plugin generation or UI artifact. */
+    /** Opaque values follow the presentation, execution or Account lifetime selected by acquisition. */
     readonly occurrences: Map<string, OccurrenceScope>;
 };
 
@@ -273,7 +273,7 @@ function readExecutionBoundScopeKey(input: SharedScopeIdentity): Readonly<{ gene
 
 function resolveSharedValueOwner(
     input: SharedScopeInput,
-    namespace: 'presentation' | 'execution',
+    namespace: 'presentation' | 'execution' | 'account',
     generation: string | undefined,
     executionOriginKey: string,
 ): PluginUiEphemeralSharedScope | null {
@@ -360,7 +360,12 @@ export function getPluginUiEphemeralSharedScope(input: SharedScopeInput): Plugin
         }
         return execution?.acquire(JSON.stringify([executionKey.slot, localKey]), create) ?? null;
     };
-    return Object.freeze({ acquire, acquireExecutionBound });
+    let account: PluginUiEphemeralSharedScope | null | undefined;
+    const acquireAccountBound: PluginUiEphemeralSharedScope['acquire'] = (localKey, create) => {
+        if (account === undefined) account = resolveSharedValueOwner(input, 'account', 'account', 'account');
+        return account?.acquire(localKey, create) ?? null;
+    };
+    return Object.freeze({ acquire, acquireExecutionBound, acquireAccountBound });
 }
 
 /**

@@ -45,7 +45,8 @@ import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../../reviews/source.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { TriageMountedUiInputV1Schema, TriageMountedUiResultV1Schema } from '../../actions/mountedUiProtocol.js';
-import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
+import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1, TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
+import { readTriageTaskDraftLaunch } from '../taskDraftHandoff.js';
 
 /**
  * **New for you** on Home.
@@ -183,6 +184,7 @@ async function mountWidget(
     publishCurrentUiContext?: (enrichment: unknown) => void,
     options: Readonly<{ navigationFailure?: PluginError; surface?: RenderSurface; targetedContributions?: PluginUiTargetedContributionsV1; frameHeader?: boolean;
         readSession?: PluginUiTestkitHostHandlers['readSession'];
+        onOpen?: PluginUiTestkitHostHandlers['openSurface'];
         textScale?: number;
         /** The host's own facts about this mount's Run on Machine (its offline band speaks when it cannot answer). */
         machine?: Readonly<{ machineExecutionReady: boolean; machineConnectionPending?: boolean }> }> = {},
@@ -204,7 +206,11 @@ async function mountWidget(
                 publishCurrentUiContext: ({ enrichment }) => { publishCurrentUiContext?.(enrichment); },
                 executeAction: async ({ input }) => await executeAction(input),
                 ...(options.readSession ? { readSession: options.readSession } : {}),
-                openSurface: ({ view }) => { opened.push(view); if (options.navigationFailure) throw options.navigationFailure; },
+                openSurface: request => {
+                    opened.push(request.view);
+                    if (options.navigationFailure) throw options.navigationFailure;
+                    return options.onOpen?.(request);
+                },
                 presentActionFailure: async ({ failure }) => { navigationFailures.push(failure); return { reason: 'Cannot open', nextStep: 'Try again', technicalDetails: [
                     { key: 'code', label: 'Code', value: failure.errorCode },
                     { key: 'requestId', label: 'Request ID', value: failure.requestId ?? '' },
@@ -652,6 +658,20 @@ describe('the New for you widget', () => {
             undefined, { targetedContributions: noAttention.targetedContributions, frameHeader: true });
         await vi.waitFor(() => latest.getByText(TITLE));
         await expect(latest.getByRole('link', { name: 'Open PRs & Issues' })).resolves.toBeDefined();
+    });
+    it('hands a blank draft from My tasks to a separate Tasks page scope', async () => {
+        const scope = createTriageEphemeralSharedScopeOriginFixture();
+        const harness = createListHarness(true);
+        let launchInput: unknown;
+        const widget = await mountWidget(scope, input => harness.executeAction(input), undefined, {
+            surface: renderTasksWidget, frameHeader: true, targetedContributions: harness.targetedContributions,
+            onOpen: ({ input }) => { launchInput = input; },
+        });
+        await vi.waitFor(() => widget.getByText('My assigned task'));
+        await act(async () => { await widget.press(await widget.getByRole('button', { name: 'New task' })); });
+        expect(opened).toEqual([TRIAGE_TASK_DETAIL_DESTINATION_V1]);
+        expect(readTriageTaskDraftLaunch(scope.forExecutionOrigin('tasks-page'), launchInput))
+            .toEqual({ status: 'ready', fields: {}, discard: expect.any(Function) });
     });
     it('clears Blocked after the last dependency finishes and My tasks refreshes', async () => {
         const scope = createTriageEphemeralSharedScopeOriginFixture();
