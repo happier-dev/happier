@@ -108,7 +108,7 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
             const mutation = {
                 ref: input.ref, authenticationModeId,
                 content: await content.seal('credential', undefined, kept),
-                metadata: { kind: 'oauth' as const, secretLocation: 'broker' as const },
+                metadata: { kind: 'oauth' as const, secretLocation: 'broker' as const, scopes: [] },
                 savedSecretResourceIds: [],
                 directExportContract: null,
             };

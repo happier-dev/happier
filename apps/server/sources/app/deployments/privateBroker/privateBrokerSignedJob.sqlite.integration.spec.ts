@@ -5,11 +5,13 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerOAuthSealedCompletionAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
@@ -25,8 +27,10 @@ import { installLocalStorageMock } from '../../../../../ui/sources/auth/storage/
 import { createAccountTokenForTests as createAppTokenFixture } from '../../../../../ui/sources/dev/testkit/fixtures/accountToken';
 import {
     prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof,
+    type SelectedBrokerEntry,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 
+import type { BrokerEntryRow } from './privateBrokerStore';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { defineBrokerHostedOperation } from './privateBrokerJobs';
@@ -66,7 +70,7 @@ const bytes = (value: unknown) => new TextEncoder().encode(createCanonicalJsonSi
 describe('signed Broker jobs', () => {
     it.each(['e2ee', 'plain'] as const)('connects, renews, publishes, replays and withdraws with an installed signer (%s)', async encryptionMode => {
         const brokerDb = await createBrokerTestDatabase();
-        const { Platform } = await import('react-native');
+        const { Platform } = await import('../../../../../ui/sources/dev/reactNativeStub');
         const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
         const browserStorage = encryptionMode === 'plain' ? installLocalStorageMock() : null;
         if (browserStorage) Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
@@ -139,8 +143,9 @@ describe('signed Broker jobs', () => {
                     expect(providerRequests).toHaveLength(0);
                     expect(start.json()).toMatchObject({ ok: true, status: 'awaitingOAuth', entryDigest: pending.entryDigest });
                     expect(start.body).not.toContain('x.com');
-                    expect(await pending.openUrl({ ...start.json(), sealedAnswer: 'invalid' })).toBeNull();
-                    const link = await pending.openUrl(start.json());
+                    const sealedStart = BrokerOAuthSealedStartAnswerV1Schema.parse(start.json());
+                    expect(await pending.openUrl({ ...sealedStart, sealedAnswer: 'invalid' })).toBeNull();
+                    const link = await pending.openUrl(sealedStart);
                     if (!link) throw new Error('Expected App to authenticate the authorization link');
                     const authorize = new URL(link);
                     expect(authorize.searchParams.get('redirect_uri')).toBe(callbackUrl);
@@ -161,7 +166,9 @@ describe('signed Broker jobs', () => {
                         headers: { 'x-test-user-id': accountId }, payload });
                     const waiting = await enroll(pending.signedEntry);
                     expect(waiting.json()).toEqual({ ok: true, status: 'awaitingOAuth', entryDigest: pending.entryDigest });
-                    const { rows } = await brokerDb.database.query('SELECT envelope, target FROM broker_credential_binding WHERE entry_digest = $1', [pending.entryDigest]);
+                    const { rows } = await brokerDb.database.query<Pick<BrokerEntryRow, 'envelope'> & { target: JsonValue }>(
+                        'SELECT envelope, target FROM broker_credential_binding WHERE entry_digest = $1', [pending.entryDigest],
+                    );
                     expect(rows[0]?.envelope).toBeNull();
                     expect(JSON.stringify(rows[0]?.target)).not.toContain('Broker Test');
                     const press = await prepareInstalledBrokerPress(authority, {
@@ -182,8 +189,9 @@ describe('signed Broker jobs', () => {
                     const activated = await enroll({ ...pending.signedEntry, returnValue });
                     expect(activated.statusCode).toBe(201);
                     expect(activated.body).not.toContain('Broker Test');
-                    expect(await pending.readCompletion({ ...activated.json(), sealedAnswer: 'invalid' })).toBeNull();
-                    expect(await pending.readCompletion(activated.json())).toEqual({ accountId: 'fixture-oauth-user', displayName: 'Broker Test' });
+                    const completion = BrokerOAuthSealedCompletionAnswerV1Schema.parse(activated.json());
+                    expect(await pending.readCompletion({ ...completion, sealedAnswer: 'invalid' })).toBeNull();
+                    expect(await pending.readCompletion(completion)).toEqual({ accountId: 'fixture-oauth-user', displayName: 'Broker Test' });
                     expect((await enroll(pending.signedEntry)).json()).toEqual(activated.json());
                     expect(providerRequests).toHaveLength(2);
                     const verifier = new URLSearchParams(providerRequests[0]?.body).get('code_verifier');
@@ -414,7 +422,7 @@ describe('signed Broker jobs', () => {
                             const credential = credentials.find(entry => entry.entryDigest === pin);
                             if (!credential) return { missing: pin };
                             await http.request({
-                                url: new URL('/' + pin, providerOrigin).href, method: 'POST',
+                                url: new URL('/' + pin, providerOrigin).href, method: 'POST', redirect: 'follow',
                                 headers: { authorization: `Bearer ${credential.grant}` },
                             }, { signal });
                         }
@@ -443,7 +451,7 @@ describe('signed Broker jobs', () => {
                         }
                         return credentialValues.label ?? '';
                     },
-                    async refresh() { return { status: 'reconnectRequired', diagnostic: { code: 'reauth_required', message: 'Refused' } }; },
+                    async refresh() { return { status: 'reconnectRequired', diagnostic: { code: 'reauth_required', severity: 'error', message: 'Refused' } }; },
                 }),
             }],
         });
@@ -824,7 +832,8 @@ describe('signed Broker jobs', () => {
             // Pause delivery of one real query result after the database has returned the old version.
             const query = Pool.prototype.query;
             const stalledQuery = vi.spyOn(Pool.prototype, 'query').mockImplementationOnce((async function (this: Pool, sql: string, values: unknown[]) {
-                const result = await query.call(this, sql, values);
+                expect(sql).toContain('entry_digest = ANY');
+                const result = await query.bind(this)(sql, values);
                 readStaleRow.resolve();
                 await releaseStaleRow.promise;
                 return result;
@@ -974,10 +983,10 @@ describe('signed Broker jobs', () => {
                     };
                     return { request, signature: await sign({ domain: 'happier:broker:press:v1', request }, signer) };
                 };
-                const pressSelected = (entry = enrolled, secret = recoverySecret) => prepareInstalledBrokerPress(
+                const pressSelected = (entry: SelectedBrokerEntry = enrolled, secret = recoverySecret) => prepareInstalledBrokerPress(
                     installedAuthority(secret), { brokerId, proofLifetimeMs: configuredProofLifetimeMs, entries: [entry], actionId, input },
                 );
-                const withdrawSelected = (entry = enrolled) => prepareInstalledBrokerWithdrawal(
+                const withdrawSelected = (entry: SelectedBrokerEntry = enrolled) => prepareInstalledBrokerWithdrawal(
                     installedAuthority(recoverySecret), { brokerId, proofLifetimeMs: configuredProofLifetimeMs, entry },
                 );
                 const swapped = { signedEntry: otherEntry.signedEntry, entryDigest: enrolled.entryDigest };

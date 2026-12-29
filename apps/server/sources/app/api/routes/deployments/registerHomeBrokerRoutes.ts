@@ -33,7 +33,7 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         allow?: (body: z.output<TBody>) => boolean;
     },
 ) {
-    app.post(route.homePath, {
+    app.post<{ Body: z.output<TBody>; Reply: unknown }>(route.homePath, {
         preHandler: app.authenticate,
         attachValidation: true,
         schema: {
@@ -47,12 +47,13 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(403).send(brokerUnavailable());
-        if (route.accountId(request.body) !== request.userId) {
+        const body = request.body as z.output<TBody>;
+        if (route.accountId(body) !== request.userId) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
         }
-        if (route.allow && !route.allow(request.body)) return reply.code(403).send(brokerUnavailable());
+        if (route.allow && !route.allow(body)) return reply.code(403).send(brokerUnavailable());
         const response = await submitPrivateBrokerRequestWithStatus(
-            route.privatePath, request.body, route.answer, createRequestAbortSignal(reply),
+            route.privatePath, body, route.answer, createRequestAbortSignal(reply),
         );
         return reply.code(response.status).send(response.body);
     });

@@ -4,6 +4,7 @@ import { createConnectedAccountPurposePort, projectConnectedAccountHostAccessSco
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedAccountsService, ConnectedAccountBindingSummary, ConnectedAccountRef,
     ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
@@ -145,7 +146,7 @@ export function createUiConnectedAccountActionServicesImpl(
                 } catch (error) {
                     const failure = parseActionExecuteFailure(error);
                     if (!failure) throw error;
-                    throw new PluginError({ code: failure.errorCode, message: failure.error, details: failure.details,
+                    throw new PluginError({ code: failure.errorCode, message: failure.error, details: StrictJsonValueSchema.safeParse(failure.details).data,
                         failureCause: failure.failureCause }, { cause: error });
                 }
             });

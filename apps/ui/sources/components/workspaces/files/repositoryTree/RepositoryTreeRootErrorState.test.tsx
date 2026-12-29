@@ -8,6 +8,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { answerHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -155,10 +156,11 @@ describe('RepositoryTreeRootErrorState for a stopped attached workspace (remote 
         const read = answerHomeProvidedComputer({ homeId, desired: 'stop',
             observation: { availability: 'present', observedAt: 1, power: 'stopped' } });
         if (read.presetContent.content.t !== 'plain') throw new Error('Expected a plain preset fixture');
+        const preset = ManagedMachinePresetContentV1Schema.parse(read.presetContent.content.v);
         const team = { id: 'team-a', name: 'Atelier' };
         home.answer(serverId, '/v1/machines/managed/actions/get', { body: { ...read, presetContent: {
             ...read.presetContent, content: { t: 'plain', v: {
-                ...read.presetContent.content.v, funding: { kind: 'home', size: 'small', teamId: team.id },
+                ...preset, funding: { kind: 'home', size: 'small', teamId: team.id },
             } },
         } } });
         home.answer(serverId, '/v1/machines/managed/cloud-computers', { body: {

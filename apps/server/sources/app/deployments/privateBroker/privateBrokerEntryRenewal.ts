@@ -45,7 +45,7 @@ export function createBrokerEntryRenewal<Material = string>(
     async function renew(row: BrokerEntryRow, local: Credential, lifecycle: HostedBrokerCredentialLifecycle<Material>,
         operationId: string): Promise<Grant<Material>> {
         const { scope: { ref, authenticationModeId }, entry_digest: digest, storage_version: version } = row;
-        if (!version) return brokerUnavailable();
+        if (!version || !('service' in ref)) return brokerUnavailable();
         const ownerId = randomUUID();
         let credential = local;
         let leaseRefused = false;
@@ -71,7 +71,7 @@ export function createBrokerEntryRenewal<Material = string>(
                             for (const deleted of mutation.delete) delete values[deleted];
                             credential = { ...local, credentialValues: values };
                             const envelope = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(row.scope, key.keyId), credential);
-                            return { authenticationModeId, metadata: {}, content: { t: 'encrypted' as const, c: envelope.ciphertext } };
+                            return { authenticationModeId, metadata: { scopes: [] }, content: { t: 'encrypted' as const, c: envelope.ciphertext } };
                         },
                     } };
                 },

@@ -26,7 +26,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from '../../../../../../packages/plugins/social/src/actionIds';
 import { signScopedAutomationArmingDelegation } from './actionAccountAutomationArming';
 
-const entropy = vi.hoisted(() => vi.fn((length: number) => new Uint8Array(length).fill(91)));
+const entropy = vi.hoisted(() => vi.fn<typeof import('@/platform/cryptoRandom').getRandomBytes>(length => new Uint8Array(length).fill(91)));
 vi.mock('@/platform/cryptoRandom', () => ({ getRandomBytes: entropy }));
 
 const harness = createHomeGovernanceHarness();

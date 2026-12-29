@@ -74,7 +74,7 @@ export type InstalledAccountSigningAuthority = Readonly<{
     isCurrent: () => boolean;
 }>;
 
-function hasCurrentInstalledAccount(authority: InstalledAccountSigningAuthority): authority is InstalledAccountSigningAuthority & { homeId: string } {
+function hasCurrentInstalledAccount<T extends InstalledAccountSigningAuthority>(authority: T): authority is T & { homeId: string } {
     return Boolean(authority.homeId && authority.isCurrent() && readCredentialAuthorityKind(authority.credentials.token) === 'account');
 }
 

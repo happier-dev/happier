@@ -472,7 +472,7 @@ it.each([
   await act(async () => {
     const stage = screen.tree.findAll(node => node.props?.testID === 'machines.index.collection:stage'
       && typeof node.props.onLayout === 'function')[0]!;
-    const scroller = screen.tree.findAll(node => node.type === 'ScrollView' && typeof node.props.onLayout === 'function')[0]!;
+    const scroller = screen.tree.findAllByType('ScrollView').find(node => typeof node.props.onLayout === 'function')!;
     const layout = { nativeEvent: { layout: { x: 0, y: 0, width, height: 900 } } };
     scroller.props.onLayout(layout);
     stage.props.onLayout(layout);
