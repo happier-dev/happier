@@ -1,6 +1,7 @@
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
+import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { isVoiceSendRecipientQuestion, readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
@@ -297,13 +298,20 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     });
     let interruptedAfterRetainedOutcome = false;
     const results = await executeVoiceToolSequence<typeof calls[number], LocalVoiceAgentToolResultEntry>(
-      calls, ({ toolName, args, effectId }) => {
+      calls, ({ toolName, args: rawArgs, effectId }) => {
         const handler = (getTools() as Record<string, VoiceToolHandler>)[toolName];
-        if (typeof handler !== 'function') return { refusal: createLocalToolErrorResult(toolName, args, 'tool_not_supported') };
+        if (typeof handler !== 'function') return { refusal: createLocalToolErrorResult(toolName, rawArgs, 'tool_not_supported') };
+        const actionId = resolveVoiceExecutionSpec(toolName, rawArgs)?.id;
+        let args = rawArgs;
+        if (actionId && isBrowserVoiceActionIdV1(actionId)) {
+          const decoded = decodeVoiceToolInput(toolName, rawArgs);
+          if (!decoded.ok) return { refusal: { t: toolName, args: rawArgs, result: { ...decoded, errorCode: 'invalid_tool_call' } } };
+          args = decoded.arguments;
+        }
         const readOnly = resolveVoiceToolEffectClass(toolName, args) === 'read_only';
         if (!readOnly && !effectId) return { refusal: createLocalToolErrorResult(toolName, args, 'tool_call_identity_required') };
         return {
-          actionId: resolveVoiceExecutionSpec(toolName, args)?.id,
+          actionId,
           readOnly,
           async run(endInReply, onSessionReplyAwaited) {
             if (!readOnly && effectId) {

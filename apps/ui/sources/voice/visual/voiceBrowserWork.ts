@@ -551,7 +551,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             if (current?.selection === input.selection) {
                 if (recovery) await recovery;
                 if (input.signal?.aborted || input.selection.signal.aborted) return cancelled;
-                if (interrupted && humanHasControl()) return interrupted;
+                if (state?.hold === 'taken') return interrupted ?? takenOver;
             }
             enter(input.selection);
             const running: VoiceBrowserStep = { id: input.id, actionId: input.actionId, input: input.input, status: 'running' };

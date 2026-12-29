@@ -1714,6 +1714,16 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             return result.toolResultBatches[0]?.map(entry => entry.result);
         }
 
+        async function readSelector(name: string) {
+            const result = await answer(look);
+            expect(result).toMatchObject([{ ok: true, result: { resultSummary: { elements: expect.any(Array) } } }]);
+            const snapshot = result?.[0] as { result: { resultSummary: { elements: readonly { name?: string; selector: string }[] } } };
+            const { elements } = snapshot.result.resultSummary;
+            const field = elements.find(element => element.name === name);
+            expect(field?.selector).toBeTruthy();
+            return field!.selector;
+        }
+
         function commitOnNavigate() {
             draft.page.beforeReply(method => method === 'Page.navigate' ? replacePage() : undefined);
         }
@@ -1784,6 +1794,63 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             expect(result, JSON.stringify(result))
                 .toMatchObject([{ ok: true }, { ok: true }, { ok: true }]);
             expect(['#to', '#subject', '#body'].map(value)).toEqual(['a@example.test', 'Hello', 'See you']);
+        });
+
+        it('does not fill any field when the last operation cannot be prepared', async () => {
+            const results = await answer(fill('#to', 'a@example.test'), fill('#subject', 'Hello'),
+                action('browser.automation.setValue', { value: 'No target' }));
+            expect(value('#to')).toBe('');
+            expect(value('#subject')).toBe('');
+            expect(setValueReachedTheMachine()).toBe(false);
+            expect(results).toMatchObject([
+                { ok: false, errorCode: 'tool_cancelled' },
+                { ok: false, errorCode: 'tool_cancelled' },
+                { ok: false, errorCode: 'invalid_tool_call' },
+            ]);
+        });
+
+        it('reports an ambiguous second field and keeps only the completed prefix', async () => {
+            document.querySelector('form')!.insertAdjacentHTML('beforeend', `
+                <label>City <input id="city-a"></label><label>City <input id="city-b"></label>`);
+            expect(await answer(fill('#to', 'a@example.test'), fill('role=textbox[name="City"]', 'Oslo'),
+                fill('#subject', 'Hello'))).toMatchObject([
+                { ok: true }, { ok: false, errorCode: 'selector_ambiguous' }, { ok: false, errorCode: 'tool_cancelled' },
+            ]);
+            expect(providerAnswer).toContain('selector_ambiguous');
+            expect(providerAnswer).toContain('tool_cancelled');
+            expect(['#to', '#city-a', '#city-b', '#subject'].map(value)).toEqual(['a@example.test', '', '', '']);
+        });
+
+        it('reads the rebuilt form before choosing a dependent field', async () => {
+            document.querySelector('form')!.insertAdjacentHTML('beforeend', '<label>City <input id="old-city"></label>');
+            document.querySelector('#to')!.addEventListener('change', () => {
+                document.querySelector('#old-city')!.closest('label')!.outerHTML = '<label>New city <input id="new-city"></label>';
+            }, { once: true });
+            expect(await answer(fill('#to', 'a@example.test'), fill('#old-city', 'Wrong'),
+                fill('#subject', 'Hello'))).toMatchObject([
+                { ok: true }, { ok: false, errorCode: 'selector_not_found' }, { ok: false, errorCode: 'tool_cancelled' },
+            ]);
+            expect(['#to', '#new-city', '#subject'].map(value)).toEqual(['a@example.test', '', '']);
+
+            const selector = await readSelector('New city');
+            expect(await answer(fill(selector, 'Oslo'), fill('#subject', 'Hello')))
+                .toMatchObject([{ ok: true }, { ok: true }]);
+            expect(['#to', '#new-city', '#subject'].map(value)).toEqual(['a@example.test', 'Oslo', 'Hello']);
+        });
+
+        it('keeps the first edit and stops the suffix when the person takes over', async () => {
+            document.querySelector('form')!.insertAdjacentHTML('beforeend', '<label>City <input id="city"></label>');
+            const dispatch = machineEffect.getMockImplementation()!;
+            machineEffect.mockImplementationOnce(async (...args) => {
+                const result = await dispatch(...args);
+                await draft.feature.controlSharedWork('take_over');
+                return result;
+            });
+            expect(await answer(fill('#to', 'a@example.test'), fill('#subject', 'Hello'), fill('#city', 'Oslo')))
+                .toMatchObject([{ ok: true }, { ok: false, errorCode: 'human_interrupted' },
+                    { ok: false, errorCode: 'tool_cancelled' }]);
+            expect(['#to', '#subject', '#city'].map(value)).toEqual(['a@example.test', '', '']);
+            expect(draft.machine.getTimeline(draft.page).entries.filter(entry => entry.actionKind === 'setValue')).toHaveLength(1);
         });
 
         it('refuses a direct write after opening a page that Voice has yet to see', async () => {
