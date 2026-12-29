@@ -766,7 +766,6 @@ function resolveBootstrapOwner(
   request: WorkspaceSyncTargetBootstrapPrepareV1,
   serverId: string,
   admittedCopy?: Readonly<{ target: WorkspaceRefV1; sourceWriterMachineId: string }>,
-  handoffController?: Readonly<{ machineId: string; sourceMachineId: string }>,
 ): Readonly<{
   operationId: string;
   targetRootPath: string;
@@ -860,16 +859,13 @@ function resolveBootstrapOwner(
   const remoteSource = admittedCopy && admittedCopy.sourceWriterMachineId !== resolveWorkspaceSyncExecutionMachineIdV1(target);
   const source = remoteSource ? null : resolveWorkspaceRef(snapshot, operation.alphaWorkspaceRefId, serverId);
   const sourceMachineId = (source ? resolveWorkspaceSyncExecutionMachineIdV1(source) : undefined) ?? admittedCopy!.sourceWriterMachineId;
-  const controllerMachineId = handoffController?.machineId ?? sourceMachineId;
-  if (handoffController && handoffController.sourceMachineId !== sourceMachineId
-    || admittedCopy && admittedCopy.sourceWriterMachineId !== sourceMachineId) {
+  if (admittedCopy && admittedCopy.sourceWriterMachineId !== sourceMachineId) {
     throw authorityError('bootstrap_definition_conflict', 'Workspace sync copy source does not match the admitted writer');
   }
-  if (admittedCopy && operation.controllerMachineId.trim() !== controllerMachineId) {
-    throw authorityError('bootstrap_definition_conflict', 'Workspace sync copy controller does not match the admitted controller');
-  }
-  if (operation.controllerMachineId.trim() !== controllerMachineId) {
-    throw authorityError('bootstrap_definition_conflict', 'Workspace sync copy controller does not own the source endpoint');
+  if (operation.controllerMachineId.trim() !== sourceMachineId) {
+    throw authorityError('bootstrap_definition_conflict', admittedCopy
+      ? 'Workspace sync copy controller does not match the admitted controller'
+      : 'Workspace sync copy controller does not own the source endpoint');
   }
   return {
     operationId: operation.operationId,
@@ -3666,12 +3662,12 @@ export function createWorkspaceSyncTargetAuthority(
       const handoffBinding = (sourceAuthorization ?? context?.localActionContext?.externalActionExecutionAuthorization)?.binding;
       const handoff = handoffBinding?.handoffAdmission;
       const admission = context?.machineAdmission;
-      const handoffController = handoff?.controllerMachineId === undefined ? undefined
-        : { machineId: handoff.controllerMachineId, sourceMachineId: handoff.sourceMachineId };
-      if (handoffController && (!handoffBinding || !handoff || handoffBinding.actionId !== 'session.handoff'
+      const handoffControllerMachineId = handoff?.controllerMachineId;
+      if (handoffControllerMachineId && (!handoffBinding || !handoff || handoffBinding.actionId !== 'session.handoff'
+        || request.owner.kind !== 'relationship'
         || handoffBinding.handoffContinuation || handoffBinding.handoffPreflight || !handoff.recap
         || handoffBinding.requestId !== request.bootstrapOperationId || handoffBinding.serverIdentityId !== localServerId
-        || handoff.targetMachineId !== localMachineId || handoffController.machineId !== localMachineId
+        || handoff.targetMachineId !== localMachineId || handoffControllerMachineId !== localMachineId
         || handoffBinding.machineId !== localMachineId || handoffBinding.installationId !== handoff.targetInstallationId
         || !admission || admission.machineId !== localMachineId || admission.installationId !== handoff.targetInstallationId
         || handoffBinding.accountId !== dependencies.localAccountId || handoffBinding.custodianAccountId !== handoffBinding.accountId
@@ -3738,7 +3734,7 @@ export function createWorkspaceSyncTargetAuthority(
       }
       if (normalRelationship && writerTarget && sourceAuthorization) {
         if (request.owner.kind !== 'relationship' || normalRelationship.relationshipId !== request.owner.relationshipId
-          || normalRelationship.controllerMachineId !== (handoffController?.machineId ?? writerTarget.source.sourceMachineId)
+          || normalRelationship.controllerMachineId !== (handoffControllerMachineId ?? writerTarget.source.sourceMachineId)
           || writerTarget.target.targetMachineId !== localMachineId) {
           throw authorityError('bootstrap_definition_conflict', 'The admitted Sync relationship placement changed');
         }
@@ -3862,7 +3858,7 @@ export function createWorkspaceSyncTargetAuthority(
           ...(sourceWriterTargetRouting ? { sourceWriterTargetRouting } : {}), ...(targetRouting ? { targetRouting } : {}) }, signal);
       }
       let invocationSnapshot = sourceInvocation ?? (installedWriterTarget ? getSnapshot() : await readInvocationSnapshot(signal, context, request.bootstrapOperationId));
-      let owner = resolveBootstrapOwner(invocationSnapshot, request, localServerId, admittedCopy, handoffController);
+      let owner = resolveBootstrapOwner(invocationSnapshot, request, localServerId, admittedCopy);
       // resolveBootstrapOwner may use a caller's transient runtime definition. Only
       // the receiving target's already-staged Home row can prove original creation.
       let workerCopyCreation = resolvePersistedWorkerCopyCreation(invocationSnapshot, owner.relationship,
@@ -3877,7 +3873,7 @@ export function createWorkspaceSyncTargetAuthority(
         if ((predecessorInSnapshot || stagedWorkerCopyMissing) && dependencies.refreshProjectSnapshot) {
           const refreshed = await dependencies.refreshProjectSnapshot(signal);
           invocationSnapshot = refreshed ?? getSnapshot(request.bootstrapOperationId);
-          owner = resolveBootstrapOwner(invocationSnapshot, request, localServerId, admittedCopy, handoffController);
+          owner = resolveBootstrapOwner(invocationSnapshot, request, localServerId, admittedCopy);
           workerCopyCreation = resolvePersistedWorkerCopyCreation(invocationSnapshot, owner.relationship,
             owner.sourceWorkspaceRefId, owner.targetWorkspaceRefId, localServerId);
         }

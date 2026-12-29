@@ -953,12 +953,13 @@ function snapshot(
   });
 }
 
-describe('an admitted recap copy with a separate controller', () => {
+describe('recap workspace copy controller', () => {
   it.each([
-    { controller: 'machine-b', operationController: 'machine-b', expectedCode: null },
+    { controller: 'machine-b', operationController: 'machine-b', expectedCode: 'bootstrap_definition_conflict' },
     { controller: 'machine-b', operationController: 'machine-a', expectedCode: 'bootstrap_definition_conflict' },
     { controller: undefined, operationController: 'machine-b', expectedCode: 'bootstrap_definition_conflict' },
-  ])('uses the admitted controller for the copy ($controller, $operationController)', async ({ controller, operationController, expectedCode }) => {
+    { controller: undefined, operationController: 'machine-a', expectedCode: null },
+  ])('keeps copy on its source until the return can read an admitted folder ($controller, $operationController)', async ({ controller, operationController, expectedCode }) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-recap-copy-controller-'));
     const targetRoot = join(root, 'target');
     await mkdir(targetRoot);
