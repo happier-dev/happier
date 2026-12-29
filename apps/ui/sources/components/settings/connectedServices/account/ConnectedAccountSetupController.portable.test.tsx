@@ -156,9 +156,10 @@ await prepareAuthenticationInventory(packaged, { manifest: CLOUDFLARE_MANIFEST,
     projectPath: 'packages/plugins/deploy-cloudflare',
     entryPath: 'packages/plugins/deploy-cloudflare/src/connectedAccounts/portableAuthentication.ts',
     packageName: '@happier-dev/plugins-deploy-cloudflare' });
-const { PLUGIN_MANIFEST: OPENROUTER_MANIFEST } = await import('../../../../../../../packages/plugins/openrouter/src/manifest');
+const { PLUGIN_MANIFEST: OPENROUTER_MANIFEST_SOURCE } = await import('../../../../../../../packages/plugins/openrouter/src/manifest');
+const OPENROUTER_MANIFEST = PluginPortableReleaseManifestV1Schema.parse(OPENROUTER_MANIFEST_SOURCE);
 const openRouter = { pluginId: OPENROUTER_MANIFEST.id, localId: 'openrouter-api-key' };
-const openRouterDescriptor = OPENROUTER_MANIFEST.contributes.connectedAccountDescriptors.find(row => row.id === openRouter.localId);
+const openRouterDescriptor = OPENROUTER_MANIFEST.contributes.connectedAccountDescriptors?.find(row => row.id === openRouter.localId);
 if (!openRouterDescriptor?.authentication.account) throw new Error('Missing OpenRouter Account authentication declaration');
 await prepareAuthenticationInventory(packaged, { manifest: OPENROUTER_MANIFEST,
     target: openRouterDescriptor.authentication.account,
