@@ -122,12 +122,13 @@ function setDesignDeclaration(styles: DesignStylesV1, name: string, value: strin
     }
     const earlierImportant = FAST_CSS_IMPORTANT_PATTERN.exec(earlier);
     const laterImportant = FAST_CSS_IMPORTANT_PATTERN.exec(value);
-    if (earlierImportant && !laterImportant) return false;
+    // A browser that cannot use the winning value can still use the alternative.
+    const dropped = (earlierImportant?.[1]?.trim() ?? earlier) !== (laterImportant?.[1]?.trim() ?? value);
+    if (earlierImportant && !laterImportant) return dropped;
     // A repeat takes its later place, so a shorthand between the two doesn't override it.
     delete styles[name];
     styles[name] = value;
-    // A browser that cannot use the winning value can still use the earlier fallback.
-    return (earlierImportant?.[1]?.trim() ?? earlier) !== (laterImportant?.[1]?.trim() ?? value);
+    return dropped;
 }
 
 type FastDeclarationsOutcome =

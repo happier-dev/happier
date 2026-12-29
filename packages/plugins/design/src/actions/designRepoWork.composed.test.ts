@@ -1138,11 +1138,13 @@ it.each(['<div style="$">hello</div>', '<div data-design-repo-frame="" style="$"
         expect(saved).toContain('bye');
         return saved;
     };
-    expect(await save('color: red !important; color: blue')).toContain('style="color:red !important"');
+    expect(await save('color: red !important; color: red')).toContain('style="color:red !important"');
     expect(await save('color: red; color: red !important; font-family: \'Inter\'')).toContain('color:red !important');
     expect(await save('color: red; color: red')).toContain('style="color:red"');
     for (const style of ['display: block; display: flex', 'color: red; /* brand note */', 'color: /* brand */red',
         'color:red; color:brand-new-value !important', 'display:flex;display:-ms-flexbox!important',
+        'color:brand-new-value !important; color:red', 'display:-ms-flexbox!important;display:flex',
+        'color:red !important; color:blue; font-family: \'Inter\'',
         'color:blue; color:red !important; font-family: \'Inter\'',
         'color /* brand */: red', 'color: red ! /* brand */important',
         'margin-top: 4px; margin: 0; margin-top: 8px', 'font-family: serif; font-family: \'Inter\'']) {
