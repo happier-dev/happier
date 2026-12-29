@@ -5563,6 +5563,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
             install: async () => Object.freeze({ dispose: async () => {} }),
             canFollowNow: () => false,
+            waitForInstallation: async () => false,
             retire: retireExternalSessionHostOperations,
         };
         const beforeShutdown = vi.fn(async () => {});

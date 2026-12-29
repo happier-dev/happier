@@ -683,6 +683,11 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
     >,
     signal?: AbortSignal,
   ): Promise<RunnerAgentDaemonFacetResultV1> => {
+    // The control route can already authorize the retained runner while
+    // Machine registration is still installing the shared follow operations.
+    if (!await input.externalSessionHostOperationOwner.waitForInstallation(signal)) {
+      return { kind: 'external_session.follow.closed', followId: operation.followId };
+    }
     const binding = await requireBinding(
       sessionId,
       runner,

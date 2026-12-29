@@ -109,7 +109,10 @@ function createRetainedAgent() {
 describe('daemon control server: runner-scoped Agent runtime services', () => {
   it.each([
     'daemon shutdown', 'early control publication after native completion',
-    'early control publication during the native turn', 'Session end', 'owner dispose',
+    'early control publication during the native turn',
+    'late follow installation after native completion',
+    'late follow installation during the native turn',
+    'late follow installation interrupted by shutdown', 'Session end', 'owner dispose',
   ] as const)(
     'follows a retained transcript through %s',
     async ending => {
@@ -133,14 +136,16 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
           pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture', machineControlReady,
         });
       };
-      const startDaemon = async (daemon: string, capability: string, earlyControl = false) => {
+      const followOpenOutcomes: unknown[] = [];
+      const startDaemon = async (daemon: string, capability: string, earlyControl = false, lateFollow = false) => {
         const acknowledged = createDeferred<void>();
         const pollReturned = createDeferred<number>();
+        const openReturned = createDeferred<number>();
         const followClosed = createDeferred<void>();
         const controls = createDeferred<{ replay(): Promise<void>; end(): Promise<void> }>();
         let replayStarted = false;
         const owner = createExternalSessionHostOperationOwner();
-        await owner.install({
+        const installFollow = async () => await owner.install({
           followOperation: {
             async execute({ options, listener }) {
               const cursor = options.cursor ?? '0';
@@ -168,6 +173,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
             },
           },
         });
+        if (!lateFollow) await installFollow();
         const admissionDrain = createDaemonAdmissionDrain();
         const service = createRunnerAgentDaemonFacetService({
           externalSessionHostOperationOwner: owner, machineId: 'machine',
@@ -190,7 +196,11 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
                 replayStarted = true;
                 void controls.promise.then(control => control.replay()).catch(error => acknowledged.reject(error));
               }
-              return { ok: true, result: await result };
+              const reply = await result;
+              if (daemon === 'successor' && reply.kind === 'external_session.follow.open') {
+                followOpenOutcomes.push(reply.result);
+              }
+              return { ok: true, result: reply };
             },
           },
         });
@@ -198,6 +208,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
           const parsed = AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request.body);
           if (!parsed.success) return;
           const operation = parsed.data.operation;
+          if (operation.kind === 'external_session.follow.open') openReturned.resolve(reply.statusCode);
           if (operation.kind === 'external_session.follow.next' && operation.acknowledgeEventId) {
             pollReturned.resolve(reply.statusCode);
           }
@@ -222,8 +233,8 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         };
         if (earlyControl) publishControl(httpPort, false);
         else await attach();
-        return { app, admissionDrain, service, get authority() { return authority; }, attach,
-          controls, acknowledged, pollReturned, followClosed };
+        return { app, admissionDrain, service, owner, get authority() { return authority; }, attach, installFollow,
+          controls, acknowledged, pollReturned, openReturned, followClosed };
       };
       await writeSessionMarker({
         trackingKey, pid: runner.pid, happySessionId: sessionId, startedBy: 'daemon', cwd: '/workspace',
@@ -250,15 +261,16 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         expect(observed).toEqual(['before-shutdown']);
 
         if (ending !== 'Session end' && ending !== 'owner dispose') {
-          const earlyControl = ending !== 'daemon shutdown';
-          const nativeTurnStillRunning = ending === 'early control publication during the native turn';
+          const earlyControl = ending.startsWith('early control publication');
+          const lateFollow = ending.startsWith('late follow installation');
+          const nativeTurnStillRunning = ending.endsWith('during the native turn');
           incumbent.admissionDrain.beginShutdown();
           await incumbent.service.dispose();
           const gracefulReply = await incumbent.pollReturned.promise;
           await incumbent.app.close();
           if (!nativeTurnStillRunning) transcript.push('during-shutdown');
           expect(opens).toEqual([{ daemon: 'incumbent', cursor: '0' }]);
-          successor = await startDaemon('successor', capabilityB, earlyControl);
+          successor = await startDaemon('successor', capabilityB, earlyControl, lateFollow);
           if (earlyControl) {
             // Keep the new control publication visible before retained Session custody is installed.
             await new Promise(resolve => setTimeout(resolve, 150));
@@ -266,8 +278,23 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
             expect(opens).toEqual([{ daemon: 'incumbent', cursor: '0' }]);
             await successor.attach();
           }
+          if (lateFollow) {
+            // The new port and retained runner authority are already published.
+            // Machine bootstrap has yet to install its External Session operations.
+            await vi.waitFor(() => expect(opens).toContainEqual({ daemon: 'successor', cursor: '1' }));
+            if (ending === 'late follow installation interrupted by shutdown') {
+              successor.admissionDrain.beginShutdown();
+              expect(await successor.openReturned.promise).toBe(503);
+              expect(observed).toEqual(['before-shutdown']);
+              return;
+            }
+            if (nativeTurnStillRunning) transcript.push('during-shutdown');
+            await successor.installFollow();
+            await vi.waitFor(() => expect(observed, JSON.stringify(followOpenOutcomes))
+              .toEqual(['before-shutdown', 'during-shutdown']));
+          }
           await successor.acknowledged.promise;
-          if (nativeTurnStillRunning) {
+          if (nativeTurnStillRunning && !lateFollow) {
             transcript.push('during-shutdown');
             await (await successor.controls.promise).replay();
           }
@@ -293,6 +320,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         } finally {
           await Promise.all([
             incumbent.app.close(), successor?.app.close(), incumbent.service.dispose(), successor?.service.dispose(),
+            incumbent.owner.retire(), successor?.owner.retire(),
           ]);
           Object.assign(configuration, { daemonStateFile: previousStateFile });
           await removeSessionMarker(trackingKey);

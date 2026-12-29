@@ -4000,6 +4000,9 @@ export function createDaemonControlApp({
         : { ok: true as const, result: { kind: 'native_realtime.input.retired' as const } };
     }
       requestLifetime.signal.throwIfAborted();
+      const dispatchSignal = request.body.operation.kind === 'external_session.follow.open'
+        ? AbortSignal.any([requestLifetime.signal, admissionDrain.shutdownSignal])
+        : requestLifetime.signal;
       result = await agentRuntimeDaemonServices.dispatch(
         request.body,
         trackedAuthority
@@ -4010,7 +4013,7 @@ export function createDaemonControlApp({
             invocationContext: trackedAuthority.invocationContext,
             trackedSession: trackedAuthority.tracked,
             ...(childActionInvocation ? { actionInvocation: childActionInvocation } : {}),
-            signal: requestLifetime.signal,
+            signal: dispatchSignal,
             isCurrent,
           }
           : {
@@ -4018,7 +4021,7 @@ export function createDaemonControlApp({
             runner: foregroundSubject!.runner,
             retainedAgent: foregroundSubject!.retainedAgent,
             invocationContext: foregroundSubject!.invocationContext,
-            signal: requestLifetime.signal,
+            signal: dispatchSignal,
             isCurrent,
           },
       );
@@ -4072,19 +4075,19 @@ export function createDaemonControlApp({
       throw error;
     }
     requestLifetime.signal.throwIfAborted();
+    // A daemon stop can close a parked open or poll while the Session host
+    // survives. Report shutdown so its existing reconnect preserves the cursor.
+    if (result.ok && result.result.kind === 'external_session.follow.closed'
+      && (request.body.operation.kind === 'external_session.follow.open'
+        || request.body.operation.kind === 'external_session.follow.next')
+      && admissionDrain.isFinalShutdown()) {
+      reply.code(503);
+      return daemonAdmissionRefusedResponse();
+    }
     if (request.body.operation.kind === 'action.execute'
       ? !await isCurrent()
       : tracked && !await trackedAuthorityRemainsCurrent()) {
       return admissionCustodyUnavailable();
-    }
-    // Daemon shutdown can close a parked poll while its Session host is still
-    // running. Let that host's existing reconnect wait preserve its cursor.
-    if (request.body.operation.kind === 'external_session.follow.next'
-      && result.ok
-      && result.result.kind === 'external_session.follow.closed'
-      && admissionDrain.isFinalShutdown()) {
-      reply.code(503);
-      return daemonAdmissionRefusedResponse();
     }
     if (
       request.body.operation.kind
