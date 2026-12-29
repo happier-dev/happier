@@ -3,6 +3,7 @@ import { createManagedProviderAuthorityError, readManagedProviderAuthorityRefusa
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readTeamCredentialRefusal } from '@/agent/runtime/bridges/executionRun/errors';
+import { PluginPromptAssetConsumerError } from '@/agent/prompting/contributions/resolvePromptAssetContributionBlocks';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readAgentIsolationLaunchMaterialFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { randomUUID } from 'node:crypto';
@@ -127,10 +128,11 @@ export function projectRunnerDaemonPluginServicesFailure(
         : error && typeof error === 'object'
             ? Reflect.get(error, 'code')
             : undefined;
-    const code = typeof candidateCode === 'string'
-        && /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode)
-        ? candidateCode
-        : RUNNER_PLUGIN_SERVICES_UNTYPED_FAILURE_CODE;
+    const code = error instanceof PluginPromptAssetConsumerError
+        ? error.code
+        : typeof candidateCode === 'string' && /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode)
+            ? candidateCode
+            : RUNNER_PLUGIN_SERVICES_UNTYPED_FAILURE_CODE;
     const finiteCommandFailure = readFiniteCommandFailureDetailsV1(code, rawDetails);
     const retainedCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(details?.cause);
     const providerError = pluginError && !options?.preserveProviderError

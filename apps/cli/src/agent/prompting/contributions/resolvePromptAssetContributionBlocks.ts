@@ -174,8 +174,8 @@ export async function resolvePromptAssetContributionBlocks(params: Readonly<{
           promptAssetLocalId: contribution.definition.id,
           agent: params.agent,
         });
-        if (!decision.applicable) continue;
-        if (!decision.enabled) {
+        if (!decision.applicable && selectedAssetKey === null) continue;
+        if (!decision.applicable || !decision.enabled) {
           throw new PluginPromptAssetConsumerError(
             'PLUGIN_PROMPT_ASSET_POLICY_DENIED',
             'Prompt asset is disabled by current policy',

@@ -139,6 +139,8 @@ type AdmittedSessionRunOptions = Readonly<{
   parentModel?: Pick<Extract<import('../runtime/openInputs').ExecutionRunAppliedParentSelection, { status: 'applied' }>,
     'modelId' | 'modelSelection' | 'teamCredentialModel' | 'reasoningEffort'>;
   profile?: boolean;
+  profilePromptMachineId?: string;
+  machineId?: string;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
   /** The daemon's answer to a `directOwner` Run that names a Provider connection. */
@@ -288,7 +290,10 @@ const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRu
         properties: { effort: { type: 'string', enum: ['deep', 'fast'] } } } } : {}),
       defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' } } },
     resources: { 'memory-prompt-resource': { kind: 'prompt', path: './resources/memory.md', contentType: 'text/markdown' } },
-    promptAssets: { 'memory-prompt': { kind: 'systemPrompt', resource: 'memory-prompt-resource', target: { kind: 'agent', agent: 'agent' } } },
+    promptAssets: { 'memory-prompt': { kind: 'systemPrompt', resource: 'memory-prompt-resource', target: { kind: 'agent', agent: 'agent' },
+      ...(options.profilePromptMachineId ? {
+        availability: { when: { fact: 'machine.id', operator: 'equals', value: options.profilePromptMachineId } },
+      } : {}) } },
   } as const : {}),
   agents: {
     agent: {
@@ -410,7 +415,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, session: 'run-attribution-terminal' })).toString('base64url')}.signature`;
   const installationId = options?.parentRuntime || options?.installedAccountId
     ? readOrCreateInstallationIdentitySync().installationId : 'admitted-installation';
-  const attribution = { serverId: configuration.activeServerId, accountId, machineId: 'admitted-machine', installationId };
+  const attribution = { serverId: configuration.activeServerId, accountId, machineId: options?.machineId ?? 'admitted-machine', installationId };
   // Custody that names no computer owner doesn't make the computer the child's own: its Run needs a separate Agent home.
   const agentNativeHome = options ? options.agentNativeHome : source === 'protected child' && !skillsScenario;
   const agentPlugin = options ? createTestAgentPlugin(skillsScenario, options) : skillsScenario ? skillsAgentPlugin
@@ -628,7 +633,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     });
   }
   if (options?.parentRuntime) {
-    home.get('/v1/machines/admitted-machine', async () => ({ machine: MachinePublishedRowV1Schema.parse({
+    home.get(`/v1/machines/${attribution.machineId}`, async () => ({ machine: MachinePublishedRowV1Schema.parse({
       id: attribution.machineId, installationId: attribution.installationId,
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain',
       kind: 'persistent', keyBasis: { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 0 },
@@ -719,7 +724,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   }));
   // The ordinary Account transport connects with its exact local Machine's
   // control binding. This opaque control key is separate from E2EE material.
-  home.get('/v1/access-keys/admitted-session/admitted-machine', async () => ({
+  home.get(`/v1/access-keys/admitted-session/${attribution.machineId}`, async () => ({
     accessKey: { id: 'admitted-session-machine-control' },
   }));
   // Independent executable catalogs are observed through their Account row
@@ -831,7 +836,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const daemonDispatchFailures = new Map<string, { errorCode?: string; schemaIssuePaths: string[] }>();
   const createDaemon = () => createDaemonControlApp({
     ...(skillStore ? { skillStore } : {}),
-    getChildren: () => tracked, machineId: 'admitted-machine', controlToken,
+    getChildren: () => tracked, machineId: attribution.machineId, controlToken,
     agentRuntimeDaemonServices: { ...(options?.tools ? { authorizeExecutionRunAction: async () => true } : {}), dispatch: async (request, context) => {
       if (request.operation.kind === 'action.execute' && options?.tools) return { ok: true as const, result: { kind: 'action.execution' as const,
         requestId: request.operation.requestId, outcome: await options.tools.executeAccountAction(request.operation) } };
@@ -886,6 +891,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           if (!contributions) throw new Error(`Unexpected fixture turn contribution: ${operation.kind}`);
           return { ok: true as const, result: { kind: 'turn_contributions' as const, status: 'resolved' as const,
             contributions: AgentRuntimeDaemonTurnContributionsResultV1Schema.parse(contributions) } };
+        } catch (error) {
+          return { ok: false as const, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') };
         } finally {
           if (!retained) await lease.release();
         }

@@ -1087,6 +1087,39 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
+  it('starts a custom profile only on a Machine where its selected prompt is available', async () => {
+    await withAdmittedSessionRun({ profile: true, profilePromptMachineId: 'admitted-machine', run: async fixture => {
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      const { pluginId } = fixture.agentIdentity;
+      const profileSourceCustody = fixture.admittedRuntime.registry.readPluginSourceCustody!(pluginId);
+      const started = await fixture.start({ intent: 'memory_hints', profileId: `${pluginId}/memory`, profileSourceCustody });
+      await native.waitForInputs(1);
+      expect(JSON.stringify(native.inputs[0])).toContain('Contributed memory policy');
+      native.complete();
+      await wait(fixture, started.runId);
+    } });
+  });
+
+  it('keeps hidden optional augmentation silent and refuses a custom profile that selected it', async () => {
+    const machineId = 'nonmatching-machine';
+    await withAdmittedSessionRun({ machineId, profile: true, profilePromptMachineId: 'admitted-machine', run: async fixture => {
+      const { pluginId } = fixture.agentIdentity;
+      const registry = fixture.admittedRuntime.registry;
+      const onOptionalUnavailable = vi.fn();
+      await expect(registry.resolvePromptAssetBlocks({
+        agentId: `${pluginId}/${fixture.agentIdentity.localId}`, machineId, onOptionalUnavailable,
+      })).resolves.toEqual([]);
+      expect(onOptionalUnavailable).not.toHaveBeenCalled();
+
+      const failure = await rawStart(fixture, {
+        intent: 'memory_hints', profileId: `${pluginId}/memory`, profileSourceCustody: registry.readPluginSourceCustody!(pluginId),
+      });
+      expect(failure).toMatchObject({ ok: false, errorCode: 'PLUGIN_PROMPT_ASSET_POLICY_DENIED' });
+      expect(fixture.nativeOpen).not.toHaveBeenCalled();
+    } });
+  });
+
   it('refuses a fresh Run after its authoritative contribution snapshot is retired', async () => {
     await withAdmittedSessionRun({ run: async fixture => {
       await fixture.admittedRuntime.dispose();
