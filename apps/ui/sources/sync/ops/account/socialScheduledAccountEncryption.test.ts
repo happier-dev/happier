@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 
 import { SOCIAL_ACTIONS } from '../../../../../../packages/plugins/social/src/actionIds.js';
@@ -39,8 +40,8 @@ it.each(['plain', 'e2ee'] as const)('publishes the retained scheduled post from 
         pluginRecords: { settings: [], storage: [] },
         collections: [{
             pluginId: contract.pluginId, collectionId: contract.collectionId, rowId: encoded.rowId,
-            revision: saved.revision, rowIdField: contract.rowIdField, schemaVersion: contract.schemaVersion,
-            contractDigest: contract.contractDigest, identityFields: [...contract.identityFields],
+            revision: saved.revision, schemaVersion: contract.schemaVersion,
+            contractDigest: contract.contractDigest,
             sourceEnvelope: encoded.content, projection: encoded.projection,
         }],
     });
@@ -56,12 +57,14 @@ it.each(['plain', 'e2ee'] as const)('publishes the retained scheduled post from 
     });
     if (decoded.status !== 'decoded') throw new Error('Could not reopen the migrated scheduled post');
     const reopened = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
-    reopened.control.seed(decoded.value);
+    const storedPost = StrictJsonValueSchema.parse(decoded.value);
+    if (!isJsonObject(storedPost)) throw new Error('The reopened scheduled post was not an object');
+    reopened.control.seed(storedPost);
     fixture.reopenCollection(reopened.collection);
 
     const host = await fixture.actionHost();
     try {
-        await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, automation.inputs, fixture.context(2000, true)))
+        await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, StrictJsonValueSchema.parse(automation.inputs), fixture.context(2000, true)))
             .resolves.toMatchObject({ status: 'published' });
         expect((await reopened.collection.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
         expect(fixture.calls.filter(request => request.url.endsWith('/tweets'))).toHaveLength(1);

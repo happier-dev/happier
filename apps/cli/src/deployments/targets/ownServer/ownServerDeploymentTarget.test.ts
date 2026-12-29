@@ -3307,8 +3307,8 @@ describe('own-server target at the Action host boundary', () => {
                             };
                             const operands = async (action: WorkflowActionLeafV1) => Object.fromEntries(await Promise.all(
                                 Object.entries(action.input).map(async ([key, value]) => [key, await resolveWorkflowActionFieldBinding(value, values)])));
-                            async function readPreviewSource(action: 'synchronize' | 'closed',
-                                page: ReturnType<typeof WorkflowInvocationListResultV1Schema.parse>) {
+                            const readPreviewSource = async (action: 'synchronize' | 'closed',
+                                page: ReturnType<typeof WorkflowInvocationListResultV1Schema.parse>) => {
                                 const previousSourcePost = vi.mocked(axios.post).getMockImplementation()!;
                                 // Home stores opaque, sealed Run progress. The public reader opens
                                 // the exact native outputs captured above through its ordinary codec.
@@ -3354,7 +3354,7 @@ describe('own-server target at the Action host boundary', () => {
                                         headRef: 'feature/postgres', baseRef: 'main', baseRepository: repositoryIdentity, headRepository: repositoryIdentity,
                                         author: { id: '19', login: 'contributor', kind: 'human' }, authorAssociation: 'unknown' },
                                 });
-                            }
+                            };
                             async function closePreviewChildren(page: ReturnType<typeof WorkflowInvocationListResultV1Schema.parse>,
                                 nativeReceipts: readonly OwnServerDeploymentReceipt[], onlyEnvironmentId?: string) {
                                 phase('preview-close-source');

@@ -256,6 +256,7 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
         const demand = { mounted: true, visible: true, focused: true };
         function GuestPage() {
             const controller = useDeploymentAccountController(context.accountLifetime, true, demand, environment.id);
+            if (!controller) return null;
             return <DeploymentEnvironmentDetail controller={controller} environmentId={environment.id} demand={demand}
                 accountId={guestAccountId} serverId={serverId} phone={false} onOpenReceipt={() => {}}
                 deploy={null} review={{ pendingId: null, open() {}, request() {} }} lifetime={context.accountLifetime} />;
