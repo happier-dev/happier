@@ -3,6 +3,7 @@ import {
     areCredentialsEqual,
     getHomeCredentialsUnderMutationAuthority,
     readEncryptionOffAtMs,
+    readHomeCredentialsBeforeAdoptionUnderMutationAuthority,
     removeHomeCredentialsUnderMutationAuthority,
     setHomeCredentialsWithRollbackUnderMutationAuthority,
 } from '@/auth/storage/tokenStorage';
@@ -271,10 +272,9 @@ export async function adoptHomeProfileWithCredentials(
 export async function readHomeCredentialsBeforeAdoption(
     target: Readonly<{ serverUrl: string; serverId?: string }>,
 ): Promise<AuthCredentials | null> {
-    return await withHomeMutationAuthority(undefined, async (authority) => {
-        const saved = target.serverId ? getServerProfileById(target.serverId) : null;
-        return await getHomeCredentialsUnderMutationAuthority(authority, saved?.serverUrl ?? target.serverUrl, { serverId: target.serverId });
-    });
+    return await withHomeMutationAuthority(undefined, (authority) =>
+        readHomeCredentialsBeforeAdoptionUnderMutationAuthority(authority, target.serverUrl, { serverId: target.serverId }),
+    );
 }
 
 /** Finish the profile half of the same adoption while its credential still owns the target slot. */

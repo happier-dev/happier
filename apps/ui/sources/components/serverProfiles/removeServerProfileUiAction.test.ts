@@ -11,7 +11,7 @@ const desktopRunner = vi.hoisted(() => ({
     reply: { ok: true, data: { outcome: 'removed' } } as { ok: true; data: Record<string, unknown> } | { ok: false; code: string },
     subscribeError: null as string | null,
 }));
-const modalSpies = vi.hoisted(() => ({ alerts: [] as string[], confirmAnswers: [] as boolean[], confirms: 0 }));
+const modalSpies = vi.hoisted(() => ({ alerts: [] as string[], confirmAnswers: [] as boolean[], confirmMessages: [] as string[], confirms: 0 }));
 vi.mock('@/components/systemTasks/systemTasksRuntime', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/components/systemTasks/systemTasksRuntime')>();
     return { ...actual, getSystemTasksRunner: () => (desktopRunner.runner ?? actual.getSystemTasksRunner()) as never };
@@ -46,7 +46,8 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock({
         spies: {
             alert: (title) => { modalSpies.alerts.push(title); },
-            confirm: async () => {
+            confirm: async (_title, message) => {
+                modalSpies.confirmMessages.push(message);
                 modalSpies.confirms += 1;
                 return modalSpies.confirmAnswers.shift() ?? false;
             },
@@ -64,6 +65,7 @@ afterEach(() => {
     } catch {
         // Test cleanup is best-effort when a case deliberately breaks storage.
     }
+    modalSpies.confirmMessages.length = 0;
     nativeBindings.active = false;
     nativeBindings.bindings.clear();
     vi.unstubAllGlobals();
@@ -81,6 +83,42 @@ await import('@/components/systemTasks/createSystemTaskRunner');
 vi.resetModules();
 
 describe('removeServerProfileUiAction', () => {
+    it('names the key held for the Home being removed and leaves the Homes intact on Cancel', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorage = installLocalStorageMock();
+        try {
+            const { upsertServerProfile, getServerProfileById, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+            const { TokenStorage, deriveRecoveryContentKey } = await import('@/auth/storage/tokenStorage');
+            const { t } = await import('@/text');
+            const { confirmForgetServerProfile } = await import('./removeServerProfileUiAction');
+            const recoveryHome = await upsertServerProfile({ serverUrl: 'https://recovery.example.test', name: 'Recovery Home' });
+            const pairedHome = await upsertServerProfile({ serverUrl: 'https://paired.example.test', name: 'Paired Home' });
+            const plainHome = await upsertServerProfile({ serverUrl: 'https://plain.example.test', name: 'Plain Home' });
+            await setActiveServerId(plainHome.id, { scope: 'device' });
+            const accountSecret = new Uint8Array(32).fill(5);
+            await TokenStorage.setCredentialsForServerUrl(recoveryHome.serverUrl, { serverId: recoveryHome.id }, {
+                token: 'recovery-account', secret: Buffer.from(accountSecret).toString('base64url'),
+            });
+            await TokenStorage.setCredentialsForServerUrl(pairedHome.serverUrl, { serverId: pairedHome.id }, {
+                token: 'paired-account', encryption: deriveRecoveryContentKey(accountSecret),
+            });
+            await TokenStorage.setCredentialsForServerUrl(plainHome.serverUrl, { serverId: plainHome.id }, { token: 'plain-account' });
+            const recoveryKeyLoss = t('settingsAccount.deviceSignIns.logoutRemovesRecoveryKey');
+            const deviceKeyLoss = t('settingsAccount.deviceSignIns.logoutRemovesDeviceKey');
+            for (const [home, keyLoss] of [[recoveryHome, recoveryKeyLoss], [pairedHome, deviceKeyLoss], [plainHome, undefined]] as const) {
+                modalSpies.confirmAnswers.push(false);
+                expect(await confirmForgetServerProfile(home)).toBe(false);
+                const question = modalSpies.confirmMessages.at(-1);
+                expect(question).toContain(t('server.removeServerConfirm', { name: home.name }));
+                expect([recoveryKeyLoss, deviceKeyLoss].filter(sentence => question?.includes(sentence))).toEqual(keyLoss ? [keyLoss] : []);
+                expect(Boolean(getServerProfileById(home.id))).toBe(true);
+                expect(Boolean(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id }))).toBe(true);
+            }
+        } finally {
+            localStorage.restore();
+        }
+    });
+
     it('clears server-scoped credentials before removing the profile', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const localStorageHandle = installLocalStorageMock();

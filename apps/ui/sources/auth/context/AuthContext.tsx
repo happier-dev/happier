@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 import { getCurrentAuth, setCurrentAuth } from './currentAuth';
 export { getCurrentAuth, setCurrentAuth } from './currentAuth';
 import { readCredentialAuthorityKind, type CredentialAuthorityKind } from './credentialAuthority';
-import { TokenStorage, areCredentialsEqual, homeAccountCredentialScope, replayHomeCredentialMutation, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { HomeCredentialReviewChangedError, TokenStorage, areCredentialsEqual, homeAccountCredentialScope, replayHomeCredentialMutation, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { forgetLastSignInMethod, lastSignInMethodState, onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -229,11 +229,40 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 return guard;
             }
         }
-        if (!options?.expectedCredentials) {
-            const { confirmAccountKeyReplacement } = await import('@/components/account/confirmAccountKeyDiscard');
-            if (!await confirmAccountKeyReplacement(target, newCredentials)) return { kind: 'kept' };
+        let previousCredentials: AuthCredentials | null;
+        for (;;) {
+            const expected = options?.expectedCredentials;
+            if (expected) {
+                previousCredentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+            } else {
+                const { readHomeCredentialsBeforeAdoption } = await import('@/sync/domains/server/adoptHomeProfile');
+                const { confirmSavedAccountKeyReplacement } = await import('@/components/account/confirmAccountKeyDiscard');
+                previousCredentials = await readHomeCredentialsBeforeAdoption(target);
+                if (!await confirmSavedAccountKeyReplacement(previousCredentials, newCredentials)) return { kind: 'kept' };
+            }
+            // Only an explicit sign-in can ask whether the Home's Plain mode is expected for a key this device holds.
+            const plainAccountAcceptance = options?.signInMethodId && !expected
+                ? await (await import('@/sync/ops/account/accountE2eeMaterialCustody')).verifyPlainAccountForExplicitSignIn({
+                    previous: previousCredentials, credentials: newCredentials, target,
+                }) : undefined;
+            if (plainAccountAcceptance === 'declined') return { kind: 'kept' };
+            try {
+                const success = await TokenStorage.setCredentialsForServerUrl(
+                    target.serverUrl,
+                    {
+                        serverId: target.serverId,
+                        ...(expected ? { expectedCredentials: expected } : { reviewedCredentials: previousCredentials }),
+                        ...(plainAccountAcceptance === 'accepted' ? { verifiedPlainAccount: true } : {}),
+                        preserveHistoricalEncryption: options?.discardHistoricalEncryption !== true,
+                    },
+                    newCredentials,
+                );
+                if (!success) throw new Error('Failed to save credentials');
+                break;
+            } catch (error) {
+                if (!(error instanceof HomeCredentialReviewChangedError)) throw error;
+            }
         }
-        const previousCredentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
         let retirePendingArchives = false;
         if (previousCredentials) {
             try {
@@ -242,28 +271,6 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 console.warn('AuthContext.loginWithCredentials: invalid token while comparing account identities');
                 retirePendingArchives = true;
             }
-        }
-        // Only an explicit sign-in (it names its method) can lead to the question whether the Home's Plain mode
-        // is expected for keys this device holds as active; background refreshes never reach this read.
-        const plainAccountAcceptance = options?.signInMethodId && !options.expectedCredentials
-            ? await (await import('@/sync/ops/account/accountE2eeMaterialCustody')).verifyPlainAccountForExplicitSignIn({
-                previous: previousCredentials, credentials: newCredentials, target,
-            }) : undefined;
-        if (plainAccountAcceptance === 'declined') return { kind: 'kept' };
-        // Bind persistence to the initiating Home before any guard/storage await.
-        // The scoped setter fails closed if its identity no longer owns this URL.
-        const success = await TokenStorage.setCredentialsForServerUrl(
-            target.serverUrl,
-            {
-                ...(target.serverId ? { serverId: target.serverId } : {}),
-                ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
-                ...(plainAccountAcceptance === 'accepted' ? { verifiedPlainAccount: true } : {}),
-                preserveHistoricalEncryption: options?.discardHistoricalEncryption !== true,
-            },
-            newCredentials,
-        );
-        if (!success) {
-            throw new Error('Failed to save credentials');
         }
         const effectiveCredentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
         if (!effectiveCredentials || effectiveCredentials.token !== newCredentials.token) {

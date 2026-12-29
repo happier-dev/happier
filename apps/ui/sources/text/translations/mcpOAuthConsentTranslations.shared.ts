@@ -4,9 +4,6 @@
  */
 export type McpOAuthConsentCopy = Readonly<{
     notYou: string;
-    notYouTitle: string;
-    notYouBody: string;
-    signOut: string;
     nameFromApp: string;
     /** One short clause per end of the picture: what it does, never a host (FO caption ruling 19:43). */
     captionYou: string;
@@ -70,7 +67,6 @@ export function createMcpOAuthConsentTranslations(copy: McpOAuthConsentCopy) {
         mcpOAuthConsent: {
             ...copy,
             title: app(copy.title),
-            notYouTitle: home(copy.notYouTitle),
             openUntil: (parameters: Readonly<{ time: string }>) => format(copy.openUntil, parameters),
             lastsDays: count(copy.lastsDays),
             accessLabel: app(copy.accessLabel),

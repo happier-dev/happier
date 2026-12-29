@@ -27,6 +27,7 @@ import {
     areServerProfileIdentifiersEquivalent,
     getActiveServerId,
     getActiveServerUrl,
+    getServerProfileById,
     isOtherIdentifiedHomeAtLoopbackUrl,
     listServerProfiles,
 } from '@/sync/domains/server/serverProfiles';
@@ -135,7 +136,19 @@ function credentialBelongsToAccount(credential: AuthCredentials, accountId: stri
     }
 }
 
-type HomeCredentialWriteOptions = ServerCredentialLookupOptions & Readonly<{
+type ReviewedHomeCredentialWriteOptions = ServerCredentialLookupOptions & Readonly<{
+    /** The shared Home record the new sign-in was reviewed against. Null records reviewed absence. */
+    reviewedCredentials?: AuthCredentials | null;
+}>;
+
+export class HomeCredentialReviewChangedError extends Error {
+    constructor() {
+        super('Stored sign-in changed during review');
+        this.name = 'HomeCredentialReviewChangedError';
+    }
+}
+
+type HomeCredentialWriteOptions = ReviewedHomeCredentialWriteOptions & Readonly<{
     /** A key challenge proved renewal of the exact bearer in expectedCredentials. */
     keyChallengeRenewal?: true;
 }>;
@@ -3382,7 +3395,8 @@ async function writeHomeCredentialsForServerScope(
     if (!keys) return { stored: false, serverId: null, rollback: null };
 
     return await serializeCredentialScopeOperations([keys.primary, ...keys.legacy], async () => {
-    const readFailure = options.preserveHistoricalEncryption || desktopHostKind() === 'tauri' ? 'surface' : 'absent';
+    const readFailure = options.reviewedCredentials !== undefined || options.preserveHistoricalEncryption || desktopHostKind() === 'tauri'
+        ? 'surface' : 'absent';
     const previousPrimaryRaw = await readCredentialRawByKey(keys.primary, readFailure);
     const previousLegacyRaws = await Promise.all(keys.legacy.map((legacyKey) => readCredentialRawByKey(legacyKey, readFailure)));
     const currentCredentials = parseCredentialsRaw(previousPrimaryRaw)
@@ -3500,6 +3514,16 @@ export async function getHomeCredentialsUnderMutationAuthority(
     return null;
 }
 
+/** A Home that announces a new address keeps its sign-in at the saved address until adoption. */
+export async function readHomeCredentialsBeforeAdoptionUnderMutationAuthority(
+    authority: HomeMutationAuthority,
+    serverUrl: string,
+    options: Pick<ServerCredentialReadOptions, 'serverId' | 'storageReadFailure'>,
+): Promise<AuthCredentials | null> {
+    const saved = options.serverId ? getServerProfileById(options.serverId) : null;
+    return await getHomeCredentialsUnderMutationAuthority(authority, saved?.serverUrl ?? serverUrl, options);
+}
+
 /** Internal composition seam for profile adoption while it owns the Home lock. */
 export async function setHomeCredentialsWithRollbackUnderMutationAuthority(
     authority: HomeMutationAuthority,
@@ -3603,6 +3627,15 @@ async function storeHomeCredentialsForServerUrl(
     credentials: AuthCredentials,
 ): Promise<boolean> {
     return await withHomeMutationAuthority(undefined, async (authority) => {
+        const reviewed = options.reviewedCredentials;
+        if (reviewed !== undefined) {
+            const saved = await readHomeCredentialsBeforeAdoptionUnderMutationAuthority(authority, serverUrl, {
+                serverId: options.serverId, storageReadFailure: 'surface',
+            });
+            if (reviewed === null ? saved !== null : !areCredentialsEqual(saved, reviewed)) {
+                throw new HomeCredentialReviewChangedError();
+            }
+        }
         const outcome = await writeHomeCredentialsForServerScope(serverUrl, options, credentials, authority);
         if (outcome.stored) await completeHomeCredentialReplacement(serverUrl, outcome.serverId, outcome.previousToken, credentials.token);
         return outcome.stored;
@@ -3837,7 +3870,7 @@ export const TokenStorage = {
     /** Persist credentials for an explicit Home without changing focused-server state. */
     async setCredentialsForServerUrl(
         serverUrl: string,
-        options: ServerCredentialLookupOptions,
+        options: ReviewedHomeCredentialWriteOptions,
         credentials: AuthCredentials,
     ): Promise<boolean> {
         return await storeHomeCredentialsForServerUrl(serverUrl, options, credentials);

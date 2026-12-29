@@ -108,6 +108,41 @@ it('keeps the keys active when the Home reports the Account as E2EE', async () =
     expect(modal.confirm).not.toHaveBeenCalled();
 });
 
+it('finishes after one review when the same Home has a new address that is not yet saved', async () => {
+    const { fixture, target, stored } = await arrange('e2ee');
+    const moved = { ...target, serverUrl: 'https://keylost-new-address.test' };
+    const next = { token: createAccountTokenForTests('keylost-moved-account'), secret: key };
+    // Decline a repeat review so the test fails promptly if the snapshots disagree again.
+    modal.confirm.mockResolvedValueOnce(true).mockResolvedValue(false);
+
+    await act(async () => {
+        await expect(getCurrentAuth()!.loginWithCredentials(next, { target: moved }))
+            .rejects.toThrow('Failed to save credentials');
+    });
+
+    expect(modal.confirm).toHaveBeenCalledOnce();
+    expect(await stored()).toEqual({ token: fixture.token, secret: key });
+});
+
+it('asks again after another sign-in replaces the reviewed key and keeps that sign-in on cancel', async () => {
+    const { target, stored } = await arrange('e2ee');
+    const next = { token: createAccountTokenForTests('keylost-next'), secret: key };
+    const third = { token: createAccountTokenForTests('keylost-third'), secret: Buffer.alloc(32, 3).toString('base64url') };
+    modal.confirm
+        .mockImplementationOnce(async () => {
+            expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, third)).toBe(true);
+            return true;
+        })
+        .mockResolvedValueOnce(false);
+
+    await act(async () => {
+        expect(await getCurrentAuth()!.loginWithCredentials(next, { target })).toEqual({ kind: 'kept' });
+    });
+
+    expect(modal.confirm).toHaveBeenCalledTimes(2);
+    expect(await stored()).toEqual(third);
+});
+
 it('retains active keys as history when a certificate-protected Plain password sign-in completes', async () => {
     const { fixture, target, stored } = await arrange('plain', { signedOut: true });
     expect(await stored()).toBeNull();

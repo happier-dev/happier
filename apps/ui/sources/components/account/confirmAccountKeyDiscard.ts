@@ -46,8 +46,15 @@ export async function confirmAccountKeyReplacement(
     target: Readonly<{ serverUrl: string; serverId?: string }>,
     next: AuthCredentials,
 ): Promise<boolean> {
-    const previous = await readHomeCredentialsBeforeAdoption(target);
-    const removal = previous && findSavedKeyRemoval(previous, next);
+    return await confirmSavedAccountKeyReplacement(await readHomeCredentialsBeforeAdoption(target), next);
+}
+
+export async function confirmSavedAccountKeyReplacement(
+    previous: AuthCredentials | null,
+    next: AuthCredentials,
+): Promise<boolean> {
+    if (!previous) return true;
+    const removal = findSavedKeyRemoval(previous, next);
     if (!removal) return true;
     const recoveryKey = isLegacyAuthCredentials(previous) ? previous : undefined;
     // Someone else may be signing in. Without a device lock to check, their own Account must not open this one's key.

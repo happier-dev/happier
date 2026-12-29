@@ -1,9 +1,6 @@
 import { createMcpOAuthConsentTranslations } from '../mcpOAuthConsentTranslations.shared';
 export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     notYou: "不是你？",
-    notYouTitle: "登出 {home}？",
-    notYouBody: "用正確的帳戶登入後，你會回到此請求。",
-    signOut: "登出",
     nameFromApp: "由應用程式提供",
     captionYou: "選擇它能做什麼",
     captionHome: "依你的設定檢查每個請求",

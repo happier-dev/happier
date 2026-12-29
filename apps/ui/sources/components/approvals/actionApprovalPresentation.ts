@@ -45,6 +45,7 @@ import { formatFieldChoice } from './approvalFieldValues';
 import { literalApprovalValue, readApprovalFieldLabel } from './approvalFieldRows';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { getTranslationValue, t } from '@/text';
+import { describeRemovedAccountKey } from '@/components/account/removedAccountKey';
 import { describeBrowserAction } from '@/components/sessions/transcript/references/browserActionPhrase';
 import { resolveTranscriptBrowserActionReference } from '@/components/sessions/transcript/references/transcriptBrowserActionReference';
 import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
@@ -740,9 +741,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const lockedTeamItems = describeTeamItemsLockedAfter(readRecord(input.preview).teamArtifactCustody);
     const storeBilling = erasure.success && erasure.data.storeCancellations?.length
         ? t('settingsAccount.storeCancellationBillingContinues') : null;
-    const keyLoss = input.removedAccountKey === 'recovery' ? t('settingsAccount.deviceSignIns.logoutRemovesRecoveryKey')
-        : input.removedAccountKey === 'device_or_password' ? t('settingsAccount.deviceSignIns.logoutRemovesDeviceKeyPassword')
-        : input.removedAccountKey === 'device' ? t('settingsAccount.deviceSignIns.logoutRemovesDeviceKey') : null;
+    const keyLoss = describeRemovedAccountKey(input.removedAccountKey ?? null);
     // Its question comes first, because an Inbox row shows one line; what else changes stays below it.
     const addressChange = spec.id === 'providers.connections.endpoint.set' ? readShownProviderAddressChangeV1(input.preview) : null;
     const addressQuestion = addressChange && addressChange.from !== addressChange.to

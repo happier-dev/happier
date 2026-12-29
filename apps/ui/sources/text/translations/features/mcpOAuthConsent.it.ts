@@ -1,9 +1,6 @@
 import { createMcpOAuthConsentTranslations } from '../mcpOAuthConsentTranslations.shared';
 export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     notYou: "Non sei tu?",
-    notYouTitle: "Uscire da {home}?",
-    notYouBody: "Accedi con l’account giusto e tornerai a questa richiesta.",
-    signOut: "Esci",
     nameFromApp: "Fornito dall’app",
     captionYou: "Scegli cosa può fare",
     captionHome: "Controlla ogni richiesta con le tue impostazioni",

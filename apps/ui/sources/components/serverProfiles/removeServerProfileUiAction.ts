@@ -1,3 +1,4 @@
+import { describeRemovedAccountKey, readRemovedAccountKey } from '@/components/account/removedAccountKey';
 import { homeAccountCredentialScope, TokenStorage } from '@/auth/storage/tokenStorage';
 import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
@@ -30,10 +31,15 @@ import { disconnectThisComputerBeforeForgettingHome } from './disconnectThisComp
 /** `kept`: the Home was not forgotten because the person kept it while this computer may still serve it (R15 c). */
 export type ServerProfileRemovalResult = AuthCredentialLifecycleResult | Readonly<{ kind: 'kept' }>;
 
-export function confirmForgetServerProfile(profile: ServerProfile): Promise<boolean> {
+export async function confirmForgetServerProfile(profile: ServerProfile): Promise<boolean> {
+    const credentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
+        serverId: resolveServerProfileScopeId(profile),
+    });
+    const keyLoss = describeRemovedAccountKey(readRemovedAccountKey([credentials]));
+    const message = t('server.removeServerConfirm', { name: resolveHomeDisplayLabel(profile, profile.id) });
     return Modal.confirm(
         t('server.removeServer'),
-        t('server.removeServerConfirm', { name: resolveHomeDisplayLabel(profile, profile.id) }),
+        keyLoss ? `${message}\n\n${keyLoss}` : message,
         { confirmText: t('common.remove'), destructive: true },
     );
 }

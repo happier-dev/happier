@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierBodyEdgeContext, HappierMetadata, HappierRadioChoiceList, HappierValidationMessage, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type {
@@ -10,7 +12,7 @@ import type {
 } from '@happier-dev/protocol/mcp/mcpOAuthWebConsentV1';
 
 import type { McpOAuthConsentProblem, McpOAuthConsentState } from '@/auth/routing/useMcpOAuthConsent';
-import { useOptionalAuth } from '@/auth/context/AuthContext';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readMcpOAuthAuthorizeReturnUrl } from '@/auth/routing/mcpOAuthAuthorizeReturnUrl';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
@@ -40,9 +42,11 @@ import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { toServerHostDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useProfile } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { Modal } from '@/modal';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
@@ -106,9 +110,9 @@ const stylesheet = StyleSheet.create((theme) => ({
  * with you, Home and the app on one line, the app's answer as three choice rows, and every way the request can end in
  * the same frame. The hook owns the request; this sheet only draws its state and sends the person's choice.
  */
-export function McpOAuthConsentSheet(props: Readonly<{ state: McpOAuthConsentState }>) {
+export function McpOAuthConsentSheet(props: Readonly<{ state: McpOAuthConsentState; accountScope?: ServerAccountScope | null }>) {
     const { state } = props;
-    if (state.kind === 'review') return <McpOAuthConsentReview state={state} />;
+    if (state.kind === 'review') return <McpOAuthConsentReview state={state} accountScope={props.accountScope} />;
     if (state.kind === 'problem') return <McpOAuthConsentProblem cause={state.cause} retry={state.retry} />;
     if (state.kind === 'loading') return <McpOAuthConsentChecking />;
     // Signed out, Welcome asks first and keeps the request (`returnTo`); idle has nothing to show.
@@ -176,11 +180,15 @@ export function McpOAuthConsentChecking() {
     return <ConnectFamilyFrame signedIn end="link" phase="checking" testID={TEST_ID} subtitle={t('mcpOAuthConsent.checking')} />;
 }
 
-function McpOAuthConsentReview(props: Readonly<{ state: Extract<McpOAuthConsentState, { kind: 'review' }> }>) {
+function McpOAuthConsentReview(props: Readonly<{
+    state: Extract<McpOAuthConsentState, { kind: 'review' }>;
+    accountScope?: ServerAccountScope | null;
+}>) {
     const home = useHomeLabels();
     const accountName = useProfile(selectAccountName, ACCOUNT_NAME_KEYS);
     const accountHint = useProfile(selectAccountHint, ACCOUNT_HINT_KEYS);
-    const auth = useOptionalAuth();
+    const { accountScope } = props;
+    const { executeForPresentation, ready } = useMountedActionExecution(accountScope);
     const encrypted = useAccountEncryptionMode() === 'e2ee';
     const [draft, setDraft] = React.useState(MCP_OAUTH_CONSENT_INITIAL_DRAFT);
     const editDraft = React.useCallback((patch: Partial<McpOAuthConsentDraft>) => setDraft((current) => ({ ...current, ...patch })), []);
@@ -228,15 +236,19 @@ function McpOAuthConsentReview(props: Readonly<{ state: Extract<McpOAuthConsentS
             rows: profiles.profileRows, ready: profilesReady, unavailable: profilesUnavailable, ...(eligibility ? { eligibility } : {}),
         },
     }), [home.name, home.host, accountName, accountHint, encrypted, profiles.profileRows, profilesReady, profilesUnavailable, eligibility]);
-    // Not you: sign this device out of the Home through the auth owner; Welcome keeps the request and returns here.
     const notYou = React.useCallback(async () => {
-        if (!auth) return;
-        const confirmed = await Modal.confirm(t('mcpOAuthConsent.notYouTitle', { home: home.name }), t('mcpOAuthConsent.notYouBody'),
-            { confirmText: t('mcpOAuthConsent.signOut') });
-        if (confirmed) await auth.logout();
-    }, [auth, home.name]);
+        if (!accountScope) return;
+        // The current URL carries the request that Welcome will resume after sign-out.
+        const result = await executeForPresentation(ACCOUNT_SIGN_OUT_ACTION_ID_V1, accountScope, { openRoute: () => {} });
+        if (!result || result.ok || isActionApprovalDeclinedErrorCode(result.errorCode)) return;
+        const failure = presentActionExecutionFailure(result, t('common.error'));
+        alertActionFailure({
+            title: t('common.error'), reason: failure.reason, code: result.errorCode,
+            requestId: result.requestId, failureCause: result.failureCause,
+        });
+    }, [accountScope, executeForPresentation]);
     return <McpOAuthConsentReviewSheet state={props.state} context={context} draft={draft} onDraft={editDraft}
-        onNotYou={auth ? notYou : undefined} />;
+        onNotYou={ready ? notYou : undefined} />;
 }
 
 function McpOAuthConsentProblem(props: Readonly<{ cause: McpOAuthConsentProblem; retry: () => void }>) {

@@ -14,7 +14,8 @@ import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToH
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
-import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { readRemovedAccountKey } from '@/components/account/removedAccountKey';
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -36,12 +37,6 @@ function presentReviewFailure(failure: ActionExecuteFailure) {
   return accountErasureFailureNotice(new HappyError(failure.error, false, {
     code: failure.errorCode, details: failure.details, failureCause: failure.failureCause,
   }));
-}
-
-/** The key that leaves this device with these sign-ins. One recovery key among them is what a person must have saved. */
-function readRemovedAccountKey(signIns: readonly (AuthCredentials | null)[]): 'recovery' | 'device' | null {
-  const keys = signIns.filter(signIn => signIn !== null && holdsAccountE2eeMaterial(signIn));
-  return keys.length === 0 ? null : keys.some(isLegacyAuthCredentials) ? 'recovery' : 'device';
 }
 
 /**

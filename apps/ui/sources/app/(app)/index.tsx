@@ -194,7 +194,7 @@ export function Home() {
     }
     if (framedConsent) return null;
     if (showMcpConsent) {
-        return <McpOAuthConsentSheet state={mcpConsent} />;
+        return <McpOAuthConsentSheet state={mcpConsent} accountScope={scope} />;
     }
     if (!keepBootstrapShell && (!isAuthenticated || !homeVisible)) {
         return isAuthenticated ? null : <WelcomeRoute shown={focused} />;
