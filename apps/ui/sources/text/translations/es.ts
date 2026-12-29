@@ -23262,6 +23262,7 @@ settingsSession: {
         changedBody: "Tus ediciones se conservan. Recargar muestra la versión actual.",
         reload: "Recargar",
         saveFailed: "No se pudo guardar esta fuente. Tus ediciones se conservan.",
+        readFailed: "No se pudieron leer las fuentes de los proyectos.",
         backendUnavailable: "Esta fuente de repositorio aún no es compatible aquí.",
         delete: "Eliminar fuente",
         deleteConsequence: "Quita esta fuente para su público. Los archivos en las máquinas se quedan.",

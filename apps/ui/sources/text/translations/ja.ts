@@ -23180,6 +23180,7 @@ settingsSession: {
         changedBody: "編集内容は保持されます。再読み込みで現在のバージョンを表示します。",
         reload: "再読み込み",
         saveFailed: "このソースを保存できませんでした。編集内容は保持されます。",
+        readFailed: "プロジェクトのソースを読み込めませんでした。",
         backendUnavailable: "このリポジトリのソースはまだここではサポートされていません。",
         delete: "ソースを削除",
         deleteConsequence: "このソースを共有相手からも削除します。マシン上のファイルは残ります。",

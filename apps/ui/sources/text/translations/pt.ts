@@ -23362,6 +23362,7 @@ settingsSession: {
         changedBody: "Suas edições foram mantidas. Recarregar mostra a versão atual.",
         reload: "Recarregar",
         saveFailed: "Não foi possível salvar esta fonte. Suas edições foram mantidas.",
+        readFailed: "Não foi possível ler as fontes dos projetos.",
         backendUnavailable: "Esta fonte de repositório ainda não é compatível aqui.",
         delete: "Excluir fonte",
         deleteConsequence: "Remove esta fonte para o público dela. Os arquivos nas máquinas continuam.",

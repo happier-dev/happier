@@ -46,7 +46,7 @@ import { useCollectionSpaceHeader } from '@/components/ui/lists/collection/useCo
 import { SelectionList } from '@/components/ui/selectionList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useProjectSourceName, useProjectSources } from '@/components/projects/sources/useProjectSources';
-import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
+import { presentProjectSourceReadIssue } from '@/components/projects/sources/projectSourceIssue';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -427,7 +427,7 @@ function ReviewProjectFilterPicker(props: Readonly<{
   maxHeight?: number;
 }>) {
   const { state, controller } = useProjectSources(props.scope);
-  const issue = presentProjectSourceIssue(state.issue,
+  const issue = presentProjectSourceReadIssue(state.issue,
     resolveHomeDisplayLabel(getServerProfileById(props.scope.serverId), props.scope.serverId));
   const retry = () => { void controller.load(); };
   return <SelectionList

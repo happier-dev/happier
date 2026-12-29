@@ -25702,6 +25702,7 @@ const enProjects = {
     changedBody: 'Your edits are kept. Reload shows the current version.',
     reload: 'Reload',
     saveFailed: 'Couldn’t save this source. Your edits are kept.',
+    readFailed: "Couldn’t read the Project Sources.",
     backendUnavailable: 'This repository source is not supported here yet.',
     delete: 'Delete source',
     deleteConsequence:

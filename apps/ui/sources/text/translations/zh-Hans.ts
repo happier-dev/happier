@@ -22891,6 +22891,7 @@ settingsSession: {
         changedBody: "你的编辑会保留。重新加载会显示当前版本。",
         reload: "重新加载",
         saveFailed: "无法保存此源。你的编辑会保留。",
+        readFailed: "无法读取项目源。",
         backendUnavailable: "此处暂不支持此仓库源。",
         delete: "删除源",
         deleteConsequence: "为其受众移除此源。机器上的文件会保留。",

@@ -2044,6 +2044,7 @@ describe('Account Workflow Library and settings', () => {
 
     it.each([
         { kind: 'environment', response: 'offline' },
+        { kind: 'environment', response: 'failed' },
         { kind: 'managed_deployment', response: 'denied' },
         { kind: 'managed_deployment', response: 'ready' },
     ] as const)('settles the Workbench $kind Database Link from its owning Source when the Source is $response', async ({ kind, response }) => {
@@ -2080,6 +2081,7 @@ describe('Account Workflow Library and settings', () => {
             await sourceGate.promise;
             if (response === 'denied') return { status: 403, body: { ok: false, error: 'source_access_denied' } };
             if (sourceUnavailable) return { status: 503, body: { ok: false, error: 'source_backend_unavailable' } };
+            if (response === 'failed') return { status: 500, body: {} };
             return { body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: {
                 id: projectSourceId, name: 'Workbench Source', revision: 1, createdByAccountId: owner.accountId,
                 owner, audience: [{ principal: recipient, level: 'view' }],
@@ -2114,6 +2116,14 @@ describe('Account Workflow Library and settings', () => {
             expect(requestsTo(grantPath)).toEqual([]);
             expect(rows).toEqual([]);
             await act(async () => sourceGate.resolve());
+            if (response === 'failed') {
+                await waitForHomeGovernance(() => expect(hook.getCurrent().link).toMatchObject({
+                    loading: false, issue: { message: 'projects.sources.readFailed', retryable: true },
+                }));
+                expect(requestsTo(grantPath)).toEqual([]);
+                expect(rows).toEqual([]);
+                return;
+            }
             if (response !== 'ready') {
                 const issue = { code: response === 'denied' ? 'source_access_denied' : 'source_backend_unavailable',
                     retryable: response === 'offline' };

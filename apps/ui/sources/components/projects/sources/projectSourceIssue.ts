@@ -12,6 +12,10 @@ const moveContinuityMessages = {
   deployment_content_unavailable: 'projects.sources.moveDocumentsUnavailable',
 } satisfies Record<ProjectSourceMoveContinuityFailureV1 | 'deployment_conflict' | 'deployment_content_unavailable', Parameters<typeof t>[0]>;
 
+export function presentProjectSourceReadIssue(issue: string | null, homeName: string) {
+  return presentProjectSourceIssue(issue, homeName, undefined, undefined, t('projects.sources.readFailed'));
+}
+
 /** What a Source's issue tells the person (its page banner, and Deploy an app when saving a pasted repository). */
 export function presentProjectSourceIssue(
   issue: string | null,

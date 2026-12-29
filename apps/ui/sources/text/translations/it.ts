@@ -23267,6 +23267,7 @@ settingsSession: {
         changedBody: "Le tue modifiche restano. Ricarica mostra la versione attuale.",
         reload: "Ricarica",
         saveFailed: "Impossibile salvare questa sorgente. Le tue modifiche restano.",
+        readFailed: "Impossibile leggere le fonti dei progetti.",
         backendUnavailable: "Questa sorgente di repository non è ancora supportata qui.",
         delete: "Elimina sorgente",
         deleteConsequence: "Rimuove questa sorgente per chi la vede. I file sulle macchine restano.",

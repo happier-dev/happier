@@ -17639,6 +17639,7 @@ settingsSession: {
             changedBody: "你的編輯會保留。重新載入會顯示目前版本。",
             reload: "重新載入",
             saveFailed: "無法儲存此來源。你的編輯會保留。",
+            readFailed: "無法讀取專案來源。",
             backendUnavailable: "此處暫不支援此儲存庫來源。",
             delete: "刪除來源",
             deleteConsequence: "為其受眾移除此來源。機器上的檔案會保留。",

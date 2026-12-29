@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { presentProjectSourceIssue } from './projectSourceIssue';
+import { presentProjectSourceIssue, presentProjectSourceReadIssue } from './projectSourceIssue';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
@@ -464,7 +464,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
   }, [checkouts, current, onUseSetup]);
 
   if (!props.creating && !current) {
-    const banner = presentProjectSourceIssue(state.issue, props.homeName);
+    const banner = presentProjectSourceReadIssue(state.issue, props.homeName);
     // The loading and unavailable states have no page identity of their own, but a detail that stands alone
     // (a phone) still needs its Back: the header draws it, titled as the page it leaves.
     const stateBack = standsAlone && props.onBack

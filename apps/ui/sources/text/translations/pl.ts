@@ -23080,6 +23080,7 @@ settingsSession: {
         changedBody: "Twoje zmiany zostają. Wczytaj ponownie, aby zobaczyć bieżącą wersję.",
         reload: "Wczytaj ponownie",
         saveFailed: "Nie udało się zapisać tego źródła. Twoje zmiany zostają.",
+        readFailed: "Nie udało się odczytać źródeł projektów.",
         backendUnavailable: "To źródło repozytorium nie jest tu jeszcze obsługiwane.",
         delete: "Usuń źródło",
         deleteConsequence: "Usuwa to źródło dla jego odbiorców. Pliki na maszynach zostają.",

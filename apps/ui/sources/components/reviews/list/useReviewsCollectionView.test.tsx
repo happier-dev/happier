@@ -1,4 +1,7 @@
+import * as React from 'react';
+import { CollectionFilterMenu } from '@happier-dev/plugin-ui/components';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { renderScreen } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import '@/sync/ops/actions/defaultActionExecutor';
@@ -7,7 +10,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { sync } from '@/sync/sync';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { useReviewsCollectionView } from './useReviewsCollectionView';
+import { useReviewsCollectionView, useReviewsSpaceHeader } from './useReviewsCollectionView';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -19,6 +22,31 @@ installDisconnectedServerSocketBoundary();
 afterEach(async () => { await homes.reset(); });
 
 describe('useReviewsCollectionView', () => {
+    it('says the Project Source read failed when opening the Reviews Project filter', async () => {
+        const serverUrl = 'https://collection-project-filter.example';
+        const serverId = await homes.addHome({ name: 'Reviews Home', serverUrl, accountId: 'alice' });
+        homes.answer(serverId, 'POST /v1/reviews/list', { body: { items: [], cursor: null } });
+        homes.answer(serverId, 'GET /v1/projects/sources', { status: 500, body: {} });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        await sync.awaitBootstrapForegroundAcquisition();
+        function Filter() {
+            return useReviewsSpaceHeader(useReviewsCollectionView(true, false), 'reviews').filterButton;
+        }
+        try {
+            const header = await renderScreen(<Filter />);
+            const filter = header.findByType(CollectionFilterMenu).props.filter as React.ComponentProps<typeof CollectionFilterMenu>['filter'];
+            const field = filter.model.availableFields.find(candidate => candidate.id === 'projectSourceId');
+            const operator = field?.operators[0];
+            if (!field || !operator) throw new Error('Expected the Project filter');
+            const picker = filter.renderValuePicker?.({ field, row: null, operator, values: [], onChange: () => {}, close: () => {} });
+            if (!React.isValidElement(picker)) throw new Error('Expected a Project picker');
+            const screen = await renderScreen(picker);
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('Couldn’t read the Project Sources.'));
+            } finally { await screen.unmount(); await header.unmount(); }
+        } finally { await connection.dispose(); }
+    });
+
     it('does not read an unfocused list and reads current rows when focus returns', async () => {
         const serverUrl = 'https://collection-demand.example';
         const serverId = await homes.addHome({ name: 'Collection demand', serverUrl, accountId: 'alice' });

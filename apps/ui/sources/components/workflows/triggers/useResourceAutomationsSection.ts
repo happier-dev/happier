@@ -18,7 +18,7 @@ import { useMachineShareController } from '@/components/sharing/machines/useMach
 import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from '@/components/projects/deployments/useDeploymentReads';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
-import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
+import { presentProjectSourceReadIssue } from '@/components/projects/sources/projectSourceIssue';
 import { useActiveServerAccountScope, useMachineListForServer } from '@/sync/domains/state/storage';
 import { listWorkflowTriggerSets, type addWorkflowTrigger, type WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -439,7 +439,7 @@ function useWorkflowLinkController(input: Readonly<{
         if (environmentFailure) return { ...presentDocumentShareFailure(environmentFailure.code), retryable: environmentFailure.retryable };
         if (!databaseSource.issue || databaseSource.audience !== undefined || !binding) return undefined;
         const homeName = getServerProfileById(binding.scope.serverId)?.name ?? binding.scope.serverId;
-        const issue = presentProjectSourceIssue(databaseSource.issue, homeName);
+        const issue = presentProjectSourceReadIssue(databaseSource.issue, homeName);
         return { code: databaseSource.issue, message: issue?.description ?? issue?.title
             ?? describeWorkflowOperationProblem('source_unavailable').message, retryable: databaseSource.status === 'offline' };
     }, [environment.snapshot.failure, databaseSource.issue, databaseSource.audience, databaseSource.status, binding]);

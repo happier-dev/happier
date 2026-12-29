@@ -23377,6 +23377,7 @@ settingsSession: {
             changedBody: "Deine Änderungen bleiben erhalten. „Neu laden“ zeigt die aktuelle Version.",
             reload: "Neu laden",
             saveFailed: "Diese Quelle konnte nicht gespeichert werden. Deine Änderungen bleiben erhalten.",
+            readFailed: "Die Projektquellen konnten nicht gelesen werden.",
             backendUnavailable: "Diese Repository-Quelle wird hier noch nicht unterstützt.",
             delete: "Quelle löschen",
             deleteConsequence: "Entfernt diese Quelle für alle, die sie sehen. Dateien auf den Rechnern bleiben.",

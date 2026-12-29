@@ -23144,6 +23144,7 @@ settingsSession: {
         changedBody: "Tes modifications sont conservées. Recharger affiche la version actuelle.",
         reload: "Recharger",
         saveFailed: "Impossible d’enregistrer cette source. Tes modifications sont conservées.",
+        readFailed: "Impossible de lire les sources des projets.",
         backendUnavailable: "Cette source de dépôt n’est pas encore prise en charge ici.",
         delete: "Supprimer la source",
         deleteConsequence: "Retire cette source pour son public. Les fichiers sur les machines restent.",
