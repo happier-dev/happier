@@ -1,15 +1,4 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-
-export function resolveCliAuthHomeDir(): string {
-  const envHome =
-    process.platform === 'win32'
-      ? (process.env.USERPROFILE || process.env.HOME)
-      : process.env.HOME;
-  const trimmed = typeof envHome === 'string' ? envHome.trim() : '';
-  return trimmed.length > 0 ? trimmed : homedir();
-}
 
 /**
  * Runs an agent CLI's auth probe. The command's OUTPUT is the answer, so the budget goes through
@@ -119,44 +108,4 @@ export function readJsonFileSafe(path: string): unknown | null {
   } catch {
     return null;
   }
-}
-
-export function readStringField(record: Record<string, unknown>, key: string): string | null {
-  const value = record[key];
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-export function resolveCommonApiKeyStatus(envKeys: readonly string[]): Readonly<{
-  state: 'logged_in' | 'logged_out';
-  method?: 'api_key_env';
-  source?: 'env';
-}> {
-  const hasKey = envKeys.some((key) => {
-    const raw = process.env[key];
-    return typeof raw === 'string' && raw.trim().length > 0;
-  });
-  return hasKey
-    ? { state: 'logged_in', method: 'api_key_env', source: 'env' }
-    : { state: 'logged_out' };
-}
-
-export function decodeJwtEmail(token: string | null | undefined): string | null {
-  const raw = typeof token === 'string' ? token.trim() : '';
-  if (!raw) return null;
-  const parts = raw.split('.');
-  if (parts.length < 2) return null;
-  try {
-    const payload = Buffer.from(parts[1]!.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
-    const parsed = JSON.parse(payload) as Record<string, unknown>;
-    const email = parsed.email;
-    return typeof email === 'string' && email.trim().length > 0 ? email.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-export function joinHomePath(...parts: string[]): string {
-  return join(resolveCliAuthHomeDir(), ...parts);
 }

@@ -129,7 +129,6 @@
     "src/capabilities/probes/isConfiguredAcpProbeTarget.ts",
     "src/capabilities/probes/nativeCatalogModels.ts",
     "src/capabilities/probes/probedCatalogOption.ts",
-    "src/capabilities/probes/providerOwnedPreflightControlsProbePolicy.ts",
     "src/capabilities/probes/resolveModelProbeRuntimeTarget.ts",
     "src/capabilities/probes/runPreflightSessionControlsProbe.ts",
     "src/capabilities/probes/startAcpProbeSession.ts",

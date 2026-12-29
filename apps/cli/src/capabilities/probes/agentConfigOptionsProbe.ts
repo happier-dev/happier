@@ -38,11 +38,11 @@ export type ProbedAgentConfigOptionsResult = Readonly<AgentConfigOptionsProbeObs
 }>;
 
 const PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS = 24 * 60 * 60_000;
-const PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS = 60_000;
+const PROBE_CONFIG_OPTIONS_REFRESH_ERROR_TTL_MS = 60_000;
 
 const agentConfigOptionsProbeCache = new AsyncTtlCache<ProbedAgentConfigOptionsResult>({
   successTtlMs: PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS,
-  errorTtlMs: PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS,
+  errorTtlMs: 0,
 });
 function buildStatic(agentId: CatalogAgentLookupId): ProbedAgentConfigOptionsResult {
   return { agentId, configOptions: [], source: 'static' };
@@ -179,10 +179,10 @@ export async function probeAgentConfigOptionsBestEffort(params: {
       if (configured.result) {
         const result: ProbedAgentConfigOptionsResult = { ...fallback, ...configured.result, source: 'dynamic' };
         agentConfigOptionsProbeCache.setSuccess(cacheKey, result, { nowMs: nowMs2,
-          ttlMs: result.refreshError ? PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS : PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS });
+          ttlMs: result.refreshError ? PROBE_CONFIG_OPTIONS_REFRESH_ERROR_TTL_MS : PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS });
         return result;
       }
-      agentConfigOptionsProbeCache.setError(cacheKey, { nowMs: nowMs2, ttlMs: PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS });
+      agentConfigOptionsProbeCache.setError(cacheKey);
       return buildUnavailable(params.agentId, failureCause);
     }
     const preflightAdapter = await resolvePreflightSessionControlsProbeAdapter(params.agentId, params.catalogEntry).catch(() => null);
@@ -190,7 +190,7 @@ export async function probeAgentConfigOptionsBestEffort(params: {
     // transport may differ from the Agent's interactive CLI.
     if (!preflightAdapter?.probeConfigOptionsRaw && shouldFailClosedForMissingCli({ ...params, env })) {
       const unavailable = buildUnavailable(params.agentId);
-      agentConfigOptionsProbeCache.setError(cacheKey, { nowMs: nowMs2, ttlMs: PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS });
+      agentConfigOptionsProbeCache.setError(cacheKey);
       return unavailable;
     }
     if (preflightAdapter?.probeConfigOptionsRaw) {
@@ -234,12 +234,12 @@ export async function probeAgentConfigOptionsBestEffort(params: {
       if (probeResult.kind === 'success') {
         const result: ProbedAgentConfigOptionsResult = { ...fallback, ...probeResult.value };
         agentConfigOptionsProbeCache.setSuccess(cacheKey, result, { nowMs: nowMs2,
-          ttlMs: result.refreshError ? PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS : PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS });
+          ttlMs: result.refreshError ? PROBE_CONFIG_OPTIONS_REFRESH_ERROR_TTL_MS : PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS });
         return result;
       }
 
       const result = buildUnavailable(params.agentId, failureCause);
-      agentConfigOptionsProbeCache.setError(cacheKey, { nowMs: nowMs2, ttlMs: PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS });
+      agentConfigOptionsProbeCache.setError(cacheKey);
       return result;
     }
 

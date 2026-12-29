@@ -44,7 +44,6 @@ import {
 import { resolveAgentProbeVariant } from './resolveAgentProbeVariant';
 import { probeConfiguredAcpBackend } from './probeConfiguredAcpBackend';
 import { probeAcpSessionControlsFromBackend } from './probeAcpCatalogs';
-import { resolveProviderOwnedPreflightControlsProbeDecision } from './providerOwnedPreflightControlsProbePolicy';
 import { resolvePreflightSessionControlsProbeAdapter } from './resolvePreflightSessionControlsProbeAdapter';
 import { runPreflightSessionControlsProbe } from './runPreflightSessionControlsProbe';
 import { withPreflightSessionControlsProbeEnvironment } from './preflightSessionControlsProbeEnvironment';
@@ -754,16 +753,12 @@ async function probeAgentModels(params: {
         if (runtimeContext.isRetired()) {
           runtimeContext.signal?.throwIfAborted();
         }
-        const decision = resolveProviderOwnedPreflightControlsProbeDecision({
-          probeResult,
-          emptySuccess: 'success',
-        });
-        if (decision.kind === 'success') {
-          const models = modelContextWindows ? decision.value.map(model => {
+        if (probeResult.kind === 'success') {
+          const models = modelContextWindows ? probeResult.value.map(model => {
             const contextWindowTokens = Object.hasOwn(modelContextWindows, model.id) ? modelContextWindows[model.id] : undefined;
             return model.contextWindowTokens === undefined && contextWindowTokens !== undefined
               ? { ...model, contextWindowTokens } : model;
-          }) : decision.value;
+          }) : probeResult.value;
           if (provenance.refreshError || provenance.spawnFailure) {
             return failedResult({ ...fallback, availableModels: models, source: 'dynamic', ...provenance }, PROBE_MODELS_FAILURE_TTL_MS, catalogObserved);
           }
