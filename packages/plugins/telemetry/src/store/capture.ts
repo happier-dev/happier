@@ -542,7 +542,9 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
 SELECT COUNT(*) AS requestCount,AVG(error) AS errorRate,
  MAX(CASE WHEN rank = (total + 1) / 2 THEN durationMs END) AS p50Ms,
  MAX(CASE WHEN rank = (total * 95 + 99) / 100 THEN durationMs END) AS p95Ms,
- (SELECT json_group_array(serviceName ORDER BY at DESC,id DESC) FROM producerReads WHERE position = 1) AS producers${routeCount}
+ (SELECT json_group_array(serviceName) FROM (
+  SELECT serviceName FROM producerReads WHERE position = 1 ORDER BY at DESC,id DESC
+ )) AS producers${routeCount}
 FROM ranked HAVING COUNT(*) > 0`;
    // Preserve the existing paged read when the combined producer list cannot fit the host database envelope.
    const inputBytes = params.reduce<number>((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value) : 8),

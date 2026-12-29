@@ -526,7 +526,8 @@ describe('published selected key-flow reads', () => {
             serviceName: 'checkout', serviceVersion: 'v2', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns' } as const;
         try {
             await lease.runtime.store.write(Array.from({ length: 225 }, (_, index) => ({
-                ...span, id: `selected-${index}`, at: 1000 + index, durationMs: index + 1,
+                ...span, id: `selected-${index}`, at: 1000 + Math.min(index, 222), durationMs: index + 1,
+                serviceName: index === 224 ? null : index === 223 ? 'api' : span.serviceName,
                 httpStatusCode: index % 5 === 0 ? 500 : 200,
             })));
             await lease.runtime.store.write([
@@ -535,10 +536,10 @@ describe('published selected key-flow reads', () => {
             ]);
             const start = fixture.statements.length;
             const queryStart = fixture.queryRows.length;
-            const result = await readKeyFlowWindow(lease.runtime, { environmentId: 'env', serviceName: 'checkout', serviceVersion: 'v2',
+            const result = await readKeyFlowWindow(lease.runtime, { environmentId: 'env', serviceVersion: 'v2',
                 since: 1000, until: 2000, measure: { kind: 'route', routes: [{ method: 'POST', route: '/returns' }], statistic: 'p95' } }, false);
             expect(result).toMatchObject({ measurements: { value: 214, p50Ms: 113, p95Ms: 214, errorRate: 0.2,
-                requestCount: 225, basis: 'sampled_spans', producers: [{ serviceName: 'checkout' }] }, trend: [] });
+                requestCount: 225, basis: 'sampled_spans', producers: [{}, { serviceName: 'api' }, { serviceName: 'checkout' }] }, trend: [] });
             const rows = fixture.statements.slice(start).flatMap((statement, index) => statement.includes('spanKind = ?')
                 ? [fixture.queryRows[queryStart + index]] : []);
             expect(rows).toEqual([1]);
