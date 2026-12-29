@@ -164,6 +164,10 @@ function resolveCommittedTranscriptObservation(event: Readonly<{
   };
 }
 
+export function buildForegroundStreamKey(turnId: string, channel: 'assistant' | 'reasoning'): string {
+  return JSON.stringify([turnId, channel, null]);
+}
+
 function buildRuntimeMessageStreamArgs(
   event: Extract<AgentSessionRuntimeEvent, { kind: 'message-delta' | 'transcript-message-committed' | 'transcript-message-retracted' }>,
   channel: 'assistant' | 'reasoning',
@@ -177,7 +181,7 @@ function buildRuntimeMessageStreamArgs(
     streamKey: messageId
       ? JSON.stringify([event.sessionId, sidechainId, channel, messageId])
       : foreground
-        ? JSON.stringify([event.turnId, channel, null])
+        ? buildForegroundStreamKey(event.turnId, channel)
         : JSON.stringify([event.sessionId, sidechainId, event.turnId ?? null, channel, null]),
     sidechainId,
     ...('phase' in event && event.phase === 'commentary' ? { phase: event.phase } : {}),

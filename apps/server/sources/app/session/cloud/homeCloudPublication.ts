@@ -1,5 +1,10 @@
+import { hasAcceptedEphemeralSendOutcome } from '@happier-dev/agent-session-host/ephemeralSendOutcome';
+import {
+    createKeyedStreamedTranscriptBridge, createStreamedTranscriptWriter,
+} from '@happier-dev/agent-session-host/streamedTranscriptWriter';
 import { prepareCloudTranscriptProjection } from '@happier-dev/agent-session-host/cloudTranscriptObservation';
 import {
+    buildForegroundStreamKey,
     createRuntimeTranscriptProjector,
     isForegroundAssistantAnswer,
     RuntimeTranscriptRequiredAdmissionError,
@@ -13,10 +18,11 @@ import type { BundledAgentId } from '@happier-dev/agents';
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
+import { debug } from '@/utils/logging/log';
 import { writeRuntimeTranscriptObservation } from '@/app/session/messages/runtimeTranscriptObservation';
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 
-import { createHomeCloudTranscriptPort, readHomeCloudCommittedTranscriptLocalIds } from './homeCloudTranscriptPort';
+import { createHomeCloudTranscriptPort, readHomeCloudCommittedTranscriptLocalIds, readHomeCloudTranscriptCheckpoints } from './homeCloudTranscriptPort';
 import { createHomeCloudTurnPort, readHomeCloudRecoveryTurn } from './homeCloudTurnPort';
 import type { HomeCloudRequester } from './homeCloudRequester';
 import { HOME_BROKER_REPLY_STREAM_LOST } from './openHomeBrokerCloudRuntime';
@@ -35,8 +41,9 @@ export function createHomeCloudPublication(params: Readonly<{
     reportPublicationFailure(error: unknown): void;
     publishTurnProgress(progress: SessionTurnProgressV1 | null): Promise<void>;
     reopensRetainedSession: boolean;
+    checkpointDirectStreams: boolean;
     signal: AbortSignal;
-    protectProviderContent(value: unknown): unknown;
+    protectProviderContent(value: unknown, omitUnfinishedTail?: boolean): unknown;
     readAdmittedRequester(): HomeCloudRequester | undefined;
     poolTransport?: Parameters<typeof createHomeCloudTurnPort>[2];
     classifyTurnFailure: SessionTurnLifecycleParams['classifyTurnFailure'];
@@ -44,7 +51,7 @@ export function createHomeCloudPublication(params: Readonly<{
 }>) {
     const { publisher, agentId, provider, signal } = params;
     const session = createHomeCloudTranscriptPort({
-        sessionId: publisher.sessionId,
+        publisher, signal,
         protectProviderContent: params.protectProviderContent,
         write: observation => writeRuntimeTranscriptObservation({
             observation, actorUserId: publisher.accountId, publisherAuthority: publisher,
@@ -63,6 +70,22 @@ export function createHomeCloudPublication(params: Readonly<{
             loadCommittedLocalIds: options => readHomeCloudCommittedTranscriptLocalIds(publisher, options),
         }),
         bind(runtime: HomeCloudRuntime) {
+            const runtimeMessageDeltaBridge = createKeyedStreamedTranscriptBridge({
+                provider, createSessionForStream: () => session,
+                // Direct foreground streams can adopt the same open row when Home takes the turn up.
+                durableCommitsRequireExplicitEnable: args => !params.checkpointDirectStreams
+                    || !args.foregroundTurnId || args.messageId !== undefined,
+            }, input => createStreamedTranscriptWriter(input, {
+                createEphemeralSendFailure: reason => ({ accepted: false, epoch: 0, reason }),
+                normalizeEphemeralSendOutcome: outcome => hasAcceptedEphemeralSendOutcome(outcome)
+                    ? outcome : { accepted: false, epoch: 0, reason: 'transport_unavailable' },
+                readEnvironment: () => undefined,
+                serializeError: error => ({ name: error instanceof Error ? error.name : 'Error' }),
+                logger: {
+                    debug: (message, details) => debug({ module: 'home-cloud-transcript', ...details }, message),
+                    infoFile: (message, details) => debug({ module: 'home-cloud-transcript', ...details }, message),
+                },
+            }));
             let transcriptTail = Promise.resolve();
             let publicationFailure: Readonly<{ error: unknown }> | undefined;
             let unannouncedTurnId: string | undefined;
@@ -122,7 +145,7 @@ export function createHomeCloudPublication(params: Readonly<{
                 if (signal.aborted || event.sessionId !== publisher.sessionId) return;
                 const write = event.kind === 'provider-session-id'
                     ? transcriptTail.then(() => params.publishProviderSessionId(event.providerSessionId))
-                    : project({ session, provider, event, priorProjection: transcriptTail,
+                    : project({ session, provider, event, runtimeMessageDeltaBridge, priorProjection: transcriptTail,
                         admission: { signal, requireDelivery: true } }).then(result => {
                             if (event.kind === 'transcript-message-committed' && event.turnId
                                 && result.projected && result.finalAssistantMessageSeq !== undefined) {
@@ -150,6 +173,23 @@ export function createHomeCloudPublication(params: Readonly<{
             });
             return {
                 confirmOpened: lifecycle.confirmSessionOpened,
+                async restoreTurnTranscript({ turnId, agentTurnId }: Readonly<{ turnId: string; agentTurnId: string }>) {
+                    const retained: { assistant?: string; reasoning?: string } = {};
+                    if (!params.checkpointDirectStreams) return retained;
+                    const rows = await readHomeCloudTranscriptCheckpoints(publisher, turnId, signal);
+                    for (const checkpoint of rows) {
+                        const channel = checkpoint.kind === 'assistant' ? 'assistant' : 'reasoning';
+                        if (retained[channel] !== undefined) continue;
+                        runtimeMessageDeltaBridge.restoreCheckpoint({
+                            streamKey: buildForegroundStreamKey(turnId, channel),
+                            sidechainId: null, foregroundTurnId: turnId,
+                            kind: checkpoint.kind, checkpoint,
+                            ...(channel === 'assistant' ? { streamMessageId: agentTurnId } : {}),
+                        });
+                        retained[channel] = checkpoint.text;
+                    }
+                    return retained;
+                },
                 async awaitTurnBegin(turnId: string, signal: AbortSignal) {
                     await turnBegins.waitUntilOffered(turnId, signal);
                     const begin = turnBegins.read(turnId);
@@ -171,6 +211,8 @@ export function createHomeCloudPublication(params: Readonly<{
                 },
                 dispose() {
                     unsubscribe();
+                    runtimeMessageDeltaBridge.clear();
+                    session.dispose();
                     lifecycle.retireAcceptedLifecyclePublication();
                     lifecycle.dispose();
                 },

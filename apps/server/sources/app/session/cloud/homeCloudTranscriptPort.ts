@@ -1,4 +1,5 @@
 import { loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { readStreamedTranscriptCheckpoint } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import type { RuntimeTranscriptProjectionSession, TranscriptMessageCommitResult } from '@happier-dev/agent-session-host/runtimeTranscriptCommit';
 import {
     assertCommittedTranscriptAdmission,
@@ -7,15 +8,22 @@ import {
     resolveCommittedAcpTranscriptTimestamps,
     resolveCommittedUserTranscriptTimestamps,
     type CommittedTranscriptMessageOptions,
+    type TranscriptSessionPort,
 } from '@happier-dev/agent-session-host/transcriptPort';
-import { SESSION_STREAM_APPEND_BINDING_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import {
     SessionTranscriptObservationV1Schema, type SessionTranscriptObservationV1,
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
 
+import { readStreamSegmentMetaV1 } from '@happier-dev/session-core/reducer';
+
+import { createHomeSessionPublicationAudience } from '@/app/api/socket/sessionConsumption';
+import type { EphemeralPayload } from '@/app/events/eventPayloadTypes';
+import { eventRouter } from '@/app/events/eventRouter';
+import { readCurrentSessionPublicationAudienceInTx } from '@/app/session/access/sessionRecipients';
+import { projectSessionTranscriptPublicationUnanchoredProjection } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { publishRuntimeTranscriptObservation } from '@/app/session/messages/runtimeTranscriptObservation';
 import { parseSessionMessageSidechainId } from '@/app/session/parseSessionMessageSidechainId';
 import {
@@ -32,11 +40,15 @@ type TimestampFields = Pick<SessionTranscriptObservationV1, 'createdAt' | 'updat
 
 /** Project the shared Session lifecycle's committed messages onto Home's ordinary transcript writer. */
 export function createHomeCloudTranscriptPort(params: Readonly<{
-    sessionId: string;
+    publisher: HomeSessionPublisherAuthority;
+    signal: AbortSignal;
     write(observation: SessionTranscriptObservationV1): Promise<CreateSessionMessageResult>;
-    protectProviderContent(content: unknown): unknown;
-}>): RuntimeTranscriptProjectionSession & Readonly<{ commitReady(completedTurnId: string): Promise<void> }> {
-    const { sessionId } = params;
+    protectProviderContent(content: unknown, omitUnfinishedTail?: boolean): unknown;
+}>): RuntimeTranscriptProjectionSession & TranscriptSessionPort & Readonly<{ commitReady(completedTurnId: string): Promise<void>; dispose(): void }> {
+    const { publisher, signal } = params;
+    const { sessionId } = publisher;
+    const audience = createHomeSessionPublicationAudience(sessionId);
+    signal.addEventListener('abort', audience.retire, { once: true });
     const commit = async (
         observation: Omit<SessionTranscriptObservationV1, 'v' | 'sessionId' | 'provenance' | 'localId'>,
         options: CommittedTranscriptMessageOptions,
@@ -58,13 +70,54 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
         return { persisted: true, delivered: true, committedSequence: result.message.seq };
     };
 
-    const plain = (value: unknown) => ({ t: 'plain' as const, v: params.protectProviderContent(value) });
+    // Home runtime admission already requires this Session to use plain storage.
+    const plain = (value: unknown, omitUnfinishedTail?: boolean) => ({
+        t: 'plain' as const, v: params.protectProviderContent(value, omitUnfinishedTail),
+    });
+    const protectAcp = (record: unknown, meta: unknown) => {
+        const state = readStreamSegmentMetaV1(meta)?.segmentState;
+        return plain(record, state === 'streaming' || state === 'interrupted');
+    };
+    const publishLive = async (payload: Extract<EphemeralPayload, { type: 'transcript-stream-segment' }>) => {
+        const stopped = { accepted: false, epoch: 0, reason: 'transport_unavailable' } as const;
+        if (signal.aborted) return stopped;
+        const { publication, recipientAccountIds } = await audience.read(
+            (payload.message.tick ?? 1) === 1,
+            () => inReadSnapshot(async tx => {
+                if (!await hasExactCurrentPublisherAuthorityInTx(tx, publisher, publisher.accountId, sessionId,
+                    undefined, { admittedWork: true })) {
+                    return { publication: {}, recipientAccountIds: [] };
+                }
+                return readCurrentSessionPublicationAudienceInTx(tx, { sessionId });
+            }),
+        );
+        if (signal.aborted || recipientAccountIds.length === 0) return stopped;
+        await Promise.all(recipientAccountIds.map(userId => {
+            const recipient = projectSessionTranscriptPublicationUnanchoredProjection(payload, publication, userId);
+            if (recipient.kind === 'suppress') return;
+            return eventRouter.emitEphemeral({
+                userId, payload: recipient.value,
+                recipientFilter: { type: 'all-interested-in-session', sessionId },
+            });
+        }));
+        return { accepted: true, epoch: 0 } as const;
+    };
     const usageTiming = (content: unknown, opts: CommittedTranscriptMessageOptions, timestamps: TimestampFields) =>
         projectUsageSessionMessageTimingV1({
             sessionId, message: { id: opts.localId, localId: opts.localId, content, createdAt: timestamps.createdAt },
         });
     return {
         sessionId,
+        dispose() {
+            signal.removeEventListener('abort', audience.retire);
+            audience.retire();
+        },
+        sendAgentMessageEphemeral(provider, body, { localId, meta, tick, createdAt, updatedAt }) {
+            const content = protectAcp(buildAcpTranscriptAgentEnvelope({ provider, body, meta }), meta);
+            return publishLive({ type: 'transcript-stream-segment', sessionId, message: {
+                localId, content, sidechainId: body.sidechainId, tick, createdAt, updatedAt: updatedAt ?? createdAt,
+            } });
+        },
         async readCommittedCloudReplySequence(localId) {
             const row = await db.sessionMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
@@ -88,26 +141,12 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
             const meta = { source: 'runtime', ...opts.meta };
             const record = buildAcpTranscriptAgentEnvelope({ provider, body, meta });
             const timestamps = resolveCommittedAcpTranscriptTimestamps(opts);
-            const append = opts.append;
             return await commit({
                 ...timestamps,
                 content: plain(record),
                 sidechainId: sidechain.sidechainId,
                 messageRole: resolveTranscriptBodySessionMessageRole({ protocol: 'acp', body }),
                 usageTimingV1: usageTiming(record, opts, timestamps),
-                ...(append ? { append: {
-                    content: plain(buildAcpTranscriptAgentEnvelope({
-                        provider, body: append.body,
-                        meta: {
-                            ...meta,
-                            [SESSION_STREAM_APPEND_BINDING_META_KEY]: {
-                                v: 1, localId: opts.localId, baseLength: append.baseLength, length: append.length,
-                            },
-                        },
-                    })),
-                    baseLength: append.baseLength,
-                    baseUpdatedAt: append.baseUpdatedAt,
-                } } : {}),
             }, opts);
         },
         async enqueueUserTextMessageCommitted(text, opts) {
@@ -121,6 +160,37 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
             }, opts);
         },
     };
+}
+
+/** A new publisher can resume the same writer rows while the retained turn is still open. */
+export async function readHomeCloudTranscriptCheckpoints(
+    publisher: HomeSessionPublisherAuthority,
+    turnId: string,
+    signal: AbortSignal,
+) {
+    const { sessionId, accountId } = publisher;
+    return await inReadSnapshot(async tx => {
+        if (!await hasExactCurrentPublisherAuthorityInTx(tx, publisher, accountId, sessionId,
+            undefined, { admittedWork: true })) {
+            throw new PluginError({ code: 'session_publisher_authority_lost', effectAttempted: false });
+        }
+        const turn = await tx.sessionTurn.findUnique({
+            where: { sessionId_turnId: { sessionId, turnId } },
+            select: { startedAt: true },
+        });
+        if (!turn) return [];
+        const rows = await tx.sessionMessage.findMany({
+            where: { sessionId, sidechainId: null, messageRole: 'agent', sourceCreatedAt: { gte: new Date(Number(turn.startedAt)) } },
+            select: { localId: true, sourceCreatedAt: true, content: true, contentBytes: true },
+            orderBy: { seq: 'desc' },
+        });
+        return rows.flatMap(row => {
+            const content = decodeSessionMessageContentFromStorage(row);
+            if (content.t !== 'plain' || !isRecord(content.v) || !isRecord(content.v.meta) || content.v.meta.runtimeTurnId !== turnId) return [];
+            const checkpoint = readStreamedTranscriptCheckpoint(content.v, { ...row, sourceCreatedAt: row.sourceCreatedAt?.getTime() });
+            return checkpoint ? [checkpoint] : [];
+        });
+    }, { signal, transactionClass: 'home-cloud-transcript-checkpoints' });
 }
 
 /** Load committed replay identities through the existing publisher fence and stored content codec. */

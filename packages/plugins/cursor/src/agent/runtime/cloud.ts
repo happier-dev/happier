@@ -1,6 +1,7 @@
 import { isPluginError, isRecord, PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   AgentInputImageUnavailableError,
+  AgentRuntimeJsonValueSchema,
   createCloudTurnRuntime,
   describeCloudInputCustodyUnknown,
   readAgentInputImageReferences,
@@ -28,6 +29,8 @@ type PoolCredential = Readonly<{ account: ConnectedAccountRef; client: CloudHttp
 type TerminalRun = Readonly<{ status: string; text?: string; git?: unknown }>;
 type Run = {
   path: string; id: string; turnId: string; agentId: string; text: string;
+  replyStart: number; tools: Map<string, 'running' | 'completed'>;
+  checkpointReplay?: { assistant?: string; reasoning?: string };
   ended: boolean | PluginDiagnosticData; streamFailure?: string; readUsage?: () => Promise<void>;
 };
 
@@ -209,7 +212,8 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   }
 
   function openRun(id: string, turnId: string, runAgentId: string): Run {
-    return { id, turnId, agentId: runAgentId, path: cursorCloudAgentPath(runAgentId) + '/runs/' + encodeURIComponent(id), text: '', ended: false };
+    return { id, turnId, agentId: runAgentId, path: cursorCloudAgentPath(runAgentId) + '/runs/' + encodeURIComponent(id),
+      text: '', replyStart: 0, tools: new Map(), ended: false };
   }
 
   /** How the run ended; null while Cursor still works on it. */
@@ -234,8 +238,15 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     if (run === latestRun) running?.stream.abort();
     const { turnId } = run;
     const scope = { turnId, agentTurnId: run.id };
-    const result = end.text ?? run.text;
-    if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result, messageId: run.id, turnId });
+    const reply = run.text.slice(run.replyStart);
+    // Cursor can return either the complete text or just its final answer. Earlier rows have already closed.
+    const earlier = run.text.slice(0, run.replyStart);
+    const final = earlier && end.text?.startsWith(earlier) ? end.text.slice(run.replyStart) : end.text;
+    const result = !final || run.text.endsWith(final)
+      ? reply
+      : final.startsWith(reply) ? final : [reply, final].join('\n\n');
+    if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result,
+      messageId: run.id, streamMessageId: run.id, turnId });
     const pullRequests = readPullRequests(end.git);
     if (pullRequests.length) emit({ kind: 'transcript-message-committed', role: 'assistant',
       messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n') });
@@ -269,6 +280,37 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     }
   }
 
+  function followTool(run: Run, payload: Record<string, unknown>) {
+    const { callId, name, status, args, result } = payload;
+    if (typeof callId !== 'string' || callId.trim() === '' || typeof name !== 'string' || name.trim() === ''
+      || (status !== 'running' && status !== 'completed') || run.tools.get(callId) === 'completed') return;
+    const scope = { turnId: run.turnId, agentTurnId: run.id, toolCallId: `${run.id}:${callId}` };
+    if (!run.tools.has(callId)) {
+      const input = AgentRuntimeJsonValueSchema.safeParse(args ?? {});
+      if (!input.success) return;
+      run.checkpointReplay = undefined;
+      run.replyStart = run.text.length;
+      emit({ kind: 'tool-call', toolName: name === 'run_terminal_cmd' ? 'Bash' : name, input: input.data, ...scope });
+    }
+    if (status === 'completed') {
+      const output = AgentRuntimeJsonValueSchema.safeParse(isRecord(result) ? result.success ?? result : result ?? null);
+      if (output.success) emit({ kind: 'tool-result', output: output.data, ...scope });
+    }
+    run.tools.set(callId, status);
+  }
+
+  function consumeCheckpointReplay(run: Run, channel: 'assistant' | 'reasoning', text: string): string {
+    const checkpoint = run.checkpointReplay;
+    const remaining = checkpoint?.[channel];
+    if (!checkpoint || !remaining) return text;
+    if (remaining.startsWith(text)) {
+      checkpoint[channel] = remaining.slice(text.length);
+      return '';
+    }
+    checkpoint[channel] = undefined;
+    return text.startsWith(remaining) ? text.slice(remaining.length) : text;
+  }
+
   async function followRun(observed: Run, signal: AbortSignal, stream: AbortController, credential?: PoolCredential) {
     const client = credential?.client ?? cloudHttp;
     const scope = { turnId: observed.turnId, agentTurnId: observed.id };
@@ -295,8 +337,18 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           if (frame.id && frame.id === before && frame.type !== 'result') continue;
           if (frame.id) cursor = frame.id;
           if (frame.type === 'assistant' && typeof frame.payload.text === 'string') {
-            observed.text += frame.payload.text;
-            emit({ kind: 'message-delta', channel: 'assistant', text: frame.payload.text, messageId: observed.id, ...scope });
+            const text = consumeCheckpointReplay(observed, 'assistant', frame.payload.text);
+            if (!text) continue;
+            observed.text += text;
+            // The common projector ends unnamed text at tool or reasoning boundaries and attaches the final reply ID.
+            emit({ kind: 'message-delta', channel: 'assistant', text, streamMessageId: observed.id, ...scope });
+          } else if (frame.type === 'thinking' && typeof frame.payload.text === 'string' && frame.payload.text) {
+            const text = consumeCheckpointReplay(observed, 'reasoning', frame.payload.text);
+            if (!text) continue;
+            observed.replyStart = observed.text.length;
+            emit({ kind: 'message-delta', channel: 'reasoning', text, ...scope });
+          } else if (frame.type === 'tool_call') {
+            followTool(observed, frame.payload);
           } else if (frame.type === 'result' && frame.payload.runId === observed.id) {
             end = readTerminalRun(frame.payload.status, frame.payload.text, frame.payload.git);
             if (end) break;
@@ -398,11 +450,15 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         return { status: 'unavailable', diagnostic: diagnostic(error, unconfirmed) };
       }
     },
-    takeUpCloudTurn({ turnId, agentTurnId }) {
+    takeUpCloudTurn({ turnId, agentTurnId, transcriptCheckpoint }) {
       if (!providerId || running || (latestRun && !latestRun.ended)) return;
       const signal = turn.signalFor();
       if (signal.aborted) return;
       const observed = openRun(agentTurnId, turnId, providerId);
+      if (transcriptCheckpoint) {
+        observed.text = transcriptCheckpoint.assistant ?? '';
+        observed.checkpointReplay = { ...transcriptCheckpoint };
+      }
       const observation = { stream: new AbortController(), lastReadTextLength: observed.text.length };
       latestRun = observed;
       running = observation;

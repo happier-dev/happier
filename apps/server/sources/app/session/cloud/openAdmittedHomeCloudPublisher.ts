@@ -80,6 +80,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         reportPublicationFailure: params.reportCleanupFailure,
         publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
         reopensRetainedSession: prepared.providerSessionId !== undefined,
+        checkpointDirectStreams: !brokerStartOperationId,
         provider: identity.agentId,
         signal,
         protectProviderContent: brokerStartOperationId ? value => value : invocationServices.protectProviderContent,
@@ -191,11 +192,15 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                     // A vendor with a live path of its own isn't read by Home: leave the Session as it was.
                     if (!takeUp) return params.onRuntimeEnded();
                     await runAdmittedEffect(params.requester, signal, async () => {
+                        const transcriptCheckpoint = await openedPublication.restoreTurnTranscript(turn);
                         const ended = openedRuntime.waitForTurnCompletion();
                         // The Session's Stop hold is independent of the vendor's acknowledgement for this turn.
-                        takeUp(metadata.ownerEnvelope.v.runtime?.cloudStopAcceptedTurnId === turn.turnId
-                            ? { ...turn, providerStopAccepted: true }
-                            : turn);
+                        takeUp({
+                            ...turn,
+                            ...(metadata.ownerEnvelope.v.runtime?.cloudStopAcceptedTurnId === turn.turnId ? { providerStopAccepted: true } : {}),
+                            ...(transcriptCheckpoint.assistant !== undefined || transcriptCheckpoint.reasoning !== undefined
+                                ? { transcriptCheckpoint } : {}),
+                        });
                         try {
                             await ended;
                         } catch (error) {

@@ -6,6 +6,8 @@ import type { LoggerService as PluginLoggerService } from '@happier-dev/plugin-s
 import { projectTargetActionDiagnosticIssue } from '@happier-dev/cli-common/plugins/registration';
 import { readCredentialRedactionValues } from '@happier-dev/cli-common/plugins/http';
 
+import { omitUnfinishedSecretTail } from './transcriptContentProtection.js';
+
 const REDACTED = '[REDACTED]';
 const CIRCULAR = '[Circular]';
 const PLUGIN_LOG_CREDENTIAL_SEGMENTS = new Set([
@@ -65,7 +67,7 @@ export type PluginInvocationSecretRedactor = Readonly<{
     containsRegisteredValue(scope: PluginInvocationSecretRedactionScope, value: string): boolean;
     redact(scope: PluginInvocationSecretRedactionScope, value: string): string;
     /** Successful-result projection: credential material only. */
-    redactResult(scope: PluginInvocationSecretRedactionScope, value: string): string;
+    redactResult(scope: PluginInvocationSecretRedactionScope, value: string, omitUnfinishedTail?: boolean): string;
     completeInvocation(scope: PluginInvocationSecretRedactionScope): void;
 }>;
 
@@ -209,11 +211,12 @@ export function createPluginInvocationSecretRedactor(): PluginInvocationSecretRe
             if (state.saturated) return REDACTED;
             return state.redactor.redact(value);
         },
-        redactResult(scope, value): string {
+        redactResult(scope, value, omitUnfinishedTail): string {
             const state = statesByScope.get(secretRedactionScopeKey(scope));
             if (!state) return baselineRedactor.redact(value);
             if (state.saturated) return REDACTED;
-            return state.resultRedactor.redact(value);
+            const redacted = state.resultRedactor.redact(value);
+            return omitUnfinishedTail ? omitUnfinishedSecretTail(redacted, state.resultValues) : redacted;
         },
         completeInvocation,
     });

@@ -1,11 +1,8 @@
 import type { HolderReplayPosition, HolderReplayRange } from '../sessionHolderReplayPosition.js';
 
-export type CommittedHolderReplayStream = Readonly<{
-  localId: string;
-  startedAtMs: number;
-  text: string;
-  textGeneration: number;
-}>;
+import type { StreamedTranscriptCheckpoint } from './types.js';
+
+export type CommittedHolderReplayStream = StreamedTranscriptCheckpoint;
 
 export type CommittedHolderReplayRow = Readonly<{ meta?: unknown; seq?: unknown; openStream?: CommittedHolderReplayStream }>;
 

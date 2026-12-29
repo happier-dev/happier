@@ -55,7 +55,9 @@ export type SessionPublicationAudience = Readonly<{
 
 // A held read stays the pending promise from its start, so a push that lands while
 // it is in flight retires it and the next event reads the committed change.
-const heldPublicationAudiences = new WeakMap<Socket, Readonly<{ sessionId: string; audience: Promise<SessionPublicationAudience> }>>();
+type HeldPublicationAudience = Readonly<{ sessionId: string; audience: Promise<SessionPublicationAudience> }>;
+const heldPublicationAudiences = new WeakMap<Socket, HeldPublicationAudience>();
+const homePublisherAudienceRetirements = new Map<string, Set<() => void>>();
 type LiveDeliveryDecision = {
     readonly accountId: string;
     readonly answer: Promise<boolean>;
@@ -115,6 +117,32 @@ export function holdSessionPublicationAudience(
         if (heldPublicationAudiences.get(socket) === held) heldPublicationAudiences.delete(socket);
     });
     return held.audience;
+}
+
+/** The Session index only retires decisions; the publisher holds its own receipt. */
+export function createHomeSessionPublicationAudience(sessionId: string) {
+    let held: Promise<SessionPublicationAudience> | undefined;
+    const retire = () => {
+        held = undefined;
+        const publishers = homePublisherAudienceRetirements.get(sessionId);
+        publishers?.delete(retire);
+        if (publishers?.size === 0) homePublisherAudienceRetirements.delete(sessionId);
+    };
+    return {
+        async read(opensSegment: boolean, readAudience: () => Promise<SessionPublicationAudience>) {
+            if (opensSegment || !held) {
+                let publishers = homePublisherAudienceRetirements.get(sessionId);
+                if (!publishers) homePublisherAudienceRetirements.set(sessionId, publishers = new Set());
+                publishers.add(retire);
+                const pending = held = readAudience();
+                void pending.catch(() => { if (held === pending) retire(); });
+            }
+            const pending = held;
+            const audience = await pending;
+            return pending === held ? audience : { publication: audience.publication, recipientAccountIds: [] };
+        },
+        retire,
+    };
 }
 
 /**
@@ -271,6 +299,7 @@ export function registerSessionConsumptionSocketEvent(socket: Socket, admission:
  */
 export function retireSessionConsumptionAfterAccessChange(sockets: Iterable<Socket>, sessionId: string): void {
     retireSessionBrowserLiveStreamsAfterAccessChange(sessionId);
+    for (const retire of homePublisherAudienceRetirements.get(sessionId) ?? []) retire();
     for (const socket of sockets) {
         if (heldPublicationAudiences.get(socket)?.sessionId === sessionId) heldPublicationAudiences.delete(socket);
         retireLiveDeliveryDecision(socket.data, sessionId, "access-retirement");

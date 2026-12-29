@@ -2218,6 +2218,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
         { name: 'explains a signed agent’s queued message when the agent cannot wake Cursor', branch: 'wake_refusal' },
         { name: 'takes up a running Cursor turn after a new Home publisher starts', branch: 'take_up' },
+        { name: 'keeps the Cursor opening across Home restart with vendor replay', branch: 'take_up_replay' },
+        { name: 'keeps the Cursor opening across Home restart without vendor replay', branch: 'take_up_no_replay' },
         { name: 'stores both rows of a failed Cursor take-up and the next answer', branch: 'take_up_failed' },
         { name: 'refuses a withdrawn Cursor credential on Home take-up and explicit reopen', branch: 'take_up_withdrawn' },
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
@@ -2292,6 +2294,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const publisher = { ...placement, publisherGeneration: active.publisherGeneration };
         const publication = createHomeCloudPublication({
             publisher, agentId: 'cursor', provider: 'cursor', signal: new AbortController().signal,
+            checkpointDirectStreams: true,
             reopensRetainedSession: false, protectProviderContent: value => value,
             readAdmittedRequester: () => ({
                 accountId, requestId: sessionId, authentication: createPresentUserSessionAccessAuthentication(),
@@ -2410,7 +2413,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const watchesCursorUsage = branch === 'usage_sender';
         const rotatesDuringStream = branch === 'encrypted_rotation';
         const stopsCursor = branch === 'live_mode' || branch === 'turn_stop_silent' || branch === 'turn_stop' || branch === 'archive_send' || branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
-        const takesUp = pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
+        const restartsDuringReply = branch === 'take_up_replay' || branch === 'take_up_no_replay';
+        const openingPushes = restartsDuringReply ? vi.spyOn(eventRouter, 'emitEphemeral') : undefined;
+        if (openingPushes) onTestFinished(() => { openingPushes.mockRestore(); });
+        const opening = 'I will inspect the project. ';
+        let streamsOpened = 0;
+        const takesUp = restartsDuringReply || pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
@@ -2565,6 +2573,23 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return new Response('event: result\ndata: {"runId":"run-1","status":"CANCELLED"}\n\n', {
                     headers: { 'content-type': 'text/event-stream' },
                 });
+            }
+            if (restartsDuringReply && stream?.[1] === 'run-1') {
+                const frame = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+                const headers = { 'content-type': 'text/event-stream' };
+                if (++streamsOpened > 1) {
+                    return new Response(branch === 'take_up_replay'
+                        ? frame('assistant', { text: 'I will ' }) + frame('assistant', { text: 'inspect the project. ' })
+                            + frame('result', { runId: 'run-1', status: 'FINISHED', text: 'reply from run-1' })
+                        : '', { headers });
+                }
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(new TextEncoder().encode(frame('assistant', { text: opening })));
+                        init?.signal?.addEventListener('abort', () => controller.close(), { once: true });
+                    },
+                });
+                return new Response(body, { headers });
             }
             if (stream && ((stopsCursor && (!['archive_send', 'cancel', 'live_mode'].includes(branch) || stream[1] === 'run-1')) || readsCursor || (watchesCursorUsage && stream[1] === 'run-2') || rotatesDuringStream || (takesUp && stream[1] === 'run-1'))) {
                 const signal = init?.signal;
@@ -3822,9 +3847,26 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(vendorRequests).toContain(runPath + '/stream');
                     expect(await readTurns()).toEqual([running]);
                 }, { timeout: 30_000 });
+                const readStoredReply = () => db.sessionMessage.findMany({ where: { sessionId, messageRole: 'agent' },
+                    select: { content: true, localId: true } });
+                let checkpointId: string | null = null;
+                if (restartsDuringReply) {
+                    await vi.waitFor(() => expect(openingPushes?.mock.calls.some(([publication]) =>
+                        publication.payload.type === 'transcript-stream-segment'
+                        && publication.payload.sessionId === sessionId
+                        && JSON.stringify(publication.payload).includes(opening))).toBe(true), { timeout: 5000 });
+                    await vi.waitFor(async () => {
+                        const rows = await readStoredReply();
+                        expect(rows).toHaveLength(1);
+                        expect(JSON.stringify(rows[0].content)).toContain(opening);
+                        checkpointId = rows[0].localId;
+                    }, { timeout: 5000 });
+                    expect(checkpointId).toBeTruthy();
+                }
                 await restartHomeCloud();
                 await expect(readSession()).resolves.toMatchObject({ active: false });
                 await expect(readTurns()).resolves.toEqual([running]);
+                if (restartsDuringReply) firstRunFinished = true;
 
                 if (branch === 'take_up_withdrawn') {
                     const updated = prepareSavedSecretResourceUpdateContentV1({ resourceId, resourceMode: 'plain',
@@ -3850,6 +3892,18 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const beforeTakeUp = vendorRequests.length;
                 holdTakeUpRead = takeUpFails;
                 await homeCloud.takeUpRunningTurns([sessionId]);
+                if (restartsDuringReply) {
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                        { agentTurnId: 'run-1', status: 'completed' },
+                    ]), { timeout: 30_000 });
+                    const rows = await readStoredReply();
+                    expect(rows).toHaveLength(1);
+                    expect(rows[0].localId).toBe(checkpointId);
+                    expect(JSON.stringify(rows[0].content)).toContain(JSON.stringify(opening + '\n\nreply from run-1'));
+                    expect(streamsOpened).toBe(2);
+                    expect(vendorSubmissions).toHaveLength(1);
+                    return;
+                }
                 await vi.waitFor(() => expect(vendorRequests.slice(beforeTakeUp)).toContain(runPath), { timeout: 30_000 });
                 await expect(readSession()).resolves.toMatchObject({ active: true });
                 await expect(readTurns()).resolves.toEqual([running]);

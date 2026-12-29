@@ -402,7 +402,7 @@ export type AgentSessionRuntimeEvent =
       phase?: AssistantMessagePhaseV1;
       /** Sidechain output is Session scoped, even when an originating host turn is known. */
       sidechainId?: string;
-    }>
+    } & Pick<Extract<ProtocolAgentSessionRuntimeEventV1, { kind: 'message-delta' }>, 'streamMessageId'>>
   | Readonly<{
       sequence: number;
       sessionId: string;
@@ -475,7 +475,7 @@ export type AgentSessionRuntimeEvent =
        * (a teammate message or a subagent hand-back). It is never the Agent's own reply.
        */
       peer?: Readonly<{ name: string | null; handback: boolean }>;
-    }>
+    } & Pick<Extract<ProtocolAgentSessionRuntimeEventV1, { kind: 'transcript-message-committed' }>, 'streamMessageId'>>
   | Readonly<{
       sequence: number;
       sessionId: string;
@@ -1026,7 +1026,13 @@ export interface AgentSessionRuntime extends Disposable {
    * Go on with a Turn that still ran at the vendor when the process that sent it ended: make it this runtime's
    * running Turn and emit its `turn-start` with the same IDs. Sends and reads nothing.
    */
-  takeUpCloudTurn?(turn: Readonly<{ turnId: string; agentTurnId: string; providerStopAccepted?: true }>): void;
+  takeUpCloudTurn?(turn: Readonly<{
+    turnId: string;
+    agentTurnId: string;
+    providerStopAccepted?: true;
+    /** Durable open text already held by the host. Deltas replaying this text must be skipped. */
+    transcriptCheckpoint?: Readonly<{ assistant?: string; reasoning?: string }>;
+  }>): void;
   /**
    * Set only when the vendor offers no live path: the interval its own documentation reads at.
    * While a Turn runs, the host then calls `readCloudTranscript` by itself, less often while nothing new comes.

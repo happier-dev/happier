@@ -25,6 +25,11 @@ import { registerSessionListingRoutes } from '@/app/api/routes/session/registerS
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
+import { eventRouter } from '@/app/events/eventRouter';
+import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+
+import { createHomeCloudTranscriptPort } from './homeCloudTranscriptPort';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { startHomeCloudPublisherHost } from '@/app/session/cloud/startHomeCloudPublisherHost';
@@ -66,6 +71,14 @@ it.each([
     let authorization = provider.agent === 'cursor' ? `Basic ${Buffer.from(`${key}:`).toString('base64')}` : `Bearer ${key}`;
     const requests: { method: string; path: string; authenticated: boolean }[] = [];
     const reply = 'Reply from the test vendor';
+    const opening = 'I will inspect the failing test.';
+    const keyPrefix = key.slice(0, -4);
+    const ordinaryTail = keyPrefix[0];
+    const chunk = 'The cloud answer continues after the first sentence. '.repeat(2);
+    const chunkCount = 1024;
+    const burst = Promise.withResolvers<void>();
+    const livePublications = vi.spyOn(eventRouter, 'emitEphemeral');
+    const terminal = Promise.withResolvers<void>();
     const vendorId = 'bc-00000000-0000-0000-0000-000000000001';
     const followupPath = `/v1/agents/${vendorId}/runs`;
     let refuseFollowup = true;
@@ -97,8 +110,23 @@ it.each([
             return Response.json({ id: 'fixture', name: 'Selected environment' });
         }
         if (provider.agent === 'cursor' && url.pathname === `/v1/agents/${vendorId}/runs/run-1/stream`) {
-            const frame = JSON.stringify({ runId: 'run-1', status: 'FINISHED', text: `${reply} ${key}` });
-            return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+            const encoder = new TextEncoder();
+            const frame = (type: string, value: unknown) => encoder.encode(`event: ${type}\ndata: ${JSON.stringify(value)}\n\n`);
+            const stream = new ReadableStream<Uint8Array>({
+                async start(controller) {
+                    controller.enqueue(frame('assistant', { text: `${opening} ${ordinaryTail}` }));
+                    await burst.promise;
+                    controller.enqueue(frame('assistant', { text: ` changed. ${keyPrefix}` }));
+                    controller.enqueue(frame('assistant', { text: `${key.slice(keyPrefix.length)}\n` }));
+                    for (let index = 0; index < chunkCount; index += 1) {
+                        controller.enqueue(frame('assistant', { text: chunk }));
+                    }
+                    await terminal.promise;
+                    controller.enqueue(frame('result', { runId: 'run-1', status: 'FINISHED', text: `${reply} ${key}` }));
+                    controller.close();
+                },
+            });
+            return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
         }
         return new Response(null, { status: 404 });
     });
@@ -249,6 +277,68 @@ it.each([
                 .toMatchObject({ ok: true, result: { sessionId: expect.any(String) } });
             if (!started.ok) throw new Error(started.errorCode);
             const { sessionId } = started.result as { sessionId: string };
+            if (provider.agent === 'cursor' && !provider.retry) {
+                await vi.waitFor(() => {
+                    expect(livePublications).toHaveBeenCalledWith(expect.objectContaining({
+                        userId: accountId,
+                        payload: expect.objectContaining({
+                            type: 'transcript-stream-segment',
+                            sessionId,
+                            message: expect.objectContaining({
+                                content: expect.objectContaining({ t: 'plain', v: expect.objectContaining({
+                                    content: expect.objectContaining({
+                                        data: expect.objectContaining({ message: `${opening} ` }),
+                                    }),
+                                }) }),
+                            }),
+                        }),
+                    }));
+                }, { timeout: 5000 });
+                const session = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+                const placement = readStoredCommittedSessionInputMachineTarget(session);
+                if (!placement || !('kind' in placement)) throw new Error('Expected Home publisher placement');
+                const earlier = new AbortController();
+                const current = new AbortController();
+                const port = (publisherGeneration: bigint, signal: AbortSignal) => createHomeCloudTranscriptPort({
+                    publisher: { ...placement, publisherGeneration }, signal,
+                    protectProviderContent: value => value,
+                    write() { throw new Error('Live test does not write rows'); },
+                });
+                const old = port(session.publisherGeneration - 1n, earlier.signal);
+                const next = port(session.publisherGeneration, current.signal);
+                const emit = (source: typeof next, message: string, tick: number) => source.sendAgentMessageEphemeral?.(
+                    'cursor', { type: 'message', message }, { localId: message, createdAt: Date.now(), tick },
+                );
+                try {
+                    // The running publisher already holds a decision. A late old revision cannot borrow it.
+                    await expect(emit(old, 'stale-revision', 2)).resolves.toMatchObject({ accepted: false });
+                    const successor = emit(next, 'successor-revision', 1);
+                    earlier.abort();
+                    old.dispose();
+                    await expect(successor).resolves.toMatchObject({ accepted: true });
+                    retireSessionConsumptionAfterAccessChange([], sessionId);
+                    await expect(emit(next, 'access-change-revision', 2)).resolves.toMatchObject({ accepted: true });
+                    expect(JSON.stringify(livePublications.mock.calls)).not.toContain('stale-revision');
+                } finally {
+                    earlier.abort();
+                    old.dispose();
+                    current.abort();
+                    next.dispose();
+                }
+                await vi.waitFor(async () => {
+                    const stored = await db.sessionMessage.findMany({ where: { sessionId, messageRole: 'agent' }, select: { content: true } });
+                    expect(JSON.stringify(stored)).toContain(`${opening} ${ordinaryTail}"`);
+                }, { timeout: 5000 });
+                burst.resolve();
+                await vi.waitFor(() => {
+                    const revisions = livePublications.mock.calls.filter(([publication]) =>
+                        publication.payload.type === 'transcript-stream-segment' && publication.payload.sessionId === sessionId);
+                    expect(revisions.some(([publication]) => JSON.stringify(publication.payload).includes(chunk.repeat(chunkCount)))).toBe(true);
+                    expect(JSON.stringify(revisions)).not.toContain(keyPrefix);
+                }, { timeout: 5000 });
+            }
+            burst.resolve();
+            terminal.resolve();
             await vi.waitFor(async () => {
                 const response = await app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers });
                 expect(response.statusCode).toBe(200);
@@ -259,10 +349,25 @@ it.each([
                 const messages = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
                 const transcript = JSON.stringify(messages);
                 expect(transcript.includes(key) || transcript.includes(authorization)).toBe(false);
+                if (provider.agent === 'cursor') {
+                    const answer = messages.filter(row => JSON.stringify(row).includes(reply));
+                    expect(answer).toHaveLength(1);
+                    expect(JSON.stringify(answer[0])).toContain(opening);
+                    expect(JSON.stringify(answer[0])).toContain(chunk.repeat(chunkCount));
+                }
                 expect(transcript.includes(provider.agent === 'cursor' ? reply : 'Start on this Home'),
                     JSON.stringify({ paths: requests.map(({ path }) => path), messageCount: messages.length })).toBe(true);
             }, { timeout: 10_000 });
             expect(requests.every(({ authenticated }) => authenticated)).toBe(true);
+            if (provider.agent === 'cursor' && !provider.retry) {
+                const stored = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                const answerRows = stored.filter(row => JSON.stringify(row).includes(reply)).length;
+                const streamRequests = requests.filter(({ path }) => path.endsWith('/stream')).length;
+                expect(answerRows).toBe(1);
+                expect(streamRequests).toBe(1);
+                console.info('Cursor Cloud streaming counts', { chunkCount, streamedCharacters: chunkCount * chunk.length,
+                    answerRows, vendorRequests: requests.length, streamRequests });
+            }
             const logs = JSON.stringify([debug.mock.calls, warn.mock.calls, log.mock.calls], (_name, value) =>
                 value instanceof Error ? { name: value.name, message: value.message } : value);
             expect(logs.includes(key) || logs.includes(authorization)).toBe(false);
@@ -489,12 +594,15 @@ it.each([
             account.dispose();
         }
     } finally {
+        burst.resolve();
+        terminal.resolve();
         try {
             await device?.dispose();
             await publisher.close();
             await app.close();
             await homes.reset();
         } finally {
+            livePublications.mockRestore();
             fetchVendor.mockRestore();
             debug.mockRestore();
             warn.mockRestore();

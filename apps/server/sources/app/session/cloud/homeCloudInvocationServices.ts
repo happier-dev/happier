@@ -6,7 +6,7 @@ import {
     type PluginInvocationLogSink,
     type PluginInvocationSecretRedactionScope,
 } from '@happier-dev/agent-session-host/pluginLogger';
-import { redactProviderObservation, redactSessionMessageContentSecrets, type TranscriptTextMask } from '@happier-dev/agent-session-host/transcriptContentProtection';
+import { redactProviderObservation, redactSessionMessageContentSecrets } from '@happier-dev/agent-session-host/transcriptContentProtection';
 import { createUnavailablePluginServices } from '@happier-dev/agent-session-host/pluginServices';
 import type { ConnectedAccountMaterialization } from '@happier-dev/cli-common/connectedAccounts';
 import {
@@ -63,7 +63,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
 }>): Readonly<{
     services: PluginServices;
     inputFiles: AgentSessionInputFilesService;
-    protectProviderContent(content: unknown): unknown;
+    protectProviderContent(content: unknown, omitUnfinishedTail?: boolean): unknown;
     protectProviderObservation(observation: unknown): unknown;
     readInvocation(): InvocationFacts | undefined;
     readAdmittedRequester(): HomeCloudRequester | undefined;
@@ -76,7 +76,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
         http: HttpService;
         materialize: PluginServices['connectedAccounts']['materialize'];
         logger: LoggerService;
-        mask: TranscriptTextMask;
+        mask(text: string, omitUnfinishedTail?: boolean): string;
         facts: InvocationFacts;
         requester: HomeCloudRequester;
         invocation: HomeCloudInvocation;
@@ -162,12 +162,12 @@ export function createHomeCloudInvocationServices(params: Readonly<{
             // The terminal report can come from another invocation after the input effect ends.
             return () => this.run(invocation, read);
         },
-        protectProviderContent(content) {
+        protectProviderContent(content, omitUnfinishedTail) {
             const active = execution.getStore();
             if (!active || active.signal.aborted) {
                 throw new PluginError({ code: 'session_publisher_authority_lost', effectAttempted: false });
             }
-            return redactSessionMessageContentSecrets(content, active.mask);
+            return redactSessionMessageContentSecrets(content, text => active.mask(text, omitUnfinishedTail));
         },
         protectProviderObservation(observation) {
             const active = execution.getStore();
@@ -220,7 +220,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
                             registerSecret: value => redactor.registerRaw(redactionScope, value),
                         });
                     },
-                    mask: value => redactor.redactResult(redactionScope, value),
+                    mask: (value, omitUnfinishedTail) => redactor.redactResult(redactionScope, value, omitUnfinishedTail),
                     facts: {
                         requestId: requester.requestId,
                         requesterAccount: { accountId: requester.accountId },

@@ -6,6 +6,26 @@ import type { ACPMessageData, SessionEventMessage } from './sessionMessageTypes.
 
 export type TranscriptTextMask = (value: string) => string;
 
+export function omitUnfinishedSecretTail(text: string, secrets: Iterable<string>): string {
+    const unfinished = longestOverlap(secrets, (secret, length) => text.endsWith(secret.slice(0, length)), text.length);
+    return text.slice(0, text.length - unfinished);
+}
+
+/** The longest proper part of any secret that `matches`. */
+export function longestOverlap(
+    secrets: Iterable<string>,
+    matches: (secret: string, length: number) => boolean,
+    textLength = Infinity,
+): number {
+    let longest = 0;
+    for (const secret of secrets) {
+        for (let length = Math.min(secret.length - 1, textLength); length > longest; length -= 1) {
+            if (matches(secret, length)) longest = length;
+        }
+    }
+    return longest;
+}
+
 function mapArray(value: readonly unknown[], project: (entry: unknown) => unknown): readonly unknown[] {
     let next: unknown[] | null = null;
     for (let index = 0; index < value.length; index += 1) {

@@ -7,7 +7,15 @@ import type { StreamedTranscriptSegmentState } from './segmentRuntime.js';
 
 export type StreamedTranscriptWriterSession = TranscriptSessionPort;
 
+export type StreamedTranscriptCheckpoint = Readonly<{
+  localId: string;
+  startedAtMs: number;
+  text: string;
+  textGeneration: number;
+}>;
+
 export type StreamedTranscriptWriter = Readonly<{
+  restoreCheckpoint: (kind: StreamedTranscriptSegmentKind, checkpoint: StreamedTranscriptCheckpoint, streamMessageId?: string) => void;
   appendAssistantDelta: (deltaText: string, opts?: { sidechainId?: string | null; meta?: Readonly<Record<string, unknown>>; holderReplay?: HolderReplayCommit; sourceMessageId?: string; streamMessageId?: string }) => void;
   appendThinkingDelta: (deltaText: string, opts?: { sidechainId?: string | null; holderReplay?: HolderReplayCommit }) => void;
   overrideAssistantText: (text: string, opts?: { sidechainId?: string | null; sourceMessageId?: string; streamMessageId?: string }) => boolean;

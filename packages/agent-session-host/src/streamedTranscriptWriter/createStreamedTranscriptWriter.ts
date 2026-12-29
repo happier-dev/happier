@@ -40,6 +40,7 @@ import {
 import type {
   StreamedTranscriptFlushSummary,
   StreamedTranscriptSegmentFlushSummary,
+  StreamedTranscriptCheckpoint,
   StreamedTranscriptWriter,
   StreamedTranscriptWriterSession,
   StreamedTranscriptWriterRuntime,
@@ -188,25 +189,27 @@ export function createStreamedTranscriptWriter(
     meta?: Readonly<Record<string, unknown>>,
     holderReplay?: HolderReplayCommit,
     resumeOnly?: true,
+    checkpoint?: StreamedTranscriptCheckpoint,
   ): SegmentRuntime | null => {
     const key = buildStreamedTranscriptSegmentKey(kind, sidechainId);
     const existing = findAppendableSegment(key);
     if (existing) return existing;
 
     const namedMessageId = getNamedSessionAssistantId(kind, sidechainId);
-    const saved = namedMessageId && holderReplay?.adopted && params.committedHolderReplayMetadata
+    const holderCheckpoint = namedMessageId && holderReplay?.adopted && params.committedHolderReplayMetadata
       ? readCommittedHolderReplayStream(params.committedHolderReplayMetadata, namedMessageId, holderReplay.range.holderInstanceId)
       : undefined;
+    const saved = checkpoint ?? holderCheckpoint;
     if (resumeOnly && !saved) return null;
     const created: SegmentRuntime = {
       key,
       kind,
       sidechainId,
-      segmentLocalId: makeLocalId(),
+      segmentLocalId: saved?.localId ?? makeLocalId(),
       meta: sessionScoped ? { ...meta, runtimeTurnId: null } : meta && { ...meta },
       startedAtMs: saved?.startedAtMs ?? Date.now(),
       accumulatedText: saved?.text ?? '',
-      ...(saved ? { holderReplayRanges: [...saved.ranges] } : {}),
+      ...(holderCheckpoint ? { holderReplayRanges: [...holderCheckpoint.ranges] } : {}),
       textVersion: 0,
       textGeneration: saved?.textGeneration ?? 0,
       didWriteDurable: saved !== undefined,
@@ -732,6 +735,10 @@ export function createStreamedTranscriptWriter(
   };
 
   return {
+    restoreCheckpoint(kind, checkpoint, streamMessageId) {
+      const segment = getOrCreateSegment(kind, null, undefined, undefined, true, checkpoint);
+      if (segment && streamMessageId) segment.streamMessageId = streamMessageId;
+    },
     appendAssistantDelta: (deltaText, opts) => appendDelta('assistant', deltaText, normalizeSidechainId(opts?.sidechainId), opts?.meta, opts?.holderReplay, opts?.sourceMessageId, opts?.streamMessageId),
     appendThinkingDelta: (deltaText, opts) => appendDelta('thinking', deltaText, normalizeSidechainId(opts?.sidechainId), undefined, opts?.holderReplay),
     overrideAssistantText: (text, opts) => overrideSegmentText('assistant', text, normalizeSidechainId(opts?.sidechainId), opts?.sourceMessageId, opts?.streamMessageId),

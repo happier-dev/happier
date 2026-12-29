@@ -14672,8 +14672,12 @@ In unreleased 0.3, the runtime assistant delta and committed message events
 can carry an optional `streamMessageId` when the provider uses separate
 identities for the streamed reply and its committed record. Claude pairs its
 aborted SDK reply with the streamed row by this ID and keeps the existing
-JSONL-based message ID for history replay. The field stays on the matching
-bundled runtime and host. Stored transcript rows keep their existing shape.
+JSONL-based message ID for history replay. Cursor uses the same field to
+associate a Cloud reply with its committed message while allowing tools
+to close earlier text rows. When Home takes up an open Cursor turn, it
+can restore the writer’s checkpoint in the same row and skip matching
+replayed text. These fields stay on the matching bundled runtime and
+host. Stored transcript rows keep their existing shape.
 
 In unreleased 0.3, the closed Channels pairing Resource can carry an optional
 `principalLabel` on a shared proof proposal. The existing proof endpoint carries

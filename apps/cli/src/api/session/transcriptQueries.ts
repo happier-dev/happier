@@ -16,7 +16,7 @@ import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE
 import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline, type ObserveCommittedTranscriptMeta } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { HOLDER_REPLAY_METADATA_KEY } from './streamedTranscriptWriter/holderReplayCoverage';
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
-import { readStoredStreamedTranscriptSegment, readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
+import { readStreamedTranscriptCheckpoint, readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import {
   createSessionTranscriptStoredContentUnavailableError,
@@ -118,18 +118,10 @@ function readOpenHolderReplayStream(payload: object, row: Readonly<{
   sourceCreatedAt?: number;
 }>) {
   const meta: unknown = Reflect.get(payload, 'meta');
-  if (row.sidechainId || !row.localId || row.sourceCreatedAt === undefined || !meta || typeof meta !== 'object'
-    || Reflect.get(meta, 'runtimeTurnId') !== null || !Reflect.has(meta, HOLDER_REPLAY_METADATA_KEY)) return undefined;
-  const segment = readStoredStreamedTranscriptSegment(meta);
-  if (segment?.segmentKind !== 'assistant' || segment.segmentState !== 'streaming'
-    || segment.segmentLocalId !== row.localId) return undefined;
-  const content: unknown = Reflect.get(payload, 'content');
-  if (Reflect.get(payload, 'role') !== 'agent' || !content || typeof content !== 'object' || Reflect.get(content, 'type') !== 'acp') return undefined;
-  const data: unknown = Reflect.get(content, 'data');
-  if (!data || typeof data !== 'object' || Reflect.get(data, 'type') !== 'message') return undefined;
-  const text: unknown = Reflect.get(data, 'message');
-  if (typeof text !== 'string') return undefined;
-  return { localId: row.localId, startedAtMs: row.sourceCreatedAt, text, textGeneration: segment.textGeneration ?? 0 };
+  if (!meta || typeof meta !== 'object' || Reflect.get(meta, 'runtimeTurnId') !== null
+    || !Reflect.has(meta, HOLDER_REPLAY_METADATA_KEY)) return;
+  const checkpoint = readStreamedTranscriptCheckpoint(payload, row);
+  return checkpoint?.kind === 'assistant' ? checkpoint : undefined;
 }
 
 /** Source identity lives inside the Session's mode-protected message metadata. */
