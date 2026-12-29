@@ -19231,7 +19231,12 @@ recursively: readers validate known fields and strip unknown properties so an
 older or newer server's diagnostic additions cannot invalidate the Home response.
 Shared authoring schemas retain their strict path; capability reads derive their
 projection at the same owner. Identity and authoritative operation-contract
-envelopes stay closed, and this policy does not admit new enum or union members.
+envelopes stay closed, and this policy does not admit new enum or union members,
+with one exception: in a list of what a Home supports (`supportedActions`,
+`supportedPlatforms`, `allowedModes` and similar) the reader leaves out an entry
+it does not know (`features/payload/capabilities/knownValues.ts`). Without that,
+one new list value made an older App call the whole Home unreachable. Builds from
+before this change still refuse such a Home.
 The endpoint's wire version and package versions are unchanged.
 
 In 0.3 development, Action Operation failure diagnostics also use an

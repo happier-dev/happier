@@ -16,6 +16,23 @@ describe('CapabilitiesSchema (server capabilities)', () => {
       { ...guestCli, payloads: [{ ...payload, url: 'file:///tmp/cli.tar.gz' }] },
     ]) expect(CapabilitiesSchema.parse({ guestCli: invalid }).guestCli).toBeUndefined();
   });
+  it('reads a newer Home whose lists name something this release does not know, and keeps what it knows', () => {
+    const parsed = CapabilitiesSchema.parse({
+      serverIdentity: { serverIdentityId: 'srv_newer_home' },
+      browser: {
+        automation: { enabled: true, supportedActions: ['snapshot', 'newerAction'], supportedAdapterKinds: ['newerAdapter'] },
+        internal: { supportedStorageModes: ['session', 'newerMode'] },
+      },
+      localServices: { managed: { supportedRestartPolicies: ['never', 'newerPolicy'] } },
+      machines: { peerMediation: { observability: { supportedFlowKinds: ['newerFlow'] } } },
+      devices: { simulatorPreview: { supportedPlatforms: ['newerPlatform'] } },
+    });
+    expect(parsed.serverIdentity.serverIdentityId).toBe('srv_newer_home');
+    expect(parsed.browser.automation).toMatchObject({ enabled: true, supportedActions: ['snapshot'], supportedAdapterKinds: [] });
+    expect(parsed.machines.peerMediation.observability.supportedFlowKinds).toEqual([]);
+    // A list that is no list is still refused.
+    expect(CapabilitiesSchema.safeParse({ browser: { automation: { supportedActions: 'snapshot' } } }).success).toBe(false);
+  });
   it('reads the Home guest CLI artifact identity independently of release diagnostics', () => {
     for (const source of ['home-payload', 'public-release']) {
       for (const channel of ['stable', 'preview', 'publicdev']) {

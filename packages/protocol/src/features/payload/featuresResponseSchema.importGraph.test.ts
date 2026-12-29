@@ -111,8 +111,8 @@ describe('FeaturesResponseSchema import graph boundary', () => {
     const leaked = forbiddenHeavyModules.filter((mod) => reachableRelative.has(mod));
     expect(leaked).toEqual([]);
     // Previously 1,479 protocol TS modules (1,838 runtime ESM modules).
-    // Keep the entire /v1/features schema closure bounded and lightweight (currently 134 TS modules).
-    expect(reachableRelative.size).toBeLessThanOrEqual(150);
+    // Keep the entire /v1/features schema closure bounded and lightweight (currently 151 TS modules).
+    expect(reachableRelative.size).toBeLessThanOrEqual(151);
   });
 
   it('preserves capability parsing across extracted leaf schemas', () => {

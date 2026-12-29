@@ -3,6 +3,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 
 import { PeerMediationObservabilityEventKindV1Schema } from '../../../machines/peer/mediation/observability/v1.js';
 import { PeerFlowKindV1Schema } from '../../../machines/peer/mediation/flowKind.js';
+import { knownValues } from './knownValues.js';
 
 export const PeerMediationGrantSigningKeyCapabilitySchema = lazyZodSchema(() => z.object({
   keyId: z.string().check(z.minLength(1)),
@@ -60,8 +61,8 @@ export const DEFAULT_PEER_MEDIATION_OBSERVABILITY_SAMPLING_CAPABILITIES: PeerMed
 export const PeerMediationObservabilityCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
     available: z._default(z.optional(z.boolean()), false),
-    supportedFlowKinds: z._default(z.optional(z.array(PeerFlowKindV1Schema)), []),
-    supportedEventKinds: z._default(z.optional(z.array(PeerMediationObservabilityEventKindV1Schema)), []),
+    supportedFlowKinds: z._default(z.optional(knownValues(PeerFlowKindV1Schema)), []),
+    supportedEventKinds: z._default(z.optional(knownValues(PeerMediationObservabilityEventKindV1Schema)), []),
     retention: z._default(z.optional(PeerMediationObservabilityRetentionCapabilitiesSchema), DEFAULT_PEER_MEDIATION_OBSERVABILITY_RETENTION_CAPABILITIES),
     sampling: z._default(z.optional(PeerMediationObservabilitySamplingCapabilitiesSchema), DEFAULT_PEER_MEDIATION_OBSERVABILITY_SAMPLING_CAPABILITIES),
     bodyCapture: z._default(z.optional(CaptureAvailabilitySchema), 'unavailable'),
