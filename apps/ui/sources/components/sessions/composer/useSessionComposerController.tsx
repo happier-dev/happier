@@ -7936,8 +7936,7 @@ export function useSessionComposerController({
             ) : null}
             <UsageLimitAccountFlow
                 lead={{ address: { serverId: sessionRouteServerId ?? '', sessionId }, agentId: agentInputAgentType,
-                    limited: usageLimitRecoveryPresentation !== null, interruptedAtMs: session.lastRuntimeIssue?.occurredAt ?? null,
-                    atWork: isRuntimeFreshActiveTurn }}
+                    limited: usageLimitRecoveryPresentation !== null, interruptedAtMs: session.lastRuntimeIssue?.occurredAt ?? null }}
                 nowMs={usageLimitRecoveryNowMs}
                 resetAtMs={visibleUsageLimitRecoveryPresentation?.banner.resetAtMs ?? null}
                 onChooseOther={connectedServicesAuthRecoveryChip && !usageLimitRecoveryGuest

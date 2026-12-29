@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { stayInChargeWorkSources } from '@/components/dev/stayInCharge/stayInChargeFixture';
 import type { WorkWentOnRow } from '@/components/sessions/stayInCharge/WorkWentOn';
 
-import { observeUsageLimitWentOn, readUsageLimitInterruptions } from './usageLimitWentOn';
+import { observeUsageLimitWentOn, readUsageLimitStandstill } from './usageLimitWentOn';
 
 const limited = stayInChargeWorkSources({ limited: true }).projection;
 const free = stayInChargeWorkSources({ limited: false }).projection;
@@ -11,9 +11,10 @@ const held = limited.sessions.filter(item => item.usageLimit);
 const rows: readonly WorkWentOnRow[] = held.map((item, index) => ({
     key: item.key, title: item.title, agentId: item.agentId, line: '', changed: index === 0 ? 'done' : 'refused', wentOn: 'pending',
 }));
-const lead = { limited: false, interruptedAtMs: null, atWork: true };
-const before = readUsageLimitInterruptions(limited, null);
-const wentOn = (projection: typeof limited) => observeUsageLimitWentOn({ rows, projection, before, lead }).map(row => row.wentOn);
+const lead = { limited: false, interruptedAtMs: null };
+const turns = (turn: string) => new Map(held.map(item => [item.key, turn]));
+const before = readUsageLimitStandstill(limited, null, turns('interrupted'));
+const wentOn = (projection: typeof limited, turn = 'continued') => observeUsageLimitWentOn({ rows, projection, turns: turns(turn), before, lead }).map(row => row.wentOn);
 
 describe('observeUsageLimitWentOn', () => {
     it('does not call an accepted change going on while the limit still holds the helper', () => {
@@ -22,6 +23,10 @@ describe('observeUsageLimitWentOn', () => {
 
     it('sees a changed helper at work again, never one whose change was refused', () => {
         expect(wentOn(free)).toEqual(['seen', 'pending']);
+    });
+
+    it('does not take a working status without a new turn for going on', () => {
+        expect(wentOn(free, 'interrupted')).toEqual(['pending', 'pending']);
     });
 
     it('says a helper did not go on when it ran into a limit again after the change', () => {
