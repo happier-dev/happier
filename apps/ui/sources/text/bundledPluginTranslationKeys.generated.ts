@@ -2077,6 +2077,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.transportSocketOutcome'
     | 'plugins.channels.surface.tryAgain'
     | 'plugins.channels.surface.updateRequired'
+    | 'plugins.channels.surface.updateRequiredTitle'
     | 'plugins.channels.surface.updateUnavailableDescription'
     | 'plugins.channels.surface.updateUnavailableTitle'
     | 'plugins.channels.surface.useChannel'
@@ -14071,6 +14072,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.transportSocketOutcome",
   "plugins.channels.surface.tryAgain",
   "plugins.channels.surface.updateRequired",
+  "plugins.channels.surface.updateRequiredTitle",
   "plugins.channels.surface.updateUnavailableDescription",
   "plugins.channels.surface.updateUnavailableTitle",
   "plugins.channels.surface.useChannel",

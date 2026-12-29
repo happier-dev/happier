@@ -2079,6 +2079,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.transportSocketOutcome": "Riceve i messaggi finché questa macchina è online",
   "plugins.channels.surface.tryAgain": "Riprova",
   "plugins.channels.surface.updateRequired": "Aggiorna Happier su questa macchina per gestirne le connessioni.",
+  "plugins.channels.surface.updateRequiredTitle": "Aggiornamento necessario",
   "plugins.channels.surface.updateUnavailableDescription": "Uno dei tuoi computer completa l’operazione appena è acceso. Non devi fare altro.",
   "plugins.channels.surface.updateUnavailableTitle": "Questa connessione è in fase di eliminazione",
   "plugins.channels.surface.useChannel": "Usa il canale",

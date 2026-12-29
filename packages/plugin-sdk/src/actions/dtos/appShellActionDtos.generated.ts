@@ -23,6 +23,13 @@ export type AppShellActionInputById = {
         prompt?: string | undefined;
     } | {
         target: ActionDtoShape_b380b9a7967adb10;
+        record: {
+            kind: string;
+            id: string;
+        };
+        requireSavedRecord: true;
+    } | {
+        target: ActionDtoShape_b380b9a7967adb10;
         record?: ActionDtoShape_334b26b784dc30a6;
     }) & {
         clientId?: string | undefined;
