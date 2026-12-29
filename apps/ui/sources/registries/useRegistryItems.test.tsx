@@ -708,6 +708,22 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(listRequests).toHaveLength(1);
         expect(new URL(listRequests[0]!).searchParams.get(kind === 'mcpServer' ? 'cursor' : 'from')).toBe('2');
 
+        if (kind === 'plugin' && !unavailable) {
+            const added = createRegistryNpmPackageFixture({
+                packageName: '@retained/added', pluginId: 'retained.added', title: 'added', version: '1.0.0',
+            });
+            packages.push(added);
+            await act(async () => { await hook.getCurrent().refresh(); });
+            expect(hook.getCurrent().items[0]).toBe(firstRow);
+            expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids);
+            expect(hook.getCurrent().hasNextPage).toBe(true);
+            await act(async () => { await hook.getCurrent().nextPage(); });
+            await act(async () => { await hook.getCurrent().nextPage(); });
+            await act(async () => { await hook.getCurrent().nextPage(); });
+            expect(hook.getCurrent().items.map(item => item.itemId)).toEqual([...ids, added.name]);
+            expect(hook.getCurrent().hasNextPage).toBe(false);
+        }
+
         if (unavailable) {
             curatedUnavailable = false;
             const beforeRetry = requests.length;

@@ -16,7 +16,7 @@ type PendingRegistryRead = { controller: AbortController; retry?: (key: string, 
 
 /** Reads share the mounted approval/currentness owner and retain last-known data during refresh. */
 export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId: K, input: unknown,
-    parse: (value: ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]['parse']>, previous: T | null, refreshedSourceIds?: readonly string[]) => T, revision?: unknown, enabled = true,
+    parse: (value: ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]['parse']>, previous: T | null, refreshedSourceIds: readonly string[] | undefined, refresh: boolean) => T, revision?: unknown, enabled = true,
     recovery?: Readonly<{ resolving?: boolean; sourceIds?: readonly string[]; installMachineId?: string | null; scope?: ServerAccountScope;
         cacheKey?: string;
         searchQuery?: string;
@@ -122,9 +122,9 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
         const retained = previous.scopeKey === scopeKey && previous.searchQuery === searchQuery
             && Object.is(previous.revision, revision) ? previous.value : null;
         let parsed = previous.inputKey === inputKey ? retained : null;
-        const publish = (value: unknown, loading: boolean, sourceIds?: readonly string[]) => {
+        const publish = (value: unknown, loading: boolean, sourceIds: readonly string[] | undefined, refresh: boolean) => {
             // The registry protocol host already validated this same-process Action result.
-            const next = parser.current(value as ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]['parse']>, parsed, sourceIds);
+            const next = parser.current(value as ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]['parse']>, parsed, sourceIds, refresh);
             parsed = sameStrictJsonValue(retained, next) ? retained : next;
             setState({ scopeKey, inputKey, revision, searchQuery, value: parsed, loading, error: null, status: null });
         };
@@ -150,7 +150,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
                         }
                         flights.delete(id);
                         if (!flights.size) pending.current = null;
-                        publish(value, flights.size > 0, [id]);
+                        publish(value, flights.size > 0, [id], refresh);
                     });
                     flights.set(id, read);
                     return read;
@@ -167,7 +167,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
             const result = await execute(value);
             if (!current()) return;
             if (!result.ok) throw new RegistryActionFailure(result);
-            publish(result.result, false, refreshedSourceIds);
+            publish(result.result, false, refreshedSourceIds, force);
         } catch (error) { fail(error); }
         finally { if (pending.current === operation) pending.current = null; }
     }, [actionId, enabled, execution.execute, execution.isCurrent, execution.ready, scopeKey, scope, inputKey, revision, searchQuery, externalActionTarget, recovery?.resolving]);

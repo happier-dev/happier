@@ -60,7 +60,7 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
     // A new search retires the shown pages. An equal item its answer brings back keeps its object, so its row is not rebuilt.
     const lastShown = React.useRef<readonly DisplayPage[]>(EMPTY_PAGES);
     const currentFirstPage = React.useRef<ReturnType<typeof project> | null>(null);
-    const read = useRegistryActionRead('registries.items.list', input, (value, previous: ReturnType<typeof project> | null, refreshedSourceIds) => {
+    const read = useRegistryActionRead('registries.items.list', input, (value, previous: ReturnType<typeof project> | null, refreshedSourceIds, refresh) => {
         const previousPages = pagesFor(previous);
         const previousBySource = new Map(previous?.pages.map(page => [page.sourceId, page]));
         const known = previousPages && refreshedSourceIds ? [...lastShown.current, ...previousPages] : previousPages ?? lastShown.current;
@@ -95,7 +95,9 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
                 const firstIds = new Set(firstBySource.get(page.sourceId)?.items.map(item => item.itemId));
                 const items = new Map(page.items.map(item => [item.itemId, item]));
                 for (const item of prior.items) if (!firstIds.has(item.itemId) && !items.has(item.itemId)) items.set(item.itemId, item);
-                return { ...page, items: [...items.values()], nextCursor: prior.nextCursor };
+                // A refreshed head can advertise new items beyond an exhausted continuation.
+                // Keep the loaded rows while the existing continuation merge deduplicates them.
+                return { ...page, items: [...items.values()], nextCursor: prior.nextCursor ?? (refresh ? page.nextCursor : null) };
             }) };
         });
         return currentFirstPage.current = first;
