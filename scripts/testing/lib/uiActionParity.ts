@@ -9,7 +9,7 @@ export type UiParitySource = Readonly<{ filePath: string; content: string }>;
 
 type Surfaces = Readonly<{ ui?: boolean; agent?: boolean; mcp?: boolean; cli?: boolean }>;
 type Spec = Readonly<{ id: string; surfaces: Surfaces; placements?: readonly string[]; cli?: Readonly<{ commands?: readonly unknown[] }> }>;
-type Setting = Readonly<{ anchor: string; surfaces?: Surfaces; storage?: Readonly<{
+type Setting = Readonly<{ anchor: string; surfaces?: Surfaces; operation?: Readonly<{ kind: string }>; storage?: Readonly<{
   scope: string; key?: string; path?: readonly string[]; access?: string;
 }> }>;
 type Site = Readonly<{ filePath: string; line: number }>;
@@ -394,14 +394,16 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
     } else checkAction('settings.set', site);
   }
 
-  function checkAnchor(anchor: string, site: Site): void {
+  function checkAnchor(anchor: string, site: Site, action: 'settings.set' | 'settings.invoke' = 'settings.set'): void {
     settings.push({ ...site, key: anchor, scope: 'declaration' });
     const declaration = declarations.find(setting => setting.anchor === anchor);
-    if (!declaration?.storage || declaration.storage.access === 'read_only') {
+    const valid = action === 'settings.invoke' ? !!declaration?.operation
+      : !!declaration?.storage && declaration.storage.access !== 'read_only';
+    if (!valid) {
       findings.push({ ...site, code: 'setting_unmapped', operation: anchor });
-    } else if (declaration.surfaces?.agent === false) {
-      findings.push({ ...site, code: 'agent_unavailable', operation: `settings.set:${anchor}` });
-    } else checkAction('settings.set', site);
+    } else if (declaration?.surfaces?.agent === false) {
+      findings.push({ ...site, code: 'agent_unavailable', operation: `${action}:${anchor}` });
+    } else checkAction(action, site);
   }
 
   for (const file of files) {
@@ -858,6 +860,23 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
       }
       return parameter(expected);
     }
+    function forwardsSettingsOperation(callback: ts.ArrowFunction | ts.FunctionExpression): boolean {
+      const first = callback.parameters[0]?.name;
+      if (!first || !ts.isIdentifier(first)) return false;
+      const parameter = first.text;
+      function visit(node: ts.Node): true | undefined {
+        if (ts.isFunctionLike(node)) return undefined;
+        if (ts.isCallExpression(node) && name(node.expression) === 'execute') {
+          const [action, input] = node.arguments;
+          if (action && ts.isStringLiteral(action) && action.text === 'settings.invoke' && input) {
+            const anchor = property(input, 'anchor');
+            if (anchor && ts.isIdentifier(anchor) && anchor.text === parameter) return true;
+          }
+        }
+        return ts.forEachChild(node, visit);
+      }
+      return visit(callback.body) === true;
+    }
     function collect(node: ts.Node): void {
       if (ts.isImportSpecifier(node)) {
         const imported = node.propertyName?.text ?? node.name.text;
@@ -937,7 +956,8 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
             ? init.arguments[0] : undefined;
         const dispatch = isActionExecutorType(node.type) || !!callback && !!executorAnnotation(callback)
           || ts.isCallExpression(init) && /(?:ActionExecutor|ActionExecute)$/.test(name(init.expression));
-        declare(node, node.name.text, { initializer: node.initializer, annotation: node.type, writer, dispatch });
+        declare(node, node.name.text, { initializer: node.initializer, annotation: node.type,
+          writer: writer ?? (callback && forwardsSettingsOperation(callback) ? 'operation-anchor' : undefined), dispatch });
       }
       if (ts.isCallExpression(node) && /^(createFrontDoorActionExecute|createFrontDoorUiActionExecutor)$/.test(name(node.expression))) {
         // A factory result may pass through a memo hook, but constructing one
@@ -1386,9 +1406,10 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
           // The tuple is also used as a reader. Its setter's live references above own mutation coverage.
         } else if (first && writer && (ts.isIdentifier(node.expression) || /^(setSetting|applySettings|applyLocalSettings)$/.test(called))) {
           const operand = unwrap(first);
-          if (writer === 'anchor') {
-            const values = settingAnchors(operand) ?? [];
-            if (values.length) for (const value of values) checkAnchor(value, location(first));
+          if (writer === 'anchor' || writer === 'operation-anchor') {
+            const action = writer === 'anchor' ? 'settings.set' : 'settings.invoke';
+            const values = writer === 'anchor' ? settingAnchors(operand) ?? [] : strings(operand);
+            if (values.length) for (const value of values) checkAnchor(value, location(first), action);
             else dynamicSetting(first);
           } else delta(operand, writer);
         } else if (first && !isExecutorForward(node) && !isCurrentUiContextCommandInvoke(node.expression)
