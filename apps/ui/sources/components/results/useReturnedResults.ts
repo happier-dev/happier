@@ -1,0 +1,88 @@
+import * as React from 'react';
+import { readArtifactReturnedV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+
+import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useAccountSettingsScope, useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
+import { createProjectGroupIdentityKeyResolver } from '@/sync/domains/workspaces/projectGroupDisplay';
+
+export type ReturnedResultsScope =
+    | Readonly<{ kind: 'project'; serverId: string; projectKey: string }>
+    | Readonly<{ kind: 'session'; serverId: string; sessionId: string }>;
+
+export type ReturnedResultRow = Readonly<{
+    key: string;
+    serverId: string;
+    artifact: DecryptedArtifact;
+    returned: ArtifactReturnedV1;
+    /** The currently listed body revision. The return's deliverable records the revision that was kept. */
+    bodyVersion: number | undefined;
+}>;
+
+const NO_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
+const NO_ROWS: readonly ReturnedResultRow[] = Object.freeze([]);
+const INVENTORY_OPTIONS = { includeProvenance: true } as const;
+
+// The Artifact store retains unchanged raw headers across row and body updates. Parse each opened header once.
+const returnedByHeader = new WeakMap<Readonly<Record<string, unknown>>, ArtifactReturnedV1 | null>();
+
+function readReturned(header: Readonly<Record<string, unknown>>) {
+    const existing = returnedByHeader.get(header);
+    if (existing !== undefined) return existing;
+    const returned = readArtifactReturnedV1(header);
+    returnedByHeader.set(header, returned);
+    return returned;
+}
+
+/** A view of the current Account's admitted browser inventory. Disabled views still read held store rows. */
+export function useReturnedResults(scope: ReturnedResultsScope, { enabled }: Readonly<{ enabled: boolean }>): Readonly<{
+    rows: readonly ReturnedResultRow[];
+    loaded: boolean;
+    failed: boolean;
+    retry: () => void;
+}> {
+    const accountScope = useAccountSettingsScope();
+    const { serverId, kind } = scope;
+    const projectKey = kind === 'project' ? scope.projectKey : undefined;
+    const sessionId = kind === 'session' ? scope.sessionId : undefined;
+    // The browser inventory lives in the active Account. Its list cannot serve another Home.
+    const inventoryServerId = accountScope && areServerProfileIdentifiersEquivalent(accountScope.serverId, serverId)
+        ? accountScope.serverId : null;
+    const artifacts = useArtifacts(inventoryServerId === null ? 'none' : 'browserListed');
+    const inventoryLoaded = useArtifactsLoaded('browserListed');
+    const admitted = enabled && inventoryServerId !== null;
+    const inventory = useArtifactInventoryRead(admitted, admitted ? 'browserListed' : NO_ARTIFACT_KINDS, INVENTORY_OPTIONS);
+
+    const previousRows = React.useRef(NO_ROWS);
+    const rows = React.useMemo(() => {
+        if (inventoryServerId === null) {
+            previousRows.current = NO_ROWS;
+            return NO_ROWS;
+        }
+        const resolveProject = createProjectGroupIdentityKeyResolver();
+        const project = projectKey === undefined ? undefined : resolveProject({ serverId, projectKey });
+        const matching: ReturnedResultRow[] = [];
+        for (const artifact of artifacts) {
+            const header = artifact.rawHeader;
+            if (!header) continue;
+            const returned = readReturned(header);
+            if (!returned) continue;
+            const artifactServerId = artifact.sourceServerId ?? inventoryServerId;
+            if (project !== undefined) {
+                if (typeof header.projectKey !== 'string'
+                    || resolveProject({ serverId: artifactServerId, projectKey: header.projectKey }) !== project) continue;
+            } else {
+                const returningSessionId = returned.by.kind === 'session' ? returned.by.id : returned.by.sessionId;
+                if (sessionId !== returned.forSessionId && sessionId !== returningSessionId) continue;
+                if (!areServerProfileIdentifiersEquivalent(artifactServerId, serverId)) continue;
+            }
+            matching.push({ key: artifact.id, serverId: artifactServerId, artifact, returned, bodyVersion: artifact.bodyVersion });
+        }
+        matching.sort((left, right) => right.returned.at - left.returned.at);
+        previousRows.current = retainKeyedRows(previousRows.current, matching, row => row.key);
+        return previousRows.current;
+    }, [artifacts, accountScope?.accountId, inventoryServerId, projectKey, serverId, sessionId]);
+    return { rows, loaded: inventoryServerId !== null && inventoryLoaded, failed: inventoryServerId !== null && inventory.failed, retry: inventory.retry };
+}
