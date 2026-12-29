@@ -11120,6 +11120,7 @@ localTailscale: {
           noAnswerYet: 'まだ回答なし',
           sent: '送信済み',
           waitsForResume: '再開待ち',
+          answerWaitingForComputer: 'お使いのコンピューターのいずれかがオンラインになると、ここに回答が表示されます。',
           notSent: '未送信',
           notAnswered: '回答できませんでした',
           unsure: '送信されたか不明',

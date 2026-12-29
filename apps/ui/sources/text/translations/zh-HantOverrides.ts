@@ -9235,6 +9235,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               noAnswerYet: '尚無回答',
               sent: '已傳送',
               waitsForResume: '等待恢復',
+              answerWaitingForComputer: '你的任一台電腦上線後，答案就會顯示在這裡。',
               notSent: '未傳送',
               notAnswered: '無法回答',
               unsure: '不確定是否已傳送',

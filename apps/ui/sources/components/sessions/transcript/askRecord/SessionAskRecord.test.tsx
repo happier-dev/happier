@@ -56,11 +56,12 @@ async function activateHome(serverId: string) {
     publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://ask-record.test', generation: previousRuntime.generation + 1 });
 }
 
-function answerReplies(serverId: string, outcomes: Readonly<Record<string, 'answer' | 'pass' | 'cancelled' | 'terminal_no_result'>>) {
+function answerReplies(serverId: string, outcomes: Readonly<Record<string, 'answer' | 'pass' | 'cancelled' | 'terminal_no_result'>>,
+    answerDisposition: 'return_pending' | 'returned' = 'returned') {
     homes.answer(serverId, 'POST /v2/sessions/messages/replies/read-batch', { select: input => ({ body: {
         results: SessionMessageReplyReadBatchRequestV1Schema.parse(input).requests.map(key => ({ ...key, reply: {
             v: 1, status: 'available', progress: { v: 1, mode: 'return', humanOrigin: { sessionId: 'source' },
-                disposition: outcomes[key.sessionId] ? 'returned' : 'observing',
+                disposition: outcomes[key.sessionId] === 'answer' ? answerDisposition : outcomes[key.sessionId] ? 'returned' : 'observing',
                 ...(outcomes[key.sessionId] ? { outcome: outcomes[key.sessionId] !== 'answer' ? { kind: outcomes[key.sessionId] }
                     : { kind: 'answer', result: { sessionId: key.sessionId, messageId: `answer-${key.sessionId}` } } } : {}) },
         } })),
@@ -198,6 +199,31 @@ describe('Ask record row', () => {
         expect(label(screen, selector ? 'session-ask-record-target-state:a' : `session-ask-record-state:${message.id}`)).toBe('No answer yet');
         await apply([machine('off', true), machine('on', true)]);
         expect(screen.getTextContent()).not.toContain(reason);
+        await screen.unmount();
+    });
+
+    it('shows where a waiting answer will appear until it reaches the asking Session', async () => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        answerReplies(serverId, { a: 'answer' }, 'return_pending');
+        const message = composerEntry(serverId, 'a', [['a', accepted]]);
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>);
+        await flushHookEffects({ cycles: 20 });
+        const hint = `session-ask-record-waiting-answer:${message.id}`;
+        expect(screen.findHostByTestId(hint)).not.toBeNull();
+
+        const { storage } = await import('@/sync/domains/state/storage');
+        await act(async () => { storage.getState().applyMessages('source', [{
+            id: 'returned-a', localId: 'returned-a', seq: 2, createdAt: 20, role: 'user', isSidechain: false,
+            content: { type: 'text', text: 'Here is the answer.' },
+            meta: { happierInputAuthorityV1: { v: 1, producer: 'sessionAction', permission: { admittedPermissionCeiling: 'read-only' },
+                caller: { kind: 'host' }, returnedAnswer: { requestSessionId: 'a', requestLocalId: 'attempt', outcome: 'answer',
+                    delivery: 'wake', senderSessionId: 'a' } } },
+        }]); });
+        await flushHookEffects({ cycles: 10 });
+        expect(screen.findHostByTestId(hint)).toBeNull();
         await screen.unmount();
     });
 

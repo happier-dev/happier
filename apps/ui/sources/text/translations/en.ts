@@ -11557,6 +11557,7 @@ const enSession = {
     noAnswerYet: 'No answer yet',
     sent: 'Sent',
     waitsForResume: 'Waits for a resume',
+    answerWaitingForComputer: 'The answer will appear here when one of your computers is online.',
     notSent: 'Not sent',
     notAnswered: 'Couldn’t answer',
     unsure: 'Not sure it was sent',

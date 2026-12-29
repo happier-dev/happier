@@ -24,6 +24,7 @@ export type SessionMessageInvocationTarget = Readonly<{
     resultRef: CoordinationMessageRefV1 | null;
     replyStatus: SessionMessageReplyReadResultV1['status'] | 'not_requested' | 'loading';
     canWithdraw?: true;
+    answerWaitingForDelivery?: true;
 }>;
 
 export type InvocationReadState =
@@ -140,6 +141,8 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
                 : 'publicationRef' in outcome ? outcome.publicationRef : null
             : answer?.sourceMessageRef ?? row.immediate.resultRef ?? null;
         return { target: row.target, localId: row.localId ?? null, requestBound, status,
+            ...(!answer && outcome?.kind === 'answer' && reply?.status === 'available' && reply.progress.disposition === 'return_pending'
+                && reply.progress.humanOrigin ? { answerWaitingForDelivery: true as const } : {}),
             ...((status === 'queued' || status === 'held') && reply?.status === 'available' && !reply.progress.acceptedTurnId
                 ? { canWithdraw: true as const } : {}),
             ...(row.immediate.code && !outcome && !answer && !row.immediate.outcome ? { code: row.immediate.code } : {}),

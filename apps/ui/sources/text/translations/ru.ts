@@ -11356,6 +11356,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           noAnswerYet: 'Ответа пока нет',
           sent: 'Отправлено',
           waitsForResume: 'Ждёт возобновления',
+          answerWaitingForComputer: 'Ответ появится здесь, когда один из ваших компьютеров будет в сети.',
           notSent: 'Не отправлено',
           notAnswered: 'Не смог ответить',
           unsure: 'Неясно, отправлено ли',

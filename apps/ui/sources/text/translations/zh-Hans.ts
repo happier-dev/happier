@@ -10497,6 +10497,7 @@ export const zhHans: TranslationStructure = {
         noAnswerYet: '尚无回答',
         sent: '已发送',
         waitsForResume: '等待恢复',
+        answerWaitingForComputer: '你的任一台电脑上线后，答案就会显示在这里。',
         notSent: '未发送',
         notAnswered: '无法回答',
         unsure: '不确定是否已发送',

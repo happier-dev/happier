@@ -708,6 +708,15 @@ export function SessionAskRecordContent(
             {heldCopy}
           </Text>
         ))}
+      {targets.some((target) => target.answerWaitingForDelivery) ? (
+        <Text
+          variant="meta"
+          style={[styles.hint, { color: theme.colors.text.tertiary }]}
+          testID={`session-ask-record-waiting-answer:${record.sourceRowId}`}
+        >
+          {t('session.askRecord.answerWaitingForComputer')}
+        </Text>
+      ) : null}
       {record.origin === 'composer' && targets.some((target) => target.status === 'failed') ? (
         <Text
           variant="meta"
