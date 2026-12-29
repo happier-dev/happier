@@ -273,7 +273,6 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     selectedReleaseChannelLabel: currentCliReleaseChannel,
   });
   const invocationContext = parsed.asJson ? undefined : {
-    activeServerId: configuration.activeServerId,
     happierHomeDir: configuration.happyHomeDir,
   };
   const pluginRecoveryCommand = `${report.currentCli.invoker} daemon start --plugin-recovery`;

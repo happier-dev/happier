@@ -26,12 +26,13 @@ export function renderDoctorRepairReport(
   report: DoctorRepairReport,
   opts: {
     includeInteractiveFooter?: boolean;
-    invocationContext?: Readonly<{ activeServerId: string; happierHomeDir: string }>;
+    invocationContext?: Readonly<{ happierHomeDir: string }>;
   } = {},
 ): string[] {
   const { invocationContext } = opts;
+  const selectedProfile = report.authProfiles.find(profile => profile.isActive && !profile.isRuntimeOnly);
   const invocationLine = invocationContext
-    ? muted(`Relay profile: ${invocationContext.activeServerId}   Happier Home: ${compactHomePath(invocationContext.happierHomeDir)}`)
+    ? muted(`${selectedProfile ? `Relay profile: ${selectedProfile.serverId}   ` : ''}Happier Home: ${compactHomePath(invocationContext.happierHomeDir)}`)
     : undefined;
   if (report.findings.length === 0) {
     return renderCleanStateSummary(report, invocationLine);
