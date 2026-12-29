@@ -187,9 +187,11 @@ function resolveGroupSubtitle(params: Readonly<{
 }>): string {
     if (!params.activeProfile) return params.translate('connectedServices.authModal.groupSubtitle');
 
-    return params.translate('connectedServices.detail.groups.activeMember', {
-        profileId: presentProfile(params.activeProfile, params.serviceTitle).primaryLabel,
-    });
+    const { primaryLabel, identityLabel } = presentProfile(params.activeProfile, params.serviceTitle);
+    return joinHappierFacts(
+        params.translate('connectedServices.detail.groups.activeMember', { profileId: primaryLabel }),
+        identityLabel,
+    );
 }
 
 function resolveServiceOptionAccessibilityLabel(params: Readonly<{
@@ -341,10 +343,15 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                     return { accountId: profileId, enabled: true, credentialStatus: profileById.get(profileId)?.status,
                         snapshot: params.quotaSnapshotsByKey?.[key] ?? null, failed: Boolean(params.quotaErrorsByKey?.[key]) };
                 }) });
-            const memberSubtitle = group.activeSharedSource
-                ? params.translate('connectedServices.detail.groups.activeMember', {
-                    profileId: params.teamCredentialDisplayNames?.[group.activeSharedSource.resourceId] || params.translate('teams.credentials.sharedWithYou'),
-                })
+            const sharedSource = group.activeSharedSource;
+            const sharedResource = sharedSource && teamResourceByServiceAndId.get(`${serviceId}\0${sharedSource.resourceId}`);
+            const memberSubtitle = sharedSource
+                ? joinHappierFacts(
+                    params.translate('connectedServices.detail.groups.activeMember', {
+                        profileId: params.teamCredentialDisplayNames?.[sharedSource.resourceId] || params.translate('teams.credentials.sharedWithYou'),
+                    }),
+                    sharedResource?.teamId === sharedSource.teamId ? resourceSharerLabel(sharedResource) : null,
+                )
                 : resolveGroupSubtitle({ serviceTitle, activeProfile, translate: params.translate });
             const subtitle = [memberSubtitle, availability.subtitle, formatUsageSubtitle(summary.usage)].filter(Boolean).join(' · ');
             options.push({
@@ -353,7 +360,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 subtitle,
                 subtitleContent: params.renderPoolFreshness && summary.freshness.asOf !== null
                     ? () => params.renderPoolFreshness!(summary.freshness, subtitle, serviceTitle) : undefined,
-                accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(label, availability.subtitle) }),
+                accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(label, memberSubtitle, availability.subtitle) }),
                 icon: params.renderRowIcon({
                     kind: 'group',
                     variant: availability.disabled || (!group.activeSharedSource && activeProfile?.status !== 'connected') ? 'warning' : 'default',
@@ -372,11 +379,26 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             const resourceCurrent = params.teamCredentialResourceStatusByKey === undefined
                 || (params.teamCredentialResourceStatusByKey.get(`${resource.teamId}:${resource.id}`)?.kind === 'current');
             const resourceStatus = params.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`);
+            const selections = resource.connectedServiceSelections.filter(selection => selection.deliveryMode === 'brokered'
+                ? brokeredSupported
+                : buildQualifiedPluginContributionKey(selection.disclosedMember.service) === serviceId);
+            const appliedRoute = params.appliedTeamRoute;
+            const appliedMode = appliedRoute?.teamId === resource.teamId && appliedRoute.resourceId === resource.id
+                ? appliedRoute.deliveryMode
+                : undefined;
+            let appliedOptionId: string | undefined;
+            if (appliedMode) {
+                if (binding?.source === 'team_resource' && binding.resourceId === resource.id && binding.deliveryMode === appliedMode) {
+                    appliedOptionId = createTeamResourceServiceOptionId(binding);
+                } else {
+                    const routeOptionIds = new Set(selections.filter(selection => selection.deliveryMode === appliedMode)
+                        .map(createTeamResourceServiceOptionId));
+                    if (routeOptionIds.size === 1) appliedOptionId = routeOptionIds.values().next().value;
+                }
+            }
+
             const seenSelectionIds = new Set<string>();
-            for (const selection of resource.connectedServiceSelections) {
-                if (selection.deliveryMode === 'brokered' && !brokeredSupported) continue;
-                if (selection.deliveryMode === 'direct'
-                    && buildQualifiedPluginContributionKey(selection.disclosedMember.service) !== serviceId) continue;
+            for (const selection of selections) {
                 const readiness = readTeamCredentialDeliveryReadinessV1(resource.readiness, selection.deliveryMode);
                 const selectable = resourceCurrent && readiness.kind === 'available';
                 const recovery = selectable
@@ -386,12 +408,8 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                         : { destination: 'retry' as const, labelKey: 'teams.unavailable.retry' as const };
                 const matchesBinding = binding?.source === 'team_resource'
                     && areTeamResourceConnectedServiceSelectionsEqual(binding, selection);
-                const matchesAppliedRoute = params.appliedTeamRoute !== undefined
-                    && params.appliedTeamRoute.teamId === resource.teamId
-                    && params.appliedTeamRoute.resourceId === resource.id
-                    && params.appliedTeamRoute.deliveryMode === selection.deliveryMode;
-                const selected = matchesAppliedRoute || (bindingsActive && matchesBinding);
                 const optionId = createTeamResourceServiceOptionId(selection);
+                const selected = optionId === appliedOptionId || (bindingsActive && matchesBinding);
                 if (seenSelectionIds.has(optionId)) continue;
                 seenSelectionIds.add(optionId);
                 if (selected && firstSelectedOptionId === null) firstSelectedOptionId = optionId;
