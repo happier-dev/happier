@@ -404,6 +404,10 @@ function createGithubPlugin(): GithubPlugin {
           eligible: true,
           source: {
             sourceContractVersion: GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION,
+            ...(event.kind === 'issueAssigned' ? { assignment: {
+              connectedAccountInputPath: 'credentialRef',
+              assignee: { kind: 'filter', field: '/assigneeLogin', viewer: 'lowercaseDisplayName' },
+            } } : {}),
             ...(event.kind === 'pullRequestLifecycle' ? { scmPullRequestLifecycle: { providerKind: 'github',
               previewStatusActionRef: { pluginId: GITHUB_PLUGIN_ID,
                 localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestPreviewStatus },

@@ -193,6 +193,7 @@ export function createWorkflowAutomationHttpBoundary(): {
                     lastRunAt: null, createdAt: 1, updatedAt: 1,
                     ...(created.executionRecipe ? { executionRecipe: created.executionRecipe } : {}),
                     ...(created.observationOnly ? { observationOnly: created.observationOnly } : {}),
+                    ...(created.maxConcurrentRuns === undefined ? {} : { maxConcurrentRuns: created.maxConcurrentRuns }),
                     scheduleOccurrences: [],
                     ...(created.executionRecipe?.v === 2 && created.executionRecipe.managedTarget !== undefined
                         ? { managedTarget: created.executionRecipe.managedTarget } : {}),
@@ -216,6 +217,7 @@ export function createWorkflowAutomationHttpBoundary(): {
                     ?? (current.executionRecipe ? { ...current.executionRecipe, templateVersion } : undefined);
                 const detail = AutomationDefinitionDetailSchema.parse({ ...current, name: input.name, description: input.description,
                     enabled: input.enabled,
+                    ...(input.maxConcurrentRuns === undefined ? {} : { maxConcurrentRuns: input.maxConcurrentRuns }),
                     workflowDefinitionId: input.workflowDefinitionId === undefined ? current.workflowDefinitionId : input.workflowDefinitionId,
                     scopeSessionId: input.scopeSessionId === undefined ? current.scopeSessionId : input.scopeSessionId,
                     templateVersion,

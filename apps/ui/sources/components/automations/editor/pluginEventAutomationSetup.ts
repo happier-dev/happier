@@ -9,6 +9,7 @@ import { AutomationEventSourceDisplayLabelV1Schema } from '@happier-dev/protocol
 import { SavedHealthTransitionSourceV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath, writeInputPath } from '@happier-dev/protocol/inputs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -278,6 +279,8 @@ export type PluginEventAutomationSetupSeed = PluginUiOpenAutomationEventRequestV
 export async function configurePluginEventAutomationSetup(params: Readonly<{
     initialSetupSeed?: PluginEventAutomationSetupSeed;
     nativeSetupDraft?: Readonly<Record<string, unknown>>;
+    /** A guided start may fix operands already selected by the person on its enclosing surface. */
+    boundSetupInputPaths?: readonly string[];
     watcherSelection?: NativeSetupWatcherSelection;
     requireNativeRenderer?: boolean;
     /** The host's name for the setup (native surface or Action form); the seed's heading, then the Event's or Action's own title otherwise. */
@@ -409,7 +412,9 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             ...(customSetupSurface ? {} : { inputContextSlots: [] }),
             ...(seed ? {
                 draft: seed.setupInput,
-                connectedAccount: seed.connectedAccount,
+                connectedAccount: params.boundSetupInputPaths
+                    && !initial.event.setupAction.inputHints?.fields.some(field => field.connectedAccountOptions)
+                    ? undefined : seed.connectedAccount,
                 allowSchemaDeclaredDraftFields: true,
                 ...(customSetupSurface ? { allowRendererOnlyDraftFields: true } : {}),
             } : {}),
@@ -585,6 +590,12 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         actionSnapshotRef.current = current.actionSnapshot;
         const submittedInput = reconstructPluginUiSelectedActionInput(settled);
         if (!submittedInput || operationScope.signal.aborted) return { kind: 'unavailable' };
+        if (params.boundSetupInputPaths?.some(path => {
+            const boundValue = readInputPath(seed?.setupInput, path);
+            return boundValue === undefined || !sameStrictJsonValue(readInputPath(submittedInput, path), boundValue);
+        })) {
+            return { kind: 'unavailable', code: 'invalid_input', reason: 'invalid_input' };
+        }
         // This app may know the Home by a local address; the watching computer compares its shared identity.
         const homeIdentityId = current.origin.origin.serverIdentityId;
         const input = homeField ? PluginUiJsonValueV1Schema.parse(writeInputPath(submittedInput, homeField.path, homeIdentityId)) : submittedInput;

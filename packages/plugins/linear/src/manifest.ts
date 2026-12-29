@@ -112,6 +112,10 @@ export const LINEAR_PLUGIN = definePlugin({
     kind: 'event', title: event.title, description: event.description, payloadSchema: event.payloadSchema,
     automation: { v: 1, eligible: true, source: {
       sourceContractVersion: LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION,
+      ...(event.kind === 'issueAssigned' ? { assignment: {
+        connectedAccountInputPath: 'credentialRef',
+        assignee: { kind: 'setupInput', path: 'assigneeId', viewer: 'providerAccountId' },
+      } } : {}),
       supportedObservationTransports: ['durablePush'],
       webhookContributionRef: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_AUTOMATION_WEBHOOK_ID },
       sourceConfigSchema: linearAutomationSetupByEvent[event.kind].sourceConfigSchema,

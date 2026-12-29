@@ -1139,3 +1139,86 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         validateSpy.mockRestore();
     });
 });
+
+it('reopens one assignment Automation with both sources and the editor’s saved changes', async () => {
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+    const { loadAssignmentAutomation, loadAssignmentSource, saveAssignmentAutomation } =
+        await import('@/components/automations/editor/assignmentAutomationActions');
+    const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the signed-in Account');
+
+    const workflow = '00000000-0000-4000-8000-000000000397';
+    await createWorkflowDefinition({ definitionId: workflow, metadata: { title: 'Review assignments' },
+        definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review', document: {
+            text: 'Review the issue', references: [], attachments: [],
+        } }] }) });
+    const project = { machineId: 'machine-1', directory: '/repo/project' };
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const machine = createMachineFixture({ id: project.machineId, accessClass: 'full', active: true, activeAt: Date.now() });
+    const row = createPlainMachineRowFixture({ id: machine.id, accountId: accountLifetime.scope.accountId, machine });
+    home.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine: row } });
+    home.answer(serverId, `GET /v1/machines/${machine.id}/access`, { body: MachineAccessGrantsListResponseV1Schema.parse({
+        machineId: machine.id, custodian: row.access.custodian, access: row.access,
+        canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+    }) });
+    await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
+    const automation = createWorkflowAutomationHttpBoundary();
+    const automationRoutes = ['POST /v3/automations/query', 'GET /v3/automations', 'POST /v3/automations'];
+    const answerAutomation = (route: string) => home.answer(serverId, route, { select: async (_input, request) => {
+        const response = await automation.handle(new URL(request.url), request.init);
+        if (!response) throw new Error('Expected an Automation HTTP request');
+        if (route === 'POST /v3/automations' && response.ok) {
+            for (const id of automation.rows.keys()) {
+                answerAutomation(`GET /v3/automations/${id}`);
+                answerAutomation(`PUT /v3/automations/${id}`);
+            }
+        }
+        return { status: response.status, body: await response.json() };
+    } });
+    for (const route of automationRoutes) answerAutomation(route);
+
+    const editorOptions = { accountLifetime, context: { surface: 'ui', interactivePresentation: 'unavailable' } } as const;
+    const source = (id: string, pluginId: string) => {
+        const triggerId = AutomationTriggerIdSchema.parse(id);
+        const eventRef = { pluginId, localId: 'assignment' };
+        const materialization = { pluginId, machineId: project.machineId, materializationId: 'local-assignment-plugin' };
+        const trigger = {
+            kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: `${pluginId}-inbox`,
+            sourceContractVersion: 1, sourceConfig: { team: 'Tools' }, displayLabel: 'Tools',
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: materialization },
+            filter: null, maximumObservationAgeMs: null,
+        } as const;
+        return { triggerId, trigger };
+    };
+    const github = source('00000000-0000-4000-8000-000000000398', 'example.github');
+    const tracker = source('00000000-0000-4000-8000-000000000399', 'example.tracker');
+    const initial = await loadAssignmentAutomation(workflow, editorOptions);
+    expect(initial.set).toBeNull();
+
+    const saved = await saveAssignmentAutomation({
+        workflow, previousSet: initial.set, enabled: true, project,
+        maxActiveRuns: 2, roleOverrides: [],
+        sources: [github, tracker].map(({ triggerId, trigger }) => ({ kind: 'add', triggerId, trigger })),
+    }, editorOptions);
+    expect(saved.kind, JSON.stringify(saved)).toBe('saved');
+    if (saved.kind !== 'saved' || !saved.set) throw new Error('Expected the saved Automation');
+    expect(automation.rows.size).toBe(1);
+    expect(automation.rows.get(saved.set.automationId)?.maxConcurrentRuns).toBe(2);
+
+    const edited = await updateWorkflowTrigger({
+        automationId: saved.set.automationId, triggerId: github.triggerId, expectedRevision: saved.set.revision,
+        patch: { enabled: false, maxActiveRuns: 4 },
+    }, editorOptions);
+    const reopened = await loadAssignmentAutomation(workflow, editorOptions);
+    expect(reopened.set).toMatchObject({
+        automationId: saved.set.automationId, revision: edited.set.revision, maxActiveRuns: 4,
+        triggers: [
+            { id: github.triggerId, enabled: false, eventRef: github.trigger.eventRef },
+            { id: tracker.triggerId, enabled: true, eventRef: tracker.trigger.eventRef },
+        ],
+    });
+    const retained = await loadAssignmentSource(saved.set.automationId, tracker.triggerId, editorOptions);
+    expect(retained?.definition).toMatchObject({ sourceInstanceId: tracker.trigger.sourceInstanceId });
+});

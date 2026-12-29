@@ -14699,6 +14699,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed eligible Event declaration can include an optional
+assignment setup binding for a source. The guided Workflow trigger authoring
+surface uses the bound Connected Account's viewer to prepare the existing
+Event setup and filter. Missing bindings keep the normal Workflow trigger
+editor available. Earlier strict development readers need matching App,
+daemon and plugin declarations. Existing Automation definitions keep their
+shape.
+
 Update computers that open or run saved Workflows before updating the App that makes them. Older daemons refuse newly saved encrypted Workflows that carry an Account copy of the key bound to the Workflow ID.
 
 In unreleased 0.3, the mounted Current UI Agent edit publication can include
