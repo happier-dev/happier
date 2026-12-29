@@ -25,6 +25,15 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     expect(message).toContain(refusal.launchError.code);
     expect(message).not.toContain(t('newSession.failedToStart'));
   });
+  it('passes the launch refusal through when the chosen connected account is unavailable', async () => {
+    await preloadTranslations('en');
+    const show = (code: string, message: string) => resolveSessionSpawnNewResultFailureMessage({
+      type: 'error', code: 'spawn_failed', retryable: false, launchError: { kind: 'launch_error', code, message },
+    }, undefined, 'details');
+    const sentence = "The connected account you chose isn't available. Choose another sign-in or start the Session in the Happier app.";
+    expect(show('connected_account_session_binding_unavailable', sentence)).toBe(sentence);
+    expect(show('credential_scope_denied', 'credential_scope_denied')).toBe(t('newSession.failedToStart'));
+  });
   it('says which step a Machine refused an encrypted start at', async () => {
     await preloadTranslations('en');
     const failureCause = { phase: 'external_action.envelope_admission', errorClass: 'Error', errorCode: 'invalid_encrypted_envelope',

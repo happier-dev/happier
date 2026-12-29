@@ -6703,7 +6703,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
 
   it("refuses another person's start whose picked account has no grant, without falling back to the Machine owner's", async () => {
     const { result, launched, homeCalls, ownerReads, settledAs } = await launchWithPickedAccount({ grant: 'missing' });
-    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: {
+      kind: 'launch_error', code: 'connected_account_session_binding_unavailable', message: expect.stringContaining('Choose another sign-in'),
+    } });
     // The Session it made is theirs. The Home lets this computer say what failed and put it away only with the start they signed.
     expect(new Set(settledAs.map(({ path }) => path))).toEqual(new Set(['/v1/sessions/cmemberpickedaccount00001/turns/mutations',
       '/v2/sessions/cmemberpickedaccount00001/archive']));

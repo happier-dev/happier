@@ -849,7 +849,8 @@ describe('Machine setup preparation', () => {
     const prepared = await prepareMachineSetupPresetApplyInput(params);
     expect(plans).toEqual([{ homeId: 'srv_build', machineId: 'devbox' },
       { homeId: 'srv_build', machineId: 'devbox', selectedMachineId: 'workflow-host', targets: [
-        { homeId: 'srv_build', machineId: 'devbox', sources, mode: 'effects', appChildren },
+        { homeId: 'srv_build', machineId: 'devbox', sources, mode: 'effects', appChildren,
+          preset: { id: selected.id, revision: selected.revision } },
       ] }]);
     expect(prepared).toEqual({ sourcePresentations: [{ homeId: 'srv_build', machineId: 'devbox', scripts: [],
       sources: sources.map(source => source.kind === 'accountPresetOpaque' ? { kind: 'unavailable', source } : { kind: 'opened', source }) }], ok: true, review: { machineId: 'workflow-host', machines: [{ machineId: 'workflow-host', online: true }] },
@@ -888,7 +889,8 @@ describe('Machine setup preparation', () => {
     const sources = [{ kind: 'accountPresetOpaque', presetId: selected.id, presetRevision: selected.revision,
       contentEncryptionMode: 'plain' }, ...current.sources];
     expect(plans).toEqual([{ homeId: 'srv_build', machineId: 'devbox' },
-      { homeId: 'srv_build', machineId: 'devbox', mode: 'effects', sources }]);
+      { homeId: 'srv_build', machineId: 'devbox', mode: 'effects', sources,
+        preset: { id: selected.id, revision: selected.revision } }]);
     // The Plan's own review facts reach the presenter unchanged; no review is invented.
     expect(prepared).toEqual({ sourcePresentations: [{ homeId: 'srv_build', machineId: 'devbox', scripts: [],
       sources: sources.map(source => source.kind === 'accountPresetOpaque' ? { kind: 'unavailable', source } : { kind: 'opened', source }) }], ok: true, facts: [{ homeId: 'srv_build', machineId: 'devbox', support: [], review }],

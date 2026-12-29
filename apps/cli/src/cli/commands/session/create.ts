@@ -275,6 +275,7 @@ export async function cmdSessionCreate(
     const launchMessage = code === 'agent_signed_out'
       || launchError?.code === 'server_unreachable'
       || launchError?.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE
+      || (launchError?.code === 'connected_account_session_binding_unavailable' && launchError.message !== launchError.code)
       || (launchError?.code === 'CHILD_EXITED_BEFORE_WEBHOOK' && launchError.childExit)
       ? launchError?.message ?? code : code;
     const message = code === 'session_access_authentication_required'
