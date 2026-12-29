@@ -10358,7 +10358,9 @@ unknown homes report no installed service or autostart mode here. Targeted start
 uninstall fail with `foreign_home_service` before changing definitions or OS jobs. Raw inventory
 retains foreign services for diagnostics and install-conflict reporting. The desktop's aggregate
 controls consume only this home's installed managed identities, so a running manual daemon cannot
-authorize stopping a foreign default service.
+authorize stopping a foreign default service. Manual daemon startup, default-following standby
+and relay-selection follow-up share one relay inventory. A pin belongs to that inventory when its
+definition points to the same data directory and targets the selected Home profile.
 
 A daemon's lock is per Happier home and server, so one server has one owner. When the server the
 default-following service follows has this home's pinned service (for example after a terminal
@@ -10367,7 +10369,7 @@ by. Only a pinned service its manager is running or starting counts (launchd has
 systemd reports it active/activating/reloading, Task Scheduler reports it running — the state
 `service stop` changes; an unreadable state still counts); a stopped one serves nobody, so the
 default service serves that server as before. `apps/cli/src/daemon/ownership/daemonServiceInventory.ts`
-owns the rule (`selectPinnedServicesServingServer`, `resolveDefaultFollowingStandBy`,
+owns the rule (`resolveInstalledDaemonServiceInventoryForCurrentRelay`, `resolveDefaultFollowingStandBy`,
 `evaluateDefaultFollowingServiceStartup`; `readBackgroundServiceActivity` reads the manager state):
 - at startup (`daemon start-sync` from the service definition, or its self-restart) the
   default-following daemon logs which pinned service serves the server and exits 0, which launchd

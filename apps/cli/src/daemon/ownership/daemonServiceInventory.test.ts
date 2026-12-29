@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import * as childProcess from 'node:child_process';
 
-import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
+import { buildLaunchdPlistXml, renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
 import type { DaemonServiceCliRuntime } from '@/daemon/service/paths';
 
 // Preprocess the real N8 graph during collection; each case still reloads it after setting its env.
@@ -52,7 +52,7 @@ describe('daemonServiceInventory', () => {
         expect(rendered.lines.join(' ')).toContain('restart a manual relay runtime');
     });
 
-    it('N8 reports the installed pin even while the OS manager reports it stopped', async () => {
+    it('uses the pinned Home target for standby and reports the custom-named pin even after it stops', async () => {
         await withTempDir('happier-n8-installed-pin-', async (homeDir) => {
             envScope.patch({
                 HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: 'cloud',
@@ -67,27 +67,113 @@ describe('daemonServiceInventory', () => {
             }));
             // systemctl is the OS boundary; real discovery, settings, selection and N8 run below it.
             const realSpawn = (await vi.importActual<typeof import('node:child_process')>('node:child_process')).spawnSync;
+            let activeState = 'active';
             vi.spyOn(childProcess, 'spawnSync').mockImplementation((...args) => {
-                if (args[0] === 'systemctl') return { pid: 1, status: 0, signal: null, output: [null, 'LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n', ''], stdout: 'LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n', stderr: '' };
+                if (args[0] === 'systemctl') {
+                    const stdout = `LoadState=loaded\nActiveState=${activeState}\nUnitFileState=enabled\n`;
+                    return { pid: 1, status: 0, signal: null, output: [null, stdout, ''], stdout, stderr: '' };
+                }
                 return Reflect.apply(realSpawn, childProcess, args);
             });
             vi.resetModules();
             const { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServicePaths } = await import('@/daemon/service/cli');
             const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
-            for (const [targetMode, id] of [['default-following', 'cloud'], ['pinned', 'cloud']] as const) {
+            for (const [targetMode, id] of [['default-following', 'cloud'], ['pinned', 'office']] as const) {
                 const paths = resolveDaemonServicePaths({ ...runtime, targetMode, instanceId: id });
                 mkdirSync(dirname(paths.installedPath), { recursive: true });
                 writeFileSync(paths.installedPath, renderSystemdServiceUnit({
                     description: 'N8 fixture', execStart: ['/tmp/happier', 'daemon', 'start-sync'], env: {
                         HAPPIER_HOME_DIR: homeDir, HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: homeDir,
                         HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service', HAPPIER_DAEMON_SERVICE_TARGET_MODE: targetMode,
-                        HAPPIER_ACTIVE_SERVER_ID: id, HAPPIER_SERVER_URL: runtime.serverUrl, HAPPIER_PUBLIC_SERVER_URL: runtime.publicServerUrl,
+                        HAPPIER_ACTIVE_SERVER_ID: 'cloud', HAPPIER_SERVER_URL: runtime.serverUrl, HAPPIER_PUBLIC_SERVER_URL: runtime.publicServerUrl,
                         HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
                     },
                 }));
             }
             const { readServerSelectionBackgroundServiceFollowUp } = await import('@/cli/commands/backgroundServiceFollowUp');
-            expect(await readServerSelectionBackgroundServiceFollowUp()).toMatchObject({ servedByPinnedService: 'happier-daemon.cloud' });
+            const { evaluateDefaultFollowingServiceStartup } = await import('./daemonServiceInventory');
+            const checkStartup = () => evaluateDefaultFollowingServiceStartup({
+                startupSource: 'background-service',
+                processEnv: process.env,
+                resolveRuntime: () => runtime,
+            });
+
+            expect(await checkStartup()).toMatchObject({
+                kind: 'yield-to-pinned-service',
+                services: [{ activeServerId: 'cloud', label: 'happier-daemon.office' }],
+            });
+            expect(await readServerSelectionBackgroundServiceFollowUp()).toMatchObject({ servedByPinnedService: 'happier-daemon.office' });
+
+            activeState = 'inactive';
+            expect(await checkStartup()).toEqual({ kind: 'serve' });
+            expect(await readServerSelectionBackgroundServiceFollowUp()).toMatchObject({ servedByPinnedService: 'happier-daemon.office' });
+        });
+    });
+
+    it.each([
+        { platform: 'linux', filename: 'happier-daemon.preview.office.service', label: 'happier-daemon.preview.office' },
+        { platform: 'darwin', filename: 'com.happier.cli.daemon.preview.office.plist', label: 'com.happier.cli.daemon.preview.office' },
+        { platform: 'win32', filename: 'happier-daemon.preview.office.ps1', label: 'Happier\\happier-daemon.preview.office' },
+    ] as const)('scopes a released $platform pin to its own data directory', async ({ platform, filename, label }) => {
+        await withTempDir('happier-released-pin-membership-', async (userHomeDir) => {
+            const happierHomeDir = join(userHomeDir, '.happier');
+            const otherHomeDir = join(userHomeDir, '.happier-other');
+            envScope.patch({ HAPPIER_HOME_DIR: happierHomeDir });
+            const serviceDir = {
+                linux: join(userHomeDir, '.config', 'systemd', 'user'),
+                darwin: join(userHomeDir, 'Library', 'LaunchAgents'),
+                win32: join(happierHomeDir, 'services'),
+            }[platform];
+            const path = join(serviceDir, filename);
+            // Both cli-v0.2.28 and cli-v0.2.29 plan these preview service names and target variables.
+            const env = {
+                HAPPIER_HOME_DIR: happierHomeDir,
+                HAPPIER_ACTIVE_SERVER_ID: 'cloud',
+                HAPPIER_PUBLIC_RELEASE_CHANNEL: 'preview',
+                HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
+                HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned',
+                HAPPIER_DAEMON_SERVICE_LABEL: 'com.happier.cli.daemon.preview.office',
+            };
+            const programArgs = [process.execPath, '/opt/happier/index.mjs', 'daemon', 'start-sync', '--takeover'];
+            const logs = { stdoutPath: join(happierHomeDir, 'out.log'), stderrPath: join(happierHomeDir, 'err.log') };
+            const definition = platform === 'linux'
+                ? renderSystemdServiceUnit({ description: 'Happier CLI daemon (office)', execStart: programArgs, env })
+                : platform === 'darwin'
+                    ? buildLaunchdPlistXml({ label, programArgs, env, ...logs })
+                    : renderWindowsScheduledTaskWrapperPs1({ workingDirectory: userHomeDir, programArgs, env, ...logs });
+            mkdirSync(dirname(path), { recursive: true });
+            writeFileSync(path, definition);
+            if (platform === 'linux') {
+                writeFileSync(join(userHomeDir, 'systemctl'), 'fixture');
+                envScope.patch({ PATH: userHomeDir });
+            }
+            if (platform === 'win32') {
+                // Both homes share the same Task Scheduler namespace. Query the registered wrapper.
+                vi.spyOn(childProcess, 'spawnSync').mockImplementation((command, args) => {
+                    const stdout = command === 'powershell.exe'
+                        ? JSON.stringify([`\\${label}`])
+                        : args?.includes('/XML')
+                            ? `<Task><Actions><Exec><Arguments>-File &quot;${path}&quot;</Arguments></Exec></Actions></Task>`
+                            : '';
+                    return { pid: 1, status: 0, signal: null, output: [null, stdout, ''], stdout, stderr: '' };
+                });
+            }
+
+            const { evaluateDaemonStartupServiceConflict } = await import('./daemonServiceInventory');
+            const runtime: DaemonServiceCliRuntime = {
+                platform, channel: 'stable', targetMode: 'default-following',
+                instanceId: 'cloud', activeServerId: 'cloud', uid: null, userHomeDir, happierHomeDir,
+                serverUrl: 'https://api.happier.dev', webappUrl: 'https://app.happier.dev', publicServerUrl: 'https://api.happier.dev',
+                nodePath: process.execPath, entryPath: '/opt/happier/index.mjs',
+            };
+            await expect(evaluateDaemonStartupServiceConflict({ startupSource: 'manual', runtime })).resolves.toMatchObject({
+                kind: 'installed-background-service-conflict',
+                services: [{ activeServerId: 'cloud', label, path, releaseChannel: 'preview' }],
+            });
+            await expect(evaluateDaemonStartupServiceConflict({
+                startupSource: 'manual',
+                runtime: { ...runtime, happierHomeDir: otherHomeDir },
+            })).resolves.toEqual({ kind: 'none' });
         });
     });
 
@@ -604,180 +690,6 @@ describe('daemonServiceInventory', () => {
             const services = await resolveInstalledDaemonServiceInventoryForCurrentRelay(runtime);
 
             expect(services).toEqual([]);
-        });
-    });
-
-    it('treats an installed service as current installation when service env home matches runtime home', async () => {
-        await withTempDir('happier-daemon-service-conflict-current-home-', async (homeDir) => {
-            const runtimeHomeDir = join(homeDir, '.happier');
-            const foreignServicePath = join(homeDir, 'foreign-services', 'happier-daemon.default.ps1');
-            mkdirSync(dirname(foreignServicePath), { recursive: true });
-            writeFileSync(
-                foreignServicePath,
-                [
-                    '$env:HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR = "' + runtimeHomeDir.replaceAll('\\', '\\\\') + '"',
-                    '$env:HAPPIER_DAEMON_STARTUP_SOURCE = "background-service"',
-                    '& "C:\\Users\\tester\\.happier\\bin\\happier.exe" "daemon" "start-sync"',
-                ].join('\n'),
-                'utf-8',
-            );
-
-            envScope.patch({
-                HAPPIER_HOME_DIR: runtimeHomeDir,
-                HAPPIER_ACTIVE_SERVER_ID: 'cloud',
-                HAPPIER_SERVER_URL: 'https://api.happier.dev',
-                HAPPIER_WEBAPP_URL: 'https://app.happier.dev',
-                HAPPIER_PUBLIC_SERVER_URL: 'https://api.happier.dev',
-                HAPPIER_PUBLIC_RELEASE_CHANNEL: 'preview',
-                HAPPIER_DAEMON_SERVICE_PLATFORM: 'win32',
-                HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
-                HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: runtimeHomeDir,
-                HAPPIER_DAEMON_SERVICE_CHANNEL: 'preview',
-                HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
-            });
-            vi.resetModules();
-
-            const [{ resolveDaemonServiceCliRuntimeFromEnv }, { hasInstalledBackgroundServiceConflictForCurrentInstallation }] = await Promise.all([
-                import('@/daemon/service/cli'),
-                import('./daemonServiceInventory'),
-            ]);
-            const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
-
-            const result = hasInstalledBackgroundServiceConflictForCurrentInstallation({
-                runtime,
-                services: [
-                    {
-                        serverId: 'default',
-                        name: 'Default automatic startup',
-                        relayUrl: null,
-                        verification: 'verified' as const, installed: true,
-                        path: foreignServicePath,
-                        platform: 'win32',
-                        releaseChannel: 'preview',
-                        label: 'Happier\\happier-daemon.default',
-                        targetMode: 'default-following',
-                    },
-                ],
-            });
-
-            expect(result).toBe(true);
-        });
-    });
-
-    it('does not treat an installed service as current installation when service env home differs', async () => {
-        await withTempDir('happier-daemon-service-conflict-foreign-home-', async (homeDir) => {
-            const runtimeHomeDir = join(homeDir, '.happier');
-            const foreignHomeDir = join(homeDir, '.happier-foreign');
-            const foreignServicePath = join(homeDir, 'foreign-services', 'happier-daemon.default.ps1');
-            mkdirSync(dirname(foreignServicePath), { recursive: true });
-            writeFileSync(
-                foreignServicePath,
-                [
-                    '$env:HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR = "' + foreignHomeDir.replaceAll('\\', '\\\\') + '"',
-                    '$env:HAPPIER_DAEMON_STARTUP_SOURCE = "background-service"',
-                    '& "C:\\Users\\tester\\.happier\\bin\\happier.exe" "daemon" "start-sync"',
-                ].join('\n'),
-                'utf-8',
-            );
-
-            envScope.patch({
-                HAPPIER_HOME_DIR: runtimeHomeDir,
-                HAPPIER_ACTIVE_SERVER_ID: 'cloud',
-                HAPPIER_SERVER_URL: 'https://api.happier.dev',
-                HAPPIER_WEBAPP_URL: 'https://app.happier.dev',
-                HAPPIER_PUBLIC_SERVER_URL: 'https://api.happier.dev',
-                HAPPIER_PUBLIC_RELEASE_CHANNEL: 'preview',
-                HAPPIER_DAEMON_SERVICE_PLATFORM: 'win32',
-                HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
-                HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: runtimeHomeDir,
-                HAPPIER_DAEMON_SERVICE_CHANNEL: 'preview',
-                HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
-            });
-            vi.resetModules();
-
-            const [{ resolveDaemonServiceCliRuntimeFromEnv }, { hasInstalledBackgroundServiceConflictForCurrentInstallation }] = await Promise.all([
-                import('@/daemon/service/cli'),
-                import('./daemonServiceInventory'),
-            ]);
-            const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
-
-            const result = hasInstalledBackgroundServiceConflictForCurrentInstallation({
-                runtime,
-                services: [
-                    {
-                        serverId: 'default',
-                        name: 'Default automatic startup',
-                        relayUrl: null,
-                        verification: 'verified' as const, installed: true,
-                        path: foreignServicePath,
-                        platform: 'win32',
-                        releaseChannel: 'preview',
-                        label: 'Happier\\happier-daemon.default',
-                        targetMode: 'default-following',
-                    },
-                ],
-            });
-
-            expect(result).toBe(false);
-        });
-    });
-
-    it('treats POSIX-style runtime home and Windows-style service home as the same installation', async () => {
-        await withTempDir('happier-daemon-service-conflict-msys-home-', async (homeDir) => {
-            const runtimeHomeDir = '/c/Users/test_qa/.happier';
-            const serviceHomeDir = 'C:\\Users\\test_qa\\.happier';
-            const foreignServicePath = join(homeDir, 'foreign-services', 'happier-daemon.default.ps1');
-            mkdirSync(dirname(foreignServicePath), { recursive: true });
-            writeFileSync(
-                foreignServicePath,
-                [
-                    '$env:HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR = "' + serviceHomeDir.replaceAll('\\', '\\\\') + '"',
-                    '$env:HAPPIER_DAEMON_STARTUP_SOURCE = "background-service"',
-                    '& "C:\\Users\\tester\\.happier\\bin\\happier.exe" "daemon" "start-sync"',
-                ].join('\n'),
-                'utf-8',
-            );
-
-            vi.resetModules();
-
-            const [{ hasInstalledBackgroundServiceConflictForCurrentInstallation }] = await Promise.all([
-                import('./daemonServiceInventory'),
-            ]);
-            const runtime: DaemonServiceCliRuntime = {
-                platform: 'win32',
-                channel: 'preview',
-                targetMode: 'default-following',
-                instanceId: 'cloud',
-                activeServerId: 'cloud',
-                uid: null,
-                userHomeDir: '/c/Users/test_qa',
-                happierHomeDir: runtimeHomeDir,
-                serverUrl: 'https://api.happier.dev',
-                webappUrl: 'https://app.happier.dev',
-                publicServerUrl: 'https://api.happier.dev',
-                nodePath: 'C:\\Users\\test_qa\\.happier\\tools\\js-runtime\\current\\runtime\\node.exe',
-                entryPath: 'C:\\Users\\test_qa\\.happier\\cli-preview\\current\\package-dist\\index.mjs',
-            };
-
-            const result = hasInstalledBackgroundServiceConflictForCurrentInstallation({
-                runtime,
-                services: [
-                    {
-                        serverId: 'default',
-                        name: 'Default automatic startup',
-                        relayUrl: null,
-                        verification: 'verified' as const, installed: true,
-                        path: foreignServicePath,
-                        platform: 'win32',
-                        happierHomeDir: serviceHomeDir,
-                        releaseChannel: 'preview',
-                        label: 'Happier\\happier-daemon.default',
-                        targetMode: 'default-following',
-                    },
-                ],
-            });
-
-            expect(result).toBe(true);
         });
     });
 });

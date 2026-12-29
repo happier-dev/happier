@@ -29,6 +29,7 @@ describe('resolveDaemonServiceInstallConflictPlan', () => {
   it('requires known home identities for service authority while normalizing Windows paths', () => {
     expect(happierHomeDirsMatch(null, null, 'linux')).toBe(false);
     expect(happierHomeDirsMatch(undefined, '/home/qa/.happier', 'linux')).toBe(false);
+    expect(happierHomeDirsMatch('/c/Users/Alice/.happier', String.raw`C:\Users\Alice\.happier`, 'win32')).toBe(true);
     expect(happierHomeDirsMatch('C:\\Users\\Alice\\.happier\\', 'c:/users/alice/.happier', 'win32')).toBe(true);
     expect(happierHomeDirsMatch('C:\\Users\\Alice\\.happier', 'C:\\Users\\Alice2\\.happier', 'win32')).toBe(false);
   });
