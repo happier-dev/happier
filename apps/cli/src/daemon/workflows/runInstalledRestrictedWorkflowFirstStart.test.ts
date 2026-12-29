@@ -13,6 +13,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
+import type { AutomationClaimClient } from '../automation/automationClaimClient';
 import type { WorkflowClaimCoordinationResult } from './production';
 import type { WorkflowClaimForCoordination } from './worker';
 import { createInstalledRestrictedWorkflowFirstStartWorker, describeRestrictedStartError, type PressedRestrictedWorkflowStart } from './runInstalledRestrictedWorkflowFirstStart';
@@ -33,7 +34,7 @@ afterEach(() => { vi.useRealTimers(); });
 type Home = { attempt: number; state: string; heldUntil: number; begun: boolean; reachable: boolean };
 /** A computer that the Home made for one Run. The Home and the steps are stand-ins; the claim is opened for real. */
 async function createComputer(
-  coordinate: (claim: WorkflowClaimForCoordination, home: Home) => Promise<unknown>,
+  coordinate: (claim: WorkflowClaimForCoordination, home: Home) => Promise<WorkflowClaimCoordinationResult>,
   canStart: () => boolean | Promise<boolean> = () => true,
   acceptReport: (errorCode?: string | null) => boolean = () => true,
 ) {
@@ -58,13 +59,16 @@ async function createComputer(
       launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } })) }) };
   // What the Home knows: whose the Run is now, and until when.
   const home: Home = { attempt: 0, state: 'queued', heldUntil: 0, begun: false, reachable: true };
-  const claimRun = vi.fn(async () => {
-    if (home.state !== 'queued' && !(home.state === 'claimed' && home.heldUntil <= Date.now())) return { run: null, automation: null, accountCurrentness } as never;
+  const claimRun = vi.fn<AutomationClaimClient['claimRun']>(async () => {
+    if (home.state !== 'queued' && !(home.state === 'claimed' && home.heldUntil <= Date.now())) {
+      return { protocol: 'v3', run: null, automation: null };
+    }
     Object.assign(home, { state: 'claimed', attempt: home.attempt + 1, heldUntil: Date.now() + lease });
     return { protocol: 'v3', accountCurrentness, run: { id: runId, automationId: scope.automationId, attempt: home.attempt, revision: 0, recipeKind: 'workflow-v2',
-      leaseExpiresAt: home.heldUntil, causeWorkDepth: 0, cause: { kind: 'manual', invokedAt: 1 }, invokedByOwner: true, executionInputEnvelope: '{"t":"encrypted","c":"admitted"}',
+      leaseExpiresAt: home.heldUntil, triggerId: null, resultDelivery: { kind: 'none' },
+      causeWorkDepth: 0, cause: { kind: 'manual', invokedAt: 1 }, invokedByOwner: true, executionInputEnvelope: '{"t":"encrypted","c":"admitted"}',
       ...(home.begun ? { workflowAcceptedSnapshotEnvelope: '{"t":"encrypted","c":"accepted"}' } : {}) },
-      automation: { id: scope.automationId, name: 'At night', enabled: true } } as never;
+      automation: { id: scope.automationId, name: 'At night', enabled: true } };
   });
   const failRun = vi.fn(async (_request: { errorCode?: string | null }) => {
     if (!home.reachable) throw lostConnection();
@@ -76,7 +80,7 @@ async function createComputer(
   const worker = createInstalledRestrictedWorkflowFirstStartWorker({ serverId: 'server-1', homeId, accountId, machineId, installationId, leaseDurationMs: lease,
     managedEnrollment: { managedId, requestId: runId }, readGrant: async () => grant, loadInstallationXWingSeed: async () => seed.slice(),
     claimRun, failRun, heartbeatRun: async () => { if (home.state !== 'claimed') throw answered(404, 'automation_run_not_found_or_not_claimed'); home.heldUntil = Date.now() + lease; return home.heldUntil; },
-    coordinate: async claim => { starts.push(claim); return await coordinate(claim, home) as never; },
+    coordinate: async (claim: WorkflowClaimForCoordination) => { starts.push(claim); return await coordinate(claim, home); },
     canStart, reportResult: result => { results.push(result); }, reportError: error => { errors.push(error); } });
   /** `Continue` or an answer: the Home gives the Run out again. */
   const giveOut = async () => {
@@ -298,7 +302,7 @@ it.each([
 
 it('records the refused start on a Home that only accepts the earlier reason codes', async () => {
   const reason = 'machines_unreachable';
-  const refused = { state: 'failed', reason, admission: 'refused' };
+  const refused = { state: 'failed', reason, admission: 'refused' } satisfies WorkflowClaimCoordinationResult;
   const { home, failRun, results } = await createComputer(async () => refused, undefined, code => code === 'target_unavailable');
   expect(home).toMatchObject({ state: 'failed', attempt: 1 });
   expect(failRun.mock.calls.map(([report]) => report.errorCode)).toEqual([reason, 'target_unavailable']);
