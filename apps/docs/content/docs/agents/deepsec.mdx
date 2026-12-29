@@ -124,9 +124,9 @@ Repository audits scan and investigate the selected workspace, then export nativ
 JSON findings into the Run's temporary workspace for normalization. Set **Folder**
 to investigate files under a repository-relative folder. **Parallel batches**
 sets how many batches DeepSec investigates at once. Leave it blank to run up to
-five batches at a time. A missing or
-invalid export fails visibly; only an explicit valid empty result establishes
-zero findings. Standard investigation does not produce the direct-review Markdown
+five batches at a time. The Review shows the batch number and total reported
+by DeepSec. A missing or invalid export fails visibly. Only a valid empty
+result establishes zero findings. Standard investigation does not produce the direct-review Markdown
 report.
 
 In unreleased 0.3 development source, an interrupted standalone repository
@@ -154,8 +154,8 @@ chose; deleted files are left out because there is nothing to read.
   must have no uncommitted changes. Changes to other files do not matter.
 
 When one of these does not hold, the review stops before DeepSec starts and says
-what to do. In 0.3 development, the DeepSec runner checks captured scope before
-it asks for charge confirmation. Choose a repository or a folder for a
+what to do. A start form may ask you to accept charges before it knows whether
+DeepSec can review the selection. Choose a repository or a folder for a
 repository audit. Choose a change review for a captured comparison.
 
 DeepSec 2.3.12's native `--diff` selects filenames and then reads current root

@@ -27,9 +27,9 @@ Open the review start flow from [Work](/sessions/work) or the selected
 [changes](/code/diffs). Check the subject before starting: a captured Session
 or turn comparison is different from the worktree's current changes.
 
-In 0.3 development, **Pending changes** reviews everything not committed yet:
-staged, unstaged and new files, whichever reviewer you choose. **Staged changes**
-reviews only what you staged. When comparing with a commit, you or an Agent
+In 0.3 development, **Pending changes** selects staged, unstaged and new
+files. **Staged changes** selects only what you staged. Some reviewers can't
+run on every selection. When comparing with a commit, you or an Agent
 working in the open Start sheet can fill in the base commit.
 
 If Review Start asks for repository access on a GitLab merge request, choose
@@ -113,13 +113,14 @@ up a habit for your Account. To set it for one Session, open the Session’s
 choose **Each turn**, **Each commit**, or **Off**. To edit a saved Account habit,
 open **Workflows** → **Review and converge** → **When** and select its trigger.
 
-Both cadences use the triggering turn’s captured changes when available.
-**Each turn** runs after completed turns with changes and uses pending changes
-if the turn’s capture is unavailable. **Each commit** runs at the end of a turn
-when the Agent made a successful commit through a visible `git commit` command
-or Happier’s commit Action. For a commit-only turn or an unavailable capture,
-it reviews the latest commit, even if the Agent made several commits in that
-turn. If there are no changes in the resulting comparison, no reviewers start.
+Both cadences use the triggering turn’s comparison if it contains files.
+**Each turn** uses pending changes if that comparison is empty and incomplete.
+A complete comparison with no changes starts no review. **Each commit** runs
+at the end of a turn when the Agent made a successful commit through a visible
+`git commit` command or Happier’s commit Action. If the turn comparison contains
+no files, it uses the latest commit in the Session’s checkout, even if the Agent
+made several commits in that turn. If that comparison also has no changes, no
+reviewers start.
 
 Commits inside scripts and quiet commits followed by another command may go
 undetected. For those commits or ones you make with your own **Commit** button,
@@ -175,7 +176,9 @@ push clears the note until the workflow judges the new head.
 Open **Reviews** to return to retained Reviews. Read each reviewer's completion
 and coverage as well as the finding count: zero findings means a clean review
 only when analysis completed. Failed or incomplete analysis can still supply
-useful findings. An unsupported or missing result is not a clean result.
+useful findings. If a fresh reviewer reaches its output limit, Happier can
+keep the findings it finished and mark the result partial. An unsupported or
+missing result is not a clean result.
 
 On a pull request Review, **Changes** counts the files you marked Viewed on the
 forge, such as "3 of 9 viewed". **Hide viewed** removes those files from the
@@ -231,11 +234,13 @@ changes with accepted findings in several folders also offers **One session
 per folder**. Split work runs in separate worktrees. A single Session uses
 the Project checkout, including for a **Pending changes** Review.
 
-Either option starts the **Implement the findings** Workflow. Choose the
-Agent, model and account for the work and, if enabled, for the check. The
-checker reviews the fixing commit and reopens any finding whose problem
-remains, with a reason. If there is no new commit, Happier skips the check.
-A finding the implementing Agent resolved still shows **Fixed** in that case.
+Turning on the check or choosing one Session per folder starts the
+**Implement the findings** Workflow. If you choose neither, **New session**
+opens a regular Session. For the Workflow, choose the Agent, model and account
+for the work and, if enabled, for the check. The checker reads the fixing
+commit and reopens any finding marked **Fixed** whose problem remains, with a
+reason. If there is no new commit, Happier skips the check. A finding the
+implementing Agent resolved still shows **Fixed** in that case.
 Follow the Workflow from the Review’s **Runs** tab to see its Sessions.
 
 If the selected checker cannot be kept read-only, Start asks you to choose another Agent before any implementation begins.

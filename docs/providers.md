@@ -2007,9 +2007,11 @@ clawpatch receives the native runner and model arguments, Codex's `CODEX_HOME`,
 and Claude's host authentication context with its materialized home or token.
 An admitted Thinking level is passed to the native map and review commands.
 roborev receives a separate `ROBOREV_DATA_DIR` for each Run. Codex consumes its
-native home/configuration; Claude uses native login or the native
-`<model>@<base_url>` proxy route with `ROBOREV_CLAUDE_PROXY_TOKEN`. Repository
-panels that share one daemon environment cannot represent independently selected
+native home/configuration. Claude uses native login, a connected Anthropic
+API key, or the native `<model>@<base_url>` proxy route with
+`ROBOREV_CLAUDE_PROXY_TOKEN`. The connected Anthropic key uses a private
+temporary data directory and configuration that the adapter cleans up on exit.
+Repository panels that share one daemon environment cannot represent independently selected
 accounts; use separate members of the Review roster for those selections.
 
 DeepSec uses the same host materialization. Its native Codex harness accepts

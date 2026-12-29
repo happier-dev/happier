@@ -60,8 +60,8 @@ and reviewer select. The count makes no paid calls.
 A Hunt with clawpatch does not work yet on a computer that runs sessions as a
 separate user.
 
-While a review runs, its output reports each slice as native work starts and
-finishes, with the slice's position and total supplied by the engine.
+While clawpatch works, the Review shows the slice number and total reported
+by the engine.
 
 ## Findings and Stop
 
@@ -78,8 +78,8 @@ category and evidence as one earlier finding can continue its discussion and
 appears with the new wording.
 
 Stop cancels the local run. Native state remains in the plugin's durable data
-directory outside the repository. Hunts reuse state for the same repository,
-runner, and model. The first Hunt for each combination starts fresh. Older
+directory outside the repository. Hunts reuse state for the same Account,
+repository, runner and model. The first Hunt for each combination starts fresh. Older
 repository-only state stays on disk. Happier owns finding decisions; the
 plugin does not invoke native fixes or open pull requests.
 

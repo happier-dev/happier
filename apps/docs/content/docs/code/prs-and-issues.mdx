@@ -146,7 +146,8 @@ a Watch. Choose how that repository receives updates:
 - **Webhook only** waits for webhook delivery. If no endpoint is available, the
   setup shows an error. If GitHub still needs to confirm delivery, the Watch
   shows that status.
-- **Polling only** checks GitHub with conditional requests.
+- **Polling only** checks GitHub and uses conditional requests once it has a
+  complete list to compare against.
 
 With **Automatic** or **Polling only**, you can enter a polling interval in
 milliseconds. Happier waits at least as long as GitHub asks it to. To change the
@@ -331,8 +332,9 @@ In the pull request's **Review** tab, Happier keeps the saved comparison open
 while you read findings from its selected round. Use **Show more** to load
 another page of findings or **Retry** if that read fails.
 
-A Review listed in **PRs & Issues** has the same view under **Changes**: the
-walkthrough and files of its current round.
+Open **Changes** on a Review listed in **PRs & Issues** to see its current
+round’s walkthrough and files. If the round has no saved comparison, the view
+says so and shows any saved excerpts.
 
 ## Related
 

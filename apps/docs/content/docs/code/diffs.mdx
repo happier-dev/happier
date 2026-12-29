@@ -229,6 +229,8 @@ titles or explanations, reorder stops, or merge with the next stop.
 the saved revision. If another device edited it first, your draft stays available:
 choose **Load latest version**, review the differences and save again. A late
 model response cannot replace a newer manual edit.
+If regeneration returns invalid output, Happier shows which outputs failed
+and keeps the rest of the saved result.
 An unsaved title draft remains available when another publication arrives; a
 stale save asks you to reconcile with the latest version.
 
@@ -346,8 +348,9 @@ Use Review when you want to:
   file** icons move within the current review scope. For a file with multiple diff
   hunks, **Previous hunk** and **Next hunk** move between those groups of changed
   lines. The compact toolbar stays above the scrolling review, and navigation
-  stops at either end. Choose **Unstaged**, **Staged**, or **Both** from the
-  diff-area dropdown. On web, hover or focus an icon to see its label. When actions
+  stops at either end. If the repository has a staging area, choose **Unstaged**,
+  **Staged**, or **Both** from the diff-area dropdown. On web, hover or focus an
+  icon to see its label. When actions
   overflow a narrow pane, scroll the toolbar horizontally; fading edges indicate
   more actions.
 </Callout>
