@@ -101,6 +101,14 @@ describe('the page of a saved Data View', () => {
         expect(cells()).toEqual(expected);
     });
 
+    it('keeps returned rows and omits the inferred line when the source response was cut', async () => {
+        const view = structuredClone(threeDays);
+        Object.assign(view.result.results[0]!.completeness, { complete: false, reason: 'response_envelope' });
+        await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, view));
+        expect(cells()).toEqual(['Dec 28', '7', 'Dec 27', '12', 'Dec 26', '9']);
+        expect(chart()).toBeNull();
+    });
+
     it('has no line for a table that is read page by page, and names the year on every page', async () => {
         const first = ordersPerDay([[date('2026-01-02'), number('7')], [date('2026-01-01'), number('12')]]);
         const cursor = { kind: 'rerun', snapshot: false, input: 'original', demand: { rows: 3, window: { kind: 'rows', offset: 2 } } };

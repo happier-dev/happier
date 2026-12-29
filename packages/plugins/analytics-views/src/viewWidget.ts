@@ -100,7 +100,7 @@ function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiD
 
 /** A result of days with one number each reads as a line first. Every row is in it, or there is no line. */
 function dayChart(result: Extract<DatabaseOperationResultV1, { operation: 'statement.run' }>['results'][number], observedAtMs: number) {
-    if (result.columns.length !== 2 || result.rows.length < 2) return undefined;
+    if (!result.completeness.complete || result.columns.length !== 2 || result.rows.length < 2) return undefined;
     for (const [period, measure] of [[0, 1], [1, 0]] as const) {
         const measureColumn = result.columns[measure]!.name;
         const projection = projectDatabaseViewChartRows({
@@ -255,7 +255,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             };
             const document = widgetDocument([title, table, ...about]);
             // A line stands for the whole result, so a table that is read page by page has none.
-            const drawn = detailPage && !tablePage && !cursor && observedAtMs !== undefined ? addDayChart(document, statement, observedAtMs) : 0;
+            const drawn = detailPage && !incomplete && !tablePage && !cursor && observedAtMs !== undefined ? addDayChart(document, statement, observedAtMs) : 0;
             return resourceContent(definePluginDeclarativeDocumentV1(document), { ...named, data: 1 + drawn }, { sourceKind: 'database-query', dimensions: [], period: input.range, ...observation });
         }
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
@@ -300,7 +300,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             // An omitted flag saves bytes while preserving source and presentation incompleteness.
             if (statement.completeness.complete && rows.length === statement.rows.length) delete table.incomplete;
         }
-        const drawn = detailPage && displayed.length === 1 && observedAtMs !== undefined ? addDayChart(document, displayed[0]!.statement, observedAtMs) : 0;
+        const drawn = detailPage && !incomplete && displayed.length === 1 && observedAtMs !== undefined ? addDayChart(document, displayed[0]!.statement, observedAtMs) : 0;
         return resourceContent(definePluginDeclarativeDocumentV1(document), { ...named, data: displayed.length + drawn }, {
             sourceKind: 'database-query', dimensions: [], period: input.range, ...observation,
         });
