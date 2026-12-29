@@ -4,6 +4,7 @@ import type {
     HostedWorkerSecretPurposeV1,
     HostedWorkerSecretServiceV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PluginWebhookTelegramStatusNoticeBindingV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import type { CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
@@ -257,8 +258,24 @@ function createDeploymentTargetCheckSecretUse(
     });
 }
 
+async function refuseHostedTargetCheckScopeInTx(tx: Tx, input: HostedTargetCheckScope, owner: ProjectSourceOwnerV1,
+    checkCredential?: PreAdmittedHostedTargetCheckSecretInput['hostedCredential'],
+) {
+    if (checkCredential) {
+        const { isHostedDeploymentOwner } = await import('@/app/deployments/deploymentAdmission');
+        if (isHostedDeploymentOwner(owner, input.requesterAccountId)) {
+            const { readPinnedHostedDeploymentBrokerEntryDigestInTx } = await import('./savedSecretResourceService');
+            const pinned = await readPinnedHostedDeploymentBrokerEntryDigestInTx(tx, input.requesterAccountId, checkCredential);
+            if (pinned.ok && pinned.entryDigest) return { ok: false as const, error: 'broker_signer_unavailable' as const };
+        }
+    }
+    return { ok: false as const, error: 'deployment_access_denied' as const };
+}
+
 /** Resolve the Home-side association scope for an immediate hosted target read. */
-export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTargetCheckScope) {
+export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTargetCheckScope,
+    checkCredential?: PreAdmittedHostedTargetCheckSecretInput['hostedCredential'],
+) {
     const { canAdmitHostedDeployment, resolveDeploymentEnvironmentAdmissionInTx } = await import('@/app/deployments/deploymentAdmission');
     const { loadDeploymentEnvironmentInTx } = await import('@/app/deployments/deploymentEnvironmentService');
     if (input.newProject) {
@@ -270,7 +287,7 @@ export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTarget
             return { ok: false as const, error: 'deployment_unavailable' as const };
         }
         if (!canAdmitHostedDeployment(input.newProject.owner, input.requesterAccountId, input.authentication)) {
-            return { ok: false as const, error: 'deployment_access_denied' as const };
+            return refuseHostedTargetCheckScopeInTx(tx, input, input.newProject.owner, checkCredential);
         }
         return {
             ok: true as const,
@@ -289,21 +306,28 @@ export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTarget
         tx, input.requesterAccountId, { serverId: input.serverId, projectSourceId: input.projectSourceId, includeDeletedSource: false }, input.authentication,
     );
     if (!loaded.ok) return loaded;
-    return authorizeHostedTargetCheckScope(canAdmitHostedDeployment, {
+    const environment = environmentRead?.row;
+    const scope = authorizeHostedTargetCheckScope(canAdmitHostedDeployment, {
         projectSourceId: input.projectSourceId,
         admission: loaded.admission,
-        environment: environmentRead?.row,
+        environment,
         requesterAccountId: input.requesterAccountId,
         authentication: input.authentication,
     });
+    if (checkCredential && !scope.ok && scope.error === 'deployment_access_denied'
+        && (!environment || environment.controllerMachineId === null)) {
+        return refuseHostedTargetCheckScopeInTx(tx, input, loaded.admission.owner, checkCredential);
+    }
+    return scope;
 }
 
 /** Pin a Home-escrow credential open to the transaction that admits the target read. */
 export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: HostedTargetCheckScope & Readonly<{
     requestId: string;
-    hostedCredential: { resourceId: string; resourceRevision: number };
+    hostedCredential: PreAdmittedHostedTargetCheckSecretInput['hostedCredential'];
+    reportCheckSignerUnavailable: boolean;
 }>) {
-    const scope = await readHostedTargetCheckScopeInTx(tx, input);
+    const scope = await readHostedTargetCheckScopeInTx(tx, input, input.reportCheckSignerUnavailable ? input.hostedCredential : undefined);
     if (!scope.ok) return scope;
     const bindingId = input.projectSourceId ?? `new-project:${input.newProject!.requestKey}`;
     const use = createDeploymentTargetCheckSecretUse(tx, {

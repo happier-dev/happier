@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+
 import {
     BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -17,6 +19,8 @@ import { expect, it, vi } from 'vitest';
 
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -28,7 +32,7 @@ import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/
 import {
     prepareInstalledBrokerEntry, prepareInstalledBrokerPress,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
-import { hostedTargetChecks, hostedTargetOptions, normalEnvironment, tokenValue, vercel } from '../hostedDeploymentTargetRead.testFixture';
+import { hostedTargetChecks, hostedTargetOptions, normalEnvironment, repository, tokenValue, vercel } from '../hostedDeploymentTargetRead.testFixture';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
@@ -86,6 +90,7 @@ it('uses the pinned Saved Secret revision for provider reads through its issuing
             });
             const homeApi = createAuthenticatedTestApp({ authentication: 'real' });
             registerHomeBrokerRoutes(homeApi);
+            registerDeploymentRoutes(homeApi);
             registerSavedSecretResourceRoutes(homeApi);
             const sendToBroker: typeof fetch = async (target, init) => {
                 const url = new URL(String(target));
@@ -275,6 +280,33 @@ it('uses the pinned Saved Secret revision for provider reads through its issuing
                         keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'], content: currentContent,
                         contentSchema: SavedSecretResourceStoredContentV1Schema }),
                 } });
+                const createSource = (ownerAccountId: string) => inTx(tx => createProjectSourceInTx(tx, ownerAccountId, {
+                    serverId: homeId, requestKey: randomUUID(), name: 'Hosted target source', audience: [], repository,
+                }));
+                const ownerSource = await createSource(accountId);
+                const otherSource = await createSource(otherAccountId);
+                if (!ownerSource.ok || !otherSource.ok) throw new Error('Expected Git sources');
+
+                fetchProvider.mockClear();
+                const beforeChecks = relay.mock.calls.length;
+                for (const [source, bearer, pinRevision, status, code] of [
+                    [ownerSource, token, 1, 403, 'broker_signer_unavailable'],
+                    [ownerSource, token, 2, 403, 'deployment_access_denied'],
+                    [otherSource, otherToken, 1, 403, 'deployment_access_denied'],
+                    [ownerSource, otherToken, 1, 404, 'deployment_unavailable'],
+                ] as const) {
+                    const response = await homeApi.inject({
+                        method: 'POST', url: '/v1/deployments/targets/check',
+                        headers: { authorization: `Bearer ${bearer}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
+                        payload: { ...selection, ...vercel, projectSourceId: source.source.id,
+                            hostedCredential: { resourceId, resourceRevision: pinRevision } },
+                    });
+                    expect(response.statusCode, response.body).toBe(status);
+                    expect(response.json()).toMatchObject({ ok: false, errorCode: code });
+                }
+                expect(relay.mock.calls).toHaveLength(beforeChecks);
+                expect(fetchProvider).not.toHaveBeenCalled();
+
                 const updatePath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'];
                 const update = { resourceId, expectedRevision: 1, kind: secret.kind,
                     storedContent: sealSavedSecretResourceStoredContentV1({ mode: 'e2ee', resourceId, content: secret, resourceDataKey: dataKey, randomBytes }) };

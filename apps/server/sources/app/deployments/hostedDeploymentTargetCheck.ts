@@ -33,7 +33,9 @@ export async function readHostedDeploymentTarget({ brokerJob, ...input }: Deploy
     const target = readPlatformDeploymentTarget(key);
     // The Saved Secret open records Home Activity before the provider call.
     const prepared = await inTx(async tx => {
-        const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, { ...input, requesterAccountId, requestId, authentication });
+        const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, {
+            ...input, requesterAccountId, requestId, authentication, reportCheckSignerUnavailable: !('fieldPath' in input),
+        });
         if (!admitted.ok) return admitted;
         const repository = readProjectSourceRepositoryIdentityV1(admitted.repository);
         if (!repository) return { ok: false as const, error: 'repository_required' };
