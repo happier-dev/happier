@@ -1,3 +1,4 @@
+import { createServer as createHttpServer } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +10,7 @@ import type { StoredCredentials } from '@/persistence';
 import { readConfirmedAccountErasureConsentV1 } from '@happier-dev/protocol/auth/accountErasureReviewBindingV1';
 import { createCliActionApprovalPresenter } from '@/cli/actions/createCliActionApprovalPresenter';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS } from '@/settings/accountSettings/accountSettingsRequestTimeout';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCliAccountLifecycleAction } from './accountLifecycle';
 import { createCliTerminalClientActionExecutor } from './terminalClientActions';
@@ -65,6 +67,38 @@ describe('CLI Account self-deletion', () => {
     expect(server.bodies).toEqual([{ confirmation: 'DELETE' }]);
     expect(retireLocalSignIn).toHaveBeenCalledOnce();
   });
+
+  it('reports an unknown outcome once if Home accepts deletion and never replies', async () => {
+    const attempts: string[] = [];
+    const listener = createHttpServer((request, response) => {
+      if (request.method === 'POST' && request.url === ACCOUNT_ERASURE_HTTP_PATH_V1) {
+        request.resume();
+        request.on('end', () => attempts.push('delete'));
+        return;
+      }
+      response.setHeader('content-type', 'application/json');
+      const body = request.url?.startsWith(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1)
+        ? { sharedEnvironments: [], managedResources: [], erasureBlocked: false }
+        : request.url === '/v1/machines' ? [] : { id: 'owner' };
+      response.end(JSON.stringify(body));
+    });
+    await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+    closers.push(() => new Promise<void>(resolve => {
+      listener.close(() => resolve());
+      listener.closeAllConnections();
+    }));
+    const { port } = listener.address() as AddressInfo;
+    const retireLocalSignIn = vi.fn(async () => undefined);
+    const action = createCliAccountLifecycleAction({
+      credentials: terminalCredentials(), serverId: 'home', serverHttpBaseUrl: () => `http://127.0.0.1:${port}`, retireLocalSignIn,
+    });
+    const signal = AbortSignal.timeout(ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS * 2);
+    await expect(action({ actionId: 'account.delete', input: { serverId: 'home', accountId: 'owner' }, context: { ...terminal, signal } }))
+      .resolves.toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+    expect(attempts).toEqual(['delete']);
+    expect(signal.aborted).toBe(false);
+    expect(retireLocalSignIn).not.toHaveBeenCalled();
+  }, ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS * 3);
 
   it('names the unreadable Team item before approval and sends the reviewed ID on deletion', async () => {
     const { serverId, server, action } = await setup({ preview: {

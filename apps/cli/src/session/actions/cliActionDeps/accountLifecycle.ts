@@ -21,6 +21,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
+import { ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS } from '@/settings/accountSettings/accountSettingsRequestTimeout';
 import { isCliTerminalAccountLifecycleActionId } from './terminalClientActions';
 
 const APP_REVIEW_REMEDY = 'Open Settings → Account → Delete account in the Happier app to review what this Home needs before deletion.';
@@ -128,6 +129,7 @@ export function createCliAccountLifecycleAction(params: Readonly<{
       }), {
         headers: { Authorization: `Bearer ${params.credentials.token}` },
         validateStatus: () => true,
+        timeout: ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS,
         ...(context.signal ? { signal: context.signal } : {}),
       }).catch((error: unknown) => isProvenPreDispatchConnectionFailure(error) ? refused('server_unreachable') : null);
     if (!response) return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
