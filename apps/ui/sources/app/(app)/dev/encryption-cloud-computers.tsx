@@ -66,7 +66,7 @@ export default function EncryptionCloudComputersDevScreen() {
     const ask = () => { void confirmEncryptionSwitch({
         actionId: 'settings.invoke', context: { surface: 'ui' }, preview: { accountEncryptionNotice: ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE },
         input: { anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor, input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' } },
-    }, NAMED, true, WORKING_SESSIONS); };
+    }, NAMED, true, WORKING_SESSIONS, 0); };
     const group = (rows: React.ReactNode, saving = false) => (
         <ItemGroup title={t('terminal.encryption')}>
             <SettingRow

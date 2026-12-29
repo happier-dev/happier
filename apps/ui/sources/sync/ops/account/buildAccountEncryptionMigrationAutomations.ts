@@ -1,11 +1,10 @@
 import {
     AccountEncryptionMigrateAutomationsDirectiveSchema,
     type AccountEncryptionMigrateAutomationsDirective,
-    type AccountEncryptionMigrateAutomationsDirectiveInput,
     type AccountEncryptionMigrateAutomationsInventoryResponse,
 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
-import { AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceKeyV1Schema, type AutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
@@ -198,7 +197,7 @@ type AutomationMigrationPrerequisites = Readonly<{
 }>;
 
 type AutomationMigrationRun = AccountEncryptionMigrateAutomationsInventoryResponse['runs'][number];
-type AutomationMigrationPatch = Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: 'migrate' }>;
+type AutomationMigrationPatch = Extract<AccountEncryptionMigrateAutomationsDirective, { action: 'migrate' }>;
 
 export async function buildAccountEncryptionMigrationAutomations(
     params: AutomationMigrationPrerequisites & Readonly<{ inventory: AccountEncryptionMigrateAutomationsInventoryResponse }>,
@@ -379,7 +378,7 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
             }
         }
         let triggerEvidenceEnvelope = row.triggerEvidenceEnvelope;
-        let occurrenceEvidenceEqualityTag: string | null = null;
+        let occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1 | null = null;
         if (triggerEvidenceEnvelope !== null) {
             const envelope = parseStoredEnvelope(triggerEvidenceEnvelope);
             if (!readPublicHomeMonitorOccurrenceEvidenceV1(envelope)) {

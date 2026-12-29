@@ -1165,7 +1165,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                             currentCredentials: credentials,
                             persistCredentials: params.persistCredentials,
                             target,
-                            scopeGuard: capturedRequest,
+                            scopeGuard: captured,
                         });
                     return resumed.migration;
                 })()
@@ -1181,7 +1181,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                             }), target },
                         ),
                     settleCommitted: persistCustody,
-                    isCurrent: capturedRequest.isCurrent,
+                    isCurrent: captured.isCurrent,
                     activateTargetMode: () => {
                         if (!capturedRequest?.isCurrent()) return;
                         const source = nextMode === 'e2ee' ? preparedE2eeKey!.credentials : credentials;
