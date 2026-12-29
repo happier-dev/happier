@@ -1,6 +1,10 @@
 import * as React from 'react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { storage } from '@/sync/domains/state/storageStore';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
+import { buildV2PluginProjectionById } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { createHydratedPlainMachineFixture, createMachineFixture, renderScreen } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -68,6 +72,7 @@ import {
 } from '@/sync/ops/machineContributionRegistryProjection';
 import {
     EMPTY_PLUGIN_UI_PROJECTION,
+    createPluginUiProjectedActionResolver,
     type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
 import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
@@ -2052,6 +2057,85 @@ describe('plugin contributed Action controller', () => {
                 kind: 'direct', outcome: { ok: true },
             });
             expect(opened).toEqual([{ destination: { pluginId: CLIENT_REGISTERED_PLUGIN_ID, localId: WORKBENCH_PAGE_VIEW_ID } }]);
+        } finally {
+            await fixture.composition.unload();
+        }
+    });
+
+    it('runs the confirmed message Action when its bundled Account projection arrives after the Machine', async () => {
+        const pluginId = CLIENT_REGISTERED_PLUGIN_ID;
+        const id = CLIENT_REGISTERED_LOCAL_ID;
+        const message = MessageActionAvailableSnapshotV1Schema.parse({
+            sessionId: SESSION_ID, messageId: 'message-a', observedRevision: 'revision-a', role: 'agent',
+            contentCategory: 'text', seq: 12, visibleText: 'Selected answer', structuredPresentationSummary: null,
+            provenanceCategory: 'owner',
+        });
+        const answerSchemas = machineRpcWithServerScopeMock.getMockImplementation()!;
+        machineRpcWithServerScopeMock.mockImplementation(request => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
+            ? Promise.resolve({ ok: true, result: message }) : answerSchemas(request));
+        const received: unknown[] = [];
+        const fixture = createRegisteredClientActionFixture((_input, context) => {
+            received.push(context.messageAction);
+            return { opened: true };
+        }, { scopes: ['global', 'session', 'message'], placementBindings: ['composer.slash', 'commandPalette', 'message.menu'] });
+        const key = `${pluginId}/${id}`;
+        const machineAction = { ...fixture.action, slash: { tokens: ['/refresh'] } };
+        const machine = { ...fixture.projection, actionsById: { [key]: machineAction } };
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            schemaVersion: 2, id: pluginId, version: '1.2.3', displayName: 'Client Actions', runtime: { apiVersion: 1 },
+            contributes: { actions: [{ id, title: machineAction.title, scopes: machineAction.scopes, surfaces: machineAction.surfaces,
+                placementBindings: machineAction.placementBindings, slash: machineAction.slash, dangerLevel: machineAction.dangerLevel,
+                execution: machineAction.execution }] },
+        });
+        const { host } = snapshot([]);
+        let projection: PluginUiProjectionModel = machine;
+        const controller = createPluginContributedActionController({ resolveCurrent: () => ({
+            host: { ...host, messageActionReference: { v: 1, sessionId: SESSION_ID,
+                messageId: message.messageId, observedRevision: message.observedRevision } },
+            pluginUiProjection: projection,
+            pluginProjectionById: buildV2PluginProjectionById({
+                generation: projection.generation, installedPackagesById: projection.installedPackagesById,
+                actionsById: projection.actionsById, resourcesById: projection.resourcesById,
+            }),
+            resolveContributedAction: createPluginUiProjectedActionResolver(projection.actionsById),
+        }) });
+        storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({
+            v: 1, actions: { [`${pluginId}/actions/${id}`]: { approvalRequiredSurfaces: ['ui'] } },
+        }) } }));
+        const reviewing = Promise.withResolvers<() => void>();
+        vi.mocked(Modal.show).mockImplementationOnce(({ props }) => {
+            const confirm = props?.onConfirm;
+            if (typeof confirm !== 'function') throw new Error('Expected confirmation');
+            reviewing.resolve(() => confirm());
+            return 'message-confirmation';
+        });
+        await fixture.composition.unload();
+        try {
+            await fixture.composition.reconcile([fixture.activation]);
+            const [entry] = controller.list({ placement: 'message.menu', scope: 'message' });
+            if (!entry) throw new Error('Expected the Machine message Action');
+            const pending = controller.open(entry);
+            const confirm = await Promise.race([reviewing.promise, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
+            expect(received).toEqual([]);
+
+            const account = createPluginAccountAvailabilityReader({
+                scope: STABLE_ACCOUNT_LIFETIME.scope,
+                snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] },
+                hostBundledUi: [{ pluginId, pluginVersion: manifest.version, displayName: 'Client Actions',
+                    packageName: '@acme/client-actions', normalizedManifest: manifest, artifactGraphs: [CLIENT_REGISTERED_ARTIFACT_GRAPH],
+                    entriesById: {} }],
+            }).readAccountUiProjection();
+            if (!account) throw new Error('Expected the bundled Account projection');
+            const [bundle] = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection: account }, platform: 'web' });
+            if (!bundle) throw new Error('Expected the Account executable');
+            await fixture.composition.reconcile([fixture.activation, { ...fixture.activation, occurrenceId: bundle.occurrenceId,
+                executionOrigin: bundle.executionOrigin, authority: bundle.authority, contributes: bundle.contributes }]);
+            projection = account;
+            expect(controller.list({ placement: 'message.menu', scope: 'message' })).toHaveLength(1);
+            confirm();
+            const result = await pending;
+            expect(result.kind === 'direct' && result.outcome).toEqual({ ok: true, result: { opened: true } });
+            expect(received).toEqual([message]);
         } finally {
             await fixture.composition.unload();
         }
