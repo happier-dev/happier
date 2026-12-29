@@ -511,6 +511,78 @@ it('keeps a native command open after the answer', async () => withCodexEngine(a
   } finally { await conversation.dispose(); }
 }));
 
+describe.each([
+  ['Session', openSession, 'cancelled'],
+  ['background Run', startRun, 'failed'],
+] as const)('early Codex Stop for a %s', (_surface, start, disconnectedOutcome) => {
+  const openBeforeNativeStart = async (engine: Parameters<Parameters<typeof withCodexEngine>[0]>[0]) => {
+    const started = Promise.withResolvers<void>();
+    engine.vendor.holdNextTurnStarted(started.promise);
+    const acknowledged = Promise.withResolvers<void>();
+    const conversation = await start(withRuntimeObserver(engine, event => {
+      if (event.kind === 'turn-agent-id-observed') acknowledged.resolve();
+    }), 'First message');
+    await acknowledged.promise;
+    await vi.waitFor(() => expect(conversation.working).toBe(true));
+    return { conversation, startNativeTurn: started.resolve };
+  };
+
+  it.each([1, 2])('sends one native interrupt after %i Stop request(s) and keeps the next message queued until the terminal receipt', async stopCount => {
+    await withCodexEngine(async engine => {
+      const { conversation, startNativeTurn } = await openBeforeNativeStart(engine);
+      try {
+        engine.vendor.holdInterruptTerminal();
+        const stops = Promise.all(Array.from({ length: stopCount }, () => conversation.stop()));
+        void stops.catch(() => undefined);
+        const next = conversation.sendWhileBusy('Next message', 'wait for turn');
+        void next.catch(() => undefined);
+        // Let the hosts dispatch Stop while the vendor still reports the thread as idle.
+        await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
+        expect(engine.vendor.stops).toBe(0);
+        startNativeTurn();
+
+        // This request follows the successful interrupt reply. The terminal receipt is still held.
+        await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/backgroundTerminals/clean')).toHaveLength(1));
+        expect(engine.vendor.stops).toBe(1);
+        expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([expect.stringContaining('First message')]);
+        expect(conversation.working).toBe(true);
+        engine.vendor.finishInterruptedTurn();
+        await stops;
+        await next;
+        await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([
+          expect.stringContaining('First message'),
+          expect.stringContaining('Next message'),
+        ]));
+        expect(engine.vendor.stops).toBe(1);
+        await engine.vendor.say('The next answer');
+        await engine.vendor.finishTurn();
+        await vi.waitFor(() => expect(conversation.shown()).toContain('The next answer'));
+      } finally {
+        startNativeTurn();
+        await conversation.dispose();
+      }
+    });
+  });
+
+  it('settles Stop when the vendor connection ends before the turn starts', async () => {
+    await withCodexEngine(async engine => {
+      const { conversation, startNativeTurn } = await openBeforeNativeStart(engine);
+      try {
+        const stop = conversation.stop();
+        void stop.catch(() => undefined);
+        await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
+        engine.vendor.endConnection();
+        await stop;
+        expect((await conversation.outcome()).status).toBe(disconnectedOutcome);
+        expect(engine.vendor.stops).toBe(0);
+      } finally {
+        startNativeTurn();
+        await conversation.dispose();
+      }
+    });
+  });
+});
+
 it.each([['Session', openSession], ['background Run', startRun]] as const)(
   'settles Stop for a %s when Codex has already finished without a terminal receipt', async (_surface, start) => {
     await withCodexEngine(async engine => {

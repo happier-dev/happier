@@ -113,7 +113,11 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   goalFailure?: Readonly<{ code: number; message: string }>;
   goalRead?: () => Record<string, unknown> | null | undefined;
   goalThreadsVisibleOnlyWhenLoaded?: boolean;
-  onTurnStart?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown>; turnId: string }>) => void | Promise<void>;
+  turnStartsOnNotification?: boolean;
+  onTurnStart?: (input: Readonly<{
+    socket: WebSocket; params: Record<string, unknown>; turnId: string;
+    emitNotification(method: string, params: Record<string, unknown>): void;
+  }>) => void | Promise<void>;
   onTurnInterrupt?: (params: Record<string, unknown>) => boolean;
   onChildTurnInterrupt?: (params: Record<string, unknown>) => { error?: { code: number; message: string } } | undefined;
   turnCompletedBeforeInterrupt?: () => boolean;
@@ -304,7 +308,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         }
         if (!options.turnStartFailure && !error) {
           const turn = { id: turnId, status: 'inProgress' };
-          turns.push(turn);
+          if (!options.turnStartsOnNotification) turns.push(turn);
           materialized = true;
           result = { turn: { ...turn, items: [] },
             ...(options.turnStartModel === undefined ? {} : { model: options.turnStartModel }) };
@@ -387,7 +391,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         socket.send(JSON.stringify({ id: message.id, ...(error ? { error } : { result }) }));
         if (message.method === 'turn/steer') options.onTurnSteerResponse?.();
       }
-      if (message.method === 'turn/start' && !error) await options.onTurnStart?.({ socket, params, turnId });
+      if (message.method === 'turn/start' && !error) await options.onTurnStart?.({ socket, params, turnId, emitNotification });
       if (message.method === 'turn/interrupt' && !error && !options.onTurnInterrupt?.(params)) {
         emitNotification('turn/completed', { threadId: params.threadId, turn: { id: params.turnId, status: 'interrupted' } });
       }

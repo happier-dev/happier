@@ -5589,6 +5589,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   it('settles an exact steer when its provider turn is interrupted with the steer reply still pending', async () => {
     const runtime = createRuntime();
     await runtime.send({ v: 1, text: 'original prompt' }, { turnId: 'host-turn-interrupted' });
+    emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
     clientState.deferNextSteer();
 
     let steerOutcome: unknown;
@@ -5775,6 +5776,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   it('interrupts the coding turn without stopping an active realtime attachment', async () => {
     const runtime = createRuntime();
     await runtime.send({ v: 1, text: 'coding turn remains separate from realtime' });
+    emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
 
     const starting = runtime.realtimeConversation.start({
       transport: { kind: 'webrtc', offerSdp: 'offer' },
@@ -5841,6 +5843,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         input: { text: 'Start a background command' },
         delivery: { kind: 'newTurn', turnId: 'running-turn' },
       });
+      emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
       const stop = session.cancel?.({ turnId: 'running-turn', reason: 'user' });
       await waitForRequestCount('turn/interrupt', 1);
       emitNotification('turn/interrupted', {
@@ -5948,18 +5951,23 @@ describe('Codex app-server temporary recoverable turn failures', () => {
 
     await expect(runtime.cancel?.({ turnId: 'stale-turn', reason: 'user' }))
       .resolves.toEqual({ status: 'notRunning' });
-    await expect(runtime.cancel?.({ turnId: 'session-turn-pre-ack', reason: 'user' }))
-      .resolves.toEqual({ status: 'requested', turnId: 'session-turn-pre-ack' });
+    const stop = runtime.cancel?.({ turnId: 'session-turn-pre-ack', reason: 'user' });
+    expect(core.isTurnInFlight()).toBe(true);
+    expect(clientState.requests.filter(request => request.method === 'turn/interrupt')).toHaveLength(0);
 
     emitNotification('turn/started', {
       threadId: 'thread-1',
       turn: { id: 'turn-cancelled-late', status: 'inProgress', items: [] },
     });
-    expect(core.isTurnInFlight()).toBe(false);
-
-    clientState.rejectNextInterruptAsAlreadyCompleted();
+    await waitForRequestCount('turn/interrupt', 1);
+    expect(core.isTurnInFlight()).toBe(true);
+    emitNotification('turn/interrupted', {
+      threadId: 'thread-1',
+      turn: { id: 'turn-cancelled-late', status: 'interrupted' },
+    });
+    await expect(stop).resolves.toEqual({ status: 'requested', turnId: 'session-turn-pre-ack' });
     clientState.resolveDeferredTurnStart('turn-cancelled-late');
-    await send.catch(() => undefined);
+    await send;
     emitNotification('item/started', {
       threadId: 'thread-1',
       turnId: 'turn-cancelled-late',
@@ -6009,6 +6017,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     runtime.events.subscribe((event) => events.push(event));
 
     await runtime.send({ v: 1, text: 'provider completes before its terminal notification' });
+    emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
     clientState.rejectNextInterruptAsAlreadyCompleted();
 
     clientState.setThreadReadResult({ thread: {
@@ -6026,6 +6035,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     const runtime = createRuntime();
     try {
       await runtime.send({ v: 1, text: 'interrupt request is refused' });
+      emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
       const refusal = createCodexAppServerRpcError({
         code: -32600, method: 'turn/interrupt', message: 'expected active turn id turn-1 but found another-turn',
       });
@@ -6045,7 +6055,8 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => events.push(event));
 
-    await runtime.send({ v: 1, text: 'provider start registration races interruption' });
+    await runtime.send({ v: 1, text: 'provider has already returned to idle' });
+    emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
     clientState.rejectNextInterruptAsAlreadyCompleted();
 
     clientState.setThreadReadResult({ thread: { id: 'thread-1', status: { type: 'idle' }, turns: [] } });
@@ -6063,6 +6074,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe(event => events.push(event));
     await runtime.send({ text: 'interrupt delivery is unknown' });
+    emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
     const failure = new Error('turn/interrupt response was lost');
     clientState.rejectNextInterruptWith(failure);
     try {

@@ -32,6 +32,9 @@ type CodexToolRequest = Parameters<SimulatedEngine['vendor']['askForTool']>[0] &
 type CodexEngine = SimulatedEngine & {
   vendor: {
     holdInterruptResponse(release: Promise<void>): void;
+    holdNextTurnStarted(release: Promise<void>): void;
+    holdInterruptTerminal(): void;
+    finishInterruptedTurn(): void;
     deferNextSteerEcho(response?: Promise<void>): Promise<void>;
     askForTool(
       request: CodexToolRequest,
@@ -67,6 +70,8 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   let recordedStop: (() => void) | undefined;
   let completedBeforeInterrupt = false;
   let interruptResponse: Promise<void> | undefined;
+  let nextTurnStarted: Promise<void> | undefined;
+  let holdInterruptTerminal = false;
   let deferredSteer: { response?: Promise<void>; sent(): void } | undefined;
   const recordedThreads = new Set<string>();
   const childModelRequests = new Map<string, { turnId: string; abort: AbortController; interruptible: boolean }>();
@@ -161,6 +166,9 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },
         get stops() { return sent('turn/interrupt').length; }, get running() { return running; },
         holdInterruptResponse(release) { interruptResponse = release; },
+        holdNextTurnStarted(release) { nextTurnStarted = release; },
+        holdInterruptTerminal() { holdInterruptTerminal = true; },
+        finishInterruptedTurn() { endTurn({ status: 'interrupted' }); },
         deferNextSteerEcho(response) {
           const sent = Promise.withResolvers<void>();
           deferredSteer = { ...(response ? { response } : {}), sent: sent.resolve };
@@ -319,7 +327,17 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       deferredSteer?.sent();
       deferredSteer = undefined;
     },
-    onTurnStart: ({ socket, params, turnId }) => { native = { socket, threadId: String(params.threadId), turnId }; },
+    turnStartsOnNotification: true,
+    async onTurnStart({ socket, params, turnId, emitNotification }) {
+      const threadId = String(params.threadId);
+      native = { socket, threadId, turnId };
+      const held = nextTurnStarted;
+      nextTurnStarted = undefined;
+      if (held) await held;
+      if (socket.readyState === socket.OPEN) {
+        emitNotification('turn/started', { threadId, turn: { id: turnId, status: 'inProgress' } });
+      }
+    },
     turnCompletedBeforeInterrupt: () => {
       const completed = completedBeforeInterrupt;
       completedBeforeInterrupt = false;
@@ -340,7 +358,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       const replay = recordedStop;
       recordedStop = undefined;
       replay?.();
-      return replay !== undefined;
+      return holdInterruptTerminal || replay !== undefined;
     },
   });
 }) satisfies (run: Parameters<WithSimulatedEngine>[0], observeThreadStart?: (params: Record<string, unknown>) => void) => Promise<void>;

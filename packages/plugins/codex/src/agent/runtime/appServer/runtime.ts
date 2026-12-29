@@ -318,6 +318,11 @@ type PendingTurn = {
     settle: (agentTurnId: string | null) => void;
   }>;
   providerStartAcknowledged: boolean;
+  nativeStarted: Readonly<{
+    promise: Promise<string>;
+    resolve: (agentTurnId: string) => void;
+  }>;
+  cancellation?: Promise<void>;
   nativePermissionPolicyKey: string | null;
   deferredTerminalNotification: Readonly<{
     method: 'turn/completed' | 'turn/interrupted';
@@ -851,6 +856,8 @@ function createPendingTurn(
   let resolve!: () => void;
   let reject!: (error: Error) => void;
   let settleAgentTurnId!: (agentTurnId: string | null) => void;
+  let resolveNativeStart!: (agentTurnId: string) => void;
+  const nativeStarted = new Promise<string>(resolve => { resolveNativeStart = resolve; });
   const promise = new Promise<void>((resolvePromise, rejectPromise) => {
     resolve = resolvePromise;
     reject = rejectPromise;
@@ -874,6 +881,7 @@ function createPendingTurn(
       settle: settleAgentTurnId,
     },
     providerStartAcknowledged: false,
+    nativeStarted: { promise: nativeStarted, resolve: resolveNativeStart },
     nativePermissionPolicyKey: null,
     deferredTerminalNotification: null,
     providerPrompt,
@@ -1172,7 +1180,6 @@ export function createCodexAppServerRuntime(
   let connectedServiceAuthApplyCount = 0;
   // Keep the existing terminal fence's original host correlation for late native tool results.
   const terminatedProviderTurnIds = new Map<string, string>();
-  const preAckCancelledTurns = new Set<PendingTurn>();
   let terminalPendingTurnFailure: Error | null = null;
   let active = false;
   let lastActivityAtMs: number | null = null;
@@ -2282,13 +2289,10 @@ export function createCodexAppServerRuntime(
 
   const adoptProviderTurnFromActivity = (
     notificationParams: unknown,
-    options: Readonly<{ allowUnownedAdoption: boolean }>,
+    options: Readonly<{ allowUnownedAdoption: boolean; nativeStarted?: true }>,
   ): PendingTurn | null => {
     const activeTurn = pendingTurn;
     const explicitNotificationThreadId = readThreadId(notificationParams);
-    if (!activeTurn && Array.from(preAckCancelledTurns).some((turn) => (
-      !explicitNotificationThreadId || turn.threadId === explicitNotificationThreadId
-    ))) return null;
     const notificationThreadId = explicitNotificationThreadId
       ?? activeTurn?.threadId
       ?? threadId;
@@ -2306,6 +2310,8 @@ export function createCodexAppServerRuntime(
     publishThreadIdentity(notificationThreadId);
 
     if (activeTurn) {
+      if (activeTurn.agentTurnId && activeTurn.agentTurnId !== agentTurnId) return null;
+      if (options.nativeStarted) activeTurn.nativeStarted.resolve(agentTurnId);
       if (!activeTurn.agentTurnId) {
         observePendingTurnAgentTurnId(activeTurn, agentTurnId);
         activeTurn.providerStartAcknowledged = true;
@@ -2314,11 +2320,8 @@ export function createCodexAppServerRuntime(
           turnId: activeTurn.sessionTurnId,
           agentTurnId,
         });
-        return activeTurn;
       }
-      if (activeTurn.agentTurnId === agentTurnId) return activeTurn;
-
-      return null;
+      return activeTurn;
     } else if (!options.allowUnownedAdoption) {
       return null;
     } else if (!explicitNotificationThreadId || explicitNotificationThreadId !== threadId) {
@@ -2342,6 +2345,8 @@ export function createCodexAppServerRuntime(
     settledPromptCache = null;
     observePendingTurnAgentTurnId(providerTurn, agentTurnId);
     providerTurn.providerStartAcknowledged = true;
+    // An attached conversation can first see a provider-owned turn mid-execution.
+    providerTurn.nativeStarted.resolve(agentTurnId);
     pendingTurn = providerTurn;
     terminalPendingTurnFailure = null;
     void providerTurn.promise.catch(() => undefined);
@@ -2838,6 +2843,7 @@ export function createCodexAppServerRuntime(
       if (childNotification) return childNotification;
       adoptProviderTurnFromActivity(notificationParams, {
         allowUnownedAdoption: true,
+        nativeStarted: true,
       });
     });
     nextClient.registerNotificationHandler('turn/completed', (notificationParams): void | Promise<void> => {
@@ -3744,23 +3750,6 @@ export function createCodexAppServerRuntime(
       nativeReadyThreadId = activeTurn.threadId;
       publishThreadIdentity(activeTurn.threadId);
       activeTurn.providerStartAcknowledged = true;
-      if (preAckCancelledTurns.has(activeTurn)) {
-        if (agentTurnId) {
-          terminatedProviderTurnIds.set(agentTurnId, activeTurn.sessionTurnId);
-          await requestCodexTurnInterrupt({
-            client: appServerClient,
-            logger: params.host.logger,
-            threadId: activeTurn.threadId,
-            turnId: agentTurnId,
-          }).catch((error: unknown) => {
-            params.host.logger.debug('Codex app-server late turn interrupt failed after cancellation', {
-              errorName: error instanceof Error ? error.name : typeof error,
-            });
-          });
-        }
-        preAckCancelledTurns.delete(activeTurn);
-        return;
-      }
       if (agentTurnId && observePendingTurnAgentTurnId(activeTurn, agentTurnId)) {
         publishRuntimeEvent({
           kind: 'turn-agent-id-observed',
@@ -3772,7 +3761,6 @@ export function createCodexAppServerRuntime(
       replayDeferredTerminalNotification(activeTurn);
       clearPendingProviderPrompt(pendingProviderPrompt);
     } catch (error) {
-      preAckCancelledTurns.delete(activeTurn);
       const classifiedFailure = createCodexAppServerTurnFailure({
             value: error,
             providerConnectionId: params.initialProviderConnectionId,
@@ -3896,13 +3884,7 @@ export function createCodexAppServerRuntime(
     });
   };
 
-  const cancelTurn = async (reason: CodexAppServerTurnCancelReason): Promise<void> => {
-    const activeTurn = pendingTurn;
-    if (!activeTurn) {
-      setActive(false);
-      return;
-    }
-    activeTurn.interruptionReason = reason;
+  const interruptPendingTurn = async (activeTurn: PendingTurn): Promise<void> => {
     if (client) {
       // Helpers have independent turns and can outlive the parent turn that launched them.
       for (const { threadId, turnId } of nativeChildren.readRunningChildren()) {
@@ -3911,25 +3893,14 @@ export function createCodexAppServerRuntime(
         });
       }
     }
-    const agentTurnId = activeTurn.agentTurnId;
-    if (!agentTurnId) {
-      preAckCancelledTurns.add(activeTurn);
-      flushAssistantReasoningProjection('abort');
-      settlePendingTurnAgentTurnIdObservation(activeTurn);
-      pendingTurn = null;
-      clearPendingHappierTitleToolNamesForTurn(activeTurn.sessionTurnId);
-      clearPendingProviderPrompt(activeTurn.providerPrompt);
-      rejectPendingProviderAcceptancesForHostTurn(
-        activeTurn.sessionTurnId,
-        new Error('Codex provider turn was cancelled before correlated user-message acceptance was observed'),
-      );
-      if (activeTurn.compaction) activeTurn.compaction.finish('cancelled');
-      else publishRuntimeEvent({ kind: 'turn-cancelled', turnId: activeTurn.sessionTurnId, reason });
-      activeTurn.resolve();
-      setActive(false);
-      return;
-    }
-    const appServerClient = await ensureClient();
+    // A turn/start reply identifies the turn. Only native start makes Stop actionable.
+    const agentTurnId = await Promise.race([
+      activeTurn.nativeStarted.promise,
+      activeTurn.promise.then(() => null, () => null),
+    ]);
+    if (!agentTurnId) return;
+    const appServerClient = client ?? await clientPromise;
+    if (!appServerClient || disposed || pendingTurn !== activeTurn || activeTurn.failureSettling) return;
     params.host.logger.debug('Codex app-server turn interrupt requested', {
       turnId: activeTurn.sessionTurnId,
       threadId: activeTurn.threadId,
@@ -3976,6 +3947,16 @@ export function createCodexAppServerRuntime(
       turnId: activeTurn.sessionTurnId,
       agentTurnId,
     });
+  };
+
+  const cancelTurn = async (reason: CodexAppServerTurnCancelReason): Promise<void> => {
+    const activeTurn = pendingTurn;
+    if (!activeTurn) {
+      setActive(false);
+      return;
+    }
+    activeTurn.interruptionReason ??= reason;
+    return activeTurn.cancellation ??= interruptPendingTurn(activeTurn);
   };
 
   const rollbackNativeConversation = async (
@@ -4086,7 +4067,6 @@ export function createCodexAppServerRuntime(
     toolEventProjector.clear();
     terminatedProviderTurnIds.clear();
     settledPromptCache = null;
-    preAckCancelledTurns.clear();
     pendingHappierTitleToolNamesByCallId.clear();
     publishedGeneratedMediaItemIds.clear();
     runtimeSubscribers.clear();

@@ -1471,6 +1471,7 @@ describe('native Codex attachment preparation', () => {
               delivery: { kind: 'newTurn', turnId: 'retry-next-turn' },
             }),
           ).resolves.toMatchObject({ status: 'admitted' });
+          emitNotification('turn/started', { threadId: 'fresh-thread', turn: { id: 'provider-turn-2' } });
           retry(connectionError, { turnId: 'provider-turn-2' });
           await vi.waitFor(() => expect(progress()).toHaveLength(attempts + 3));
           expect(progress().at(-1)).toMatchObject({
@@ -1666,6 +1667,7 @@ describe('native Codex attachment preparation', () => {
           });
           expect(host.canSteerPrompt?.()).toBe(true);
           const nativeTurn = { threadId: 'fresh-thread', turnId: 'provider-turn-1' };
+          emitNotification('turn/started', { threadId: nativeTurn.threadId, turn: { id: nativeTurn.turnId } });
           const command = { type: 'commandExecution', id: 'command-in-progress', command: 'sleep 18',
             cwd: directory, commandActions: [], source: 'agent', processId: 'process-1',
             aggregatedOutput: null, exitCode: null, durationMs: null };
