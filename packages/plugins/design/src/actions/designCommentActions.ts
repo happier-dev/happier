@@ -204,17 +204,18 @@ export function projectDesignDiscussionRead(
     ref: CanvasNodeRefV1['ref'],
     work: DesignWorkV1,
     revision: ArtifactRevisionV1,
+    canvas?: NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['threads'][number]['canvas'],
 ): { thread?: DesignCommentThread; proposals: DesignProposalReviewItem[] } {
     const rootContent = root.content;
-    if (root.seq !== 1 || !rootContent || !('kind' in rootContent) || root.messageRef.discussion.serverId !== ref.serverId) {
+    if (root.seq !== 1 || !rootContent || root.messageRef.discussion.serverId !== ref.serverId) return { proposals: [] };
+    const kind = 'kind' in rootContent ? rootContent.kind : undefined;
+    const rootTarget = 'kind' in rootContent && rootContent.kind === 'canvas_node_comment' ? rootContent.node
+        : 'kind' in rootContent && rootContent.kind === 'canvas_edit_proposal' ? rootContent.proposal.target : undefined;
+    const isThisWork = (candidate: CanvasNodeRefV1['ref']) => candidate.serverId === ref.serverId && candidate.artifactId === ref.artifactId;
+    if (rootTarget ? !isThisWork(rootTarget.ref) : kind !== undefined || !canvas || !isThisWork(canvas.ref) || !isDesignReview(root)) {
         return { proposals: [] };
     }
-    const rootTarget = rootContent.kind === 'canvas_node_comment' ? rootContent.node
-        : rootContent.kind === 'canvas_edit_proposal' ? rootContent.proposal.target : undefined;
-    if (!rootTarget) return { proposals: [] };
-    const { frameId, nodeId } = rootTarget;
-    const isThisWork = (candidate: CanvasNodeRefV1['ref']) => candidate.serverId === ref.serverId && candidate.artifactId === ref.artifactId;
-    if (!isThisWork(rootTarget.ref)) return { proposals: [] };
+    const { frameId, nodeId } = rootTarget ?? { frameId: '', nodeId: '' };
     const frame = Object.hasOwn(work.frames, frameId) ? work.frames[frameId] : undefined;
     const proposals: DesignProposalReviewItem[] = [];
     const comments: DesignCommentThread['messages'][number][] = [];
@@ -227,7 +228,7 @@ export function projectDesignDiscussionRead(
             proposals.push({
                 id: `${message.discussionId}:${message.id}`, ref: message.messageRef, target, proposer: name, createdAt: message.createdAt,
                 ...(message.producerV1?.kind === 'agent' ? { producerSessionId: message.producerV1.sessionId } : {}),
-                frameTitle: work.nodes[target.frameId]?.title ?? target.frameId, source: rootContent.kind === 'canvas_node_comment' ? 'From a Design comment' : 'Refinement',
+                frameTitle: work.nodes[target.frameId]?.title ?? target.frameId, source: kind === 'canvas_node_comment' ? 'From a Design comment' : 'Refinement',
                 currentRevision: revision, operations,
                 changes: designProposalChanges(operations, targetFrame, target.nodeId),
                 ...(rationale ? { why: rationale } : {}),
@@ -240,7 +241,7 @@ export function projectDesignDiscussionRead(
         ...(comments.length > 0 ? { thread: {
             id: root.discussionId, frameId, nodeId, where: pinned ? `${work.nodes[frameId]?.title ?? frameId} › ${designLayerName(frame, nodeId)}`
                 : work.nodes[frameId]?.title ?? 'Design',
-            ...(pinned ? {} : { unpinned: true, earlier: true }),
+            ...(pinned ? {} : { unpinned: true, ...(rootTarget ? { earlier: true } : {}) }),
             resolved: false, messages: comments, startedAt: root.createdAt, parent: root.messageRef,
             ...(pinned && isDesignReview(root) ? { reviewNote: comments.find(comment => comment.id === root.id)?.text } : {}),
         } } : {}),

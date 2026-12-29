@@ -506,6 +506,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   type ResolutionCapabilities = Pick<ReturnType<typeof DiscussionDetailsResultV1Schema.parse>['discussion']['capabilities'], 'archive' | 'restore'>;
   type Discussion = {
     first: DiscussionOpenedMessageV1;
+    canvas?: Parameters<typeof projectDesignDiscussionRead>[5];
     messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage> & { order: number }>;
     throughSeq?: number;
     /** The newest message the Discussion list has reported. */
@@ -614,7 +615,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         && !visibleMessages.some(({ row }) => row.id === adjustment.messageId)) {
       continuation = undefined;
     }
-    discussion.projection = projectDesignDiscussionRead(discussion.first, visibleMessages, ref, work, proposalRevision);
+    discussion.projection = projectDesignDiscussionRead(discussion.first, visibleMessages, ref, work, proposalRevision, discussion.canvas);
     projected = undefined;
     reportInitialProposalDisposition(discussion);
   }
@@ -628,24 +629,29 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ? { kind: 'accepted', revision: outcome.acceptedRevision } : { kind: 'declined' });
   }
 
-  function addDiscussion(first: DiscussionOpenedMessageV1, resolved: boolean, capabilities: ResolutionCapabilities, encryptionMode: Discussion['encryptionMode']) {
+  function addDiscussion(first: DiscussionOpenedMessageV1, resolved: boolean, capabilities: ResolutionCapabilities,
+    encryptionMode: Discussion['encryptionMode'], canvas?: Discussion['canvas']) {
     const existing = discussions.get(first.discussionId);
     if (existing) {
       existing.resolved = resolved;
       existing.capabilities = capabilities;
       existing.encryptionMode = encryptionMode;
+      const hasNewAnchor = canvas !== undefined && existing.canvas === undefined;
+      if (hasNewAnchor) existing.canvas = canvas;
       const previous = existing.messages.get(first.id);
       const incoming = first.docEditProposalDispositionV1;
       // A decision replaces the root in place, without changing the thread's sequence.
       if (incoming && incoming.state !== 'open' && previous?.row.docEditProposalDispositionV1?.state !== incoming.state) {
         storeMessage(existing, { ...(previous?.row ?? first), docEditProposalDispositionV1: incoming }, previous?.order);
         projectDiscussion(existing);
+      } else if (hasNewAnchor) {
+        projectDiscussion(existing);
       } else {
         projected = undefined;
       }
       return;
     }
-    const discussion: Discussion = { first, resolved, capabilities, encryptionMode, messages: new Map(), projection: { proposals: [] } };
+    const discussion: Discussion = { first, canvas, resolved, capabilities, encryptionMode, messages: new Map(), projection: { proposals: [] } };
     storeMessage(discussion, first);
     discussions.set(first.discussionId, discussion);
     projectDiscussion(discussion);
@@ -727,7 +733,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function adoptListedDiscussion(thread: NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['threads'][number]) {
-    addDiscussion(thread.first, thread.archived, thread.capabilities, thread.encryptionMode);
+    addDiscussion(thread.first, thread.archived, thread.capabilities, thread.encryptionMode, thread.canvas);
     const discussion = discussions.get(thread.first.discussionId);
     if (!discussion) return;
     if (thread.messageSeq < (discussion.listedSeq ?? 0)) return;
@@ -971,7 +977,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const first = message.seq === 1 ? message
         : (await read({ discussionId, afterSeq: 0, throughSeq: 1 })).find(row => row.seq === 1);
       if (!first?.content) throw unavailable();
-      addDiscussion(first, archivedAt !== null, capabilities, encryptionMode);
+      addDiscussion(first, archivedAt !== null, capabilities, encryptionMode, anchor.canvas);
       discussion = discussions.get(discussionId)!;
     }
     if (!retained) storeMessage(discussion, message, order);
@@ -1447,7 +1453,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const key = JSON.stringify([localId, itemEncryptionMode]);
       let prepared = preparedPosts.get(slot);
       if (prepared?.kind !== 'discussion' || prepared.key !== key) {
-        prepared = { kind: 'discussion', key, action: prepareDesignComment(commentTarget ?? nodeRef(target), draft, parent, input.serverId, localId, itemEncryptionMode) };
+        const committed = target.frameId ? undefined : DiscussionMessageRefV1Schema.safeParse(parent).data;
+        const canvas = committed && discussions.get(committed.discussion.discussionId)?.canvas;
+        const address = canvas ? { v: 1 as const, ref: canvas.ref, baseRevision: canvas.revision } : commentTarget ?? nodeRef(target);
+        prepared = { kind: 'discussion', key, action: prepareDesignComment(address, draft, parent, input.serverId, localId, itemEncryptionMode) };
         preparedPosts.set(slot, prepared);
       }
       const { action } = prepared;

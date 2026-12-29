@@ -748,14 +748,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [playTrail, setPlayTrail] = useState<readonly string[]>([]);
   const playFrameId = playTrail.at(-1) ?? null;
   const playing = playFrameId !== null && work.frames[playFrameId] !== undefined;
-  const askAgentForThread = useCallback((source?: DesignCommentThread['source']) =>
-    source === 'link' ? props.onAskLinkReviewAgent ?? props.onAskAgent : props.onAskAgent,
+  const askAgentForThread = useCallback((frameId: string | undefined, source?: DesignCommentThread['source']) =>
+    source === 'link' ? props.onAskLinkReviewAgent ?? props.onAskAgent : frameId ? props.onAskAgent : undefined,
   [props.onAskAgent, props.onAskLinkReviewAgent]);
   const commentForThread = useCallback((source?: DesignCommentThread['source']) =>
     collaboration || source === 'link' ? props.onComment : undefined, [collaboration, props.onComment]);
   const openThread = useCallback((threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number } | null, placementKey?: string, wantsAgent = canEditWork || !threadId) => {
     const source = threadId ? props.comments?.find(candidate => candidate.id === threadId)?.source : undefined;
-    const audience = chooseFeedbackAudience(wantsAgent, Boolean(askAgentForThread(source)), Boolean(commentForThread(source)));
+    const audience = chooseFeedbackAudience(wantsAgent, Boolean(askAgentForThread(frameId, source)), Boolean(commentForThread(source)));
     setThread(current => {
       if (current && current.threadId === threadId && current.frameId === frameId && current.nodeId === nodeId) {
         return { ...current, at, placementKey };
@@ -1717,7 +1717,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   );
 
   const openedThread = thread?.threadId ? comments.find((candidate) => candidate.id === thread.threadId) ?? null : null;
-  const askThreadAgent = askAgentForThread(openedThread?.source);
+  const askThreadAgent = askAgentForThread(thread?.frameId, openedThread?.source);
   const commentOnThread = commentForThread(openedThread?.source);
   function askAboutSelection(frameId: string, nodeId: string) {
     const existing = collaboration ? comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId) : undefined;
@@ -1756,7 +1756,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       expressionHost={props.expressionHost}
       itemEncryptionMode={props.commentItemEncryptionMode} accountEncryptionMode={props.commentAccountEncryptionMode}
       draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.threadId)}
-      readCommentTarget={() => props.readCommentTarget?.({ frameId: thread.frameId, nodeId: thread.nodeId })}
+      readCommentTarget={() => thread.frameId ? props.readCommentTarget?.({ frameId: thread.frameId, nodeId: thread.nodeId }) : undefined}
       onReply={async (draft, itemEncryptionMode, linkReplyTo, localId, commentTarget) => {
         const target = { frameId: thread.frameId, nodeId: thread.nodeId };
         const parent = openedThread?.parent ?? null;

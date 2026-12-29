@@ -26,7 +26,7 @@ import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happie
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { DESIGN_ACTION_IDS, designActionName } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
@@ -477,6 +477,108 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Settled.');
         expect(commentsTab()).toBe('Comments 2');
         expect([...host.querySelectorAll('[aria-label="Discussion state"] button')].map(button => button.textContent)).toEqual(['Open 1', 'Resolved 1']);
+    });
+
+    it('can reply to, resolve and reopen an unpinned Work-level Design review', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'general-review';
+        const firstMessage = {
+            id: 'review', seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+            producerV1: { v: 1, kind: 'workflow', runId: 'panel-run', invocationRecordId: 'summary',
+                invocationAttempt: '1', execution: { kind: 'action', actionId: `${DESIGN_PLUGIN_ID}/actions/${DESIGN_ACTION_IDS.panelSummary}` }, outcome: 'answer' },
+            mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: ref.serverId, discussionId }, messageId: 'review' },
+            content: { v: 1, parts: [{ t: 'text', text: 'Consider the overall flow.' }] },
+        };
+        const secondMessage = { ...firstMessage, id: 'reply', seq: 2, producerV1: null,
+            content: { v: 1, parts: [{ t: 'text', text: 'I will revise the flow.' }] },
+            messageRef: { ...firstMessage.messageRef, messageId: 'reply' } };
+        const messages: (typeof firstMessage | typeof secondMessage)[] = [firstMessage];
+        const frame = Object.values(work.frames)[0]!;
+        const rootNote = (id: string, text: string) => ({
+            ...firstMessage, discussionId: id,
+            messageRef: { ...firstMessage.messageRef, discussion: { serverId: ref.serverId, discussionId: id } },
+            content: { v: 1 as const, parts: [{ t: 'text' as const, text }] },
+        });
+        // Publication already falls back to a plain canvas root for an unknown layer.
+        const badAnchor = rootNote('unknown-layer', 'Check the information hierarchy.');
+        const anchored = rootNote('layer-review', 'Check the heading.');
+        const pinnedContent = { kind: 'canvas_node_comment', content: anchored.content,
+            node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId, frameRevision: frame.frameRevision, nodeId: frame.layerTree.roots[0] } };
+        let archivedAt: number | null = null;
+        const summary = () => ({
+            id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+            anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+            creationLocalId: null, messageSeq: messages.length, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+            recentAuthorAccountIds: [], archivedAt, capabilities: { postMessages: archivedAt === null, rename: true,
+                archive: archivedAt === null, restore: archivedAt !== null, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+            latestMessage: { id: messages.at(-1)!.id, seq: messages.length, localId: null, authorAccountId: 'designer',
+                accountActor: null, producerV1: messages.at(-1)!.producerV1, createdAt: 1 },
+        });
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
+            if (id === 'discussion.list') {
+                const archived = DiscussionListQueryV1Schema.parse(value).state === 'archived';
+                const general = archived === (archivedAt !== null) ? [{ ...summary(), firstMessage }] : [];
+                const other = archived ? [] : [
+                    { ...summary(), id: badAnchor.discussionId, messageSeq: 1, archivedAt: null, firstMessage: badAnchor },
+                    { ...summary(), id: anchored.discussionId, messageSeq: 1, archivedAt: null, firstMessage: { ...anchored, content: pinnedContent } },
+                ];
+                return { ...emptyDiscussions, discussions: [...general, ...other] };
+            }
+            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages,
+                hasMoreOlder: false, messageSeq: messages.length, incomplete: false };
+            if (id === 'discussion.reply') {
+                expect(DiscussionReplyInputV1Schema.parse(value)).toMatchObject({ discussionId, replyTarget: { kind: 'message', messageId: 'review' },
+                    content: secondMessage.content });
+                messages.push(secondMessage);
+                return { v: 1, serverId: 'home', messageSeq: messages.length, message: secondMessage };
+            }
+            if (id === 'discussion.archive' || id === 'discussion.restore') {
+                archivedAt = id === 'discussion.archive' ? 20 : null;
+                return { v: 1, serverId: 'home', discussion: summary() };
+            }
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [] };
+            throw new Error(id);
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, executeAction, onStatus() {} }); });
+        const click = async (label: string) => {
+            const button = [...host.querySelectorAll<HTMLButtonElement>('button')]
+                .find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim())?.startsWith(label));
+            expect(button, label).toBeDefined();
+            await act(async () => button!.click());
+        };
+        const row = (text = 'Consider the overall flow.') => [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
+            .find(button => button.textContent?.includes(text));
+        await click('Comments');
+        await vi.waitFor(() => expect(row()).toBeDefined());
+        expect(row('Check the information hierarchy.')).toBeDefined();
+        expect(row('Check the heading.')).toBeDefined();
+        expect(host.querySelectorAll('.dce-pin')).toHaveLength(1);
+        await act(async () => row()!.click());
+        const composer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea');
+        expect(composer).not.toBeNull();
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'I will revise the flow.');
+            composer!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await click('Send');
+        await vi.waitFor(() => expect(host.querySelector('.dce-thread')?.textContent).toContain('I will revise the flow.'));
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Resolve"]')?.click());
+        await click('Resolved');
+        await vi.waitFor(() => expect(row()?.textContent).toContain('Consider the overall flow.'));
+        await act(async () => row()!.click());
+        await click('Reopen discussion');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-cms [aria-label="Discussion state"] button:first-child')?.click());
+        await vi.waitFor(() => expect(row()?.textContent).toContain('Consider the overall flow.'));
+        expect(host.querySelectorAll('.dce-pin')).toHaveLength(1);
     });
 
     it.each([true, false])('retrieves resolved discussions and follows the owner restore capability (%s)', async canRestore => {
