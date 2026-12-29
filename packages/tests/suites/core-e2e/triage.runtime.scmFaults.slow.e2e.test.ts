@@ -15,6 +15,7 @@ import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openPr
 import {
   TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1,
   TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageReadConfiguredSourceInstancesResultV1Schema,
+  TriageConfiguredSourceCredentialInstanceV1Schema, type TriageConfiguredSourceCredentialInstanceV1,
   TriageSourceAdministrationActionResultV1Schema, type TriageSourceInstanceDraftV1,
 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_PLUGIN_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../../../plugins/scm-github/src/observations/githubProviderContracts';
@@ -62,6 +63,7 @@ let client: Awaited<ReturnType<typeof connectUiActionClient>> | undefined;
 let owner: Awaited<ReturnType<NonNullable<typeof fixture>['createAccount']>>;
 let machine: Awaited<ReturnType<NonNullable<typeof fixture>['enrollDaemon']>>;
 let restoreConfirmation: (() => void) | undefined;
+let githubInstance: TriageConfiguredSourceCredentialInstanceV1 | undefined;
 let firstWriteSeen = createDeferred<void>();
 let releaseFirstWrite = createDeferred<void>();
 let holdFirstWrite = false;
@@ -94,6 +96,34 @@ function answerLossPreload() {
     undici.fetch = wrap(undici.fetch);
   `;
   return `data:text/javascript;base64,${Buffer.from(script).toString('base64')}`;
+}
+
+async function configureGitHubSource(configuredClient: Awaited<ReturnType<typeof connectUiTriageActionClient>>) {
+  const context = () => ({ surface: 'ui' as const, authority: 'present_user' as const,
+    actionCaller: { kind: 'host' as const }, serverId: configuredClient.serverId });
+  const token = encodeGithubTriageConfiguration({ v: 1, selection: { kind: 'selected', unitIds: ['octo-org/example-tools'] } });
+  if (token === null) throw new Error('Publication fixture configuration could not encode');
+  const draft: TriageSourceInstanceDraftV1 = { v: 1,
+    binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, source: 'native', service: GITHUB_CONNECTED_ACCOUNT_SERVICE },
+    localInstanceKey: GITHUB_TRIAGE_LOCAL_INSTANCE_KEY_V1, keyStability: GITHUB_TRIAGE_INSTANCE_KEY_STABILITY_V1,
+    configuration: { v: 1, token }, locator: { v: 1, displayLabel: 'SCM publication faults' } };
+  const created = await configuredClient.executeConfirmed('action.invoke', { action: {
+    pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1 },
+    input: { v: 1, kind: 'create', source, draft } }, context());
+  expect(created).toMatchObject({ ok: true });
+  if (!created.ok) throw new Error(`Configured source create failed (${created.errorCode})`);
+  const createdSource = TriageSourceAdministrationActionResultV1Schema.parse(created.result);
+  if (createdSource.kind !== 'active') throw new Error(`Configured source unavailable (${createdSource.kind})`);
+  const read = await configuredClient.execute('action.invoke', { action: {
+    pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1 },
+    input: { v: 1, source } }, context());
+  if (!read.ok) throw new Error(`Configured source read failed (${read.errorCode})`);
+  const configured = TriageReadConfiguredSourceInstancesResultV1Schema.parse(read.result);
+  if (configured.kind !== 'read') throw new Error(`Configured source read unavailable (${configured.kind})`);
+  // This GitHub source signs in with the computer's own GitHub credential, not with a connected account.
+  return TriageConfiguredSourceCredentialInstanceV1Schema.parse(
+    configured.instances.find(row => row.configured.instance.sourceInstanceId === createdSource.sourceInstanceId)?.configured,
+  );
 }
 
 beforeAll(async () => {
@@ -173,6 +203,7 @@ beforeAll(async () => {
     SSL_CERT_FILE: github.caCertPath,
   } });
   await initGitRepo({ repoDir: machine.workspaceDir });
+  restoreConfirmation = installPersonTransientConfirmationBoundary();
 }, 0);
 
 afterAll(async () => {
@@ -183,6 +214,85 @@ afterAll(async () => {
   }
   restoreConfirmation?.();
   if (failures.length) throw new AggregateError(failures, 'SCM publication fault cleanup failed');
+});
+
+it('starts and lists Workflows from a GitHub issue and pull request', async () => {
+  const configuredClient = await connectUiTriageActionClient({
+    serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
+    additionalPlugins: [{ packageName: githubPackage.name, manifest: githubManifest, activate: activateGithub }],
+  });
+  const context = () => ({ surface: 'ui' as const, authority: 'present_user' as const,
+    actionCaller: { kind: 'host' as const }, serverId: configuredClient.serverId });
+  const workflowSubject = { source, kindId: 'pull-request', collisionScope: 'github:8815', entryId: '1284' };
+  const subjectListInput = { subject: workflowSubject, includeActiveWaits: true };
+  try {
+    const sourceInstance = githubInstance ??= await configureGitHubSource(configuredClient);
+    await waitFor(() => configuredClient.isAccountReady() && configuredClient.isMachineControlReady(machine.target.machineId));
+    await configuredClient.waitForPluginAccountAvailability();
+    const projectContext = () => ({ ...context(), serverIdentityId: fixture!.serverId, actionRequestId: randomUUID(),
+      defaultSessionMachineId: machine.target.machineId });
+    const opened = await configuredClient.executeConfirmed('projects.open', { ...machine.target,
+      source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' },
+    }, { ...projectContext(), externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
+    if (!opened.ok) throw new Error(`Triage Workflow Project open failed (${opened.errorCode})`);
+    const project = OpenProjectResultV1Schema.parse(opened.result);
+    if (project.kind !== 'opened') throw new Error(`Triage Workflow Project unavailable (${project.kind})`);
+    const startSubjectRun = (runId: string, sourceInstanceId: string, entryRef = workflowSubject) => configuredClient.executeConfirmed('workflow.run.start', {
+      runId,
+      executionTarget: { kind: 'detached_run' },
+      source: { kind: 'inline', definition: { version: 1, blocks: [{
+        kind: 'wait', id: 'release-review', document: { text: 'Is this ready for review?', references: [], attachments: [] },
+      }] } },
+      subject: { entryRef, sourceInstanceId,
+        lastKnownLocator: { v: 1, routingToken: 'octo-org/example-tools' } },
+    }, { ...projectContext(), externalActionTarget: {
+      kind: 'machine', machineId: machine.target.machineId,
+      project: { machineId: machine.target.machineId, directory: machine.workspaceDir, workspaceRefId: project.workspace.workspaceId },
+    } });
+    const unadmittedRunId = randomUUID();
+    const unadmitted = await startSubjectRun(unadmittedRunId, randomUUID());
+    expect(unadmitted, JSON.stringify(unadmitted)).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+    const linkedRunId = randomUUID();
+    const linkedRun = await startSubjectRun(linkedRunId, sourceInstance.instance.sourceInstanceId);
+    expect(linkedRun, JSON.stringify(linkedRun)).toMatchObject({ ok: true });
+    if (!linkedRun.ok) throw new Error(`Triage Workflow Start failed (${linkedRun.errorCode})`);
+    expect(WorkflowRunStartResultV1Schema.parse(linkedRun.result).run.id).toBe(linkedRunId);
+    await waitFor(async () => {
+      const listed = await configuredClient.execute('workflow.run.list', subjectListInput,
+        { ...context(), serverIdentityId: fixture!.serverId });
+      if (!listed.ok) throw new Error(`Triage Workflow list failed (${listed.errorCode})`);
+      const page = WorkflowRunListResultV1Schema.parse(listed.result);
+      expect(page.runs.map(run => run.id)).toEqual([linkedRunId]);
+      return page.activeWaits?.some(wait => wait.index.runId === linkedRunId && wait.index.lifecycle === 'waiting_for_review') === true;
+    }, { context: 'the admitted pull request’s Workflow Run and its parked Wait are visible' });
+    const issueSubject = { source, ...localRef };
+    const issueRunId = randomUUID();
+    const issueRun = await startSubjectRun(issueRunId, sourceInstance.instance.sourceInstanceId, issueSubject);
+    expect(issueRun, JSON.stringify(issueRun)).toMatchObject({ ok: true });
+    if (!issueRun.ok) throw new Error(`Issue Workflow Start failed (${issueRun.errorCode})`);
+    expect(WorkflowRunStartResultV1Schema.parse(issueRun.result)).toMatchObject({
+      admission: 'created', run: { id: issueRunId, machineId: machine.target.machineId },
+    });
+    const issueRuns = await configuredClient.execute('workflow.run.list', { subject: issueSubject },
+      { ...context(), serverIdentityId: fixture!.serverId });
+    if (!issueRuns.ok) throw new Error(`Issue Workflow list failed (${issueRuns.errorCode})`);
+    expect(WorkflowRunListResultV1Schema.parse(issueRuns.result).runs.map(run => run.id)).toEqual([issueRunId]);
+  } finally {
+    await configuredClient.close();
+  }
+  const peer = await fixture!.createAccount('independent PR viewer');
+  const peerClient = await connectUiPersonActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: peer.auth.accountSigningSeed });
+  try {
+    await waitFor(() => peerClient.isAccountReady());
+    const listed = await peerClient.execute('workflow.run.list', subjectListInput, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: peerClient.serverId, serverIdentityId: fixture!.serverId,
+    });
+    if (!listed.ok) throw new Error(`Peer Workflow list failed (${listed.errorCode})`);
+    expect(WorkflowRunListResultV1Schema.parse(listed.result)).toMatchObject({ runs: [], activeWaits: [] });
+  } finally {
+    await peerClient.close();
+  }
 });
 
 it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment identity, and reconciles a lost answer without retry', async () => {
@@ -214,7 +324,6 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
       import('../../../plugins/scm-azure-devops/src/triage/mutations/contracts'), import('../../../plugins/scm-azure-devops/src/triage/fixtures/connectionData.json'),
       import('../../../plugins/scm-azure-devops/src/triage/fixtures/projects.page1.json'), import('../../../plugins/scm-azure-devops/src/triage/fixtures/pullRequests.authored.page1.json'),
     ]);
-  restoreConfirmation = installPersonTransientConfirmationBoundary();
   const configuredClient = await connectUiTriageActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
     additionalPlugins: [{ packageName: githubPackage.name, manifest: githubManifest, activate: activateGithub },
       { packageName: gitlabPackage.name, manifest: GITLAB_PLUGIN.manifest, activate: activateGitlab },
@@ -223,28 +332,7 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
   client = configuredClient;
   const context = () => ({ surface: 'ui' as const, authority: 'present_user' as const,
     actionCaller: { kind: 'host' as const }, serverId: client!.serverId });
-  const token = encodeGithubTriageConfiguration({ v: 1, selection: { kind: 'selected', unitIds: ['octo-org/example-tools'] } });
-  if (token === null) throw new Error('Publication fixture configuration could not encode');
-  const draft: TriageSourceInstanceDraftV1 = { v: 1,
-    binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, source: 'native', service: GITHUB_CONNECTED_ACCOUNT_SERVICE },
-    localInstanceKey: GITHUB_TRIAGE_LOCAL_INSTANCE_KEY_V1, keyStability: GITHUB_TRIAGE_INSTANCE_KEY_STABILITY_V1,
-    configuration: { v: 1, token }, locator: { v: 1, displayLabel: 'SCM publication faults' } };
-  const created = await configuredClient.executeConfirmed('action.invoke', { action: {
-    pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1 },
-    input: { v: 1, kind: 'create', source, draft } }, context());
-  expect(created).toMatchObject({ ok: true });
-  if (!created.ok) throw new Error(`Configured source create failed (${created.errorCode})`);
-  const createdSource = TriageSourceAdministrationActionResultV1Schema.parse(created.result);
-  if (createdSource.kind !== 'active') throw new Error(`Configured source unavailable (${createdSource.kind})`);
-  const read = await configuredClient.execute('action.invoke', { action: {
-    pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1 },
-    input: { v: 1, source } }, context());
-  if (!read.ok) throw new Error(`Configured source read failed (${read.errorCode})`);
-  const configured = TriageReadConfiguredSourceInstancesResultV1Schema.parse(read.result);
-  if (configured.kind !== 'read') throw new Error(`Configured source read unavailable (${configured.kind})`);
-  const instance = TriageConfiguredSourceConnectedAccountInstanceV1Schema.parse(
-    configured.instances.find(row => row.configured.instance.sourceInstanceId === createdSource.sourceInstanceId)?.configured,
-  );
+  const instance = githubInstance ??= await configureGitHubSource(configuredClient);
   const defaultReads = () => github!.entries().filter(row => row.method === 'POST' && row.path === '/graphql'
     && row.body.includes('viewerMergeHeadlineText'));
   const mergeWrites = () => github!.entries().filter(row => row.method === 'PUT' && row.path === `${mergePath}/merge`);
@@ -256,44 +344,6 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
   const prepareAction = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview };
   await waitFor(() => configuredClient.isAccountReady() && configuredClient.isMachineControlReady(machine.target.machineId));
   await configuredClient.waitForPluginAccountAvailability();
-  const projectContext = () => ({ ...context(), serverIdentityId: fixture!.serverId, actionRequestId: randomUUID(),
-    defaultSessionMachineId: machine.target.machineId });
-  const opened = await configuredClient.executeConfirmed('projects.open', { ...machine.target,
-    source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' },
-  }, { ...projectContext(), externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
-  if (!opened.ok) throw new Error(`Triage Workflow Project open failed (${opened.errorCode})`);
-  const project = OpenProjectResultV1Schema.parse(opened.result);
-  if (project.kind !== 'opened') throw new Error(`Triage Workflow Project unavailable (${project.kind})`);
-  const workflowSubject = { source, ...mergeOperand.localRef };
-  const startSubjectRun = (runId: string, sourceInstanceId: string) => configuredClient.executeConfirmed('workflow.run.start', {
-    runId,
-    executionTarget: { kind: 'detached_run' },
-    source: { kind: 'inline', definition: { version: 1, blocks: [{
-      kind: 'wait', id: 'release-review', document: { text: 'Is this pull request ready?', references: [], attachments: [] },
-    }] } },
-    subject: { entryRef: workflowSubject, sourceInstanceId,
-      lastKnownLocator: { v: 1, routingToken: mergeOperand.routingToken } },
-  }, { ...projectContext(), externalActionTarget: {
-    kind: 'machine', machineId: machine.target.machineId,
-    project: { machineId: machine.target.machineId, directory: machine.workspaceDir, workspaceRefId: project.workspace.workspaceId },
-  } });
-  const unadmittedRunId = randomUUID();
-  const unadmitted = await startSubjectRun(unadmittedRunId, randomUUID());
-  expect(unadmitted, JSON.stringify(unadmitted)).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
-  const linkedRunId = randomUUID();
-  const linkedRun = await startSubjectRun(linkedRunId, instance.instance.sourceInstanceId);
-  expect(linkedRun, JSON.stringify(linkedRun)).toMatchObject({ ok: true });
-  if (!linkedRun.ok) throw new Error(`Triage Workflow Start failed (${linkedRun.errorCode})`);
-  expect(WorkflowRunStartResultV1Schema.parse(linkedRun.result).run.id).toBe(linkedRunId);
-  const subjectListInput = { subject: workflowSubject, includeActiveWaits: true };
-  await waitFor(async () => {
-    const listed = await configuredClient.execute('workflow.run.list', subjectListInput,
-      { ...context(), serverIdentityId: fixture!.serverId });
-    if (!listed.ok) throw new Error(`Triage Workflow list failed (${listed.errorCode})`);
-    const page = WorkflowRunListResultV1Schema.parse(listed.result);
-    expect(page.runs.map(run => run.id)).toEqual([linkedRunId]);
-    return page.activeWaits?.some(wait => wait.index.runId === linkedRunId && wait.index.lifecycle === 'waiting_for_review') === true;
-  }, { context: 'the admitted pull request’s Workflow Run and its parked Wait are visible' });
   const preparation = await configuredClient.execute('action.invoke', {
     action: prepareAction, input: { ...mergeOperand, prepareMergeMessage: true },
   }, { ...context(), defaultSessionMachineId: machine.target.machineId });
@@ -308,17 +358,6 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
   ]);
   expect(mergeWrites()).toHaveLength(0);
   await configuredClient.close();
-  const peer = await fixture!.createAccount('independent PR viewer');
-  const peerClient = await connectUiPersonActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: peer.auth.accountSigningSeed });
-  try {
-    await waitFor(() => peerClient.isAccountReady());
-    const listed = await peerClient.execute('workflow.run.list', subjectListInput,
-      { ...context(), serverId: peerClient.serverId, serverIdentityId: fixture!.serverId });
-    if (!listed.ok) throw new Error(`Peer Workflow list failed (${listed.errorCode})`);
-    expect(WorkflowRunListResultV1Schema.parse(listed.result)).toMatchObject({ runs: [], activeWaits: [] });
-  } finally {
-    await peerClient.close();
-  }
   const mergeAction = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge };
   const mergeClient = await connectUiPersonActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
     presentedMachineAction: { action: mergeAction, target: machineActionTarget } });

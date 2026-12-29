@@ -11,6 +11,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessRes
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
@@ -22,9 +23,11 @@ import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schem
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../plugins/triage/src/internalTasks/configuration';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
@@ -152,6 +155,16 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
   if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  const createGuestTaskSubject = async () => {
+    const task = InternalTaskMutationOutputSchema.parse(await accept(guest, 'tasks.internal.create', {
+      fields: { title: 'Review the guest’s Triage task' },
+    }));
+    if (task.status !== 'applied') throw new Error(`Guest Task creation: ${task.status}`);
+    const taskInstance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance;
+    return { entryRef: { source: taskInstance.source, ...internalTaskLocalRefV1(task.todo.id, accountIdOf(guest)) },
+      sourceInstanceId: taskInstance.sourceInstanceId, sourceInstanceRowId: INTERNAL_TASK_SOURCE_RECORD_V1.rowId };
+  };
+  const subject = mode === 'plain' ? await createGuestTaskSubject() : undefined;
   // Everybody has accounts at the same AI service, and the guest has two, so a mix-up shows.
   const [guestAccount, otherGuestAccount, ownerAccount] = [await connectAccount(guest), await connectAccount(guest), await connectAccount(owner)];
   const { machineId } = machine.target;
@@ -182,8 +195,10 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   const pause = { kind: 'wait', id: 'pause', document: document('Continue when you are ready') };
   const echoed = async (text: string) => fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(text)));
   const sessionsOf = (detail: string) => [...new Set([...detail.matchAll(/"sessionId":"([^"]+)"/gu)].map(match => match[1]!))];
-  const startToPause = async (execute: Execute, blocks: readonly unknown[], text: string) => {
-    const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', startInput(blocks)));
+  const startToPause = async (execute: Execute, blocks: readonly unknown[], text: string, fromSubject?: typeof subject) => {
+    const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', {
+      ...startInput(blocks), ...(fromSubject ? { subject: fromSubject } : {}),
+    }));
     const paused = await settle(execute, run.id, 'attention');
     expect(paused.observed, paused.detail).toMatchObject({ observation: 'needs_attention' });
     const gate = (await invocations(execute, run.id)).find(row => row.progress.invocationPath.blockId === 'pause');
@@ -201,7 +216,7 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
 
   const { runId, sessionId } = await guest.withPersonActionClient(async execute => {
     const run = await startToPause(execute, [step('first', first, fresh, guestAccount.choice), pause,
-      step('second', second, { kind: 'from_step', producer: { blockId: 'first', scope: { kind: 'current' } } })], first);
+      step('second', second, { kind: 'from_step', producer: { blockId: 'first', scope: { kind: 'current' } } })], first, subject);
     expect(run.sessionIds).toHaveLength(1);
     const sessionId = run.sessionIds[0]!;
     expect(storedSession(sessionId)).toEqual({ accountId: accountIdOf(guest), keyCopy: mode === 'encrypted' ? 2 : null });
@@ -323,8 +338,10 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
       expect(await person.executeAsPerson('workflow.run.get', { runId }, onMachine)).toMatchObject({ ok: false });
       expect(await person.executeAsPerson('session.transcript.get', { sessionId })).toMatchObject({ ok: false });
     }
-    expect(await stranger.executeAsPerson('workflow.run.start', startInput([
-      { kind: 'step', id: 'stranger', document: document('No access'), input: [], result: { kind: 'text' } }]), onMachine)).toMatchObject({ ok: false });
+    expect(await stranger.executeAsPerson('workflow.run.start', {
+      ...startInput([{ kind: 'step', id: 'stranger', document: document('No access'), input: [], result: { kind: 'text' } }]),
+      ...(subject === undefined ? {} : { subject }),
+    }, onMachine)).toMatchObject({ ok: false });
   });
 
   await part('accounts and keys', async () => {
