@@ -116,6 +116,21 @@ describe('Slider', () => {
         expect(onValueChange).toHaveBeenCalledExactlyOnceWith(1.5);
     });
 
+    it.each([3.2, 3.7])('can reach an off-step maximum of %s by keyboard and drag', async (max) => {
+        const { screen, slider, onValueChange } = await renderSlider({ value: 1, max });
+        act(() => slider.props.onKeyDown(key('End')));
+        expect(onValueChange).toHaveBeenLastCalledWith(max);
+
+        const track = screen.findByTestId('slider-track')!;
+        await act(async () => {
+            invokeTestInstanceHandler(track, 'onLayout', { nativeEvent: { layout: { width: 100 } } });
+            invokeTestInstanceHandler(track, 'onResponderGrant', { nativeEvent: { locationX: 100, pageX: 100 } });
+        });
+        expect(screen.findByTestId('slider')!.props.accessibilityValue.now).toBe(max);
+        await act(async () => invokeTestInstanceHandler(track, 'onResponderRelease'));
+        expect(onValueChange).toHaveBeenLastCalledWith(max);
+    });
+
     it('ignores input while disabled', async () => {
         const { slider, onValueChange } = await renderSlider({ disabled: true });
 

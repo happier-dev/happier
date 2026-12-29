@@ -20,6 +20,22 @@ afterEach(async () => {
 });
 
 describe('Slider web value semantics', () => {
+    it('takes one grid step in either direction between the last step and an off-grid endpoint', async () => {
+        function SeekControl() {
+            const [value, setValue] = React.useState(1);
+            return <Slider value={value} min={0} max={3.2} step={1} onValueChange={setValue} accessibilityLabel="Seek" />;
+        }
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+        await act(async () => root!.render(<SeekControl />));
+        const slider = container.querySelector<HTMLElement>('[role="slider"]')!;
+        for (const [key, value] of [['End', '3.2'], ['ArrowLeft', '3'], ['ArrowRight', '3.2']] as const) {
+            await act(async () => slider.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+            expect(slider.getAttribute('aria-valuenow')).toBe(value);
+        }
+    });
+
     it('announces its range and updates its current value after keyboard input', async () => {
         function TextSizeControl() {
             const [value, setValue] = React.useState(3);

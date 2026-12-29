@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { snapToStep, stepSliderValue } from './sliderValues';
 import { webSliderInput } from './webSliderInput';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useItemRowAccessibleName } from '@/components/ui/lists/ItemRowAccessibleName';
@@ -44,18 +45,6 @@ const { trackHeightPx, thumbSizePx, thumbRingWidthPx, trackHitHeightPx, disabled
 const TRACK_FRAME_STYLE = { height: trackHitHeightPx } as const;
 /** The track scrubs along its own width; the hit area extends above and below only. */
 const TRACK_HIT_REACH = { left: 0, right: 0 } as const;
-
-function stepDecimals(step: number): number {
-    const text = String(step);
-    const dot = text.indexOf('.');
-    return dot === -1 ? 0 : text.length - dot - 1;
-}
-
-function snapToStep(raw: number, min: number, max: number, step: number): number {
-    const clamped = Math.min(max, Math.max(min, raw));
-    const snapped = min + Math.round((clamped - min) / step) * step;
-    return Number(Math.min(max, Math.max(min, snapped)).toFixed(stepDecimals(step)));
-}
 
 function readFinite(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -99,7 +88,8 @@ export function Slider(props: SliderProps) {
     const previewAtX = React.useCallback((x: number) => {
         const width = trackWidthRef.current;
         if (width <= 0 || !gesture.current) return;
-        const next = snapToStep(min + Math.min(1, Math.max(0, x / width)) * (max - min), min, max, step);
+        const raw = x >= width ? max : min + Math.max(0, x / width) * (max - min);
+        const next = snapToStep(raw, min, max, step);
         if (gesture.current.value === next) return;
         gesture.current.value = next;
         valueRef.current = next;
@@ -159,9 +149,10 @@ export function Slider(props: SliderProps) {
 
     const handleAccessibilityAction = React.useCallback((event: AccessibilityActionEvent) => {
         if (disabled) return;
-        if (event.nativeEvent.actionName === 'increment') commit(valueRef.current + step);
-        if (event.nativeEvent.actionName === 'decrement') commit(valueRef.current - step);
-    }, [commit, disabled, step]);
+        const action = event.nativeEvent.actionName;
+        if (action !== 'increment' && action !== 'decrement') return;
+        commit(stepSliderValue(valueRef.current, min, max, step, action === 'increment' ? 1 : -1));
+    }, [commit, disabled, max, min, step]);
 
     const accessibleName = props.accessibilityLabel ?? rowAccessibleName;
     const valueText = props.formatValueText?.(value);
