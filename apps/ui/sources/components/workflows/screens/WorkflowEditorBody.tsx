@@ -119,6 +119,7 @@ import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflow
 import { workflowBlockHasStepTab, workflowStepIoEditorTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
 import { WorkflowStepIoOverlay, type WorkflowStepIoTab, type WorkflowTestStepRequest, type WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { useWorkflowRunWindow } from '../library/workflowLibraryReads';
+import type { WorkflowRunListRow } from '@/sync/store/domains/workflowRuns';
 import { useWorkflowLibrarySummaries } from '../library/useWorkflowLibrarySummaries';
 import {
     WorkflowSaveStatus,
@@ -1584,14 +1585,16 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const latestRunSummary = useWorkflowLibrarySummaries(latestRunIds,
         { ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }), demanded: latestRunDemanded });
     const savedRuns = props.currentWorkflowRef ? latestRunSummary.summaries?.get(props.currentWorkflowRef) : undefined;
+    const includeRepositoryRun = React.useCallback(({ summary }: WorkflowRunListRow) => {
+        return summary?.sourceWorkflow === props.repositoryWorkflowRef && summary?.where?.machineId === repositoryMachineId
+            && summary?.where?.workspaceRefId === repositoryWorkspaceId;
+    }, [props.repositoryWorkflowRef, repositoryMachineId, repositoryWorkspaceId]);
     const repositoryWindow = useWorkflowRunWindow(repositoryMachineId === undefined ? 'all' : `machine-history:${repositoryMachineId}`, {
         ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
-        enabled: repositorySource, demanded: latestRunObserved,
+        enabled: repositorySource, demanded: latestRunObserved, includeRow: includeRepositoryRun,
     });
     const repositoryRuns = React.useMemo(() => repositoryWindow.rows.flatMap(({ id, summary }) =>
-        summary?.where && summary.sourceWorkflow === props.repositoryWorkflowRef && summary.where.machineId === repositoryMachineId
-            && summary.where.workspaceRefId === repositoryWorkspaceId ? [{ ...summary, runId: id }] : []),
-        [props.repositoryWorkflowRef, repositoryMachineId, repositoryWindow.rows, repositoryWorkspaceId]);
+        summary ? [{ ...summary, runId: id }] : []), [repositoryWindow.rows]);
     const sourceRuns = repositorySource ? repositoryRuns : savedRuns?.recent;
     const latestRunId = repositorySource ? repositoryRuns[0]?.runId ?? null : savedRuns?.lastRun?.runId ?? null;
     const runContinuation = (prefix: string) => {

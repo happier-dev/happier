@@ -1294,8 +1294,18 @@ export function useAddressedWorkflowRunWindows(
  * Complete readers demand the whole relation through that owner's response-byte continuations.
  * `enabled: false` holds no subscription and issues no read. `demanded: false`
  * retains observation of known rows/status while releasing network demand.
+ * An opened-content predicate selects rows inside the local store query and keeps the Home's continuation.
  */
-export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; enabled?: boolean; demanded?: boolean; demandSignal?: LayoutPresentationSignal; projection?: 'membership'; readMode?: 'complete'; includeFailureDetails?: boolean }> = {}): WorkflowRunWindow {
+export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options: Readonly<{
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    enabled?: boolean;
+    demanded?: boolean;
+    demandSignal?: LayoutPresentationSignal;
+    projection?: 'membership';
+    readMode?: 'complete';
+    includeFailureDetails?: boolean;
+    includeRow?: (row: WorkflowRunListRow) => boolean;
+}> = {}): WorkflowRunWindow {
     const enabled = options.enabled !== false;
     const demanded = enabled && options.demanded !== false;
     const demandSignal = options.demandSignal;
@@ -1337,7 +1347,9 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
     const unsupported = owned && status.listFailure?.reason === 'unsupported';
     const runIds = enabled && owned && !unsupported && status.knownAt !== null ? storedIds ?? EMPTY_RUN_IDS : EMPTY_RUN_IDS;
     const failureNewsRunIds = runIds === EMPTY_RUN_IDS ? EMPTY_RUN_IDS : storedFailureNewsIds ?? EMPTY_RUN_IDS;
-    const rows = useWorkflowRunRows(membershipOnly || !demanded ? EMPTY_RUN_IDS : runIds, scope);
+    const rows = useWorkflowRunRows(membershipOnly || !demanded ? EMPTY_RUN_IDS : runIds, {
+        scope, includeRow: options.includeRow,
+    });
     const needsPromotion = !membershipOnly && storedProjection === 'membership';
     const knownAt = owned && !needsPromotion ? status.knownAt : null;
 

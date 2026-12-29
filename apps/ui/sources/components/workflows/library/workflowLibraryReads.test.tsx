@@ -2090,6 +2090,24 @@ describe('Workflow Run windows through real Account storage', () => {
         projection: 'membership', runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, ...(nextCursor ? { nextCursor } : {}),
     });
 
+    it('projects only selected Run bodies from machine history and preserves the continuation', async () => {
+        const excluded = createWorkflowRunSummaryFixture({ id: 'excluded-run', ownerAccountId: accountId, machineId: 'machine-1' });
+        const selected = createWorkflowRunSummaryFixture({ id: 'selected-run', ownerAccountId: accountId, machineId: 'machine-1' });
+        home.answer(serverId, route, { body: await runPage([excluded, selected], 'older-history') });
+        const includeRow = (row: Parameters<typeof workflowRunRowFromSummary>[0] | { id: string }) => row.id !== excluded.id;
+        const hook = await renderHook(() => useWorkflowRunWindow('machine-history:machine-1', { includeRow }));
+        try {
+            await waitLoaded(hook);
+            expect(hook.getCurrent().hasMore).toBe(true);
+            expect(hook.getCurrent().rows.map(row => row.id)).toEqual([selected.id]);
+            const rows = hook.getCurrent().rows;
+            await act(async () => storage.getState().upsertWorkflowRuns([
+                workflowRunRowFromSummary({ ...excluded, revision: excluded.revision + 1 }, null),
+            ]));
+            expect(hook.getCurrent().rows).toBe(rows);
+        } finally { await hook.unmount(); }
+    });
+
     it.each(['trigger:scheduled-trigger', 'automation:automation-1', 'all', 'active'] as const)(
         'keeps %s loaded on the first materialized occurrence push and its stopped update', async windowId => {
             const { refreshWorkflowRunsByIds } = await import('@/sync/engine/workflows/refreshWorkflowRun');

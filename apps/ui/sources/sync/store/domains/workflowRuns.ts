@@ -918,11 +918,12 @@ export function resolveWorkflowRunRows(
     runsById: WorkflowRunsById,
     runIds: readonly string[],
     scope: ServerAccountScope | null = getActiveServerAccountScope(),
+    includeRow?: (row: WorkflowRunListRow) => boolean,
 ): WorkflowRunListRow[] {
     const rows: WorkflowRunListRow[] = [];
     for (const runId of runIds) {
         const row = runsById[workflowRunStoreKey(runId, scope)];
-        if (row) rows.push(row);
+        if (row && (!includeRow || includeRow(row))) rows.push(row);
     }
     return rows;
 }

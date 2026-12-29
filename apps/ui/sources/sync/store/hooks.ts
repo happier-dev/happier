@@ -5116,6 +5116,7 @@ export function useWorkflowRun(runId: string | null | undefined, options: Readon
 type UseWorkflowRunRowsOptions = Readonly<{
   scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
   retainDemand?: boolean;
+  includeRow?: (row: WorkflowRunListRow) => boolean;
 }>;
 
 export function useWorkflowRunRows(
@@ -5138,6 +5139,7 @@ export function useWorkflowRunRows(
   const isOptionsArg = scopeOrOptions !== null && typeof scopeOrOptions === 'object' && !('serverId' in scopeOrOptions);
   const scope = isOptionsArg ? scopeOrOptions.scope : scopeOrOptions;
   const retainDemand = (isOptionsArg ? scopeOrOptions.retainDemand : options?.retainDemand) === true;
+  const includeRow = isOptionsArg ? scopeOrOptions.includeRow : undefined;
   const runIdsKey = runIds.length === 0 ? '' : runIds.join('\u0000');
   const activeLifetime = useActiveServerAccountScopeLifetime(scope === undefined && runIds.length > 0);
   const rowScope = scope === undefined ? activeLifetime?.scope ?? null : scope;
@@ -5153,7 +5155,7 @@ export function useWorkflowRunRows(
   }, [activeLifetime, retainDemand, runIdsKey, scope?.serverId, scope?.accountId]);
   const selectRows = React.useCallback((state: StorageState) => runIds.length === 0
     ? emptyArray as WorkflowRunListRow[]
-    : resolveWorkflowRunRows(state.workflowRunsById, runIds, rowScope), [runIds, rowScope]);
+    : resolveWorkflowRunRows(state.workflowRunsById, runIds, rowScope, includeRow), [includeRow, runIds, rowScope]);
   return useStorage(selectRows, subscription, shallow);
 }
 
