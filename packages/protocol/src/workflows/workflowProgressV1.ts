@@ -1583,6 +1583,11 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.optional(z.union([WorkflowTargetUnavailableDetailsV1Schema, AgentStartRefusalV1Schema])),
   }),
   z.extend(envelope, {
+    errorCode: z.literal('role_policy_unenforceable'),
+    details: z.optional(z.strictObject({ code: z.literal('role_policy_unenforceable'),
+      blockId: z.optional(WorkflowBlockIdSchema), field: z.optional(z.string()) })),
+  }),
+  z.extend(envelope, {
     errorCode: WorkflowContentNeedsSessionMachineV1Schema.shape.code,
     details: z.optional(WorkflowContentNeedsSessionMachineV1Schema),
   }),

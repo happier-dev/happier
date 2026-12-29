@@ -57,7 +57,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'mcp_webhook_subscription_forbidden',
   'mcp_webhook_setup_failed',
   'history_not_readable', 'encryption_setup_required', 'waiting_for_keys', 'storage_unavailable',
-  'native_goal_owner', 'role_policy_unenforceable', 'session_already_started', 'pull_request_link_required',
+  'native_goal_owner', 'session_already_started', 'pull_request_link_required',
 ] as const;
 
 export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
@@ -69,7 +69,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   ...AGENT_START_REFUSAL_CODES_V1,
   'invalid_input', 'currentness_conflict', 'workflow_http_error', 'feature_disabled',
   'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
-  'content_unavailable', 'legacy_conversion_unsupported', 'placement_requires_session_machine',
+  'content_unavailable', 'legacy_conversion_unsupported', 'role_policy_unenforceable', 'placement_requires_session_machine',
   'placement_cannot_read_private_session_preset', 'placement_cannot_use_provider',
   'placement_cannot_create_deployment_environment', 'placement_requires_own_computer',
 ] as const;

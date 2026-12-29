@@ -53,6 +53,8 @@ describe('workflow Action refusal classification', () => {
     } },
     { name: 'repository filesystem CAS refusal', code: 'currentness_conflict', phase: 'workflow.definition.update',
       details: { errorCode: 'hash_mismatch' } },
+    { name: 'a checker that cannot be kept read-only', code: 'role_policy_unenforceable', phase: 'workflow.run.start',
+      details: { code: 'role_policy_unenforceable', blockId: 'check', field: 'checker' } },
   ])('retains $name through the real Workflow failure normalizer', ({ code, phase, details }) => {
     const result = normalizeWorkflowActionThrownError(Object.assign(new Error(code), { code, details }), undefined, true, phase);
     expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: code, details });
