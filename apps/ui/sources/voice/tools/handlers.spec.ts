@@ -3666,7 +3666,7 @@ describe('voice tool handlers', () => {
     const ledger = createVoiceSpokenDecisionLedger();
     const requestTurn = ledger.beginPersonTurn();
     const key = resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', { sessionId: 's1', requestId },
-      { serverId: homeA, accountId: 'account-a' })!;
+      homeA)!;
     ledger.recordRequestObserved(key);
     ledger.markReadoutBegun();
     return { ledger, key, requestTurn, replyTurn: ledger.beginPersonTurn() };

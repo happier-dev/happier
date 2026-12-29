@@ -12,7 +12,8 @@ import {
   summarizeAgentRequestForVoiceHuman,
 } from './contextFormatters';
 import type { Message } from "@happier-dev/session-core/messages";
-import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
+import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveVoiceSpokenDecisionRequestKey } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
@@ -114,7 +115,6 @@ function normalizeLifecycleAddress(address: SessionAddress): SessionAddress | nu
 async function admitSessionUpdate(address: SessionAddress): Promise<Readonly<{
   sink: VoiceContextSink;
   policy: VoiceSessionUpdatePolicy;
-  accountId: string;
 }> | null> {
   const sink = getVoiceContextSinkForSession(address.sessionId);
   if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return null;
@@ -145,7 +145,7 @@ async function admitSessionUpdate(address: SessionAddress): Promise<Readonly<{
       source: { kind: 'session', sessionId: address.sessionId },
     })) return null;
 
-  return { sink, policy, accountId: lifetime.scope.accountId };
+  return { sink, policy };
 }
 
 /**
@@ -262,9 +262,9 @@ function reportAnnouncedSessionUpdate(sink: VoiceContextSink, sessionId: string,
   else sink.sendTextMessage(sessionId, update);
 }
 
-function announceAssistantText(sink: VoiceContextSink, sessionId: string, update: string | null | undefined) {
+function announceAssistantText(sink: VoiceContextSink, sessionId: string, update: string | null | undefined, isWanted?: () => boolean) {
   if (!update) return;
-  sink.announceAssistantText?.(sessionId, update);
+  sink.announceAssistantText?.(sessionId, update, isWanted);
 }
 
 function reportSession(sink: VoiceContextSink, address: SessionAddress, level: VoiceSessionUpdatePolicy['level']) {
@@ -453,11 +453,11 @@ export const voiceHooks = {
       && buildAgentRequestSemanticSummary({ kind: requestKind, toolName, toolInput: toolArgs }).questions.length > 0) return;
     const admitted = await admitSessionUpdate(address);
     if (!admitted) return;
-    const { sink, accountId } = admitted;
+    const { sink } = admitted;
     if (!readVoicePrivacySettings(storage.getState().settings).sharePermissionRequests) return;
 
     if (requestKind === 'permission') {
-      const announcementKey = pendingRequestOccurrenceKey({ ...address, accountId, requestId, turnId, requestCreatedAt });
+      const announcementKey = pendingRequestOccurrenceKey({ ...address, requestId, turnId, requestCreatedAt });
       if (voiceAttemptAnnouncedPermissionRequests.has(announcementKey)) return;
       voiceAttemptAnnouncedPermissionRequests.add(announcementKey);
     }
@@ -466,18 +466,28 @@ export const voiceHooks = {
       const key = requestKind === 'user_action'
         ? resolveVoiceSpokenDecisionRequestKey(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
           sessionId, requestId, turnId, requestCreatedAt,
-        }, { serverId: address.serverId, accountId })
+        }, address.serverId)
         : `permission:${sessionId}:${requestId}`;
       if (key) recordActiveVoiceSpokenRequestObserved(key);
       return true;
     };
     if (sink.announceAssistantText) observe();
+    // An announcement waits for a quiet moment; the person may have answered by then.
+    const isStillPending = () => {
+      const state = storage.getState();
+      const session = resolveVoiceContextSessionFromState(address, state);
+      const pending = !session || listPendingSessionRequests(session, readStoredSessionMessagesForAddress(state, address))
+        .some(request => matchesPendingRequestOccurrence({ ...address, requestId, turnId, requestCreatedAt },
+          { ...address, requestId: request.id, ...pendingRequestOccurrenceFacts(request) }));
+      return pending;
+    };
     const prefs = getVoiceContextPrefs(address);
     announceAssistantText(
       sink,
       sessionId,
       summarizeAgentRequestForVoiceHuman(requestKind, requestId, toolName, toolArgs, prefs,
         resolveVoiceSessionLabel(address, prefs, { fallbackLabel: '' })),
+      isStillPending,
     );
     reportAnnouncedSessionUpdate(
       sink,

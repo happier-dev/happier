@@ -798,7 +798,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     const { ledger, dispose } = beginLocalVoiceSpokenDecisionLedger();
     ledger.beginPersonTurn();
     ledger.recordRequestObserved(resolveVoiceSpokenDecisionRequestKey('session.user_action.answer',
-      { sessionId: 's1', requestId: 'req_plan' }, { serverId: localVoiceHomeId, accountId: 'account-a' })!);
+      { sessionId: 's1', requestId: 'req_plan' }, localVoiceHomeId)!);
     ledger.markReadoutFinished();
     const speechTurnSeq = ledger.beginPersonTurn();
     try {

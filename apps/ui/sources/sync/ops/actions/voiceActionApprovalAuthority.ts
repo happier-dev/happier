@@ -1,5 +1,5 @@
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
-import { pendingRequestOccurrenceKey, type PendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
+import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import {
   APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
@@ -300,9 +300,13 @@ export function isVoiceSpokenDecisionAction(actionId: ActionId, input: unknown):
   return false;
 }
 
-/** Canonical request key for Voice approvals, permissions, and question answers. */
+/**
+ * Canonical request key for Voice approvals, permissions, and question answers.
+ * It leaves the Account out: a ledger belongs to one Voice conversation of one Account, and a question can arrive
+ * before the voice agent that names the Account exists. The answering Action checks the Account.
+ */
 export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: unknown,
-  scope?: Pick<PendingRequestOccurrenceFacts, 'accountId'> & Readonly<{ serverId?: string | null }>,
+  homeId?: string | null,
 ): string | null {
   const record = readRecord(input);
   if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
@@ -326,8 +330,8 @@ export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: 
     const turnId = readTrimmedId(record.turnId) || undefined;
     const requestCreatedAt = typeof record.requestCreatedAt === 'number' && Number.isFinite(record.requestCreatedAt)
       ? record.requestCreatedAt : undefined;
-    const serverId = scope?.serverId ? getServerProfileById(scope.serverId)?.serverIdentityId ?? scope.serverId : undefined;
-    return `user_action:${pendingRequestOccurrenceKey({ serverId, accountId: scope?.accountId, sessionId, requestId, turnId, requestCreatedAt })}`;
+    const serverId = homeId ? getServerProfileById(homeId)?.serverIdentityId ?? homeId : undefined;
+    return `user_action:${pendingRequestOccurrenceKey({ serverId, sessionId, requestId, turnId, requestCreatedAt })}`;
   }
   return null;
 }

@@ -175,9 +175,7 @@ export async function executeSpokenAction(
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input',
       details: { nextStep: 'Nothing was done, because the person did not ask for it now. If it fits what they wanted, ask them, for example "Shall I tell it to run the tests?", and call this again only after they say yes. Otherwise leave it.' } };
   }
-  const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input, {
-    serverId: context.serverId, accountId: context.expectedAccountId,
-  });
+  const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input, context.serverId);
   const answeringReadQuestion = actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
     && Array.isArray(readRecord(input).answers)
     && !!decisionKey && decisionTurn?.ledger.hasObservedRequest(decisionKey) === true;

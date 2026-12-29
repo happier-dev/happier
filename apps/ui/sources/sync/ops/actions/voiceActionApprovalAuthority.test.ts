@@ -215,16 +215,14 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(isVoiceSpokenDecisionAction('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'approve' })).toBe(true);
     expect(isVoiceSpokenDecisionAction('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'reject' })).toBe(false);
     const answer = { sessionId: 's1', requestId: 'plan-1', decision: 'approve', turnId: 'turn-1', requestCreatedAt: 10 };
-    const scope = { serverId: 'home-1', accountId: 'account-1' };
-    const resolve = (input = answer, homeScope = scope) => resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', input, homeScope)!;
+    const resolve = (input = answer, homeId = 'home-1') => resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', input, homeId)!;
     const ledger = createVoiceSpokenDecisionLedger();
     ledger.beginPersonTurn();
     ledger.recordRequestObserved(resolve());
     ledger.markReadoutBegun();
     const yes = ledger.beginPersonTurn();
     expect(ledger.canDecide(resolve(), 'person', yes)).toBe(true);
-    expect(ledger.canDecide(resolve(answer, { ...scope, serverId: 'home-2' }), 'person', yes)).toBe(false);
-    expect(ledger.canDecide(resolve(answer, { ...scope, accountId: 'account-2' }), 'person', yes)).toBe(false);
+    expect(ledger.canDecide(resolve(answer, 'home-2'), 'person', yes)).toBe(false);
     expect(ledger.canDecide(resolve({ ...answer, requestCreatedAt: 11 }), 'person', yes)).toBe(false);
     expect(ledger.canDecide(resolve({ ...answer, turnId: 'turn-2' }), 'person', yes)).toBe(false);
   });

@@ -75,12 +75,8 @@ export function createNativeVoicePermissionInput(params: Readonly<{
   let reading: Promise<void> | null = null;
   let responseSettlement: Promise<NativePermissionDecision | null> = Promise.resolve(null);
   const answeredRequests = new Set<string>();
-  const accountIdFor = (address: SessionAddress) => {
-    const scope = params.readVoiceAgentHandle()?.accountLifetime.scope;
-    return scope && areServerProfileIdentifiersEquivalent(scope.serverId, address.serverId) ? scope.accountId : undefined;
-  };
   const requestKey = (address: SessionAddress, request: SessionPendingRequest) =>
-    pendingRequestOccurrenceKey({ ...address, accountId: accountIdFor(address), requestId: request.id, ...pendingRequestOccurrenceFacts(request) });
+    pendingRequestOccurrenceKey({ ...address, requestId: request.id, ...pendingRequestOccurrenceFacts(request) });
   const readAddresses = () => readNativeVoiceRequestAddresses(params.controlSessionId);
   let addresses = readAddresses();
   const readPrefs = (address: SessionAddress) => getVoiceContextFormatterPrefs({
@@ -88,7 +84,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
   });
   const readQuestionKey = ({ address, request }: NativePermissionPrompt) => resolveVoiceSpokenDecisionRequestKey(
     SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, { sessionId: address.sessionId, requestId: request.id, ...pendingRequestOccurrenceFacts(request) },
-    { serverId: address.serverId, accountId: accountIdFor(address) },
+    address.serverId,
   );
   const resolveChoices = ({ address, request }: NativePermissionPrompt) => {
     const input = {

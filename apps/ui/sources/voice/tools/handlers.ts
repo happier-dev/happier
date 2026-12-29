@@ -1123,7 +1123,7 @@ export function createVoiceToolHandlers(
     const questionKey = (sessionId: string, request: SessionPendingRequest) =>
       resolveVoiceSpokenDecisionRequestKey(actionId, {
         sessionId, requestId: request.id, ...pendingRequestOccurrenceFacts(request),
-      }, { serverId: targetServerId, accountId });
+      }, targetServerId);
     const readQuestion = (sessionId: string, request: SessionPendingRequest | null) => {
       if (!request || context?.turnOrigin !== 'person') return null;
       const key = questionKey(sessionId, request);
