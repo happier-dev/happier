@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { View } from 'react-native';
@@ -39,7 +40,7 @@ import {
 } from './artifactBrowserModel';
 import { artifactKindFact } from './artifactKindPresentation';
 import { presentLockedArtifact } from './presentLockedArtifact';
-import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
+import { ArtifactFileProvenance, ArtifactProvenanceLabel, readArtifactProvenanceFallback, type ArtifactFileProvenanceAddress } from './ArtifactProvenance';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
 import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody } from './useArtifactBody';
@@ -264,12 +265,22 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         </ArtifactBodyActionsProvider>
     ));
 
+    const fileSourceServerId = artifact.sourceServerId ?? addressedScope?.serverId ?? null;
+    const activeFileSourceScope = selectActiveServerAccountScopeForServer(activeScope, fileSourceServerId);
+    const fileSourceLifetime = props.lifetime && selectActiveServerAccountScopeForServer(props.lifetime.scope, fileSourceServerId)
+        ? props.lifetime : null;
+    const useActiveFileSource = !props.lifetime || (fileSourceLifetime && fileSourceLifetime.scope.accountId === activeFileSourceScope?.accountId);
+    const provenanceAddress: ArtifactFileProvenanceAddress = {
+        serverId: fileSourceServerId,
+        activeScope: useActiveFileSource ? activeFileSourceScope : null,
+        lifetime: fileSourceLifetime,
+    };
     const unreachable = <DocHomeUnreachable serverId={addressedScope?.serverId} />;
     if (props.presentation === 'pane') {
         return (
             <ItemList testID="artifact:pane">
                 <View style={styles.paneColumn}>
-                    <ArtifactFacts artifact={artifact} collaboration={collaboration} />
+                    <ArtifactFacts artifact={artifact} collaboration={collaboration} provenanceAddress={provenanceAddress} />
                     <ArtifactActions artifact={artifact} presentation="pane" operations={operations} collaboration={collaboration}
                         threadMenuOpen={threadMenuOpen} onThreadMenuOpenChange={onThreadMenuOpenChange}
                         addressedScope={addressedScope} bodyActions={bodyActions} />
@@ -283,7 +294,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     return (
         <ItemList testID="artifact:page" ref={scroller} pageColumn={docColumn ? 'wide' : 'reading'}
             onScroll={onScroll} scrollEventThrottle={64} onContentSizeChange={onContentSizeChange}>
-            <ArtifactPageHeader artifact={artifact} collaboration={collaboration} openThreadList={openThreadList} />
+            <ArtifactPageHeader artifact={artifact} collaboration={collaboration} openThreadList={openThreadList} provenanceAddress={provenanceAddress} />
             <ItemGroup surface="none">
                 {/* The title keeps the whole column; the artifact's operations sit under its facts, as in the pane. */}
                 <ArtifactActions artifact={artifact} presentation="page" operations={operations} collaboration={collaboration}
@@ -331,11 +342,24 @@ function showsProvenanceChip(artifact: DecryptedArtifact, collaboration: DocColl
     return readArtifactProvenance(artifact) !== null || (collaboration === null && readArtifactProvenanceFallback(artifact) !== null);
 }
 
-function ArtifactProvenanceChip(props: Readonly<{ artifact: DecryptedArtifact; collaboration: DocCollaboration | null }>) {
+type ArtifactFactsProps = Readonly<{
+    artifact: DecryptedArtifact;
+    collaboration: DocCollaboration | null;
+    provenanceAddress: ArtifactFileProvenanceAddress;
+}>;
+
+function ArtifactProvenanceChip(props: ArtifactFactsProps) {
     if (!showsProvenanceChip(props.artifact, props.collaboration)) return null;
+    const provenance = readArtifactProvenance(props.artifact);
+    const mime = (props.artifact.rawHeader ?? props.artifact.header)?.mime;
+    // Bundled HTML publications can name a directory in the same source envelope.
+    if (provenance && mime !== ARTIFACT_HTML_BUNDLE_MIME_V1) {
+        return <ArtifactFileProvenance provenance={provenance} createdAt={props.artifact.createdAt}
+            address={props.provenanceAddress} testID="artifact:provenance" />;
+    }
     return (
         <ArtifactProvenanceLabel
-            provenance={readArtifactProvenance(props.artifact)}
+            provenance={provenance}
             fallback={readArtifactProvenanceFallback(props.artifact) ?? ''}
             presentation="chip"
             testID="artifact:provenance"
@@ -344,18 +368,18 @@ function ArtifactProvenanceChip(props: Readonly<{ artifact: DecryptedArtifact; c
 }
 
 /** The pane's identity line: where it came from, then its kind and age (the pane band holds the title). */
-function ArtifactFacts(props: Readonly<{ artifact: DecryptedArtifact; collaboration: DocCollaboration | null }>) {
+function ArtifactFacts(props: ArtifactFactsProps) {
     const styles = stylesheet;
     const facts = readFacts(props.artifact, props.collaboration);
     return (
         <View style={styles.facts}>
-            <ArtifactProvenanceChip artifact={props.artifact} collaboration={props.collaboration} />
+            <ArtifactProvenanceChip {...props} />
             <Text style={styles.factLine}>{facts.map((fact) => fact.text).join(' · ')}</Text>
         </View>
     );
 }
 
-function ArtifactPageHeader(props: Readonly<{ artifact: DecryptedArtifact; collaboration: DocCollaboration | null; openThreadList: () => void }>) {
+function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadList: () => void }>) {
     return (
         <PageHeader
             testID="artifact:header"
@@ -364,7 +388,7 @@ function ArtifactPageHeader(props: Readonly<{ artifact: DecryptedArtifact; colla
             meta={readFacts(props.artifact, props.collaboration, props.openThreadList)}
             details={!showsProvenanceChip(props.artifact, props.collaboration) ? undefined : (
                 <View style={stylesheet.headerDetails}>
-                    <ArtifactProvenanceChip artifact={props.artifact} collaboration={props.collaboration} />
+                    <ArtifactProvenanceChip {...props} />
                 </View>
             )}
         />

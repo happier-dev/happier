@@ -4609,6 +4609,7 @@ const artifactsBrowserTranslations = { ca: {
             savedByYou: 'Desat per tu',
             sharedWithYou: 'Compartit amb tu',
             fromFile: ({ name }) => `De ${name}`,
+            copiedFromFile: ({ path, date }) => `Copiat de ${path}, el ${date}`,
             openSession: ({ session }) => `Obre ${session}`,
         },
         emptyTitle: 'Conserva el que creen els teus agents',

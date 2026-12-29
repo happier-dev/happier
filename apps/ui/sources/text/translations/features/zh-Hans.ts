@@ -4513,6 +4513,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             savedByYou: '由你保存',
             sharedWithYou: '与你共享',
             fromFile: ({ name }) => `来自 ${name}`,
+            copiedFromFile: ({ path, date }) => `于 ${date} 从 ${path} 复制`,
             openSession: ({ session }) => `打开 ${session}`,
         },
         emptyTitle: '留住智能体的成果',

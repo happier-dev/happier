@@ -2,13 +2,21 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { isSafeWorkspaceFilePath } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useMachineDisplayNamesById, useSessionDisplayNameSource } from '@/sync/store/hooks';
+import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useWorkspaceFileOpener, type WorkspaceFileOpenTarget } from '@/components/workspaces/files/useWorkspaceFileOpener';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { useMachineDisplayNamesById, useSessionDisplayNameSource, useWorkspaceRefsSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -66,11 +74,61 @@ function SourcedProvenance(props: Readonly<{ provenance: Provenance; presentatio
         } : {})} />;
 }
 
+const copyDateFormat: Intl.DateTimeFormatOptions = { dateStyle: 'medium' };
+
+export type ArtifactFileProvenanceAddress = Readonly<{
+    serverId: string | null;
+    activeScope: ServerAccountScope | null;
+    lifetime: ServerAccountScopeLifetime | null;
+}>;
+
+export function ArtifactFileProvenance(props: Readonly<{
+    provenance: Provenance;
+    createdAt: number;
+    address: ArtifactFileProvenanceAddress;
+    testID: string;
+}>) {
+    const { provenance, address } = props;
+    const sourceScope = address.activeScope ?? address.lifetime?.scope;
+    const { canOpen, open } = useWorkspaceFileOpener();
+    const sessionId = 'sessionId' in provenance ? provenance.sessionId : null;
+    const isSessionVisible = useSessionRecordingVisibility(sessionId !== null);
+    const visible = sessionId === null || isSessionVisible({ sessionId, serverId: address.serverId });
+    const session = useSessionMachineTarget(sourceScope && sessionId ? { ...sourceScope, sessionId } : null);
+    const resolveProjectId = (refs: readonly WorkspaceRefV1[]) => sourceScope && 'rootPath' in provenance
+        ? findWorkspaceRefByScope(refs, { serverId: sourceScope.serverId, machineId: provenance.machineId, rootPath: provenance.rootPath })?.id ?? null
+        : null;
+    const activeProjectId = useWorkspaceRefsSelector(refs => address.activeScope ? resolveProjectId(refs) : null);
+    const { result } = useAddressedProjectCheckoutCensus(
+        canOpen && 'rootPath' in provenance && !address.activeScope ? address.lifetime : null,
+    );
+    const projectId = result?.snapshot ? resolveProjectId(result.snapshot.workspaceRefs) : activeProjectId;
+    let target: WorkspaceFileOpenTarget | null = null;
+    if (sourceScope && canOpen && visible && isSafeWorkspaceFilePath(provenance.path)) {
+        const { path, machineId } = provenance;
+        const { serverId } = sourceScope;
+        if ('rootPath' in provenance && projectId) {
+            target = { kind: 'project', workspaceRefId: projectId, serverId, machineId, rootPath: provenance.rootPath, path };
+        } else if (sessionId && session?.machineId === machineId) {
+            target = { kind: 'session', serverId, sessionId, path };
+        }
+    }
+    const label = visible ? t('artifacts.browser.provenance.copiedFromFile', {
+        path: provenance.path,
+        date: formatWithCachedDateTimeFormatter(props.createdAt, undefined, copyDateFormat),
+    }) : t('message.provenanceSession');
+    const openTarget = target;
+    return <ProvenanceText icon="file-text" session={label} machine={null} presentation="chip" wrap
+        chevron={openTarget !== null} testID={props.testID}
+        onPress={openTarget ? () => { void open(openTarget); } : undefined} />;
+}
+
 function ProvenanceText(props: Readonly<{
-    icon: 'chat-circle' | 'user-circle';
+    icon: 'chat-circle' | 'file-text' | 'user-circle';
     session: string;
     machine: string | null;
     presentation: 'line' | 'chip';
+    wrap?: boolean;
     chevron?: boolean;
     testID?: string;
     accessibilityLabel?: string;
@@ -84,11 +142,11 @@ function ProvenanceText(props: Readonly<{
         accessibilityLabel={props.accessibilityLabel} onPress={props.onPress} style={styles.chipPress}
         colors={{ foreground: theme.colors.text.primary, background: theme.colors.surface.elevated,
             focus: theme.colors.border.focus }}
-        badgeStyle={[styles.chip, { paddingVertical: 0 }]}
+        badgeStyle={[styles.chip, props.wrap ? styles.multilineChip : { paddingVertical: 0 }]}
         leading={<Icon name={props.icon} size={13} color={theme.colors.text.tertiary} />}
         trailing={props.chevron ? <Icon name="caret-right" size={11} color={theme.colors.text.tertiary} /> : undefined}
         labelContent={<View style={styles.row} testID={props.onPress ? props.testID : undefined}>
-            <Text numberOfLines={1} style={[styles.session, styles.chipText]}>{props.session}</Text>
+            <Text numberOfLines={props.wrap ? undefined : 1} style={[styles.session, styles.chipText]}>{props.session}</Text>
             {props.machine ? <Text numberOfLines={1} style={styles.machine}>{`· ${props.machine}`}</Text> : null}
         </View>} />;
     return (
@@ -117,6 +175,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderRadius: 13,
         backgroundColor: theme.colors.surface.elevated,
     },
+    multilineChip: { height: 'auto', minHeight: 26, paddingVertical: theme.space.s4 },
     chipPress: {
         alignSelf: 'flex-start',
         borderRadius: 13,

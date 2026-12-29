@@ -80,6 +80,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
         savedByYou: string;
         sharedWithYou: string;
         fromFile: (params: Readonly<{ name: string }>) => string;
+        copiedFromFile: (params: Readonly<{ path: string; date: string }>) => string;
         openSession: (params: Readonly<{ session: string }>) => string;
     }>;
     emptyTitle: string;
@@ -514,6 +515,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             savedByYou: 'Saved by you',
             sharedWithYou: 'Shared with you',
             fromFile: ({ name }) => `From ${name}`,
+            copiedFromFile: ({ path, date }) => `Copied from ${path}, ${date}`,
             openSession: ({ session }) => `Open ${session}`,
         },
         emptyTitle: 'Keep what your agents make',

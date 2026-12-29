@@ -4534,6 +4534,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             savedByYou: '由你儲存',
             sharedWithYou: '與你共用',
             fromFile: ({ name }) => `來自 ${name}`,
+            copiedFromFile: ({ path, date }) => `於 ${date} 從 ${path} 複製`,
             openSession: ({ session }) => `開啟 ${session}`,
         },
         emptyTitle: '保留代理的成果',

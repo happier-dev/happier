@@ -1662,18 +1662,104 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('displays a workspace copy without fabricating a Session destination', async () => {
-        const row: DecryptedArtifact = { id: 'workspace-copy', title: 'Copied note', isDecrypted: true,
-            header: { kind: 'published.v1', title: 'Copied note' }, body: 'Frozen workspace bytes',
-            ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
-            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    function workspaceCopy(serverId?: string): Extract<DecryptedArtifact, { isDecrypted: true }> {
+        return { id: 'workspace-copy', title: 'Edited title', isDecrypted: true,
+            header: { kind: 'published.v1', title: 'Edited title' }, body: 'Frozen workspace bytes',
+            ownerAccountId: 'owner', access: 'owner', storageMode: 'plain', sourceServerId: serverId,
+            headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: new Date(2023, 5, 12).getTime(),
+            updatedAt: new Date(2024, 6, 18).getTime(),
             provenance: { savedBy: { kind: 'person', accountId: 'owner' }, source: {
                 machineId: 'machine', rootPath: '/repo', path: 'docs/note.txt', sha: 'a'.repeat(64),
             } } };
-        const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation="page" />);
-        expect(screen.findByTestId('artifact:provenance')).not.toBeNull();
-        expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
-        await screen.unmount();
+    }
+
+    it.each(['pane', 'page'] as const)('shows the source path and copy date in the %s without a reachable checkout', async presentation => {
+        const row = workspaceCopy();
+        const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation={presentation} />);
+        try {
+            expect(screen.getTextContent()).toContain('docs/note.txt');
+            expect(screen.getTextContent()).toContain(new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(row.createdAt));
+            expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['active', 'addressed'] as const)('opens the saved file in its Project on the %s Home without a Session', async origin => {
+        const { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const { sealArtifactPrivateRevisionMetadata } = await import('@/sync/domains/artifacts/accountArtifactEnvelope');
+        const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+        const { createWorkspaceActionAdapter } = await import('@/components/appShell/workspace/workspaceActions');
+        const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
+        const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+        const { createWorkspaceEmptyTab, createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const row = workspaceCopy();
+        const opened = createPlainArtifactHttpFixture(row, 'owner');
+        const provenance = await sealArtifactPrivateRevisionMetadata({
+            mode: 'plain', artifactId: row.id, bodyVersion: opened.bodyVersion!, provenance: row.provenance!,
+        });
+        const checkout = { id: 'source-project', machineId: 'machine', rootPath: '/repo', createdAtMs: 1 };
+        let addressedServerId = '';
+        const served = await serveActionHomes({
+            homes: [
+                { key: 'addressed', serverUrl: 'https://addressed-copy.test', accountId: 'owner', currentAccount: true },
+                { key: 'active', serverUrl: 'https://active-copy.test', accountId: 'active-owner', currentAccount: true },
+            ],
+            route: request => {
+                if (request.home === 'addressed' && request.method === 'GET' && request.path === `/v1/artifacts/${row.id}`) {
+                    return Response.json({ ...opened, provenance });
+                }
+                if (request.home === 'addressed' && request.method === 'POST' && request.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+                    return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [{ ...checkout, serverId: addressedServerId }] }));
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+            },
+        });
+        disposeHome = served.dispose;
+        addressedServerId = served.homes.addressed!.id;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const activeServerId = served.homes.active!.id;
+        const expectedServerId = origin === 'addressed' ? addressedServerId : activeServerId;
+        const expectedProjectId = origin === 'addressed' ? checkout.id : 'active-project';
+        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [
+            { ...checkout, serverId: activeServerId, id: 'wrong-machine', machineId: 'different' },
+            { ...checkout, serverId: activeServerId, id: 'active-project' },
+        ] });
+
+        let state = createWorkspaceState(createWorkspaceEmptyTab('artifact-tab'));
+        const dispatch = (action: Parameters<typeof reduceWorkspaceState>[1]) => { state = reduceWorkspaceState(state, action); };
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const navigation = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => catalog, dispatch,
+            transport: { commit: () => {} }, createId: () => 'file-tab', onChange: () => {} });
+        const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null, createId: () => 'file-tab' });
+        const unregister = registerMountedWorkspaceAction(request => Promise.resolve(execute(request.actionId, request.input)));
+        const frame = (artifact: DecryptedArtifact | null) => (
+            <WorkspaceNavigationProvider value={{ active: true, state, canGoBack: false, canGoForward: false, dispatch,
+                openHref: () => false, activateTab: () => {}, closeTab: () => {}, closeTabs: () => {},
+                navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+                registerBackStep: () => () => {}, back: () => {}, forward: () => {} }}>
+                {artifact ? <ArtifactView artifactId={artifact.id} artifact={artifact} presentation="page" /> : <ArtifactDetailScreen />}
+            </WorkspaceNavigationProvider>
+        );
+        reviewDestinationNavigation.params = { id: row.id, serverId: addressedServerId };
+        const screen = await renderScreen(frame(origin === 'addressed' ? null : workspaceCopy('different-home')));
+        try {
+            if (origin === 'active') {
+                expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
+                await screen.update(frame(workspaceCopy(activeServerId)));
+            } else {
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('docs/note.txt'));
+            }
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:provenance:open')).not.toBeNull());
+            await screen.pressByTestIdAsync('artifact:provenance:open');
+            await vi.waitFor(() => expect(Object.values(state.tabs).map(tab => tab.target)).toContainEqual(expect.objectContaining({
+                kind: 'project', params: expect.objectContaining({ workspaceRefId: expectedProjectId, serverId: expectedServerId, initialFile: 'docs/note.txt' }),
+            })));
+        } finally {
+            await screen.unmount();
+            unregister();
+        }
     });
     it.each(['pane', 'page'] as const)('never mounts cached approval custody as a Document in the %s', async presentation => {
         const row: DecryptedArtifact = { id: 'approval', sourceServerId: 'reading-home', title: 'Review request', isDecrypted: true,

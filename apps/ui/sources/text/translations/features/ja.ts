@@ -4568,6 +4568,7 @@ const artifactsBrowserTranslations = { ja: {
             savedByYou: 'あなたが保存',
             sharedWithYou: 'あなたと共有',
             fromFile: ({ name }) => `${name} から`,
+            copiedFromFile: ({ path, date }) => `${date}に ${path} からコピー`,
             openSession: ({ session }) => `${session} を開く`,
         },
         emptyTitle: 'エージェントが作ったものを残そう',

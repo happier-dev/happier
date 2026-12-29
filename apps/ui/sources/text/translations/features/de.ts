@@ -4621,6 +4621,7 @@ const artifactsBrowserTranslations = { de: {
             savedByYou: 'Von dir gespeichert',
             sharedWithYou: 'Mit dir geteilt',
             fromFile: ({ name }) => `Aus ${name}`,
+            copiedFromFile: ({ path, date }) => `Kopiert aus ${path} am ${date}`,
             openSession: ({ session }) => `${session} öffnen`,
         },
         emptyTitle: 'Behalte, was deine Agenten erstellen',
