@@ -11,10 +11,14 @@ import {
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
   createHomeGovernanceHarness,
+  createAccountTokenForTests,
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { createE2eeAccountScopedStorageFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { encodeBase64 } from '@/encryption/base64';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import {
   DeploymentTemplateInstantiateInputV1Schema,
@@ -93,7 +97,7 @@ let sequence = 0;
 async function createFixture(extraDomains: ReadonlyArray<{ key: string; required: boolean }> = [],
   options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; memoryBytes?: number; editorialCategory?: boolean; mappingReview?: boolean; executedApproval?: boolean;
     /** The catalog needs the person's token, and `second-target` is a computer somebody else shared with them. */
-    privateSourceBesideFriend?: boolean }> = {}) {
+    privateSourceBesideFriend?: boolean; encryptedAccount?: boolean }> = {}) {
   const serverUrl = `https://store-app-presenter-${++sequence}.test`;
   const catalogUrl = options.privateSourceBesideFriend ? `https://private-apps-${sequence}.test/apps.json` : `${serverUrl}/apps.json`;
   const sourceId = deriveMarketplaceSourceId(catalogUrl);
@@ -202,13 +206,22 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     }).machineRpcWithServerScope);
   }
   const mode: { value: 'prepared' | 'refused' | 'approval'; failure?: ActionExecuteFailure } = { value: 'prepared' };
+  const accountId = 'owner';
+  const homeId = `srv_${'d'.repeat(32)}`;
+  const secret = options.encryptedAccount ? new Uint8Array(32).fill(41) : null;
+  const credentials = secret ? { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+    secret: encodeBase64(secret, 'base64url') } : undefined;
   const serverId = await homes.addHome({
     name: 'App Home',
     serverUrl,
-    accountId: 'owner',
+    accountId,
     currentAccount: true,
-    serverIdentityId: `srv_${'d'.repeat(32)}`,
+    serverIdentityId: homeId,
+    ...(credentials ? { accountEncryptionMode: 'e2ee', credentials } : {}),
     ...(options.teams ? { teamsEnabled: true } : {}),
+  });
+  if (secret) homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
+    body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }),
   });
   if (options.teams) {
     homes.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-ops', name: 'Ops' })], nextCursor: null } });
@@ -233,13 +246,19 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
       },
     }) });
   }
-  for (const path of [
-    '/v1/account/entity-rows/prompt-library',
-    '/v1/account/entity-rows/prompt-library/registry-sources',
-  ]) {
-    homes.answer(serverId, path, {
-      body: await (await catalog.handle(path))!.json(),
-    });
+  const registrySourcesPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`;
+  if (credentials) {
+    const sealing = createE2eeAccountScopedStorageFixture(credentials);
+    const rows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: catalog.revision(key),
+      content: sealPromptLibraryContentV1({ ...sealing, record: catalog.read(key) }) }));
+    const registrySources = rows.find(row => row.key === 'registry-sources')!;
+    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows } });
+    homes.answer(serverId, registrySourcesPath, { body: { status: 'present',
+      revision: registrySources.revision, content: registrySources.content } });
+  } else {
+    for (const path of [PROMPT_LIBRARY_ROWS_ROUTE_V1, registrySourcesPath]) {
+      homes.answer(serverId, path, { body: await (await catalog.handle(path))!.json() });
+    }
   }
   homes.answer(serverId, '/apps.json', {
     select: () => {
@@ -1420,6 +1439,40 @@ it('prepares a directly opened App in its fixed Team Project after the person ch
       machineId: 'target', installationId: 'installed', projectSourceId, sourceRevision: 9,
     })]));
     expect(fixture.preparations[0]).not.toHaveProperty('newProject');
+  } finally {
+    await screen.unmount();
+    fixture.dispose();
+  }
+});
+
+it('says before the review that a personal App can’t go on a Machine someone shares, and keeps the form on their own', async () => {
+  const { StoreAppPreparationReview } = await import('./StoreAppPreparation');
+  const fixture = await createFixture([], { encryptedAccount: true });
+  const { serverId, accountId } = fixture.lifetime.scope;
+  storage.getState().applyMachines([createMachineFixture({ id: 'colleague', installationId: 'colleague-install', activeAt: Date.now(), isShared: true,
+    access: { custodian: { accountId: 'friend', displayName: 'Friend' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })],
+    false, { sourceServerId: serverId });
+  function Harness() {
+    const state = useStoreAppListing({ selection: { sourceId: fixture.sourceId, itemId: 'uptime-kuma' }, lifetime: fixture.lifetime, demand: { presented: true } });
+    return state.kind === 'ready' ? <StoreAppPreparationReview ready={state} lifetime={fixture.lifetime} onClose={() => {}} /> : null;
+  }
+  const screen = await renderScreen(<Harness />);
+  const review = () => screen.findHostByTestId('store.app.prepare.review')!;
+  try {
+    await waitForHomeGovernance(() => expect(review()).toBeTruthy());
+    await chooseMachine(screen, 'colleague');
+    await nameIt(screen);
+    await waitForHomeGovernance(() => expect(hasProjectChoice(screen, 'storefront')).toBe(true));
+    await chooseProject(screen, 'new');
+    await act(async () => { changeTextTestInstance(screen.findHostByTestId('store.app.prepare.project.newName')!, 'Status'); });
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('store.app.prepare.sharedMachine')).toBeTruthy());
+    expect(review().props.disabled).toBe(true);
+    await act(async () => { await screen.findHostByTestId('store.app.prepare.sharedMachine.ownMachine')!.props.onPress?.(); });
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('store.app.prepare.sharedMachine')).toBeNull());
+    expect(review().props.disabled).toBe(false);
+    await act(async () => { await review().props.onPress?.(); });
+    await waitForHomeGovernance(() => expect(fixture.preparations).toEqual([expect.objectContaining({ machineId: 'target',
+      newProject: expect.objectContaining({ name: 'Status', owner: { kind: 'account', accountId } }) })]));
   } finally {
     await screen.unmount();
     fixture.dispose();

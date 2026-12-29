@@ -1890,6 +1890,11 @@ requester, Team Project Create requires the Machine owner's Account encryption
 material before publishing either item. Existing Environment content follows
 that Environment's deployer admission. A plain Account can create its own
 Personal Environment using its existing Account storage.
+
+The App knows the same pair before anything is sent: an encrypted Account, a
+personal Project and a Machine someone shares. The wizard, the new-Environment
+page and the Store's install review then say so at the Machine and offer the
+person's own Machine (or adding one) or a Team Project they can create in.
 Host admission permits Machine Use for an existing deployment's stored-definition redeploy,
 rollback and deployment-scoped `deployments.restart`, not creation or definition
 overrides. Machine-wide service control remains Manage-only. Restart selects

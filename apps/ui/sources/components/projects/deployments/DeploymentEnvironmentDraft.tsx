@@ -116,6 +116,7 @@ import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protoco
 import { DeploymentImageResolutionFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentActionRefusalRemedy, deploymentDefinitionLabel, hostedDeploymentReview, privateDeploymentReview, readHostedDeploymentTarget, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
+import { DeploymentSharedMachineStop, useSharedMachineStops } from './DeploymentSharedMachineStop';
 import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
 import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { DEFAULT_COMPOSE_PATH, readMissingComposeFileText } from './deploymentRailpackRecovery';
@@ -824,11 +825,12 @@ export const DeploymentEnvironmentDraft = React.memo(
     const answers = (machine: (typeof machines)[number]) => presence.get(machine.id) === 'online';
     const deploysHere = (machine: (typeof machines)[number]) => answers(machine) && isSyncedCoreMachineRoleActive(machine, 'deployments');
     // The person's choice wins. Otherwise a copy starts on its source's Machine and a new draft on the first one that
-    // answers and accepts Deployments; with no eligible Machine nothing is chosen for the person.
+    // answers and accepts Deployments, their own before a shared one; with no eligible Machine nothing is chosen for the person.
     const preferredId = props.copyFrom ? copySourceMachineId(props.copyFrom) : null;
     const chosen =
       machineId !== null ? machines.find((machine) => machine.id === machineId) ?? null :
-      machines.find((machine) => machine.id === preferredId && deploysHere(machine)) ?? machines.find(deploysHere) ?? null;
+      machines.find((machine) => machine.id === preferredId && deploysHere(machine))
+        ?? machines.find((machine) => !machine.isShared && deploysHere(machine)) ?? machines.find(deploysHere) ?? null;
     const chosenPresence = chosen ? presence.get(chosen.id) : undefined;
     const folderPath = folderSelection && folderSelection.machineId === chosen?.id ? folderSelection.path : null;
     const copiedDefinition = props.copyFrom?.content?.definition;
@@ -927,6 +929,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     const homeDeployOffered = platformHomeDeployEligible && homeOffer.kind !== 'unavailable';
     // With no Machine that deploys, the Home is the place; otherwise a Machine deploys, as before, until the person picks the Home.
     const homeDeploys = homeDeployOffered && (deployFromHome || !machines.some(deploysHere));
+    const projectOwner = props.projectChoice ? props.projectChoice.owner : source?.owner
+      ?? (openingProject && !openingProject.repository ? openingProject.owner : pastedNewProject?.owner ?? null);
+    const sharedMachineStops = useSharedMachineStops({ lifetime: props.lifetime, owner: projectOwner,
+      machine: homeDeploys || revising !== null ? null : chosen });
     const platformEnvironment = React.useMemo(() => folderDefinition && chosen
       ? { ...(sourceId ? { projectSourceId: sourceId } : {}), definition, controllerMachineId: chosen.id }
       : sourceId ? { projectSourceId: sourceId, definition, repositoryBranch: branch,
@@ -1030,7 +1036,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     };
     const reusableBindings = copyChoices?.secrets.filter(choice => choice.kind !== 'omit' && choice.binding.purpose === 'variable')
       .map(choice => choice.binding) ?? [];
-    const valid = !backupChoicePending &&
+    const valid = !backupChoicePending && !sharedMachineStops &&
       configure.name.status === 'valid' && (!props.projectChoice || projectSelection != null) &&
       !domainChoices?.missingRequired && !domainChoices?.invalidKeys.size && missingVariable === null &&
       (copyChoices?.data.every(choice => choice.kind === 'createEmpty' ? provisionDrafts[choice.targetLinkId] != null
@@ -1732,12 +1738,13 @@ export const DeploymentEnvironmentDraft = React.memo(
     const projectWaiting = props.projectChoice && projectSelection == null ? t('newApp.deploy.configureNeeds.project') : null;
     const configureWaitingFor = draftStep !== 'configure' ? null
       : setupWaitsForMachine && !partialEnvironment && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
+      : sharedMachineStops ? t('newApp.deploy.sharedMachine.wait')
       : definitionWaitingFor ?? projectWaiting ?? platformWaiting;
     // A greyed Save says why (UI-FIDELITY-R2 F5b): the first thing still missing, in the order the page asks for it.
     const saveDisabledReason = !saveAction.disabled || saving || stepReview || partialEnvironment || createOutcomeUnknown ? null
       : configure.name.status !== 'valid' ? t('newApp.deploy.configureNeeds.name')
       : projectWaiting
-      ?? (chosen === null && !homeDeploys ? t('newApp.deploy.waitMachine') : null)
+      ?? (chosen === null && !homeDeploys ? t('newApp.deploy.waitMachine') : sharedMachineStops ? t('newApp.deploy.sharedMachine.wait') : null)
       ?? definitionWaitingFor
       ?? (!props.copyFrom && props.catalogApp == null && storedDefinition && definitionKind !== 'image' && definitionKind !== 'folder'
         && composeDocument.trim().length === 0 ? t('newApp.deploy.configureNeeds.compose') : null)
@@ -2404,7 +2411,13 @@ export const DeploymentEnvironmentDraft = React.memo(
         onSelectMachine={(machine) => setMachineId(machine.id)}
       />
     );
-    const controllerField = !homeDeploys && chosen?.isShared ? (
+    const ownMachine = machines.find(machine => !machine.isShared && answers(machine)) ?? null;
+    const sharedMachineStop = sharedMachineStops && chosen && (!stepped || draftStep === 'configure') ? (
+      <DeploymentSharedMachineStop testID="project-deployments.draft.sharedMachine" machine={machineName(chosen.id)}
+        ownMachine={ownMachine && { name: machineName(ownMachine.id), onUse: () => setMachineId(ownMachine.id) }}
+        onAddMachine={openConnectMachine} projectChoice={props.projectChoice} />
+    ) : null;
+    const controllerField = !homeDeploys && chosen?.isShared && !sharedMachineStop ? (
       <View>
         {controllerChoice}
         <BareSectionContent><RequesterDisclosureLine machine={machineName(chosen.id)} /></BareSectionContent>
@@ -2435,6 +2448,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             {stepped ? null : machineAwayNotice}
             {retentionChoice}
           </ItemGroup>
+          {stepped ? null : sharedMachineStop}
           {/* On the page column like every other section, not across the whole pane (PAGE-ACCEPT-176 round 14). */}
           {/* Only for a platform that is chosen: a refusal of an option the page doesn't draw is a stray line (R11-D7). */}
           {selectedPlatformUnavailable ? <ItemGroup header="none" surface="none">
@@ -2551,7 +2565,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               onWaitingForChange={stepped ? onPlatformWaiting : undefined} onCreatingChange={stepped ? setPlatformCreating : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
-    const hostNeedsReview = !onPlatform && chosen !== null
+    const hostNeedsReview = !onPlatform && chosen !== null && !sharedMachineStops
       && ((Boolean(host.setup) && !host.prepared) || (!host.setup && host.readiness === 'unknown' && !awayMachine));
     // Setup's first deploy to a fresh Machine (lab deploy-target-step r4/r5): one calm line names the prerequisite and its
     // one action; the recipe's own questions open behind that action, never as a form at rest under the map.
@@ -2998,8 +3012,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     </>;
 
     // An upload names the Machine it is sent from on the code card; without an answering Machine the place's card asks for one.
-    const codeMachine = onPlatform && delivery === 'upload' && !setupWaitsForMachine;
-    const placeMachine = !onPlatform || setupWaitsForMachine;
+    const codeMachine = onPlatform && delivery === 'upload' && !setupWaitsForMachine && !sharedMachineStops;
+    const placeMachine = !onPlatform || setupWaitsForMachine || sharedMachineStops;
     // Setup's result (lab dt11): one line saying what the press makes and then deploys, with Details beside it: the
     // facts that only Confirm used to carry (the build runtime, which Machine builds or reaches the platform).
     const resultResource = onPlatform && platformTarget ? namedResource ?? platformTarget.title : null;
@@ -3128,6 +3142,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               }
               return <>{targetControl}{alwaysOnSlot}</>;
             })()}
+            {sharedMachineStop}
             {alwaysOn.token}
             {alwaysOn.notice}
             {/* Setup names a platform's Machine only when it waits for one; the Home's offer is the place's choice. */}

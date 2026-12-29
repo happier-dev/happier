@@ -15,6 +15,8 @@ import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewI
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { renderDeploymentCreationDefaultsRows } from '@/components/projects/deployments/DeploymentCreationDefaultsRows';
 import { DeploymentProjectChoiceGroups, useDeploymentProjectChoice } from '@/components/projects/deployments/DeploymentProjectChoice';
+import { DeploymentSharedMachineStop, useSharedMachineStops } from '@/components/projects/deployments/DeploymentSharedMachineStop';
+import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { MachineSetupReviewFooter } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -172,11 +174,14 @@ export function StoreAppPreparationReview(
     },
     [allMachines],
   );
+  const stopped = useSharedMachineStops({ lifetime, machine: chosen, owner: projectChoice.owner });
+  const ownMachine = stopped ? machines.find((machine) => !machine.isShared && selectable.has(machine.id)) ?? null : null;
   // What Review still waits for, in the order the sheet asks; the footer says it. Review only reviews, so nothing
   // the person must answer is left for after it.
   const missingVariable = missingDeploymentTemplateVariable(ready.app, templateChoices, domainChoices.bindings);
   const missing = !chosen
     ? t('capabilities.store.appPage.chooseMachine')
+    : stopped ? t('newApp.deploy.sharedMachine.wait')
     : !environmentName.trim()
       ? t('capabilities.store.appPage.nameEnvironment')
       : domainChoices.missingRequired
@@ -451,6 +456,11 @@ export function StoreAppPreparationReview(
           />
         ) : null}
       </ItemGroup>
+      {stopped && chosen ? <DeploymentSharedMachineStop testID="store.app.prepare.sharedMachine" machine={nameOf(chosen.id)}
+        ownMachine={ownMachine && { name: nameOf(ownMachine.id), onUse: () => reviewState.setState({ machineId: ownMachine.id }) }}
+        onAddMachine={() => { presentMachineAddSheet({ purpose: 'machine', serverId, initialPath: 'ssh',
+          onUseMachine: ({ machineId }) => reviewState.setState({ machineId }) }); }}
+        projectChoice={projectChoice} /> : null}
       <ItemGroup title={ready.app.domains.length > 0
         ? t('capabilities.store.appPage.nameAndAddressTitle')
         : t('projects.deployments.newEnvironment')}>
