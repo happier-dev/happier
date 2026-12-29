@@ -8999,6 +8999,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.deployDiff": "Porównanie wdrożenia",
   "plugins.seo.ui.deployImpact": "Wpływ wdrożeń",
   "plugins.seo.ui.deployImpactLearning": "Wnioski z wpływu wdrożeń",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "Nie udało się odczytać przeglądów wdrożeń",
   "plugins.seo.ui.deployTakeaways": "Wnioski z wdrożeń",
   "plugins.seo.ui.deployTakeawaysCouldNotBe": "Nie udało się otworzyć wniosków z wdrożeń.",
   "plugins.seo.ui.deployWithCriticalIssues": "Wdrożenie z problemami krytycznymi",

@@ -8999,6 +8999,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.deployDiff": "Comparaison du déploiement",
   "plugins.seo.ui.deployImpact": "Impact des déploiements",
   "plugins.seo.ui.deployImpactLearning": "Apprentissage de l’impact des déploiements",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "Les bilans des déploiements n’ont pas pu être lus",
   "plugins.seo.ui.deployTakeaways": "Enseignements des déploiements",
   "plugins.seo.ui.deployTakeawaysCouldNotBe": "Les enseignements des déploiements n’ont pas pu être ouverts.",
   "plugins.seo.ui.deployWithCriticalIssues": "Déploiement avec des problèmes critiques",

@@ -748,10 +748,14 @@ export type TeamsActionResultById = {
     readonly "teams.credentials.entitled.list": {
         resources: ActionDtoShape_30d0193abe2e2ed0[];
         nextCursor: null | string;
-        failures: {
+        failures: ({
+            teamId: null;
+            resourceId: string;
+            error: 'model_not_allowed';
+        } | {
             teamId: string;
             error: 'access_only_expiry_unavailable' | 'broker_unavailable' | 'connected_service_credential_reconnect_required' | 'cost_limit_unavailable' | 'disclosure_not_allowed' | 'feature_disabled' | 'forbidden' | 'invalid_audience' | 'invalid_limit' | 'invalid_resource_input' | 'limit_identity_immutable' | 'member_not_eligible' | 'model_not_allowed' | 'not_found_or_not_visible' | 'plugin_declaration_not_found' | 'resource_changed' | 'resource_corrupt' | 'resource_forbidden' | 'resource_not_found' | 'session_policy_incompatible' | 'source_owner_required' | 'source_replaced_or_missing' | 'subject_not_in_team' | 'team_authentication_policy_unavailable' | 'team_authentication_required' | 'team_context_required' | 'team_credential_usage_limit' | 'team_seat_required' | 'team_visibility_required' | 'token_limit_unavailable' | 'update_required';
-        }[];
+        })[];
         applicationPages?: undefined | ActionDtoShape_c35e164f388b2469[];
     } | ActionDtoShape_c35e164f388b2469;
     readonly "teams.credentials.create": {

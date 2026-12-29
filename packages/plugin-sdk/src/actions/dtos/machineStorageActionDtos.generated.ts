@@ -428,6 +428,9 @@ export type MachineStorageActionResultById = {
     readonly "machines.localHistory.cleanup.set": {
         olderThanDays: null | number;
         applied: null | ActionDtoShape_9ef6223807f3bc49;
+        applicationFailure?: undefined | {
+            errorCode: string;
+        };
     };
     readonly "machines.localHistory.keep": {
         changed: number;

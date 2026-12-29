@@ -8999,6 +8999,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.deployDiff": "デプロイの差分",
   "plugins.seo.ui.deployImpact": "デプロイの影響",
   "plugins.seo.ui.deployImpactLearning": "デプロイの影響からの学び",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "デプロイの振り返りを読み取れませんでした",
   "plugins.seo.ui.deployTakeaways": "デプロイから得たこと",
   "plugins.seo.ui.deployTakeawaysCouldNotBe": "デプロイから得たことを開けませんでした。",
   "plugins.seo.ui.deployWithCriticalIssues": "重大な問題のあるデプロイ",
