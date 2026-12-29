@@ -3,7 +3,7 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
@@ -24,7 +24,7 @@ vi.mock('@/sync/store/hooks', async importOriginal => {
     return {
         ...actual,
         useMachineListForServerSelection: ((serverId, select, demand) => {
-            const replacement = /useMachineReplacementActions/.test(new Error().stack ?? '');
+            const replacement = /useMachineAdministrationActions/.test(new Error().stack ?? '');
             const counted = React.useCallback<typeof select>(machines => {
                 if (replacement && machines.length > 0) probe.replacementCandidateEvaluations++;
                 return select(machines);
@@ -114,7 +114,11 @@ it('gives an already-replaced Machine one caption reader on Settings', async () 
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-foreign.example.test', serverIdentityId: serverId });
     onTestFinished(() => connection.dispose());
     const accountId = captureActiveServerAccountScopeLifetime()!.scope.accountId;
-    const old = createMachineFixture({ id: probe.params.id, isShared: false, replacedByMachineId: 'new-machine' });
+    const old = createHydratedPlainMachineFixture({
+        id: probe.params.id,
+        accountId,
+        machine: { isShared: false, replacedByMachineId: 'new-machine' },
+    });
     const next = createMachineFixture({ id: 'new-machine', isShared: false,
         metadata: { ...old.metadata!, displayName: 'Replacement desk' } });
     storage.setState({ isDataReady: true, isSessionDraftsReady: true });

@@ -284,7 +284,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         void executeWorkspaceUiAction({ actionId: 'workspace.tabs.open', input: { href: editRolesHref, replace: true } },
             href => router.push(href));
     }, [editRolesHref, router]);
-    const replacement = useMachineReplacementActions(target, machineAccountScope);
+    const administration = useMachineAdministrationActions(target, machineAccountScope, props.onRename, props.renaming);
     const replacedById = machine?.replacedByMachineId;
     const replacedByMachineLabel = useServerScopedMachineLabel(target.serverId, replacedById) ?? replacedById ?? null;
     // What the machine publishes (plan 20): its sentence under the name and, when it needs you, its one action.
@@ -364,7 +364,6 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     }) : [], [language, machine, namePending, theme.colors.state.success.foreground, theme.colors.text.tertiary, lastSeenAt, factsNowMs, managedPowerWord, props.managedIdentity?.meta, published?.host, replacedByMachineLabel, factsOnline, roleEnvironments, openRoleEnvironment]);
 
     // Entity-header anatomy: presence in the meta, every machine action in one `⋯`.
-    const { onRename, renaming } = props;
     const needsYou = needsYouAction !== null || passwordOperationId !== null;
     const terminalInMenu = needsYou && canOpenTerminal;
     const headerPrimary = machineHeaderPrimary({ tab: props.tab ?? 'overview', online: online === true, needsYou });
@@ -394,9 +393,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     };
     const menuActions = React.useMemo((): PageHeaderMenuAction[] => {
         if (!machine) return [];
-        const rename: PageHeaderMenuAction = {
-            id: 'rename', testID: 'machine-detail-menu-rename', title: t('machine.renameTitle'), loading: renaming, onSelect: onRename,
-        };
+        const rename = administration.rename ? [administration.rename] : [];
         // MACH-COMPOSE MR2: "Set up…" opens the Machine's Setup tab, where a preset, recipes and Tools are reviewed in place.
         const environmentApply: PageHeaderMenuAction[] = [{
             id: 'environment-apply',
@@ -420,9 +417,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         // A leading needs-you action takes the third button's place, so the row keeps its size and the title never wraps.
         const terminal: PageHeaderMenuAction[] = terminalInMenu ? [{ id: 'open-terminal', testID: 'machine-detail-menu-open-terminal',
             title: t('machineDetailPage.openTerminalAction'), onSelect: handleOpenTerminal }] : [];
-        if (!canManageMachine(machine)) return [...terminal, ...share];
-        return [...terminal, rename, ...share, ...environmentApply, ...replacement.menuActions];
-    }, [terminalInMenu, handleOpenTerminal, language, activeAccountScope, machine, props.managedIdentity?.meta, onRename, renaming, replacement.menuActions, router, target.serverId]);
+        return [...terminal, ...rename, ...share, ...(administration.canManage ? environmentApply : []), ...administration.replacement];
+    }, [terminalInMenu, handleOpenTerminal, language, activeAccountScope, machine, props.managedIdentity?.meta,
+        administration.canManage, administration.rename, administration.replacement, router, target.serverId, target.machineSentenceName]);
 
     const fallbackDescription = props.managedIdentity?.description ?? t('machineDetailPage.description');
     return (
@@ -624,18 +621,22 @@ function MachineReplacementPicker(props: CustomModalInjectedProps & Readonly<{
 
 const EMPTY_MACHINES: readonly Machine[] = [];
 
-/** Replace this machine with another, or undo that: the header `⋯` owns both, with their confirmations. */
-export function useMachineReplacementActions(target: Pick<MachinePageTarget, 'serverId' | 'machineId' | 'machine'>, accountScope: MachineReachabilityScope | null): Readonly<{
-    menuActions: readonly PageHeaderMenuAction[];
-}> {
+/** The administration choices shown in the header and Settings. The Home authorizes their execution. */
+export function useMachineAdministrationActions(
+    target: Pick<MachinePageTarget, 'serverId' | 'machineId' | 'machine'>,
+    accountScope: MachineReachabilityScope | null,
+    onRename?: () => void,
+    renaming = false,
+): Readonly<{ canManage: boolean; rename: PageHeaderMenuAction | null; replacement: readonly PageHeaderMenuAction[] }> {
     const language = usePreferredLanguage();
     const machine = target.machine;
     const machineId = target.machineId;
     const execution = useMountedActionExecution(target.serverId);
     const [replacingMachineId, setReplacingMachineId] = React.useState<string | null>(null);
     const [isClearingReplacement, setIsClearingReplacement] = React.useState(false);
+    const canManage = canManageMachine(machine);
     const replacedById = machine?.replacedByMachineId;
-    const hasCandidates = useMachineListForServerSelection(replacedById ? null : target.serverId, React.useCallback(
+    const hasCandidates = useMachineListForServerSelection(canManage && !replacedById ? target.serverId : null, React.useCallback(
         (machines: readonly Machine[]) => Boolean(machineId) && machines.some((candidate) => isReplacementCandidate(candidate, machineId)),
         [machineId]));
 
@@ -705,7 +706,11 @@ export function useMachineReplacementActions(target: Pick<MachinePageTarget, 'se
         })(), { tag: 'MachinePage.clearMachineReplacement' });
     }, [execution, isClearingReplacement, machineId, target.serverId]);
 
-    const menuActions = React.useMemo((): PageHeaderMenuAction[] => {
+    const rename = React.useMemo((): PageHeaderMenuAction | null => canManage && onRename ? {
+        id: 'rename', testID: 'machine-detail-menu-rename', title: t('machine.renameTitle'), loading: renaming, onSelect: onRename,
+    } : null, [canManage, language, onRename, renaming]);
+    const replacement = React.useMemo((): PageHeaderMenuAction[] => {
+        if (!canManage) return [];
         if (replacedById) {
             return [{ id: 'undo-replacement', testID: 'machine-replacement-repair-undo', title: t('machine.replacementRepair.undo'),
                 loading: isClearingReplacement, onSelect: clear }];
@@ -715,7 +720,7 @@ export function useMachineReplacementActions(target: Pick<MachinePageTarget, 'se
                 loading: replacingMachineId !== null, onSelect: openPicker }];
         }
         return [];
-    }, [language, hasCandidates, clear, isClearingReplacement, openPicker, replacedById, replacingMachineId]);
+    }, [canManage, language, hasCandidates, clear, isClearingReplacement, openPicker, replacedById, replacingMachineId]);
 
-    return { menuActions };
+    return { canManage, rename, replacement };
 }

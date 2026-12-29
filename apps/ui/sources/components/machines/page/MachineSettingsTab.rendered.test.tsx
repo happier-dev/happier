@@ -99,7 +99,7 @@ afterEach(() => {
   probe.page = undefined;
 });
 
-async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0]; shared?: boolean; madeByHome?: boolean }> = {}) {
+async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0]; shared?: boolean; sharedRole?: 'use' | 'manage'; madeByHome?: boolean }> = {}) {
   const serverId = 'srv_machine_settings';
   await prepareSessionDraftPersistenceStorage();
   const custodianAccountId = options.shared ? 'other-account' : 'account-a';
@@ -111,7 +111,7 @@ async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof cr
       ...(options.metadata ? { metadata: createMachineMetadataFixture(options.metadata) } : {}) },
   });
   const row = options.shared
-    ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId, role: 'manage', machine })
+    ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId, role: options.sharedRole ?? 'manage', machine })
     : createPlainMachineRowFixture({ id: machine.id, accountId: custodianAccountId, machine });
   // The Account's settings server: choosing a terminal is a real `settings.set` write against it.
   const settingsHttp = createAccountSettingsHttpBoundary({
@@ -162,7 +162,7 @@ async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof cr
   storage.setState({ isDataReady: true, isSessionDraftsReady: true });
   await publishMachineInventoryForTest(
     { serverId: connection.serverId, accountId: 'account-a' },
-    [machine],
+    [{ ...machine, access: row.access }, createHydratedPlainMachineFixture({ id: "owned-candidate", accountId: "account-a", machine: { isShared: false } })],
   );
   probe.rpc.mockImplementation(() => new Promise(() => {}));
   const withMachineProviders = (child: React.ReactElement) => (
@@ -220,6 +220,14 @@ it('Settings offers no browser on a Machine somebody else shares: only its owner
   const screen = await mountSettings({ shared: true });
   await vi.waitFor(() => expect(screen.findByTestId('machine-settings-details')).not.toBeNull());
   expect(screen.findByTestId('machine-settings-browser')).toBeNull();
+});
+
+it.each(['use', 'manage'] as const)('offers Rename and Replace in Settings according to the shared Machine role: %s', async role => {
+  const screen = await mountSettings({ shared: true, sharedRole: role });
+  const expected = role === 'manage';
+  await vi.waitFor(() => expect(screen.findByTestId('machine-settings-details')).not.toBeNull());
+  expect.soft(Boolean(screen.findByTestId('machine-settings-rename'))).toBe(expected);
+  expect(Boolean(screen.findByTestId('machine-replacement-repair-open'))).toBe(expected);
 });
 
 function updatesLabel(screen: Awaited<ReturnType<typeof mountSettings>>): unknown {
