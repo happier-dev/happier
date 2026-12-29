@@ -1744,13 +1744,16 @@ describe('UniversalSearchController exact Home scope', () => {
             browserRuntime.window.sessionStorage.setItem('happier.workspace.windowIdV1', 'main');
         }
         let navigation: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue | undefined;
+        const reveal = vi.fn<Parameters<typeof createTranscriptFindModel>[0]['reveal']>(async () => {});
         const model = createTranscriptFindModel({
-            readCorpus: () => ({ messages: [{ kind: 'user-text', id: 'matched-message', localId: null,
-                seq: 7, createdAt: 1, text: 'Needle in Home B' }],
+            readCorpus: () => ({ messages: [
+                { kind: 'user-text', id: 'earlier-match', localId: null, seq: 6, createdAt: 1, text: 'Another needle in Home B' },
+                { kind: 'user-text', id: 'matched-message', localId: null, seq: 7, createdAt: 2, text: 'Needle in Home B' },
+            ],
                 history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } }),
             loadPage: null,
             jumpToTarget: async target => ({ status: 'scrolled', target }),
-            reveal: async () => {},
+            reveal,
         });
         function Destination() {
             // A reused Session keeps the browser profile qualifier, whereas
@@ -1834,15 +1837,20 @@ describe('UniversalSearchController exact Home scope', () => {
             selectionListProps()?.onSelect?.(option!.id, option!);
         });
         await vi.waitFor(() => {
-            if (hosted) expect(navigation?.state.tabs['retained-session'].target.params.jumpSeq).toBe('7');
-            else expect(harness.routerNavigate).toHaveBeenCalledWith('/session/session-b?serverId=srv_fsp_controller_b&jumpSeq=7', expect.objectContaining({ dangerouslySingular: expect.any(Function) }));
+            if (!hosted) {
+                expect(harness.routerNavigate).toHaveBeenCalledWith(`/session/session-b?serverId=${HOME_B}`,
+                    expect.objectContaining({ dangerouslySingular: expect.any(Function) }));
+            }
+            expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'matched-message' }),
+                expect.anything());
         });
         await flushHookEffects();
         await model.settled();
         expect(model.getSnapshot()).toMatchObject({ open: true, query: 'needle',
-            status: { kind: 'results', current: 1, total: 1 } });
+            status: { kind: 'results', current: 2, total: 2 } });
         if (hosted) {
             expect(Object.keys(navigation!.state.tabs)).toEqual(['retained-session']);
+            expect(navigation!.state.tabs['retained-session'].target.params.jumpSeq).toBeUndefined();
         }
         model.dispose();
     });

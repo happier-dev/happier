@@ -2117,8 +2117,8 @@ describe('document anatomy (DESIGN-4)', () => {
                 () => expect(harness.getWorkflowBlockList(draft, lists[kind])).toEqual([]));
             await screen.update(buildListElement(harness, options()));
             const add = `workflow-editor-add-${kind}`;
-            const lane = screen.findAllByType(harness.WorkflowBlockListEditor)
-                .find(node => node.props.list.kind === kind && (kind !== 'parallelBranch' || node.props.list.branchId === 'edited'));
+            const lane = screen.findAllHostsByTestId(`workflow-editor-list-${kind}`)
+                .find(node => node.findAll(child => child.props.testID === 'workflow-editor-step-other-step-actions').length === 0);
             const trigger = lane?.findAll(node => node.props.testID === add && typeof node.props.onPress === 'function').at(-1);
             const { pressTestInstanceAsync } = await import('@/dev/testkit');
             await pressTestInstanceAsync(trigger, add);
