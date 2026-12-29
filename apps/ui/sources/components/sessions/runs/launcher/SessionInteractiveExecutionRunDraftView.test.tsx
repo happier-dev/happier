@@ -4082,7 +4082,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const menu = () => advanced.root.findByType(MarkedActionChoice).findByType(DropdownMenu);
         const selectedProgram = () => menu().props.items.find((item: { title: string }) => item.title === 'Selected program');
         await waitFor(() => expect(selectedProgram()).toBeDefined());
-        await act(async () => menu().props.onSelect(selectedProgram().id));
+        await act(async () => menu().props.onSelect(selectedProgram()!.id));
         await waitFor(() => {
             const stored = getSessionDraftDocumentField(getSessionDraftSnapshot(
                 { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
