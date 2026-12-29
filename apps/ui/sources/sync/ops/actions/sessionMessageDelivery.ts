@@ -91,7 +91,7 @@ export async function deliverSessionMessageToAccountPending(
   return projectServerScopedSessionSendMessageResult(await sendSessionMessageWithServerScope({
     sessionId, message, messageLocalId: localId, serverId, recipient, requestedAction, displayText,
     metaOverrides: args.modelSelection ? withSessionMessageModelSelectionV1(metaOverrides, args.modelSelection) : metaOverrides,
-    hostAdmissionOrigin, signal, resumeWhenAvailable,
+    hostAdmissionOrigin, signal, resumeWhenAvailable, requireOwnBoundKey: args.requireOwnBoundResultKey,
   }));
 }
 
@@ -201,7 +201,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       if (pictureSubmission && (participantRecipient || target.runtimePlacement?.kind !== 'home')) {
         return buildUnavailableSessionInputTargetFailureV1();
       }
-      if (target.runtimePlacement?.kind === 'home') {
+      if (target.runtimePlacement?.kind === 'home' && !args.requireOwnBoundResultKey) {
         if (args.sessionInputSource || composerSubmission?.legacyAttachments) {
           return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
         }
@@ -434,6 +434,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         return arrival === 'arrived' ? { status: 'alreadyAccepted' as const, localId }
           : arrival === 'absent' ? { status: 'outcomeUnknown' as const, localId, code: queued.errorCode } : queued;
       };
+      if (isApprovalResult && args.requireOwnBoundResultKey) return await queueApprovalResult();
       if (isApprovalResult && canWaitAtHome && (pendingWhileOffline || pendingWithoutSignIn)) return await queueApprovalResult();
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;

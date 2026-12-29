@@ -127,7 +127,8 @@ import { buildMachineAgentInventoryKey, buildMachineAgentsDetectRequest, project
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema, isRequesterAppSessionStartV1, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
@@ -3403,6 +3404,15 @@ function deferActionPort<T>(create: () => T): () => T {
         accountId: accountContext.accountId,
         reportStale,
       })) return false;
+      if (request.v === 2 && isRequesterAppSessionAccessV1(request)) {
+        if (accountContext.credentialAuthorityKind !== 'account') return stale('requester_account_unavailable');
+        if (origin.target?.kind !== 'session') return stale('target_unavailable');
+        const opened = await readAccountSessionControlTarget(accountContext, origin.target.sessionId, signal).catch(error => {
+          if (error instanceof SessionSnapshotReadError && (error.httpStatus === 403 || error.httpStatus === 404)) return null;
+          throw error;
+        });
+        return Boolean(opened && isSessionAccessOwner(opened.session.access, opened.session.accessLevel)) || stale('target_unavailable');
+      }
       const executor = resolveApprovalExecutor(request);
       // Plugins are trusted code (ruling 2026-10-29): the person approved this exact Action and
       // input, and a genuine plugin update keeps that approval (ruling 2026-11-02), so the plugin's
@@ -4972,7 +4982,7 @@ function deferActionPort<T>(create: () => T): () => T {
 
     get presentUserActionConfirmation() { return readConfirmationPresenter(); },
 
-    admitOpenApprovalDecision: ({ artifactId, request }) => {
+    admitOpenApprovalDecision: async ({ artifactId, request, context }) => {
       if (isRequesterAppSessionStartV1(request) && (accountContext?.credentialAuthorityKind !== 'account'
         || request.executionOriginV1.accountId !== accountContext.accountId
         || request.executionOriginV1.serverIdentityId !== accountContext.serverIdentityId)) {
@@ -4980,6 +4990,25 @@ function deferActionPort<T>(create: () => T): () => T {
           error: 'Open this Ask in the Happier App signed in to the Account that requested the Session, then approve it there.' };
       }
       if (!accountContext) return null;
+      if (isRequesterAppSessionAccessV1(request) && request.executionOriginV1.caller.kind === 'session') {
+        const { sessionId } = request.executionOriginV1.caller;
+        const { serverId, endpointUrl, accountId, credentials, readTransport } = accountContext;
+        const hasBoundDestination = await withAccountLifetime(context.signal, async signal => {
+          const { encryption } = await accountContext.resolveAccountEncryption(signal);
+          if (!encryption) return false;
+          const session = await resolveScopedSessionCryptoContext({
+            sessionId, serverId, serverUrl: endpointUrl, token: credentials.token, credentials, encryption, readTransport, signal,
+            requireOwnBoundKey: true,
+            decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }),
+          });
+          session.sessionDataKey?.fill(0);
+          return session.encryptionMode === 'e2ee';
+        });
+        accountContext.assertCurrent();
+        if (!hasBoundDestination) {
+          return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable', effectAttempted: false };
+        }
+      }
       const executor = resolveApprovalExecutor(request);
       // Its daemon or the window that waits on it takes the answer only from an Account sign-in. Another one
       // is refused before it records consent, so the Ask stays open for the person.
@@ -5000,9 +5029,11 @@ function deferActionPort<T>(create: () => T): () => T {
       return null;
     },
 
-    approvalRequestOutcomePublication: async ({ artifactId, request: { executionOriginV1: origin }, context }) => {
+    approvalRequestOutcomePublication: async ({ artifactId, request, context }) => {
       if (!accountContext || accountContext.credentialAuthorityKind !== 'account'
         || context.externalActionCredential || context.rpcSessionAuthorization) return null;
+      if (request.v === 2 && isRequesterAppSessionAccessV1(request)) return null;
+      const { executionOriginV1: origin } = request;
       const route = resolveAppApprovalResultPublicationRouteV1(origin);
       if (!route) return null;
       const { machineId } = route;

@@ -1014,21 +1014,43 @@ it("opens a kept encrypted transcript for the Full guest's Agent", async () => {
   }
 }, 180_000);
 
-it.each(['plain', 'e2ee'] as const)("tells a %s guest's Agent that a Session on another computer can't be messaged from here", async encryptionMode => {
+it.each(['plain', 'e2ee'] as const)("handles a %s guest Agent's requests to a Session on another computer", async encryptionMode => {
   const journey = await openGuestJourney(encryptionMode, encryptionMode === 'plain' ? { 'session.message.send': {} } : undefined);
-  const { fixture, guest, ownId, createExecutor } = journey;
-  if (encryptionMode === 'e2ee') {
-    const device = await openGuestDevice(fixture, guest, createExecutor);
-    await device.saveActions({ 'session.message.send': {} });
+  const { fixture, guest, ownId, createExecutor, sessionId, unsharedId } = journey;
+  const { home, serverId } = fixture;
+  const device = guest.keys ? await openGuestDevice(fixture, guest, createExecutor) : undefined;
+  const actions = ['session.message.send', 'session.wait.idle', 'session.transcript.get'] as const;
+  if (device) {
+    await device.saveActions({}, Object.fromEntries(actions.map(id => [id, ['agent']])));
     await device.sendAnyRequest();
     await device.close();
   }
+  const targetId = guest.keys ? await createSession(home, { ...guest, recipientPublicKey: guest.keys.publicKey,
+    ownerSecret: guest.secret ?? undefined, active: true }) : ownId;
   const agent = await runAgent(fixture, journey, guest.accountId);
   await agent.ask();
   await agent.begin('the Agent goes on by itself');
-  const refused = await agent.act('session.message.send', { sessionId: ownId, localId: 'far', message: 'It is done.', reply: 'none' });
-  expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, error: expect.stringContaining('Send it from your App') });
-  expect(await db.sessionPendingMessage.count({ where: { sessionId: ownId } })).toBe(0);
+  const inputs = [{ localId: 'far', message: 'It is done.', reply: device ? 'wait' : 'none', timeoutSeconds: 1 }, { timeoutSeconds: 1 }, {}];
+  for (const [index, actionId] of actions.entries()) {
+    const result = await agent.act(actionId, { ...inputs[index], sessionId: targetId });
+    if (!device) {
+      expect(result, actionId).toMatchObject(actionId === 'session.message.send'
+        ? { ok: false, error: expect.stringContaining('Send it from your App') } : { ok: true });
+      continue;
+    }
+    expect.soft(result, `${actionId}: ${JSON.stringify(result)}`).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId } });
+    if (!result.ok || !ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) continue;
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(result.ok ? result.result : null);
+    const request = StoredApprovalRequestSchema.parse(await runWithServerHttpBaseUrl(home.baseUrl, () => createCliApprovalsArtifactStore({
+      credentials: device.credentials, serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl,
+    }).approvalsGet({ artifactId, serverId })));
+    expect(request).toMatchObject({ status: 'open', deciderRequirement: 'person', approval: { flow: 'deferred' },
+      actionArgs: { sessionId: targetId }, executionOriginV1: { caller: { kind: 'session', sessionId }, target: { kind: 'session', sessionId: targetId } } });
+    expect(resolveApprovalExecutor(request)).toMatchObject({ kind: 'app' });
+    expect(await agent.act('approval.request.decide', { artifactId, decision: 'approve' })).toMatchObject({ ok: false });
+    expect(await agent.act(actionId, { ...inputs[index], sessionId: unsharedId })).toMatchObject({ ok: false });
+  }
+  expect(await db.sessionPendingMessage.count({ where: { sessionId: targetId } })).toBe(0);
 }, 180_000);
 
 it("cancels, stops and archives a guest's own Session, and nothing of the owner's", async () => {

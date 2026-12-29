@@ -3194,6 +3194,8 @@ export const ca: TranslationStructure = {
         answerUnsure: "No se sap si l’agent ha rebut la resposta",
         answerUnsureHint: "Pot ser que hagi arribat. Comprova la conversa abans de tornar-la a enviar.",
         runsInApprovingApp: "S’executa a l’aplicació que ho ha aprovat. Si aquella aplicació s’ha tancat, aquí no apareixerà cap resultat, però l’acció pot haver tingut efecte.",
+        readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `El que llegeixi s’enviarà a ${sessionName} a l’ordinador ${machineName}.`,
+        sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `La resposta s’enviarà a ${sessionName} a l’ordinador ${machineName}.`,
         deliveryRequesterAccountUnavailable: "El dimoni no ha pogut accedir al material del compte necessari per enviar el resultat. Pots comunicar la decisió a l’agent a la sessió que la va sol·licitar.",
         includedStepsTitle: "Passos inclosos",
         includedStepsDescription: "En aprovar, també es fan aquests passos, sense tornar-te a preguntar.",

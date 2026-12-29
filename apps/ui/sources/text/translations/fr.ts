@@ -3183,6 +3183,8 @@ export const fr: TranslationStructure = {
     answerUnsure: "L’agent n’a peut-être pas reçu la réponse",
     answerUnsureHint: "Elle est peut-être arrivée. Vérifiez la conversation avant de la renvoyer.",
     runsInApprovingApp: "L’action s’exécute dans l’application qui l’a approuvée. Si cette application a été fermée, aucun résultat ne s’affichera ici, mais l’action a pu prendre effet.",
+    readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `Le contenu lu sera envoyé à ${sessionName} sur ${machineName}.`,
+    sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `La réponse sera envoyée à ${sessionName} sur ${machineName}.`,
     deliveryRequesterAccountUnavailable: "Le daemon n’a pas pu accéder aux données du compte nécessaires à l’envoi du résultat. Vous pouvez communiquer la décision à l’agent dans la session qui l’a demandée.",
     includedStepsTitle: "Étapes incluses",
     includedStepsDescription: "En approuvant, ces étapes ont lieu aussi, sans vous redemander.",

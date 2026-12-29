@@ -371,6 +371,12 @@ export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const
 export const SESSION_INPUT_RESULT_GET_ACTION_ID_V1 = 'session.input.result.get' as const;
 export const SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 = 'session.message.reaction.mutate' as const;
 export const SESSION_TRANSCRIPT_GET_ACTION_ID_V1 = 'session.transcript.get' as const;
+export const SESSION_WAIT_IDLE_ACTION_ID_V1 = 'session.wait.idle' as const;
+
+export function isRequesterAppSessionAccessActionIdV1(actionId: string): boolean {
+  return actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_WAIT_IDLE_ACTION_ID_V1
+    || actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1;
+}
 /**
  * An Agent's reads of a Session's stored conversation. They are Machine-placed because the reader's computer opens
  * what Home stored, so the Session's own runner may be offline.

@@ -296,7 +296,7 @@ export function ApprovalPreviewSummaryRenderScope(props: Readonly<{ render: Appr
     return <ApprovalPreviewSummaryRenderContext.Provider value={props.render}>{props.children}</ApprovalPreviewSummaryRenderContext.Provider>;
 }
 
-function ApprovalPreviewText(props: Readonly<{ summary: string | null }>) {
+export function ApprovalPreviewText(props: Readonly<{ summary: string | null }>) {
     const render = React.useContext(ApprovalPreviewSummaryRenderContext);
     if (!props.summary) return null;
     if (render) return <>{render(props.summary)}</>;

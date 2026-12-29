@@ -23,7 +23,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import tweetnacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { answerDiscussionThreadForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -1586,6 +1586,133 @@ describe('createDefaultActionExecutor approvals', () => {
         code: 'session_input_settlement_outcome_unknown' });
     const sendAgain = (artifactId: string) => executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
         { ...context(), authority: 'present_user' as const });
+
+    it.each(['bound', 'different key', 'plain source', 'key replaced before delivery'] as const)('reviews a Session transcript with a %s result destination', async destination => {
+        const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
+        const { buildSessionMessagesPath } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { AES256Encryption } = await import('@/sync/encryption/encryptor');
+        const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const artifactId = 'guest-session-read', targetId = 'other-computer-session', sourceId = 's1';
+        const actionId = 'session.transcript.get', actionArgs = { sessionId: targetId, limit: 1 };
+        const secret = new Uint8Array(32).fill(41);
+        const accountId = 'account-e2ee', serverIdentityId = 'srv_e2ee_approval_home';
+        const serverId = await homes.addHome({
+            name: 'E2EE Approval Home', serverUrl: 'https://post-actions.test', serverIdentityId, accountId,
+            accountEncryptionMode: 'e2ee', currentAccount: true, active: false,
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
+        });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        const baseFeatures = createRootLayoutFeaturesResponse();
+        const features = createRootLayoutFeaturesResponse({ capabilities: { session: {
+            ...baseFeatures.capabilities.session, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V4 },
+        } } });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const encryption = await Encryption.create(secret);
+        const sourceKey = new Uint8Array(32).fill(21);
+        const targetKey = new Uint8Array(32).fill(22);
+        const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+        const makeSession = async (id: string, machineId: string, key: Uint8Array, recordKey: Uint8Array, plain = false) => {
+            const row = createPlainSessionWithDisplayRecordFixture({ id, metadata: { machineId, path: '/repo', host: machineId } });
+            if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected fixture owner metadata');
+            const [metadata] = await new AES256Encryption(key).encrypt([JSON.parse(row.metadata)]);
+            const session = plain ? row : { ...row, encryptionMode: 'e2ee',
+                metadata: encodeBase64(metadata!),
+                displayProjectionV1: undefined,
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'self', purpose: 'session' })),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    ownerMetadata: { ...row.ownerMetadata.v, ...nameSessionInOwnerMetadataV1(id, recordKey) }, randomBytes }),
+            };
+            return session;
+        };
+        const answerSession = (session: Awaited<ReturnType<typeof makeSession>>) => {
+            for (const suffix of ['', '?accessProjectionVersion=1']) {
+                homes.answer(serverId, `/v2/sessions/${session.id}${suffix}`, { body: { session } });
+            }
+        };
+        const replacementKey = new Uint8Array(32).fill(23);
+        const sourceSession = await makeSession(sourceId, 'machine-exact', sourceKey,
+            destination === 'different key' ? replacementKey : sourceKey, destination === 'plain source');
+        answerSession(sourceSession);
+        answerSession(await makeSession(targetId, 'other-computer', targetKey, targetKey));
+        const messagesPath = buildSessionMessagesPath({ sessionId: targetId, scope: 'main', limit: 1 });
+        const replacement = destination === 'key replaced before delivery'
+            ? { ...await makeSession(sourceId, 'machine-exact', replacementKey, sourceKey), ownerMetadata: sourceSession.ownerMetadata }
+            : null;
+        homes.answer(serverId, messagesPath, { select: () => {
+            if (replacement) answerSession(replacement);
+            return { body: { messages: [], hasMore: false } };
+        } });
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machine = createMachineFixture({ id: 'machine-exact', active: true, activeAt: Date.now(),
+            presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            access: { custodian: { accountId: 'account-b', displayName: 'Owner' }, role: 'use',
+                resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } });
+        const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
+        homes.answer(serverId, '/v1/machines', { body: [machineRow] });
+        homes.answer(serverId, '/v1/machines/machine-exact', { body: { machine: machineRow } });
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId, sourceAccountId: accountId });
+        const queued: unknown[] = [];
+        homes.answer(serverId, `/v2/sessions/${sourceId}/pending`, { select: input => {
+            queued.push(input);
+            return { body: { requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId: `approval-result:${artifactId}` } } };
+        } });
+        const request = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId: sourceId },
+            requestedSurface: 'agent', actionId, actionArgs, summary: 'Get Session transcript',
+            approval: { flow: 'deferred', result: 'required' }, deciderRequirement: 'person', preview: { requesterAppSessionAccess: true },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId,
+                serverIdentityId, accountId, actionId, requestId: 'read-request',
+                caller: { kind: 'session', sessionId: sourceId, starterDepth: 0, turnDepth: 0 },
+                sessionId: targetId, machineId: machine.id, requesterSessionMachineId: machine.id,
+                target: { kind: 'session', sessionId: targetId } },
+        });
+        const artifactKey = ArtifactEncryption.generateDataEncryptionKey();
+        const codec = new ArtifactEncryption(artifactKey);
+        const artifactStore = homes.artifacts(serverId);
+        const created = await artifactStore.handle('/v1/artifacts', {
+            method: 'POST', body: JSON.stringify({ id: artifactId,
+                header: await codec.encryptHeader(buildApprovalRequestArtifactHeaderV1(request)),
+                body: await codec.encryptBody({ body: JSON.stringify(request) }),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(artifactKey, { suite: 'legacy', purpose: 'artifact' })),
+            }),
+        });
+        expect(created?.ok).toBe(true);
+        const remote = createDefaultActionExecutor({ resolveServerIdForSessionId: () => serverId });
+        const approve = () => remote.execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { surface: 'ui', authority: 'present_user', serverId });
+        const result = await approve();
+        if (destination === 'key replaced before delivery') {
+            expect(result).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'rejected' } } });
+            expect(queued).toEqual([]);
+            return;
+        }
+        if (destination !== 'bound') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'content_unavailable', effectAttempted: false });
+            expect(homes.requestsFor(messagesPath)).toEqual([]);
+            expect(queued).toEqual([]);
+            const stored = await codec.decryptBody(artifactStore.read(artifactId)!.body!);
+            expect(ApprovalRequestV2Schema.parse(JSON.parse(stored!.body!)).status).toBe('open');
+            return;
+        }
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed',
+            execution: { ok: true, result: { sessionId: targetId, items: [] } }, delivery: { status: 'accepted' } } });
+        await approve();
+        expect(queued).toHaveLength(1);
+        expect(queued[0]).toMatchObject({ ciphertext: expect.any(String) });
+        const { ciphertext } = queued[0] as { ciphertext: string };
+        const [opened] = await new AES256Encryption(sourceKey).decrypt([decodeBase64(ciphertext)]);
+        expect(opened).toMatchObject({ content: { type: 'text', text: expect.any(String) } });
+        const message = (opened as { content: { text: string } }).content.text;
+        expect(JSON.parse(message)).toMatchObject({ artifactId, actionId, status: 'executed' });
+    });
 
     const approvedStartActions: NonNullable<Parameters<typeof seedFinishedSessionAsk>[0]['appStart']>[] = [
         SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,

@@ -2951,6 +2951,8 @@ export const de: TranslationStructure = {
         answerUnsure: "Unklar, ob der Agent die Antwort hat",
         answerUnsureHint: "Sie ist vielleicht angekommen. Sieh in der Unterhaltung nach, bevor du sie erneut sendest.",
         runsInApprovingApp: "Das läuft in der App, die es genehmigt hat. Wurde diese App geschlossen, erscheint hier kein Ergebnis, die Aktion kann aber trotzdem gewirkt haben.",
+        readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `Was gelesen wird, geht an ${sessionName} auf ${machineName}.`,
+        sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `Die Antwort geht an ${sessionName} auf ${machineName}.`,
         deliveryRequesterAccountUnavailable: "Der Daemon konnte nicht auf die zum Senden des Ergebnisses erforderlichen Kontodaten zugreifen. Du kannst dem Agenten die Entscheidung in der anfragenden Session mitteilen.",
         includedStepsTitle: "Enthaltene Schritte",
         includedStepsDescription: "Mit der Freigabe laufen auch diese Schritte, ohne dass du erneut gefragt wirst.",

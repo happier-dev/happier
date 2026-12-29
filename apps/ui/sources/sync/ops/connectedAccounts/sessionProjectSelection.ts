@@ -9,14 +9,13 @@ import {
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { createSentWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { verifyGuestSessionInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createSavedSecretComputerInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { openOwnSessionOwnerMetadata } from '@/sync/encryption/openOwnSessionOwnerMetadata';
+import { servedSessionKeyMatchesOwnRecord } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import {
     captureActionAccountTransport,
@@ -73,9 +72,8 @@ async function sealSelectedProject(account: LazyActionAccountContext, sessionId:
         let publicKey = installation.installationXWingPublicKey;
         if (session.encryptionMode === 'e2ee') {
             if (session.viewerRole !== 'owner') return null;
-            const owner = await openOwnSessionOwnerMetadata({ envelope: session.ownerMetadata, credentials, encryption, signal });
-            if (owner?.sessionId !== sessionId || !owner.sessionKeyDigest
-                || !sessionKeyAgreesWithOwnerMetadataV1(owner, sessionId, session.sessionDataKey, session)) return null;
+            if (!await servedSessionKeyMatchesOwnRecord({ sessionId, key: session, envelope: session.ownerMetadata,
+                credentials, encryption, signal })) return null;
             const verified = await verifyGuestSessionInstallationRecipientV1({
                 installation, binding: { accountId, serverIdentityId: homeId, custodianAccountId, machineId, installationId },
             });

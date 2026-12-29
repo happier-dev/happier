@@ -57,7 +57,7 @@ import {
 } from '../actions/externalActionApi.js';
 import { isExternalActionAuthorizationBoundToEnvelope } from '../actions/externalActionExecutionAuthorization.js';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '../actions/actionIds.js';
-export { isRequesterAppSessionStartV1, isRequesterAppWorkflowStartV1, resolveApprovalExecutor, type ApprovalExecutor } from './resolveApprovalExecutor.js';
+export { isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, isRequesterAppWorkflowStartV1, resolveApprovalExecutor, type ApprovalExecutor } from './resolveApprovalExecutor.js';
 export { liveCliApprovalOriginScope, readLiveCliApprovalOriginScope, LIVE_CLI_APPROVAL_DECIDE_METHOD, isLiveCliApprovalOriginMethod } from './liveCliOrigin.js';
 import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
 import { AgentPermissionIntentV1Schema } from '../runtime/permissionIntentV1.js';

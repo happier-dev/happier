@@ -13,7 +13,7 @@ import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import { SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, type SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
 import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
-import { resolveApprovalExecutor } from './resolveApprovalExecutor.js';
+import { isRequesterAppSessionAccessV1, resolveApprovalExecutor } from './resolveApprovalExecutor.js';
 import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
 import { readPluginPublicationApprovalSubject } from './creation.js';
 import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1, digestMachineTerminalMemberV1,
@@ -155,7 +155,8 @@ export function settleApprovalRequestReplayInputs(request: ApprovalRequest, exec
   const decision = settleApprovalRequestDecision(request);
   const { preview: _preview, admittedPresetSecretBindingsV1: _bindings, origin: originalToolOrigin, ...subject } = request;
   const origin = originalToolOrigin && settleTranscriptOrigin(originalToolOrigin);
-  const preview = request.actionId === SECRET_REQUEST_ACTION_ID_V1 && request.preview && typeof request.preview === 'object'
+  const preview = request.v === 2 && isRequesterAppSessionAccessV1(request) ? { requesterAppSessionAccess: true }
+    : request.actionId === SECRET_REQUEST_ACTION_ID_V1 && request.preview && typeof request.preview === 'object'
     && 'sessionSecretRequestInstance' in request.preview && typeof request.preview.sessionSecretRequestInstance === 'string'
     ? { sessionSecretRequestInstance: request.preview.sessionSecretRequestInstance } : undefined;
   // Confidential fill keeps its declared value-free request; its schema also

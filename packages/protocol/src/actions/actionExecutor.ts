@@ -178,7 +178,7 @@ import { createApprovalReplay, detachApprovedWorkFromDecider } from './executor/
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
-import { isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
 import { isDeferredSessionBrowserApproval, readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
@@ -872,6 +872,12 @@ function projectPresentUserApprovalDecision(context: ActionExecutorContext, deci
     ...(context.surface === 'voice' && isPresentUserHostInvocation(context) ? { decidedVia: 'voice' as const } : {}),
     ...(decidingAccountId ? { decidingAccountId } : {}),
   };
+}
+
+function canDecideRequesterAppSessionAccess(request: StoredApprovalRequestV2, context: ActionExecutorContext): boolean {
+  return context.surface === 'ui' && isPresentUserHostInvocation(context)
+    && context.runtimeAccountId === request.executionOriginV1.accountId
+    && context.serverIdentityId === request.executionOriginV1.serverIdentityId;
 }
 
 function projectRequesterApprovalDecision(request: Pick<StoredApprovalRequestV2, 'requesterConfirmation'>, context: ActionExecutorContext) {
@@ -2162,6 +2168,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const send = (result: Readonly<Record<string, unknown>>, inputId: string) => {
       const message = buildApprovalSessionResultMessage(artifactId, request, result);
       return sessionSendMessage({
+        ...(request.v === 2 && isRequesterAppSessionAccessV1(request) ? { requireOwnBoundResultKey: true } : {}),
         context: {
           surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
           runtimeAccountId: context.runtimeAccountId, serverId: context.serverId,
@@ -2744,6 +2751,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // terminal rows discovered above remain authoritative and idempotent.
     let request = args.request;
     if (request.v === 2) {
+      if (isRequesterAppSessionAccessV1(request) && !canDecideRequesterAppSessionAccess(request, args.ctx)) {
+        return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
+      }
       // A predecessor request whose start selection was never recorded needs another Ask.
       if (!readWorkflowDiscussionReservation(request.actionId, request.executionOriginV1.caller)
         && readStartLaunchProfileIdV1(request.actionId, request.actionArgs) !== undefined
@@ -5812,7 +5822,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         context,
         approvalReplay: options?.approvalReplay === true || !!ctx.approvedActionReplay?.artifactId,
         deciderRequirement: creatorDeciderRequirement,
-        ...(asksCredentialOwner || childrenPreparation.deciderRequirement === 'person' || typedArtifactWrite.personReviewRequired
+        ...(ctx.requesterAppSessionAccess || asksCredentialOwner || childrenPreparation.deciderRequirement === 'person' || typedArtifactWrite.personReviewRequired
           ? { requiresPreparedPersonDecision: true } : {}),
         settings: savedAnswers ?? approvalSettings ?? readInvocationSettings(context),
         ...(tokenCreateMachineAccess === undefined ? {} : { tokenCreateMachineAccess }),
@@ -6387,7 +6397,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         if ('ok' in preparedApproval) return preparedApproval;
         const created = await createActionApprovalRequest({ actionId, input: admittedInput,
-          actionArgs: preparedApproval.actionArgs, preview: preparedApproval.preview, context: ctx, hostChild: hostInternal,
+          actionArgs: preparedApproval.actionArgs, preview: ctx.requesterAppSessionAccess
+            ? { ...readRecord(preparedApproval.preview), requesterAppSessionAccess: true } : preparedApproval.preview,
+          context: ctx, hostChild: hostInternal,
           ...(prepareBrowserReview ? { prepareBrowserReview: prepareCurrentApproval } : {}),
           onEffectDispatch: options?.onEffectDispatch,
           deciderRequirement: approvalRouting.deciderRequirement,
@@ -10646,9 +10658,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!admitted?.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           narrowedActionArgs = admitted.data;
         }
-        // Keep the existing live CLI admission rule.
-        // Scoped credentials cannot approve person-class targets.
         const personDeciderRequired = existing.v === 2 && existing.deciderRequirement === 'person';
+        if (decision === 'approve' && existing.v === 2 && isRequesterAppSessionAccessV1(existing)
+          && (triggerConsent || narrowsInput || !canDecideRequesterAppSessionAccess(existing, ctx))) {
+          return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
+        }
         if ((!withdrawal && readLiveCliApprovalOriginScope(existing) !== null
           && resolveHostStampedAuthority(ctx) !== 'present_user')
           || (decision === 'approve' && ctx.externalActionCredential && requestedSpec
@@ -10699,7 +10713,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // The replay host refuses an approve it cannot spend before consent is
         // recorded, so the Ask stays open for a reviewer instead of failing late.
         const admittedDecision = spendsApproval && existing.v === 2 && existing.status === 'open'
-          && !existing.requesterConfirmation ? deps.admitOpenApprovalDecision?.({ artifactId, request: existing, context: ctx }) : null;
+          && !existing.requesterConfirmation ? await deps.admitOpenApprovalDecision?.({ artifactId, request: existing, context: ctx }) : null;
         if (admittedDecision && 'ok' in admittedDecision) return admittedDecision;
         // A standalone person decision can claim a local Account effect with
         // its consent. A signed proposal needs explicit local placement and

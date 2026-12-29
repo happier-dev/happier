@@ -147,6 +147,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
     recipient?: ParticipantRecipientV1;
     targetMachineId?: string;
     hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
+    requireOwnBoundKey?: true;
     signal?: AbortSignal;
   }>) => Promise<ServerScopedSessionSendMessageResult>;
 }> {
@@ -184,7 +185,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         serverId: args.serverId,
         // A cold exact target uses the incumbent scoped read/enqueue owner even
         // on the active Home; it must not depend on a mounted Session projection.
-        ...(!d.getSession(sessionId, serverId) ? { preferScoped: true } : {}),
+        ...(args.requireOwnBoundKey || !d.getSession(sessionId, serverId) ? { preferScoped: true } : {}),
         timeoutMs: typeof args.timeoutMs === 'number' && args.timeoutMs > 0 ? args.timeoutMs : DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS,
         signal: args.signal,
       }).catch((error: unknown) => {
@@ -195,6 +196,9 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
       try {
       if (args.signal?.aborted) {
         return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
+      }
+      if (args.requireOwnBoundKey && context.scope !== 'scoped') {
+        return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable', effectAttempted: false };
       }
       const displayText = typeof args.displayText === 'string' ? args.displayText : undefined;
       const metaOverrides = { ...(args.metaOverrides ?? {}), ...(profileId ? { profileId } : {}) };
@@ -274,6 +278,9 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           return { ok: false, errorCode, error: errorCode };
         }
         if (!acquiredSession) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
+        if (args.requireOwnBoundKey && acquiredSession.encryptionMode !== 'e2ee') {
+          return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable', effectAttempted: false };
+        }
         const session: Session = {
           ...acquiredSession,
           ...resolveSessionInputModes({
@@ -316,7 +323,9 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           metaOverrides: Object.keys(metaOverrides).length > 0 ? metaOverrides : undefined,
           encryption: {
             getSessionEncryption: async (candidateSessionId) => candidateSessionId === sessionId
-              ? await d.getScopedSessionEncryption({ context, sessionId })
+              ? args.requireOwnBoundKey
+                ? await resolveScopedSessionEncryption({ context, sessionId, requireOwnBoundKey: true, signal: args.signal })
+                : await d.getScopedSessionEncryption({ context, sessionId })
               : null,
           },
           outboxScope,
@@ -347,6 +356,9 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
       };
       } catch (error) {
         const errorCode = readActionErrorCodeV1(error);
+        if (errorCode === 'content_unavailable' && args.requireOwnBoundKey) {
+          return { ok: false, errorCode, error: errorCode, effectAttempted: false };
+        }
         // The Session that took the files no longer runs. Nothing was sent, and the sender uploads them again.
         if (errorCode === STALE_SESSION_ATTACHMENTS) {
           return { ok: false, errorCode: STALE_SESSION_ATTACHMENTS, error: STALE_SESSION_ATTACHMENTS };

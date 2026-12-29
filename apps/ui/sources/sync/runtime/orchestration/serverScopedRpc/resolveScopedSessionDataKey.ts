@@ -23,7 +23,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { isSessionTeamAuthenticationRefusalCode } from '@/sync/domains/session/sessionRouteHydrationState';
 import { readSessionDetailRefusal } from '@/sync/engine/sessions/sessionHttpCompat';
 import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
-import { openOwnSessionOwnerMetadata, type OwnerMetadataEncryption } from '@/sync/encryption/openOwnSessionOwnerMetadata';
+import { openOwnSessionOwnerMetadata, servedSessionKeyMatchesOwnRecord, type OwnerMetadataEncryption } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import type { Encryption, SessionEncryptionScopeInput } from '@/sync/encryption/encryption';
 import { resolveSessionContentReader, type SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
@@ -132,6 +132,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
   decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs: number;
   explicitRetry?: true;
+  requireOwnBoundKey?: true;
   signal?: AbortSignal;
   readTransport?: CapturedServerReadTransport;
 }>): Promise<ScopedSessionCryptoContext> {
@@ -167,6 +168,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
     const session: V2SessionByIdResponse['session'] = parsed.data.session;
     if (!session) return { encryptionMode: 'unknown', sessionDataKey: null };
     if (normalizeId(session.id) !== params.sessionId) return { encryptionMode: 'unknown', sessionDataKey: null };
+    if (params.requireOwnBoundKey && session.encryptionMode !== 'e2ee') return { encryptionMode: 'unknown', sessionDataKey: null };
 
     const access = normalizeSessionAccessProjection(session, { allowLegacy: true });
     const ownerMetadata = session.encryptionMode === 'plain' && access?.role === 'owner'
@@ -185,10 +187,21 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
       viewerRole: access?.role === 'owner' ? 'owner' : 'recipient',
       credentials: params.credentials, decryptEncryptionKey: params.decryptEncryptionKey,
       isCurrent: () => !params.signal?.aborted });
-    return crypto.encryptionMode === 'e2ee' ? { ...crypto, ownerMetadata: session.ownerMetadata,
+    if (crypto.encryptionMode !== 'e2ee') return crypto;
+    const binding = { ...crypto, ownerMetadata: session.ownerMetadata,
       metadataLayoutVersion: session.metadataLayoutVersion, authoredBy: readOpenedSessionKeyAuthorship(session.dataEncryptionKey),
-      ...(access?.role === 'recipient' && access.capabilities.submitAgentInput ? { mayWriteHistoricalRecipientKey: true } : {}) }
-      : crypto;
+      ...(access?.role === 'recipient' && access.capabilities.submitAgentInput ? { mayWriteHistoricalRecipientKey: true as const } : {}) };
+    if (params.requireOwnBoundKey) {
+      let matches = false;
+      try {
+        matches = binding.viewerRole === 'owner' && await servedSessionKeyMatchesOwnRecord({ sessionId: session.id, key: binding,
+          envelope: binding.ownerMetadata, credentials: params.credentials, encryption: params.encryption ?? null, signal: params.signal });
+        if (!matches) return { encryptionMode: 'unknown', sessionDataKey: null };
+      } finally {
+        if (!matches) binding.sessionDataKey.fill(0);
+      }
+    }
+    return binding;
   } catch (error) {
     if (isTerminalAuthError(error) || error instanceof NativeCryptoWorkerUnavailableError
       || error instanceof AccountModeDowngradeUnverifiedError || error instanceof SessionSnapshotReadError) {
@@ -210,6 +223,7 @@ export async function resolveScopedSessionCryptoContext(params: Readonly<Session
   decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs?: number;
   explicitRetry?: true;
+  requireOwnBoundKey?: true;
   signal?: AbortSignal;
   readTransport?: CapturedServerReadTransport;
 }>): Promise<ScopedSessionCryptoContext> {
@@ -232,6 +246,7 @@ export async function resolveScopedSessionCryptoContext(params: Readonly<Session
       decryptEncryptionKey: params.decryptEncryptionKey,
       timeoutMs,
       ...(params.explicitRetry ? { explicitRetry: true } : {}),
+      requireOwnBoundKey: params.requireOwnBoundKey,
       ...(params.signal ? { signal: params.signal } : {}),
       readTransport: params.readTransport,
     });
@@ -251,6 +266,8 @@ type ScopedSessionEncryptionContext = Extract<ResolvedServerAccountRequestContex
 export async function resolveScopedSessionEncryption(params: Readonly<{
   context: ScopedSessionEncryptionContext;
   sessionId: string;
+  requireOwnBoundKey?: true;
+  signal?: AbortSignal;
   /** Exact-scope admission already performed by the Session reader; never a list-row projection. */
   admittedSession?: Readonly<{
     id: string;
@@ -266,6 +283,7 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
   readAccountCurrentness?: () => Promise<AccountEncryptionIdentity>;
 }>): Promise<SessionEncryption> {
   const reader = await resolveScopedSessionContentReader(params);
+  if (!reader && params.requireOwnBoundKey) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
   if (!reader) throw createSessionEncryptionUnavailableError(params.sessionId, 'scoped_session_encryption_unavailable');
   return reader;
 }
@@ -275,7 +293,7 @@ async function resolveScopedSessionContentReader(
     context: Omit<ScopedSessionEncryptionContext, 'encryption'> & Readonly<{ encryption: SessionContentReader | null }>;
   }>,
 ): Promise<SessionEncryption | null> {
-  const { context, sessionId, admittedSession } = params;
+  const { context, sessionId, admittedSession, requireOwnBoundKey, signal } = params;
   const assertCurrent = () => {
     if (admittedSession && (admittedSession.id !== sessionId || !admittedSession.isCurrent())) {
       throw createSessionEncryptionUnavailableError(sessionId, 'scoped_session_encryption_unavailable');
@@ -285,8 +303,8 @@ async function resolveScopedSessionContentReader(
   const encryption = context.encryption;
   if (!encryption) throw createSessionEncryptionUnavailableError(sessionId, 'scoped_session_encryption_unavailable');
   const existing = encryption.getSessionEncryption(sessionId);
-  if (existing) return existing;
-  const cryptoContext = admittedSession ? await hydrateScopedSessionCryptoContext({
+  if (existing && !requireOwnBoundKey) return existing;
+  const cryptoContext = admittedSession && !requireOwnBoundKey ? await hydrateScopedSessionCryptoContext({
     sessionId, encryptionMode: admittedSession.encryptionMode, dataEncryptionKey: admittedSession.dataEncryptionKey,
     viewerRole: admittedSession.viewerRole, credentials: context.credentials,
     decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
@@ -303,12 +321,15 @@ async function resolveScopedSessionContentReader(
     sessionId,
     timeoutMs: context.timeoutMs,
     readTransport: context.readTransport,
+    requireOwnBoundKey,
+    signal,
     encryption,
     decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
       ...scope, serverId: context.targetServerId,
     }),
   });
   assertCurrent();
+  if (requireOwnBoundKey && cryptoContext.encryptionMode !== 'e2ee') return null;
   if (cryptoContext.encryptionMode === 'plain') return null;
   const installed = await initializeScopedSessionReader({
     sessionId,

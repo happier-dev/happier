@@ -3174,6 +3174,8 @@ export const it: TranslationStructure = {
     answerUnsure: "Non si sa se l’agente ha ricevuto la risposta",
     answerUnsureHint: "Potrebbe essere arrivata. Controlla la conversazione prima di inviarla di nuovo.",
     runsInApprovingApp: "Viene eseguita nell’app che l’ha approvata. Se quell’app è stata chiusa, qui non comparirà alcun risultato, ma l’azione potrebbe aver avuto effetto.",
+    readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `Quello che viene letto sarà inviato a ${sessionName} su ${machineName}.`,
+    sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `La risposta sarà inviata a ${sessionName} su ${machineName}.`,
     deliveryRequesterAccountUnavailable: "Il daemon non ha potuto accedere ai dati dell’account necessari per inviare il risultato. Puoi comunicare la decisione all’agente nella sessione che l’ha richiesta.",
     includedStepsTitle: "Passaggi inclusi",
     includedStepsDescription: "Approvando, vengono svolti anche questi passaggi, senza chiederti di nuovo.",

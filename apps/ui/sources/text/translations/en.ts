@@ -2028,6 +2028,8 @@ const enApprovals = {
   answerUnsure: "Not sure the agent got the answer",
   answerUnsureHint: "It may have arrived. Check the conversation before you send again.",
   runsInApprovingApp: "This runs in the app that approved it. If that app was closed, no result will show here, but the action may have taken effect.",
+  readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `What it reads goes to ${sessionName} on ${machineName}.`,
+  sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `The answer goes to ${sessionName} on ${machineName}.`,
   deliveryRequesterAccountUnavailable: "The daemon couldn’t access the Account material needed to send the result. You can tell the Agent the decision in the asking Session.",
   includedStepsTitle: "Steps it includes",
   includedStepsDescription: "Approving also does these, without asking you again.",

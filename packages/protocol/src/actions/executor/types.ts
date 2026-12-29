@@ -1071,6 +1071,8 @@ export type ActionExecutorContext = Readonly<{
   localAccountSessionReadSet?: true;
   /** Host-stamped review required for an admitted requester App relay or a sign-in stored on another person's Machine. */
   requesterReviewRequired?: true;
+  /** Private guest-Session admission. The App alone can execute this exact target. */
+  requesterAppSessionAccess?: true;
   /** Host-only Session origin for a requester-sealed start on a shared Machine. */
   scopedRequesterSessionStart?: Readonly<{
     sourceMachineId: string;
@@ -1969,6 +1971,8 @@ type PlanClientActionDeps = {
 
 export type MachineSetupApplyPlacement = Readonly<{ machineId: string }>;
 
+type OpenApprovalDecisionAdmission = Readonly<{ kind: 'local' | 'origin' }> | ActionExecuteFailure | null;
+
 export type ActionExecutorDeps = Readonly<{
   /** Whether the message this person's turn ran for brought a name for commits. */
   hasRequesterGitIdentity?: (turn: Readonly<{ sessionId: string; accountId: string; messageId: string }>, signal?: AbortSignal) => Promise<boolean>;
@@ -2836,7 +2840,7 @@ export type ActionExecutorDeps = Readonly<{
    * cannot spend. Null keeps the regular replay handoff.
    */
   admitOpenApprovalDecision?: (args: Readonly<{ artifactId: string; request: StoredApprovalRequestV2; context: ActionExecutorContext }>) =>
-    Readonly<{ kind: 'local' | 'origin' }> | ActionExecuteFailure | null;
+    OpenApprovalDecisionAdmission | Promise<OpenApprovalDecisionAdmission>;
   /**
    * Host-owned replay for a contributed Action's durable API approval. It
    * claims only artifacts whose strict target subject its adapter admits; null
@@ -3169,6 +3173,8 @@ export type ActionExecutorDeps = Readonly<{
   ownsStagedSessionPictureUploadIds?: (ids: readonly string[]) => boolean;
   sessionSendMessage?: (args: Readonly<{
     context: ActionExecutorContext;
+    /** A guest's App-approved result requires the asking Session's sealed owner key binding. */
+    requireOwnBoundResultKey?: true;
     /** Validated author intent retained for same-Action transport relays. */
     authoredInput?: SessionMessageSendAuthoredInput;
     /** Canonical host producer admission; in-process only, never Action JSON. */

@@ -3375,6 +3375,44 @@ describe('ApprovalDetailScreen', () => {
     expect(readRenderedText(screen)).toContain('Repo session');
   });
 
+  it.each([
+    { actionId: 'session.transcript.get', reply: undefined, line: 'What it reads goes to' },
+    { actionId: 'session.message.send', reply: 'wait', line: 'The answer goes to' },
+    { actionId: 'session.message.send', reply: 'return', line: 'The answer goes to' },
+    { actionId: 'session.message.send', reply: undefined, line: null },
+    { actionId: 'session.wait.idle', reply: undefined, line: null },
+  ])('shows the result destination for $actionId with reply $reply', async ({ actionId, reply, line }) => {
+    const request = ApprovalRequestV2Schema.parse({
+      ...defaultApprovalArtifactBody,
+      v: 2,
+      requestedSurface: 'agent',
+      actionId,
+      summary: 'Session access',
+      actionArgs: { sessionId: 'session-target', ...(reply ? { reply } : {}),
+        ...(actionId === 'session.message.send' ? { message: 'Please check the status.' } : {}) },
+      approval: { flow: 'deferred', result: 'required' },
+      deciderRequirement: 'person',
+      preview: { requesterAppSessionAccess: true },
+      executionOriginV1: {
+        v: 1, authority: 'account_automation', surface: 'agent', serverId: 'ui-A',
+        serverIdentityId: 'srv_approval_home_a', accountId: 'account-1', actionId, requestId: 'access-1',
+        caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+        sessionId: 'session-target', requesterSessionMachineId: 'machine-target',
+        target: { kind: 'session', sessionId: 'session-target' },
+      },
+    });
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={currentArtifact.id} />);
+    await waitForHomeGovernance(() => {
+      const text = readRenderedText(screen);
+      expect(text).toContain('Repo session');
+      expect(text).toContain('Rebound workstation');
+      const sentences = text.match(/(?:What it reads|The answer) goes to[^.]+\./g) ?? [];
+      expect(sentences).toEqual(line ? [`${line} Repo session on Rebound workstation.`] : []);
+    });
+  });
+
   // DESIGN-ACCEPT-7 NF-24: Declined replaces Needs your approval in the same header slot.
   it('keeps a settled request\'s status in the same header slot', async () => {
     const artifact = await createApiTargetActionApprovalArtifact();

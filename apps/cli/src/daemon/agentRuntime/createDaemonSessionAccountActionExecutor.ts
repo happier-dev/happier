@@ -14,7 +14,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionActionRpcMethodV1, type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { readProjectExecutionOutputMachineAdmissionMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionIdSchema, isActionSpecReadActionIdV1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isActionSpecReadActionIdV1, isRequesterAppSessionAccessActionIdV1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -516,8 +516,37 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const sessionAccountCatalogRead = operation.actionId === SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 && executionPlacement === 'account';
     const guestSessionSignIn = params.anotherAccountSession === true && params.credentials !== undefined
       && runsWithGuestSessionSignIn(operation.actionId, executionPlacement);
+    let requesterAppSessionAccess: Extract<ExternalActionTargetV1, { kind: 'session' }> | undefined;
+    if (params.anotherAccountSession && admitted.accountEncryptionMode === 'e2ee'
+      && isRequesterAppSessionAccessActionIdV1(operation.actionId)) {
+      const operand = readRecord(operation.input).sessionId;
+      const sessionId = typeof operand === 'string' ? operand.trim() : undefined;
+      if (sessionId && sessionId !== authority.sessionId) {
+        const target = await readRequesterHomeWithinActionLifetime(() => fetchSessionById({
+          reason: 'session-action', token: params.token, serverUrl: params.serverHttpBaseUrl, sessionId,
+          ...(authority.signal ? { signal: authority.signal } : {}),
+        }), authority.signal).catch(error => {
+          if (error instanceof HttpStatusError && (error.response.status === 403 || error.response.status === 404)) return null;
+          throw error;
+        });
+        if (!target || target.id !== sessionId || readSessionAccessProjectionRoleV1(target) !== 'owner') {
+          return { ok: false, errorCode: 'session_not_found', error: 'session_not_found', effectAttempted: false };
+        }
+        if (target.encryptionMode !== 'plain' && !params.readHostedSessionMetadata?.(sessionId)) {
+          const serverIdentityId = readServerIdentityIdFromFeaturesSnapshot(await params.resolveServerFeaturesSnapshot?.());
+          if (!serverIdentityId) return refuse('external_authorization_preparation_failed');
+          const { readKeptScopedSession } = await import('@/daemon/sessionRegistry');
+          const kept = (await readKeptScopedSession(sessionId))?.scopedSessionRequester;
+          if (!kept || kept.homeServerIdentityId !== serverIdentityId || kept.attribution.accountId !== context.runtimeAccountId
+            || kept.attribution.machineId !== params.machineId) {
+            requesterAppSessionAccess = { kind: 'session', sessionId };
+            context = { ...context, serverIdentityId };
+          }
+        }
+      }
+    }
     const usesRequesterSignIn = requesterOutputRead || requesterHistoryWorkspace !== undefined || requesterFleetActivityRead
-      || sessionAccountCatalogRead || guestSessionSignIn;
+      || sessionAccountCatalogRead || guestSessionSignIn || requesterAppSessionAccess !== undefined;
     const requiresMachineAuthorization = executionPlacement !== 'account'
       && executionPlacement !== 'client'
       && !requesterAppReview
@@ -855,6 +884,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       ...(external ? { externalActionExecutionAuthorization: external.authorization, externalActionTarget: external.target } : {}),
       // The person answers this start even when they allowed starts without a question. Only their App holds these values.
       ...(requesterAppStart ? { externalActionTarget: requesterAppStart, requesterReviewRequired: true } : {}),
+      ...(requesterAppSessionAccess ? { externalActionTarget: requesterAppSessionAccess,
+        requesterAppSessionAccess: true, requesterReviewRequired: true } : {}),
       ...(scopedRequesterStart ? { externalActionTarget: scopedRequesterStart.target,
         scopedRequesterSessionStart: { sourceMachineId: scopedRequesterStart.sourceMachineId, origin: sessionActionOrigin },
         ...(scopedRequesterStart.requiresRequesterDevice ? { requesterReviewRequired: true as const } : {}),

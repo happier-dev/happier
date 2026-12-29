@@ -3193,6 +3193,8 @@ export const ru: TranslationStructure = {
     answerUnsure: "Неясно, получил ли агент ответ",
     answerUnsureHint: "Возможно, ответ дошёл. Проверьте беседу, прежде чем отправлять снова.",
     runsInApprovingApp: "Выполняется в приложении, где это одобрили. Если его закрыли, результат здесь не появится, но действие могло подействовать.",
+    readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `Прочитанное будет отправлено в сеанс «${sessionName}» на компьютере «${machineName}».`,
+    sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `Ответ будет отправлен в сеанс «${sessionName}» на компьютере «${machineName}».`,
     deliveryRequesterAccountUnavailable: "Демон не смог получить доступ к данным аккаунта, необходимым для отправки результата. Вы можете сообщить решение агенту в сеансе, из которого поступил запрос.",
     includedStepsTitle: "Включённые шаги",
     includedStepsDescription: "После одобрения эти шаги тоже выполнятся, без повторного вопроса.",

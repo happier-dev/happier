@@ -3338,6 +3338,8 @@ export const ja: TranslationStructure = {
     answerUnsure: "エージェントに回答が届いたか不明",
     answerUnsureHint: "届いている可能性があります。もう一度送る前に、会話を確認してください。",
     runsInApprovingApp: "承認したアプリで実行されます。そのアプリが閉じられた場合、ここに結果は表示されませんが、アクションは反映されている可能性があります。",
+    readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `${machineName} 上の ${sessionName} に読み取った内容が送られます。`,
+    sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `${machineName} 上の ${sessionName} に返答が送られます。`,
     deliveryRequesterAccountUnavailable: "結果の送信に必要なアカウント情報にデーモンがアクセスできませんでした。リクエスト元のセッションでエージェントに決定を伝えることができます。",
     includedStepsTitle: "含まれる手順",
     includedStepsDescription: "承認すると、これらの手順も再確認なしで行われます。",

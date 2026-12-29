@@ -3358,6 +3358,8 @@ export const es: TranslationStructure = {
     answerUnsure: "No se sabe si el agente recibió la respuesta",
     answerUnsureHint: "Puede que haya llegado. Revisa la conversación antes de volver a enviarla.",
     runsInApprovingApp: "Se ejecuta en la aplicación que lo aprobó. Si esa aplicación se cerró, aquí no aparecerá ningún resultado, pero la acción puede haber tenido efecto.",
+    readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `Lo que lea se enviará a ${sessionName} en ${machineName}.`,
+    sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `La respuesta se enviará a ${sessionName} en ${machineName}.`,
     deliveryRequesterAccountUnavailable: "El daemon no pudo acceder a los datos de la cuenta necesarios para enviar el resultado. Puedes comunicarle la decisión al agente en la sesión que la solicitó.",
     includedStepsTitle: "Pasos incluidos",
     includedStepsDescription: "Al aprobar, también se hacen estos pasos, sin volver a preguntarte.",

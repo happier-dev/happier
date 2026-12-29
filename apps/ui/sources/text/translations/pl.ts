@@ -3192,6 +3192,8 @@ export const pl: TranslationStructure = {
     answerUnsure: "Nie wiadomo, czy agent dostał odpowiedź",
     answerUnsureHint: "Mogła dotrzeć. Sprawdź rozmowę, zanim wyślesz ją ponownie.",
     runsInApprovingApp: "Działa w aplikacji, w której to zatwierdzono. Jeśli tę aplikację zamknięto, wynik się tu nie pojawi, ale akcja mogła odnieść skutek.",
+    readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `Odczytana treść trafi do sesji ${sessionName} na komputerze ${machineName}.`,
+    sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `Odpowiedź trafi do sesji ${sessionName} na komputerze ${machineName}.`,
     deliveryRequesterAccountUnavailable: "Demon nie mógł uzyskać dostępu do danych konta potrzebnych do wysłania wyniku. Możesz przekazać decyzję agentowi w sesji, która o nią poprosiła.",
     includedStepsTitle: "Uwzględnione kroki",
     includedStepsDescription: "Zatwierdzenie wykona też te kroki, bez ponownego pytania.",

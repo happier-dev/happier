@@ -3172,6 +3172,8 @@ export const zhHans: TranslationStructure = {
     answerUnsure: "不确定代理是否收到了答复",
     answerUnsureHint: "可能已送达。再次发送前，请先查看对话。",
     runsInApprovingApp: "它在批准它的应用中运行。如果该应用已关闭，这里不会显示结果，但操作可能已经生效。",
+    readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `读取的内容会发送到 ${machineName} 上的 ${sessionName}。`,
+    sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `答复会发送到 ${machineName} 上的 ${sessionName}。`,
     deliveryRequesterAccountUnavailable: "守护进程无法访问发送结果所需的账户资料。你可以在发起请求的会话中将决定告知代理。",
     includedStepsTitle: "包含的步骤",
     includedStepsDescription: "批准后，这些步骤也会完成，不再询问你。",

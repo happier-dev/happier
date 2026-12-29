@@ -4,7 +4,7 @@ import { allowsBrowserStepsV1, isBrowserStepActionIdV1 } from '@happier-dev/prot
 import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
 import type { ApprovalExecutionV1, ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
+import { isRequesterAppSessionAccessV1, isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { projectEffectiveEnvironmentApprovalScopeV1, type ActionApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 
@@ -96,10 +96,11 @@ export function useApprovalRequestSessionConsentChoice(input: Readonly<{
   viewerOwnsSession: boolean;
 }>): ApprovalSessionConsentChoice {
   const { request, serverId, askingSessionId, viewerOwnsSession } = input;
-  const actionId = React.useMemo(() => request
-    && (request.createdBy.surface === 'agent' || request.createdBy.surface === 'session_agent')
-    ? readSessionApprovalConsentActionIdV1(request) : null, [request]);
   const builtInV2 = request && 'v' in request && !('kind' in request) && request.v === 2 ? request : null;
+  const actionId = React.useMemo(() => request
+    && !(builtInV2 && isRequesterAppSessionAccessV1(builtInV2))
+    && (request.createdBy.surface === 'agent' || request.createdBy.surface === 'session_agent')
+    ? readSessionApprovalConsentActionIdV1(request) : null, [builtInV2, request]);
   const checks = readApprovalAutomaticChecksForRequest(request && 'kind' in request ? request : builtInV2);
   // Automatic checks put their own question here; an answer to it says nothing about the next time.
   const answersChecks = Boolean(readApprovalAutomaticChecksDecision(checks));
