@@ -179,16 +179,11 @@ describe('Browser sidecar Website view native page cleanup', () => {
                 expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
                 expect(await adapter.dispatchCommand({ ...open, commandId: 'website-cancelled' }, { signal: controller.signal }))
                     .toMatchObject({ status: 'failed', completion: 'unknown', error: { code: 'adapter_unavailable' } });
-                if (method === 'Target.setDiscoverTargets') {
-                    expect(adapter.resolvePageHandle(view)).toBeNull();
-                    expect(nativePages.size).toBe(0);
-                } else {
-                    expect(adapter.resolvePageHandle(view)).toMatchObject({ targetId: 'page-1' });
-                    expect([...nativePages]).toEqual(['page-1']);
-                    expect(await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'website-close' }))
-                        .toMatchObject({ status: 'dispatched' });
-                    expect(nativePages.size).toBe(0);
-                }
+                expect(adapter.resolvePageHandle(view)).toMatchObject({ targetId: 'page-1' });
+                expect([...nativePages]).toEqual(['page-1']);
+                expect(await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'website-close' }))
+                    .toMatchObject({ status: 'dispatched' });
+                expect(nativePages.size).toBe(0);
             } finally {
                 dispose();
             }
