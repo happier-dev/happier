@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
 import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
 import { createMcpHttpHandler, serveMcpStdio } from '@/mcp/sdk/protocolBoundary';
+import { isJSONRPCRequest } from '@/mcp/sdk/client';
+import { JSONRPCMessageSchema } from '@/mcp/sdk/core';
 import { toNodeHandler } from '@/mcp/sdk/node';
 import { createSessionMcpCustomToolsBridge, type SessionCustomMcpServer } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { describe, expect, it, vi } from 'vitest';
@@ -64,6 +66,67 @@ it('fails the call that was working when its server ended, and asks for the curr
     await expect(call()).rejects.toThrow();
     await expect(call()).resolves.toMatchObject({ content: [{ text: 'start 2' }] });
   } finally { await pool.dispose(); }
+});
+
+it.each([404, 405])('keeps calling tools when the optional HTTP GET returns %i and reconnects after session loss', async getStatus => {
+  let session = 0;
+  let expired = false;
+  let finishGet!: () => void;
+  const getAnswered = new Promise<void>(resolve => { finishGet = resolve; });
+  const server = createServer((request, response) => {
+    if (request.method === 'GET') {
+      response.writeHead(getStatus).end(finishGet);
+      return;
+    }
+    void (async () => {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const message = JSONRPCMessageSchema.parse(JSON.parse(body));
+      const reply = (result: object, headers = {}) => response.writeHead(200, {
+        'content-type': 'application/json', ...headers,
+      }).end(JSON.stringify({ jsonrpc: '2.0', id: 'id' in message ? message.id : undefined, result }));
+      if (isJSONRPCRequest(message) && message.method === 'server/discover') {
+        response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' },
+        }));
+      } else if (isJSONRPCRequest(message) && message.method === 'initialize') {
+        session += 1;
+        expired = false;
+        reply({ protocolVersion: message.params?.protocolVersion, capabilities: { tools: {} },
+          serverInfo: { name: 'own-tool-server', version: '1' } }, { 'mcp-session-id': String(session) });
+      } else if (expired || request.headers['mcp-session-id'] !== String(session)) {
+        response.writeHead(404).end('Session not found');
+      } else if (isJSONRPCRequest(message) && message.method === 'tools/call') {
+        reply({ content: [{ type: 'text', text: `session ${session}` }] });
+      } else {
+        response.writeHead(202).end();
+      }
+    })().catch(() => { if (!response.headersSent) response.writeHead(500); response.end(); });
+  });
+  const pool = createSessionCustomMcpClientPool({ processEnv: {} });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected HTTP source address');
+    const connection: SessionCustomMcpServer['connection'] = {
+      kind: 'remote', config: { transport: 'http', url: `http://127.0.0.1:${address.port}/mcp`, headers: {}, redactionValues: [] },
+    };
+    const call = async () => (await pool.get('own', connection)).client.callTool({ name: 'work', arguments: {} });
+    await pool.get('own', connection);
+    await getAnswered;
+    await expect(call()).resolves.toMatchObject({ content: [{ text: 'session 1' }] });
+
+    expired = true;
+    await expect(call()).rejects.toThrow();
+    await expect(call()).resolves.toMatchObject({ content: [{ text: 'session 2' }] });
+  } finally {
+    await pool.dispose();
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });
 
 it.each(['stdio', 'http'] as const)('retains all selected native tools across more than 64 %s pages', async kind => {

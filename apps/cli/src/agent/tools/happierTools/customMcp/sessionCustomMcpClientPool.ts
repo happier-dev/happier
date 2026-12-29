@@ -98,7 +98,10 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     lifetime.signal.throwIfAborted();
     const previous = clients.get(serverId);
     if (previous) return previous;
-    const pending = import('@/mcp/bridges/outboundMcpListen').then(({ getOutboundMcpListen }) => open(connection).then(entry => {
+    const pending = Promise.all([
+      import('@/mcp/bridges/outboundMcpListen'),
+      import('@/mcp/sdk/client'),
+    ]).then(([{ getOutboundMcpListen }, { SdkErrorCode, SdkHttpError }]) => open(connection).then(entry => {
       let notifying = Promise.resolve();
       const notifyToolsChanged = () => {
         notifying = notifying.then(async () => {
@@ -117,6 +120,8 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
       };
       entry.client.onclose = evict;
       entry.client.onerror = error => {
+        // Some POST-only servers answer the optional GET stream with 404.
+        if (error instanceof SdkHttpError && error.code === SdkErrorCode.ClientHttpFailedToOpenStream && error.status === 404) return;
         // The MCP transport also reports a request refusal via onerror. A
         // synchronous close would replace the pending call's typed result.
         if (!isRemoteMcpRequestAuthFailure(error)) evict();
