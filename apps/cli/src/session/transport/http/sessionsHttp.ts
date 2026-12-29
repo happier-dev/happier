@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
@@ -139,7 +140,7 @@ export async function setSessionManager(params: SessionManagerSetActionInputV1 &
   });
   const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, response.data);
   if (scopeDenial) return scopeDenial;
-  const result = SessionManagerSetResultV1Schema.safeParse(response.data);
+  const result = answerReader(SessionManagerSetResultV1Schema).safeParse(response.data);
   if (result.success) {
     const expectedStatus = result.data.ok ? 200 : result.data.error === 'manager_cycle' ? 400
       : result.data.error === 'manager_cas_conflict' ? 409 : 403;
@@ -200,7 +201,7 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   if (response.status < 200 || response.status >= 300) {
     throwUnexpectedStatusError(resourcePath, response.status);
   }
-  const parsed = SessionTurnsProjectionV1Schema.safeParse(response.data);
+  const parsed = answerReader(SessionTurnsProjectionV1Schema).safeParse(response.data);
   return parsed.success && parsed.data.sessionId === params.sessionId ? parsed.data : null;
 }
 
@@ -210,6 +211,11 @@ function parseOrThrow<T>(schema: { safeParse: (value: unknown) => { success: boo
     throw new Error(message);
   }
   return parsed.data;
+}
+
+/** Reads what the Home answers; `parseOrThrow` alone is for what this client sends. */
+function parseAnswerOrThrow<T extends z.ZodMiniType>(schema: T, payload: unknown, message: string): z.output<T> {
+  return parseOrThrow<z.output<T>>(answerReader(schema), payload, message);
 }
 
 function encodeSessionIdPathSegment(sessionId: string): string {
@@ -275,7 +281,7 @@ const CurrentSessionByIdResponseSchema = lazyZodSchema(() => z.safeExtend(V2Sess
 }));
 
 function parseSessionDetailSchema<T>(schema: z.ZodMiniType<T>, payload: unknown, schemaName: SessionDetailInvalidResponseError['schema']): T {
-  const parsed = schema.safeParse(payload);
+  const parsed = answerReader(schema).safeParse(payload);
   if (!parsed.success) {
     throw new SessionDetailInvalidResponseError(schemaName, parsed.error.issues);
   }
@@ -295,7 +301,7 @@ function parseSessionByIdResponse(
   expectedSessionId: string,
   accessProjectionVersion: 1 | undefined,
 ): V2SessionByIdResponse {
-  const current = accessProjectionVersion === 1 ? CurrentSessionByIdResponseSchema.safeParse(payload) : undefined;
+  const current = accessProjectionVersion === 1 ? answerReader(CurrentSessionByIdResponseSchema).safeParse(payload) : undefined;
   const result = current?.success
     ? current.data
     : parseSessionDetailSchema(V2SessionByIdResponseSchema, payload, 'v2_session_detail');
@@ -618,7 +624,7 @@ export async function lookupSessionsByTags(params: Readonly<{
   if (response.status !== 200) {
     throwUnexpectedStatusError(path, response.status);
   }
-  const parsed = parseOrThrow(
+  const parsed = parseAnswerOrThrow(
     SessionLookupByTagsResponseV2Schema,
     response.data,
     'Unexpected /v2/sessions/lookup-by-tags response shape',
@@ -680,7 +686,7 @@ export async function claimSessionExternalIdentity(params: Readonly<{
     if (conflict.success) return { status: 'conflict', reason: conflict.data.reason };
   }
   if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
-  const claimed = parseOrThrow(
+  const claimed = parseAnswerOrThrow(
     SessionExternalIdentityClaimResponseV1Schema,
     response.data,
     'Unexpected Session external identity claim response',
@@ -753,7 +759,7 @@ export async function* fetchSessionOrganizationPlacementBatches(
       });
       if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
       if (response.status !== 200) throwUnexpectedStatusError(request.path, response.status);
-      const snapshot = parseOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
+      const snapshot = parseAnswerOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
         'Unexpected /v2/session-organization response shape').snapshot;
       const folders = new Map<string, string>();
       for (const assignment of snapshot.folderAssignments) {
@@ -786,7 +792,7 @@ export async function fetchSessionOrganizationFolders(params: Readonly<{ token: 
   });
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
-  return parseOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
+  return parseAnswerOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
     'Unexpected /v2/session-organization response shape').snapshot.folders;
 }
 
@@ -1140,7 +1146,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
       throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, 409);
     }
     const current =
-      SessionMetadataVersionConflictV1Schema.safeParse(body);
+      answerReader(SessionMetadataVersionConflictV1Schema).safeParse(body);
     if (!current.success) {
       throw new SessionDetailInvalidResponseError(
         'session_metadata_version_conflict_v1', current.error.issues,
@@ -1160,7 +1166,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status);
   }
 
-  const success = SessionMetadataTuplePatchSuccessV1Schema.safeParse(body);
+  const success = answerReader(SessionMetadataTuplePatchSuccessV1Schema).safeParse(body);
   if (!success.success) {
     throw new SessionDetailInvalidResponseError(
       'session_metadata_tuple_patch_success_v1', success.error.issues,
@@ -1531,7 +1537,7 @@ export async function fetchSessionListPage(params: Readonly<{
     throwUnexpectedStatusError(path, response.status);
   }
 
-  const parsed = parseOrThrow<V2SessionListResponse>(
+  const parsed: V2SessionListResponse = parseAnswerOrThrow(
     V2SessionListResponseSchema,
     response.data,
     `Unexpected ${path} response shape`,
@@ -1650,7 +1656,7 @@ export async function fetchSessionSnapshotsBatch(params: SessionSnapshotBatchPar
         { retryable: false, details });
     }
     if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
-    const parsed = SessionReadBatchResponseV1Schema.safeParse(response.data);
+    const parsed = answerReader(SessionReadBatchResponseV1Schema).safeParse(response.data);
     if (!parsed.success) throw invalidSessionReadBatchResponse();
     for (const part of parsed.data.results) acceptPart(part);
     if (expected.size) throw invalidSessionReadBatchResponse();
@@ -1780,7 +1786,7 @@ async function fetchSessionsQueryPagePayload(params: SessionListQueryHttpParams)
 }
 
 export async function fetchSessionListQueryPage(params: SessionListQueryHttpParams): Promise<SessionListQueryResponseV1> {
-  return parseOrThrow(SessionListQueryResponseV1Schema, await fetchSessionsQueryPagePayload(params),
+  return parseAnswerOrThrow(SessionListQueryResponseV1Schema, await fetchSessionsQueryPagePayload(params),
     'Unexpected /v2/sessions/query response shape');
 }
 
@@ -1802,7 +1808,7 @@ export async function fetchSessionRuntimeManagedSubtreeQueryPage(params: Session
   Omit<SessionRuntimeManagedSubtreeListResponseV1, 'sessions'> & Readonly<{ sessions: RawSessionRecord[] }>
 > {
   const serverUrl = resolveServerHttpBaseUrl();
-  const page = parseOrThrow(SessionRuntimeManagedSubtreeListResponseV1Schema, await fetchSessionsQueryPagePayload(params),
+  const page = parseAnswerOrThrow(SessionRuntimeManagedSubtreeListResponseV1Schema, await fetchSessionsQueryPagePayload(params),
     'Unexpected restricted /v2/sessions/query response shape');
   const fullSessions = await readSessionListDocuments({ ...params, serverUrl, rows: page.sessions, accessProjectionVersion: 1,
     ...(params.query.underSessionId === undefined ? {} : { underSessionId: params.query.underSessionId }) });
@@ -1885,7 +1891,7 @@ export async function commitSessionStoredMessage(params: Readonly<{
     throw new Error(`Unexpected status from /v2/sessions/${params.sessionId}/messages: ${response.status}`);
   }
 
-  const parsed = parseOrThrow(
+  const parsed = parseAnswerOrThrow(
     V2SessionMessageResponseSchema,
     response.data,
     `Unexpected /v2/sessions/${params.sessionId}/messages response shape`,
@@ -1982,7 +1988,7 @@ export async function importHistoricalSessionTranscript(params: Readonly<{
       throw new Error(`Unexpected status from ${path}: ${response.status}`);
     }
 
-    const parsed = parseOrThrow(
+    const parsed = parseAnswerOrThrow(
       V2HistoricalTranscriptImportResponseSchema,
       response.data,
       `Unexpected ${path} response shape`,

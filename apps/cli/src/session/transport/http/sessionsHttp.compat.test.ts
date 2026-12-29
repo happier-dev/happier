@@ -67,6 +67,23 @@ describe('sessionControl.sessionsHttp.fetchSessionByIdCompat', () => {
     });
   });
 
+  it('reads a Session of a newer Home whose closed parts carry a field this release does not know', async () => {
+    const known = createSessionNotificationContextFixture('s1');
+    const later = <T extends object>(part: T) => ({ ...part, laterField: true });
+    const session = { ...known, viewer: later({ ...known.viewer!, attention: later(known.viewer!.attention) }),
+      effectiveAccess: later({ ...known.effectiveAccess!, capabilities: later(known.effectiveAccess!.capabilities) }) };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session } });
+    for (const accessProjectionVersion of [undefined, 1] as const) {
+      const read = await fetchSessionByIdCompat({ reason: 'session-query', token: 't', sessionId: 's1', accessProjectionVersion });
+      expect(read).toEqual(known);
+    }
+    // A level this release does not know may restrict: it is never read as one of the known ones.
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
+      data: { session: { ...known, effectiveAccess: { ...known.effectiveAccess, level: 'supervised' } } } });
+    await expect(fetchSessionByIdCompat({ reason: 'session-query', token: 't', sessionId: 's1' }))
+      .rejects.toMatchObject({ code: 'session_detail_invalid_response' });
+  });
+
   it('accepts a qualified current detail without revalidating it as a released bare response', async () => {
     const session = createSessionNotificationContextFixture('s1');
     const parseReleasedResponse = vi.spyOn(V2SessionByIdResponseSchema, 'safeParse');

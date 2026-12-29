@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { deriveScopedStartSessionIdV1, deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionLookupByTagsResponseV2Schema, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -520,7 +521,7 @@ async function lookupManualSession(account: LazyActionAccountContext, creationKe
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tags: [deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey })] }),
     }, { retry: 'none' });
-    const { sessions } = response.ok ? SessionLookupByTagsResponseV2Schema.parse(await response.json()) : {};
+    const { sessions } = response.ok ? answerReader(SessionLookupByTagsResponseV2Schema).parse(await response.json()) : {};
     account.assertCurrent();
     if (!sessions || sessions.length > 1) throw Object.assign(new Error('session_lookup_unavailable'), { code: 'session_lookup_unavailable' });
     return sessions[0] ?? null;
@@ -534,7 +535,7 @@ async function lookupManualScopedStart(account: LazyActionAccountContext, custod
     const body: unknown = await response.json();
     account.assertCurrent();
     if (response.status === 404 && V2SessionByIdNotFoundSchema.safeParse(body).success) return null;
-    const session = response.ok ? V2SessionByIdResponseSchema.parse(body).session : null;
+    const session = response.ok ? answerReader(V2SessionByIdResponseSchema).parse(body).session : null;
     if (session?.id !== sessionId || session.ownerAccountId !== account.accountId) throw new Error('session_lookup_unavailable');
     return session;
 }

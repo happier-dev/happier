@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { randomUUID } from 'node:crypto';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
@@ -365,7 +366,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     throw new Error(`Unexpected status from /v1/sessions: ${response.status}`);
   }
 
-  const admission = V2SessionByIdResponseSchema.safeParse(response.data);
+  const admission = answerReader(V2SessionByIdResponseSchema).safeParse(response.data);
   if (!admission.success) throw new Error('Unexpected /v1/sessions response shape');
   const parsed = admission.data;
   if (!parsed || !parsed.session || typeof parsed.session !== 'object') {

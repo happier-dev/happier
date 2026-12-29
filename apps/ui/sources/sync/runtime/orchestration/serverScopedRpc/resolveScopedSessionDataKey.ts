@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { readOpenedSessionKeyAuthorship } from '@/sync/encryption/readTransferableSessionDataKey';
 import { type V2SessionByIdResponse, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { AccountModeDowngradeUnverifiedError, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -163,7 +164,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
 
     const body = response.body;
     throwIfAborted(params.signal);
-    const parsed = V2SessionByIdResponseSchema.safeParse(body);
+    const parsed = answerReader(V2SessionByIdResponseSchema).safeParse(body);
     if (!parsed.success) return { encryptionMode: 'unknown', sessionDataKey: null };
     const session: V2SessionByIdResponse['session'] = parsed.data.session;
     if (!session) return { encryptionMode: 'unknown', sessionDataKey: null };

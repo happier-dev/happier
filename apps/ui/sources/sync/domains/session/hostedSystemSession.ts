@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
@@ -307,7 +308,7 @@ async function requestSessionCreateOrLoad(
         if (rejection.success) throw Object.assign(new Error(rejection.data), { code: rejection.data, status: response.status });
         throw new Error(`Session create/load failed (${response.status})`);
     }
-    const parsed = V2SessionByIdResponseSchema.safeParse(responsePayload);
+    const parsed = answerReader(V2SessionByIdResponseSchema).safeParse(responsePayload);
     if (!parsed.success || parsed.data.session.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
         || parsed.data.session.ownerMetadata == null || !Object.hasOwn(parsed.data.session, 'agentState')) {
         throw new Error('Invalid Session create/load response');

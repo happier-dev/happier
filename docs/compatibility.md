@@ -19341,6 +19341,24 @@ omitted value or default while keeping readable siblings. A section whose omissi
 would hide a policy or select an older operation contract still must parse.
 The endpoint's wire version and package versions are unchanged.
 
+A Home is often newer than the App, CLI and background service that use it. Where
+a client reads a Session answer, it uses `answerReader` over the existing schema
+(`packages/protocol/src/json/storedReadSchema.ts`). An unknown field of a closed
+part is left out and the rest is read; an answer that was readable before reads
+the same. Three rules follow for a new Home:
+
+- A new field never carries a restriction on its own, because an older client
+  leaves it out. Withhold the older grant as well. An unknown word, for example a
+  new access level, still refuses the answer.
+- A part that only presents can be declared with `optionalAnswerSection`; an
+  older client then treats an unreadable one as absent. The Session's display
+  projection and last runtime issue are such parts.
+- Requests stay strict. A client sends a new field only to a Home whose
+  capabilities name it.
+
+Sign-in, identity and encryption facts keep their closed readers. Builds from
+before this change still refuse such an answer.
+
 In 0.3 development, Action Operation failure diagnostics also use an
 `additive-open/drop` read projection. The canonical cause parser preserves known
 code-only causes and replaces unfamiliar causes with the typed

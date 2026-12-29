@@ -2,12 +2,18 @@ import * as z from '../zodRuntimePolicy.js';
 
 import { getResolvedLazyDefinitionSource, lazyDefinition } from '../lazyZodSchema.js';
 
-const reads = new WeakMap<z.core.$ZodType, z.core.$ZodType>();
-const customReads = new WeakMap<z.core.$ZodType, () => z.core.$ZodType>();
+type ReadPolicy = Readonly<{
+  reads: WeakMap<z.core.$ZodType, z.core.$ZodType>;
+  customReads: WeakMap<z.core.$ZodType, () => z.core.$ZodType>;
+  /** An answer keeps what its open objects carry; a stored record drops every undeclared field. */
+  answer: boolean;
+}>;
+const stored: ReadPolicy = { reads: new WeakMap(), customReads: new WeakMap(), answer: false };
+const answers: ReadPolicy = { reads: new WeakMap(), customReads: new WeakMap(), answer: true };
 
 /** Custom parsers supply their read projection at their existing owner. */
 export function defineStoredReadProjection<T extends z.core.$ZodType>(schema: T, read: () => z.core.$ZodType<z.core.output<T>>): T {
-  customReads.set(schema, read);
+  stored.customReads.set(schema, read);
   return schema;
 }
 
@@ -18,13 +24,53 @@ export function defineStoredReadProjection<T extends z.core.$ZodType>(schema: T,
  * Zod 4's documented core definitions keep this derivation at one owner.
  */
 export function createStoredReadSchema<T extends z.core.$ZodType>(schema: T): T {
+  return readSchema(schema, stored);
+}
+
+/**
+ * Reads an answer or pushed update that a Home sends. A newer Home may add a field this release does not know: the
+ * reader leaves it out, instead of refusing the whole answer. What was readable before reads the same, at the same cost;
+ * only a refused answer is read again through the projection above. Unknown words still refuse, because one may
+ * restrict. Never use this for what a client sends, nor for sign-in, identity or encryption facts.
+ * Nor over a plain union of a full and a smaller closed form: an unreadable full one would read as the smaller one.
+ */
+export function answerReader<T extends z.ZodMiniType>(schema: T) {
+  const safeParse = (value: unknown): z.core.util.SafeParseResult<z.output<T>> => {
+    const known = z.safeParse(schema, value);
+    return known.success ? known : z.safeParse(readSchema(schema, answers), value);
+  };
+  return {
+    safeParse,
+    parse(value: unknown): z.output<T> {
+      const read = safeParse(value);
+      if (!read.success) throw read.error;
+      return read.data;
+    },
+  };
+}
+
+/** The projection alone, to compose into a larger answer schema. Where an answer is read, use `answerReader`. */
+export function createAnswerReadSchema<T extends z.core.$ZodType>(schema: T): T {
+  return readSchema(schema, answers);
+}
+
+/** An optional part of an answer that only presents. The answer reader treats an unreadable one as absent. */
+export function optionalAnswerSection<T extends z.core.$ZodType>(schema: T): z.ZodMiniOptional<T> {
+  const section = z.optional(schema);
+  answers.customReads.set(section, () => z.catch(z.optional(readSchema(schema, answers)), undefined));
+  return section;
+}
+
+function readSchema<T extends z.core.$ZodType>(schema: T, policy: ReadPolicy): T {
+  const { reads } = policy;
+  const customRead = (candidate: z.core.$ZodType) => policy.customReads.get(candidate) ?? stored.customReads.get(candidate);
   const admitted = reads.get(schema);
   if (admitted) return admitted as T;
   // Native composition can return the concrete schema behind a resolved lazy
   // definition. Share their reader unless the concrete schema owns a distinct
   // explicitly registered read contract.
   const source = getResolvedLazyDefinitionSource(schema);
-  const ownCustom = customReads.get(schema);
+  const ownCustom = customRead(schema);
   const identity = source && !ownCustom ? source : schema;
   const cached = reads.get(identity);
   if (cached) {
@@ -32,14 +78,15 @@ export function createStoredReadSchema<T extends z.core.$ZodType>(schema: T): T 
     return cached as T;
   }
   // Registration after this admission must not replace the selected read contract.
-  const custom = ownCustom ?? (source && customReads.get(source));
-  const read = lazyDefinition(() => deriveStoredReadSchema(identity, custom), identity);
+  const custom = ownCustom ?? (source && customRead(source));
+  const read = lazyDefinition(() => deriveReadSchema(identity, custom, policy), identity);
   reads.set(identity, read);
   reads.set(schema, read);
   return read as T;
 }
 
-function deriveStoredReadSchema<T extends z.core.$ZodType>(schema: T, custom: (() => z.core.$ZodType) | undefined): T {
+function deriveReadSchema<T extends z.core.$ZodType>(schema: T, custom: (() => z.core.$ZodType) | undefined, policy: ReadPolicy): T {
+  const project = <Child extends z.core.$ZodType>(child: Child): Child => readSchema(child, policy);
   if (custom) {
     const read = custom();
     return read as T;
@@ -51,25 +98,31 @@ function deriveStoredReadSchema<T extends z.core.$ZodType>(schema: T, custom: ((
   switch (def.type) {
     case 'object':
       overrides = {
-        shape: Object.fromEntries(Object.entries(def.shape).map(([key, value]) => [key, createStoredReadSchema(value)])),
+        shape: Object.fromEntries(Object.entries(def.shape).map(([key, value]) => [key, project(value)])),
         // A genuine catchall describes data fields (for example a JSON bag).
         // Closed and passthrough objects both drop undeclared fields on read.
-        catchall: ['never', 'unknown', 'any'].includes(def.catchall?._zod.def.type ?? '') ? undefined
-          : def.catchall && createStoredReadSchema(def.catchall),
+        // An answer's passthrough object stays open: its callers read undeclared fields.
+        catchall: def.catchall?._zod.def.type === 'never' ? undefined
+          : ['unknown', 'any'].includes(def.catchall?._zod.def.type ?? '') ? policy.answer ? def.catchall : undefined
+          : def.catchall && project(def.catchall),
       };
       break;
-    case 'array': overrides = { element: createStoredReadSchema(def.element) }; break;
-    case 'record': overrides = { keyType: createStoredReadSchema(def.keyType), valueType: createStoredReadSchema(def.valueType) }; break;
-    case 'union': overrides = { options: def.options.map(createStoredReadSchema) }; break;
-    case 'intersection': overrides = { left: createStoredReadSchema(def.left), right: createStoredReadSchema(def.right) }; break;
-    case 'tuple': overrides = { items: def.items.map(createStoredReadSchema), rest: def.rest ? createStoredReadSchema(def.rest) : null }; break;
+    case 'array': overrides = { element: project(def.element) }; break;
+    case 'record': overrides = { keyType: project(def.keyType), valueType: project(def.valueType) }; break;
+    case 'union': overrides = {
+      // An answer that one closed member reads completely never loses a field to an earlier, smaller member.
+      options: policy.answer && !('discriminator' in def) && def.inclusive !== false
+        ? [...def.options, ...def.options.map(project)] : def.options.map(project),
+    }; break;
+    case 'intersection': overrides = { left: project(def.left), right: project(def.right) }; break;
+    case 'tuple': overrides = { items: def.items.map(project), rest: def.rest ? project(def.rest) : null }; break;
     case 'optional': case 'nullable': case 'default': case 'prefault': case 'nonoptional': case 'readonly': case 'catch':
-      overrides = { innerType: createStoredReadSchema(def.innerType) }; break;
-    case 'pipe': overrides = { in: createStoredReadSchema(def.in), out: createStoredReadSchema(def.out) }; break;
+      overrides = { innerType: project(def.innerType) }; break;
+    case 'pipe': overrides = { in: project(def.in), out: project(def.out) }; break;
     // Native lazy parsing caches this inner definition. Calling def.getter()
     // again would build a second source graph instead of projecting that one.
     case 'lazy': overrides = {
-      getter: () => createStoredReadSchema((schema as unknown as z.core.$ZodLazy)._zod.innerType),
+      getter: () => project((schema as unknown as z.core.$ZodLazy)._zod.innerType),
       // Native lazy clones cache their inner schema on the definition. A warm
       // canonical cache would bypass this reader's projected getter entirely.
       _cachedInner: undefined,

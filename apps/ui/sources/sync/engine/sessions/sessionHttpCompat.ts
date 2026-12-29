@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { isSessionTeamAuthenticationRefusalCode } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { ServerFetchOptions } from '@/sync/http/client';
@@ -228,7 +229,7 @@ function parseCompatSessionListResponse(raw: unknown, telemetryFields?: SyncPerf
 }
 
 function parseCompatSessionListResponseValue(raw: unknown): V2SessionListResponse | null {
-    const parsed = V2SessionListResponseSchema.safeParse(raw);
+    const parsed = answerReader(V2SessionListResponseSchema).safeParse(raw);
     return parsed.success ? parsed.data : null;
 }
 
@@ -255,7 +256,7 @@ function hasExplicitNonLegacySessionMetadataEnvelope(raw: unknown): boolean {
 
 export function parseCompatSessionByIdResponse(raw: unknown): { session: V2SessionRecord } | null {
     if (isRecord(raw) && isRecord(raw.session)) {
-        const parsed = V2SessionRecordSchema.safeParse(raw.session);
+        const parsed = answerReader(V2SessionRecordSchema).safeParse(raw.session);
         if (parsed.success) {
             return { session: mergeCompatSessionAdditiveFields(parsed.data, raw.session) };
         }
@@ -510,7 +511,7 @@ export async function fetchSessionListPageCompat(params: Readonly<{
             const parsedQuery = syncPerformanceTelemetry.measure(
                 'sync.sessions.snapshot.fetchPage.responseSchema',
                 v2ParseFields,
-                () => SessionListQueryResponseV1Schema.safeParse(v2Body),
+                () => answerReader(SessionListQueryResponseV1Schema).safeParse(v2Body),
             );
             if (!parsedQuery.success) {
                 throw new HappyError('Invalid /v2/sessions/query response', false, {

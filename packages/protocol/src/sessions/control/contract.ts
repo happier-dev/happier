@@ -1,3 +1,4 @@
+import { optionalAnswerSection } from '../../json/storedReadSchema.js';
 import { SessionControlErrorCodeSchema } from './errorCode.js';
 export { SessionControlErrorCodeSchema, type SessionControlErrorCode } from './errorCode.js';
 import { SessionBotPausedAtV1Schema } from '../identity/sessionBotV1.js';
@@ -395,7 +396,7 @@ function refineSessionResponsibilityFields(value: {
 export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     /** Home-projected routing hint for an admitted recipient or encrypted Workflow step owner with Machine access. */
     computerMachineBinding: z.optional(z.strictObject({ homeId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) })),
-    displayProjectionV1: z.optional(SessionDisplayProjectionV1Schema),
+    displayProjectionV1: optionalAnswerSection(SessionDisplayProjectionV1Schema),
     /** Owner detail only: Home-written inference selection witness, never caller metadata or current broker authority. */
     acceptedTeamCredentialBinding: z.optional(z.nullable(SessionTeamCredentialBindingIntentV1Schema)),
     /** Owner detail only: the Session's Team context as Home holds it (a Fork child is created in it). */
@@ -471,7 +472,7 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     finishedTurnId: z.optional(z.nullable(TurnIdSchema)),
     latestTurnStatus: z.optional(z.nullable(PrimaryTurnStatusV1Schema)),
     latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
-    lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
+    lastRuntimeIssue: optionalAnswerSection(z.nullable(SessionRuntimeIssueV1Schema)),
     runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
     lifecycleStateReason: z.optional(HomeSessionLifecycleReasonSchema),
     /** Execution location projected from the committed placement by the admitted detail reader. */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import * as m from 'zod/mini';
-import { createStoredReadSchema, defineStoredReadProjection } from './storedReadSchema.js';
+import { answerReader, createStoredReadSchema, defineStoredReadProjection, optionalAnswerSection } from './storedReadSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { createPluginJsonSchemaZodValueAdapter } from '../plugins/actions/jsonSchemaValidation.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
@@ -313,4 +313,30 @@ it('projects deferred Mini and Core readers with their concrete reference identi
     }
     expect(createStoredReadSchema(recursive).parse({ value: 'a', next: { value: 'b', extra: true } }))
         .toEqual({ value: 'a', next: { value: 'b' } });
+});
+
+describe('answers of a newer Home', () => {
+    it('leaves an unknown field of a closed part out and keeps what open objects carry', () => {
+        const answer = z.looseObject({ row: z.strictObject({ id: z.string(), viewer: z.optional(z.strictObject({ unread: z.boolean() })) }) });
+        const read = answerReader(answer);
+        expect(read.parse({ row: { id: 'a', viewer: { unread: true, later: 1 }, later: 2 }, undeclared: 3 }))
+            .toEqual({ row: { id: 'a', viewer: { unread: true } }, undeclared: 3 });
+        expect(answer.safeParse({ row: { id: 'a', later: 2 } }).success).toBe(false);
+        expect(createStoredReadSchema(answer).parse({ row: { id: 'a' }, undeclared: 3 })).toEqual({ row: { id: 'a' } });
+    });
+
+    it('keeps a known field that only a later closed member declares', () => {
+        const read = answerReader(z.array(z.union([
+            z.strictObject({ status: z.literal('ok') }), z.strictObject({ status: z.literal('ok'), until: z.number() }),
+        ])));
+        expect(read.parse([{ status: 'ok', until: 5 }, { status: 'ok', later: 1 }])).toEqual([{ status: 'ok', until: 5 }, { status: 'ok' }]);
+    });
+
+    it('refuses an unknown word, except in a part that only presents', () => {
+        const access = z.strictObject({ level: z.enum(['view', 'edit']) });
+        const read = answerReader(z.strictObject({ access: z.optional(access), badge: optionalAnswerSection(access) }));
+        expect(read.safeParse({ access: { level: 'supervised' } }).success).toBe(false);
+        expect(read.parse({ access: { level: 'view' }, badge: { level: 'supervised' } })).toEqual({ access: { level: 'view' } });
+        expect(read.parse({ badge: { level: 'edit', later: 1 } })).toEqual({ badge: { level: 'edit' } });
+    });
 });

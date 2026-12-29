@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isSessionTeamAuthenticationRefusalCode } from '@/sync/domains/session/sessionRouteHydrationState';
 import { createSessionListOwnerContentReader } from '@/sync/encryption/sessionDisplayCrypto';
 import { isSessionAccessOwner, normalizeSessionAccessProjection } from './normalizeSessionAccessProjection';
@@ -253,7 +254,7 @@ const SessionOwnerMetadataReadRecordSchema = lazyZodSchema(() => z.safeExtend(V2
  * then restore the missing envelope so the owner reader contracts it to the existing safe shell.
  */
 function parseCurrentSessionProjectionForHydration(value: unknown, ownerMetadataOnly?: true) {
-  const schema = ownerMetadataOnly ? SessionOwnerMetadataReadRecordSchema : SessionCurrentProjectionRecordV1Schema;
+  const schema = answerReader(ownerMetadataOnly ? SessionOwnerMetadataReadRecordSchema : SessionCurrentProjectionRecordV1Schema);
   const parsed = schema.safeParse(value);
   if (parsed.success || !isUnknownRecord(value)) return parsed;
   const effectiveAccess = value.effectiveAccess;
@@ -346,7 +347,7 @@ async function fetchSessionTurnsProjection(params: Readonly<{
     return null;
   }
 
-  const parsed = SessionTurnsProjectionV1Schema.safeParse(body);
+  const parsed = answerReader(SessionTurnsProjectionV1Schema).safeParse(body);
   if (!parsed.success || parsed.data.sessionId !== params.sessionId) {
     params.log.log(`[sessionById] Ignoring invalid session turns projection for ${params.sessionId}`);
     return null;

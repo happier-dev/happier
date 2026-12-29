@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { SESSION_READ_BATCH_OWNER_METADATA_PROJECTION, SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
@@ -214,7 +215,7 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
                         : response.status === 404 ? { kind: 'update_required', operation: 'session.detail', component: 'server',
                             reason: 'session_read_batch_unsupported' } : undefined);
                 }
-                const parsed = SessionReadBatchResponseV1Schema.safeParse(payload);
+                const parsed = answerReader(SessionReadBatchResponseV1Schema).safeParse(payload);
                 if (!parsed.success) throw new SessionPartsInvalidResponseError();
                 return parsed.data;
             };
