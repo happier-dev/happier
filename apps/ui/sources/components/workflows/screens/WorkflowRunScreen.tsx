@@ -1207,7 +1207,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         nativeState: runMachinePresence.nativeState, machineName: runMachineName ?? '',
         managedMachine: runManagedMachine,
     }) ?? undefined : undefined;
-    const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary, activelyViewed && !historyOnly);
+    const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary,
+        activelyViewed && !historyOnly && summary?.state === 'queued');
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
     const subject = visibleAcceptedContext && 'subject' in visibleAcceptedContext ? visibleAcceptedContext.subject : undefined;

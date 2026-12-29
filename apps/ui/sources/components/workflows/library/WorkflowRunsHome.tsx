@@ -68,7 +68,7 @@ export const WorkflowRunResult = React.memo(function WorkflowRunResult(
   props: Readonly<{ row: WorkflowRunCollectionRow; serverId: string | null | undefined; testID?: string }>,
 ) {
   const { status } = props.row;
-  const computerStart = useWorkflowRunComputerStart(props.serverId, props.row.run.summary, status?.state === 'queued');
+  const computerStart = useWorkflowRunComputerStart(props.serverId, props.row.run.summary, status !== null);
   const label = computerStart ?? readRunResultLabel(props.row);
   if (label === null) return null;
   const variant = WORK_STATUS_PILL_VARIANT[status?.tone ?? 'neutral'];

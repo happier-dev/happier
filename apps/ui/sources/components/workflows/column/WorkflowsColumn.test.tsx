@@ -772,6 +772,58 @@ describe('WorkflowsColumn', () => {
             await screen.unmount();
         }
     });
+    it('says a claimed Run is waiting when its assigned computer goes offline', async () => {
+        answerLists();
+        const answer = executeMock.getMockImplementation()!;
+        const claimed = createWorkflowRunSummaryFixture({
+            id: 'claimed-column-run', state: 'claimed', ownerAccountId: 'account-a',
+        });
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machine = createMachineFixture({ id: claimed.machineId!, presenceProtocolVersion: 1, active: true, activeAt: Date.now() });
+        await act(async () => { storage.getState().applyMachines([machine]); });
+        executeMock.mockImplementation(async (actionId: string, input: Record<string, unknown>) =>
+            actionId === 'workflow.run.list'
+                ? { ok: true, result: { runs: [claimed], metadataByRunId: {
+                    [claimed.id]: { kind: 'available', value: { title: 'Check the queue' } },
+                } } }
+                : answer(actionId, input));
+        const { settings } = storage.getState();
+        storage.setState({ settings: { ...settings, collectionDisplayPreferencesV1: {
+            ...settings.collectionDisplayPreferencesV1, workflowRun: { lines: 2 },
+        } } });
+        const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
+        try {
+            await pressView(screen, 'runs');
+            const testID = `workflows-column:runs:row:${claimed.id}`;
+            const label = () => String(screen.findHostByTestId(testID)?.props.accessibilityLabel);
+            await vi.waitFor(() => expect(label()).toContain('workflows.runState.claimed'));
+            await act(async () => {
+                storage.getState().applyMachineActivityUpdates([{ id: machine.id, activeAt: machine.activeAt, active: false }]);
+            });
+            await vi.waitFor(() => expect(screen.findHostByTestId(testID)!.findAll(node => typeof node.props.children === 'string')
+                .map(node => node.props.children).join(' ')).toContain('workflows.run.waitsForMachineOnline'));
+            expect(label()).toContain('workflows.run.waitsForMachineOnline');
+            expect(label()).not.toContain('workflows.runState.claimed');
+        } finally {
+            await screen.unmount();
+        }
+        routeState.pathname = '/workflows/runs';
+        const page = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+            <WorkflowsRunsRoute />
+        </AppShellColumnContext.Provider>, { wrapper: TestAuth });
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const table = () => page.findAllByType(HostCollection)
+            .find(node => node.props.testID === 'workflow-runs:collection')?.props as CollectionProps<WorkflowRunCollectionRow> | undefined;
+        const row = () => table()?.model.sections.flatMap(section => section.items).find(item => item.key === claimed.id);
+        await vi.waitFor(() => expect(row()).toBeDefined());
+        const { anatomy } = table()!;
+        const result = anatomy.fields?.find(field => field.key === 'result')?.render(row()!);
+        for (const cell of [result, anatomy.bylineLead?.(row()!)]) {
+            const rendered = await renderScreen(<>{cell}</>, { wrapper: TestAuth });
+            expect(rendered.getTextContent()).toContain('workflows.run.waitsForMachineOnline');
+            expect(rendered.getTextContent()).not.toContain('workflows.runState.claimed');
+        }
+    });
     it.each([1, 2, 3] as const)('speaks the quiet Workflow outcome once at Lines %i', async (lines) => {
         answerLists();
         const answer = executeMock.getMockImplementation()!;

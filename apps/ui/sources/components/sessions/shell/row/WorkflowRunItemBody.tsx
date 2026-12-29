@@ -203,7 +203,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     const machinePresence = useMachinePresenceSummary(props.serverId, dataActive ? summary?.machineId ?? '' : '', props.accountLifetime);
     const machineReachable = machinePresence.reachability === 'unknown' ? undefined : machinePresence.reachability === 'reachable';
     const machineName = machinePresence.name;
-    const computerStart = useWorkflowRunComputerStart(props.serverId, summary, dataActive);
+    const computerStart = useWorkflowRunComputerStart(props.serverId, summary, dataActive && summary?.state === 'queued');
     const quietOutcome = readQuietWorkflowRunRowSubtitle(summary, machineName);
     const resultEnabled = props.includeResult === true && dataActive && summary != null && summary.state !== 'missed'
         && isTerminalWorkflowRunState(summary.state) && quietOutcome === null;

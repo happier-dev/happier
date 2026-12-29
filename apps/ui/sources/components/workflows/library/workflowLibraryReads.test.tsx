@@ -6,7 +6,7 @@ import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } fr
 import { createNearViewportTracker, isSpanNearViewport } from '@/components/widgets/nearViewport';
 import { t } from '@/text';
 import { activityItemInstanceKey } from '@/activity/source/activityItemInstanceKey';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -177,6 +177,41 @@ it.each([
         workflowDecision: { kind: hold ? 'hold' : 'failure', runId: target.runId },
     });
     expect(hook.getCurrent()[0].needsYou).toEqual(hold ? { since: 0 } : undefined);
+});
+
+it('clears an older pinned Workflow failure target when another client marks it seen', async () => {
+    await saved();
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the active Library Home');
+    const failed = createWorkflowRunRecentSummaryFixture({
+        runId: 'earlier-failed', state: 'failed', attentionRequired: true, failureUnseen: true,
+    });
+    const succeeded = Array.from({ length: 7 }, (_, index) =>
+        createWorkflowRunRecentSummaryFixture({ runId: `successful-${index}`, state: 'succeeded' }));
+    const timestamp = '2026-09-08T10:00:00.000Z';
+    const lastRun = { ...succeeded[0], createdAt: timestamp, startedAt: timestamp, finishedAt: timestamp };
+    const answerSummary = (target: typeof failed) => home.answer(serverId, route, { body: { summaries: [{
+        sourceArtifactId: definitionId, lastRun, recent: [...succeeded, target], needsYouCount: 0, needsYouRunId: null,
+    }], remainingSourceArtifactIds: [] } });
+    answerSummary(failed);
+    const { useHomeWidgetWorkflowSubjects } = await import('@/activity/adapters/ios/widgets/useHomeWidgetWorkflowSubjects');
+    const id = activityItemInstanceKey(lifetime.scope, JSON.stringify(['workflow', 'definition', definitionId]));
+    const pinned = new Set([`workflow:${id}`]);
+    const hook = await renderHook(() => useHomeWidgetWorkflowSubjects(lifetime, 'include_preview', pinned));
+    await waitForHomeGovernance(() => expect(hook.getCurrent()[0]?.openRoute).toBe(createWorkflowRunRoute(failed.runId, serverId)));
+    answerSummary({ ...failed, attentionRequired: false, failureUnseen: false });
+    const entityId = `workflow-run:${failed.runId}`;
+    await act(async () => publishHomeAccountChange(serverId, [entityId], {
+        changeKinds: ['account'],
+        feedPageConsumed: true,
+        workflowRunChanges: new Map([[entityId, {
+            previousCursor: null,
+            summary: { sourceArtifactId: definitionId, automationId: null },
+            attentionChanged: true,
+        }]]),
+    }));
+    await waitForHomeGovernance(() => expect(hook.getCurrent()[0]?.openRoute).toBe(createWorkflowDefinitionRoute(definitionId, serverId)));
+    expect(hook.getCurrent()[0]?.workflowDecision).toBeUndefined();
 });
 
 it('shows and clears pushed observation backoff in trigger History without rereading its Runs', async () => {

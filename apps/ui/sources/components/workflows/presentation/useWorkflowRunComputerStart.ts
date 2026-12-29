@@ -8,6 +8,7 @@ import { isManagedMachineAsleep, type ManagedMachineCreationProgress } from '@/c
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { isManagedMachineResourceAbsent } from '@/components/settings/machines/managed/managedMachineResource';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { readManagedMachineIncludedHours, type ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedMachineReadBasis';
 import { t } from '@/text';
@@ -55,16 +56,18 @@ export function describeComputerStart(machine: ManagedMachineReadSnapshotV1): st
  */
 export function useWorkflowRunComputerStart(serverId: string | null | undefined,
     run: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'machineId' | 'errorCode'> | null | undefined, active: boolean): string | null {
-    const waiting = active && serverId && run?.state === 'queued' ? run : null;
+    const waiting = active && serverId && (run?.state === 'queued' || run?.state === 'claimed') ? run : null;
+    const queued = waiting?.state === 'queued' ? waiting : null;
     const assigned = useMachinePresenceSummary(serverId, waiting?.machineId ?? null);
-    const runId = waiting?.machineId === null ? waiting.id : null;
+    const runId = queued?.machineId === null ? queued.id : null;
     const homes = React.useMemo(() => runId && serverId ? [serverId] : [], [runId, serverId]);
     const { machinesByServerId } = useManagedMachineInventory(homes);
     const machine = runId && serverId ? machinesByServerId[serverId]?.find(row => row.creationRequestId === runId) : undefined;
-    const noRoom = waiting?.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 ? t('workflows.run.waitsForPresetRoom') : null;
+    const noRoom = queued?.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 ? t('workflows.run.waitsForPresetRoom') : null;
     if (waiting?.machineId && assigned.name) {
-        return assigned.nativeState === 'starting' ? t('managedWake.starting', { machine: assigned.name })
-            : assigned.reachability === 'unreachable' ? t('workflows.run.waitsForMachineOnline', { machine: assigned.name }) : noRoom;
+        const reachable = assigned.reachability === 'unknown' ? undefined : assigned.reachability === 'reachable';
+        const start = queued && assigned.nativeState === 'starting' ? t('managedWake.starting', { machine: assigned.name }) : null;
+        return presentWorkflowRunMachineWait(waiting.state, { reachable, name: assigned.name, start }) ?? noRoom;
     }
     return machine ? describeComputerStart(machine) : noRoom;
 }

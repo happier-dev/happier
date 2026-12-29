@@ -203,7 +203,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   const onOpen = React.useCallback(() => router.push(row.route as never), [router, row.route]);
   const { status } = row;
   const queued = status?.state === 'queued' ? describeWorkflowRunState('queued') : null;
-  const computerStart = useWorkflowRunComputerStart(props.serverId, row.run.summary, queued !== null);
+  const computerStart = useWorkflowRunComputerStart(props.serverId, row.run.summary, status !== null);
   const mark = queued !== null ? (
     <WorkflowRunStateMark presentation={queued} size={ICON_SIZE.xs} testID={`${props.testID}:waiting`} />
   ) : status === null || (status.tone === 'neutral' && status.bucket !== 'working') ? null : (
@@ -225,8 +225,8 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
     details.took ? readWorkflowRunTook(row) : null,
   ].filter(Boolean).join(' · ') || null : null;
   const pluginMark = readPluginDetail(row, 'mark');
-  const outcomeIsSubtitle = lines !== 1 && row.quietOutcome !== null;
-  const stateWord = outcomeIsSubtitle ? null : (lines === 1 ? computerStart : null) ?? queued?.label ?? row.quietOutcome ?? status?.word ?? row.result;
+  const outcomeIsSubtitle = lines !== 1 && (computerStart !== null || row.quietOutcome !== null);
+  const stateWord = outcomeIsSubtitle ? null : computerStart ?? queued?.label ?? row.quietOutcome ?? status?.word ?? row.result;
   return (
     <CollectionNavigationRow
       multiSelection={multiSelection}
