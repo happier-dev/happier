@@ -67,7 +67,7 @@ it('retains proven installed declarations on a cold client without fabricating r
     expect(mergeInstalledPluginUiProjections([], null)).toBeNull();
 });
 
-it('keeps the mounted Account page interactive when the daemon inventory includes another plugin’s page', () => {
+it('keeps the mounted Account page interactive with unrelated daemon destinations and collection queries', () => {
     const pluginId = 'qa.h29-portable-press';
     const version = '0.1.0';
     const machineId = 'portable-press-machine';
@@ -120,7 +120,11 @@ it('keeps the mounted Account page interactive when the daemon inventory include
     if (renderer.kind !== 'declarative') throw new Error('Expected declarative renderer');
     const action = createPluginContributionIdentity({ pluginId, localId: 'save-note' });
     const foreign = createPluginContributionIdentity({ pluginId: 'acme.other-page', localId: 'overview' });
-    const projectMachinePage = (destinations: readonly typeof action[], label = 'Save note') => {
+    const uiQueries = [{
+        collection: { pluginId, collectionId: 'samples' }, id: 'list', indexId: 'by-title',
+        parameters: {}, prefix: [], order: 'asc', pageSize: 10, projectedFields: [{ field: 'title', kind: 'string' }],
+    }] satisfies NonNullable<Parameters<typeof createStablePluginDeclarativeModel>[0]['uiQueries']>;
+    const projectMachinePage = (destinations: readonly typeof action[], label = 'Save note', includeCollectionQuery = false) => {
         const entries: Record<string, PluginUiProjectedEntryCandidate> = {};
         projectPluginUiPresentationEntriesV1({
             registry: { uiViewsV2: views.map(toContribution), uiRenderersV2: renderers.map(toContribution) },
@@ -128,6 +132,7 @@ it('keeps the mounted Account page interactive when the daemon inventory include
             modelsByRendererKey: { [`${pluginId}\0${renderer.id}`]: createStablePluginDeclarativeModel({
                 pluginId, occurrenceId, renderer, settings: [], actions: [action], destinations,
                 actionPresentations: [{ identity: action, title: label }],
+                ...(includeCollectionQuery ? { uiQueries } : {}),
                 availability: { visible: true, enabledActions: { [`${pluginId}/save-note`]: true } },
             }) },
         });
@@ -157,7 +162,9 @@ it('keeps the mounted Account page interactive when the daemon inventory include
     const page = union(projectMachinePage([foreign, ...ownDestinations]));
     expect(page).toMatchObject({ hostAccountOrigin: { sourceCustody: { kind: 'account_release' } } });
     expect(readPluginUiContributionSupplies(page)).toMatchObject(expected);
-    expect(readPluginUiContributionSupplies(union(projectMachinePage([foreign, ...ownDestinations], 'Different authored action'))))
+    expect(readPluginUiContributionSupplies(union(projectMachinePage([foreign, ...ownDestinations], 'Save note', true))))
+        .toMatchObject(expected);
+    expect(readPluginUiContributionSupplies(union(projectMachinePage([foreign, ...ownDestinations], 'Different authored action', true))))
         .not.toMatchObject(expected);
 });
 

@@ -548,11 +548,14 @@ export function projectPluginDeclarativeModelComparisonV1(
         return node satisfies never;
     }
   };
+  // Collection lists carry their exact query in the root. The full inventory
+  // can include queries used only by other pages of this plugin.
+  const { uiQueries: _uiQueries, ...inventory } = model.declarativeInventory;
   return {
     ...model,
     identity: withoutOccurrence(model.identity),
     declarativeInventory: {
-      ...model.declarativeInventory,
+      ...inventory,
       // An Action inventory is keyed by identity. Portable and daemon projections may enumerate it differently.
       actions: model.declarativeInventory.actions
         .map((action) => ({ ...withoutOccurrence(action), enabled: false }))
