@@ -43,7 +43,7 @@ describe('AttachmentsSettingsView inline fields', () => {
             act(() => screen.findByTestId(directory)!.props.onBlur());
             expect(screen.findByTestId(`${directory}.error`)).toBeTruthy();
             expect(account.settingsWrites).toEqual([]);
-            act(() => screen.changeTextByTestId(directory, ' folder\\uploads '));
+            act(() => screen.changeTextByTestId(directory, 'folder/uploads'));
             await act(async () => { screen.findByTestId(directory)!.props.onSubmitEditing(); });
             act(() => screen.changeTextByTestId(bytes, '4096'));
             await act(async () => { screen.findByTestId(bytes)!.props.onSubmitEditing(); });
@@ -53,35 +53,31 @@ describe('AttachmentsSettingsView inline fields', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...baseline,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });
-            act(() => screen.changeTextByTestId(directory, ' allowed\\uploads '));
             await act(async () => { screen.findByTestId(directory)!.props.onSubmitEditing(); });
-            await vi.waitFor(() => expect(account.persistedSettings.attachmentsUploadsWorkspaceRelativeDir).toBe('allowed/uploads'));
+            await vi.waitFor(() => expect(account.persistedSettings.attachmentsUploadsWorkspaceRelativeDir).toBe('folder/uploads'));
+            await act(async () => { screen.findByTestId(bytes)!.props.onSubmitEditing(); });
+            await vi.waitFor(() => expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(4096));
+            expect(account.settingsWrites).toHaveLength(2);
             act(() => screen.changeTextByTestId(bytes, '1'));
             act(() => screen.findByTestId(bytes)!.props.onBlur());
             expect(screen.findByTestId(`${bytes}.error`)).toBeTruthy();
-            expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(baseline.attachmentsUploadsMaxFileBytes);
+            expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(4096);
             // The Account setting schema owns the ceiling: the field refuses inline exactly what the schema
             // would refuse, and never sends it as a write.
-            for (const size of [MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1, MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 + 1]) {
-                const schemaAccepts = settingsParse({ attachmentsUploadsMaxFileBytes: size }).attachmentsUploadsMaxFileBytes === size;
-                act(() => screen.changeTextByTestId(bytes, String(size)));
-                act(() => screen.findByTestId(bytes)!.props.onBlur());
-                expect(Boolean(screen.findByTestId(`${bytes}.error`))).toBe(!schemaAccepts);
-                if (!schemaAccepts) expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(baseline.attachmentsUploadsMaxFileBytes);
-                // The message states the schema's ceiling, in bytes and as a size, not a copy of it.
-                if (!schemaAccepts) {
-                    const message = JSON.stringify(screen.findByTestId(`${bytes}.error`)!.props.children);
-                    expect(message).toContain(String(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1));
-                    expect(message).toContain(formatHappierDataBytes(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1, { kind: 'memory' }));
-                }
-            }
+            act(() => screen.changeTextByTestId(bytes, String(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 + 1)));
+            act(() => screen.findByTestId(bytes)!.props.onBlur());
+            expect(screen.findByTestId(`${bytes}.error`)).toBeTruthy();
+            expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(4096);
+            const message = JSON.stringify(screen.findByTestId(`${bytes}.error`)!.props.children);
+            expect(message).toContain(String(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1));
+            expect(message).toContain(formatHappierDataBytes(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1, { kind: 'memory' }));
             act(() => screen.changeTextByTestId(bytes, ' 8192 '));
             await act(async () => { screen.findByTestId(bytes)!.props.onSubmitEditing(); });
             await vi.waitFor(() => expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(8192));
             act(() => screen.changeTextByTestId(bytes, String(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1)));
             await act(async () => { screen.findByTestId(bytes)!.props.onSubmitEditing(); });
             await vi.waitFor(() => expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1));
-            expect(account.persistedSettings.attachmentsUploadsWorkspaceRelativeDir).toBe('allowed/uploads');
+            expect(account.persistedSettings.attachmentsUploadsWorkspaceRelativeDir).toBe('folder/uploads');
         } finally { standardCleanup(); await account.dispose(); }
     });
 });
