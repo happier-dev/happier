@@ -1047,10 +1047,11 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     ...(offer.read === 'pending' ? { labelContent: MACHINE_NAME_PENDING_TITLE, subtitleContent: CLOUD_COMPUTER_PENDING_LINE }
                         : { labelLines: 2 }) }),
         } : null;
-        const presetOffers = presetsFirstClass ? madeOffers.filter(offer => offer.kind !== 'one-off'
-            && keepKinds(readMachinePickerPresetKinds(offer.provisionerKind))) : madeOffers;
+        const filteredMadeOffers = madeOffers.filter(offer => offer.kind === 'one-off'
+            || keepKinds(readMachinePickerPresetKinds(offer.provisionerKind)));
+        const presetOffers = presetsFirstClass ? filteredMadeOffers.filter(offer => offer.kind !== 'one-off') : filteredMadeOffers;
         const oneOffOffer = presetsFirstClass ? managedMachines.find(offer => offer.kind === 'one-off') ?? null : null;
-        const presetsFailure = presetsFirstClass ? params.managedMachinesFailure : undefined;
+        const presetsFailure = params.managedMachinesFailure;
         const presetsFailureOption = presetsFailure
             ? buildReadFailureOption('managed-presets-failed', t('machinePresets.loadFailedShort'), presetsFailure.onRetry) : null;
         // Under a Kind filter, Presets with no matching preset leave the list; a failed read still says so.
@@ -1068,7 +1069,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             // The empty hint helps browsing only: a search leaves Presets out when it has none.
             ...(!presetsFailureOption && presetOffers.length === 0 ? { resultHint: t('machinePresets.empty'), whileSearching: 'hide' as const } : {}),
             options: presetsFailureOption ? [presetsFailureOption] : presetOffers.map(buildManagedOfferOption),
-        } : !presetsFirstClass && madeOffers.length > 0
+        } : !presetsFirstClass && (presetOffers.length > 0 || presetsFailureOption !== null)
             ? {
                 kind: 'static',
                 id: 'managed-machines',
@@ -1077,7 +1078,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     label: t('machinePresets.short'), onPress: openManagedPresets,
                     testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets` : undefined,
                 } } : {}),
-                options: madeOffers.map(buildManagedOfferOption),
+                options: [
+                    ...(presetsFailureOption ? [presetsFailureOption] : []),
+                    ...presetOffers.map(buildManagedOfferOption),
+                ],
             }
             : null;
         const connectSection: SelectionListSectionDescriptor | null = !connectMachineOption ? null
