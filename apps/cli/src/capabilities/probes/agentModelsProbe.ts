@@ -810,12 +810,14 @@ async function probeAgentModels(params: {
       observeFailure(error);
       if (configuredAcp && !lastGood?.availableModels.length) {
         const cause = readSessionRuntimeFailureCause(error, 'client_start');
-        const providerErrorMessage = cause ? undefined : readNativeInternalErrorReason(error);
+        // The Agent's own redacted sentence says more than the general cause.
+        const providerErrorMessage = readNativeInternalErrorReason(error);
         if (providerErrorMessage) {
           return failedResult({ ...fallback, failureCause: {
             phase: 'client_start',
             failureReason: 'unknown',
             code: 'agent_startup_rpc_rejected',
+            ...cause,
             providerErrorMessage,
           } });
         }
