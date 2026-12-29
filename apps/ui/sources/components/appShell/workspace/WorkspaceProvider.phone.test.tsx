@@ -425,6 +425,49 @@ describe('workspace owner on a phone', () => {
             .map(row => row.target.kind === 'session' ? row.target.sessionId : '')).toEqual(['B', 'C', 'A']);
     });
 
+    it('lists the only kept tab while leaving the transient preview out of Open tabs', async () => {
+        boundary.pathname = '/session/B';
+        boundary.params = { serverId: 'home-a' };
+        const { readSwitcher } = await renderSwitcher([], 'recent', 'list');
+        await act(async () => {
+            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: {
+                href: '/session/C?serverId=home-a', mode: 'newTab',
+            } })).toEqual({ ok: true });
+            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: {
+                href: '/session/B?serverId=home-a', mode: 'preview',
+            } })).toEqual({ ok: true });
+        });
+        const { phoneTabs, switcher } = readSwitcher();
+        expect(phoneTabs.tabs.map(tab => [tab.session?.sessionId, tab.preview])).toEqual([['C', false], ['B', true]]);
+        const snapshot = readSessionAllTabs({ session: { sessionId: 'B', serverId: 'home-a' }, phoneTabs });
+        expect(snapshot.sections.find(section => section.key === 'openTabs')?.rows.map(row => row.target))
+            .toMatchObject([{ kind: 'session', sessionId: 'C', tabId: phoneTabs.tabs[0]!.id }]);
+        expect(switcher.prepare().rows.up.every(row => row.section !== 'openTabs')).toBe(true);
+    });
+
+    it.each(['empty', 'qualified', 'legacy'] as const)('reads only the needed recent inventory for %s MRU', async (kind) => {
+        const key = buildServerScopedSessionKey('C', 'home-a');
+        const { readSwitcher } = await renderSwitcher(kind === 'empty' ? [] : [kind === 'legacy' ? 'home-a:C' : key], 'recent', 'list');
+        const homeRows = storage.getState().sessionListRowsByServerId['home-a']!;
+        let inventoryReads = 0;
+        storage.setState({ sessionListRowsByServerId: { 'home-a': new Proxy(homeRows, {
+            ownKeys(target) { inventoryReads += 1; return Reflect.ownKeys(target); },
+        }) } });
+        inventoryReads = 0;
+        const entries = Map.prototype.entries;
+        let inventoryIterations = 0;
+        const spy = vi.spyOn(Map.prototype, 'entries').mockImplementation(function (this: Map<unknown, unknown>) {
+            if (this.has(key) && this.has(buildServerScopedSessionKey('A', 'home-a'))) inventoryIterations += 1;
+            return entries.call(this);
+        });
+        try {
+            const snapshot = readSessionAllTabs({ session: { sessionId: 'B', serverId: 'home-a' }, phoneTabs: readSwitcher().phoneTabs });
+            expect(snapshot.rowsByKey.has(key)).toBe(kind !== 'empty');
+            expect.soft(inventoryReads).toBe(kind === 'empty' ? 0 : 1);
+            expect(inventoryIterations).toBe(kind === 'legacy' ? 1 : 0);
+        } finally { spy.mockRestore(); }
+    });
+
     it('walks the vertical list source for flicks while sideways independently uses recent order', async () => {
         const key = (id: string) => buildServerScopedSessionKey(id, 'home-a');
         const { readSwitcher } = await renderSwitcher(['B', 'A', 'C'].map(key), 'list', 'recent');

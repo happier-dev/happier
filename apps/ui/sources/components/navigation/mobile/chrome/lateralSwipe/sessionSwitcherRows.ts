@@ -18,7 +18,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import type { SessionListRowStateByServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { buildServerScopedSessionKey } from '@/sync/domains/session/navigation/sessionNavigationOrder';
+import { buildServerScopedSessionKey, moveSessionMruEntryToFront } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import type { SessionSwitcherEntry, SessionSwitcherSection } from '@/sync/domains/session/navigation/sessionSwitcherOrder';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
@@ -214,6 +214,35 @@ export function buildSessionSwitcherAddressIndex(
     if (layers.length === 0) return EMPTY_ADDRESS_INDEX;
     if (layers.length === 1) return layers[0]!;
     return new LayeredSessionSwitcherAddressIndex(layers);
+}
+
+/** Resolve qualified recents by key. Only older unqualified entries need the full inventory. */
+export function normalizeSessionSwitcherMru(
+    mru: readonly string[],
+    addressByKey: ReadonlyMap<string, SessionAddress>,
+    isSessionVisible: SessionRecordingVisibility = readSessionRecordingVisibility(),
+): string[] {
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    for (const raw of mru) {
+        const key = typeof raw === 'string' ? raw.trim() : '';
+        if (!key || seen.has(key)) continue;
+        const address = addressByKey.get(key);
+        if (!address) {
+            return moveSessionMruEntryToFront({
+                order: mru,
+                activeSessionKey: null,
+                maxEntries: mru.length,
+                knownSessionEntries: Array.from(addressByKey, ([sessionKey, address], index) => ({ index, sessionKey, ...address })),
+            }).filter(key => {
+                const address = addressByKey.get(key);
+                return !address || isSessionVisible(address);
+            });
+        }
+        seen.add(key);
+        if (isSessionVisible(address)) normalized.push(key);
+    }
+    return normalized;
 }
 
 function readSession(state: RowsState, address: SessionAddress): Readonly<{ record: Session | SessionListRenderableSession; hydrated?: Session }> | null {
