@@ -198,8 +198,12 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
             const updated = await created.operations.updateSessionRuntimeConfig?.({ configOption: { id: effortId, value: laterEffort } });
             expect(updated?.status).toBe('applied');
             expect(appliedEffort).toBe(laterEffort);
+            const chosen = readAcpConfigOptionIntentFromMetadata(sessionClient.getMetadataSnapshot(), effortId);
+            expect(chosen?.value).toBe(laterEffort);
             await created.operations.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
             expect(opens).toHaveLength(2);
+            expect(opens[1]?.configuration?.options[effortId]?.value).toBe(laterEffort);
+            expect(readAcpConfigOptionIntentFromMetadata(sessionClient.getMetadataSnapshot(), effortId)).toEqual(chosen);
             return AgentSessionConfigurationSnapshotV1Schema.parse(opens[1]!.configuration);
         }
         if (carriedEffort) {
@@ -221,7 +225,7 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
             await sync.flushPendingAfterStart();
             expect(appliedEffort ?? opens.at(-1)?.configuration?.options[effortId]?.value).toBe(expected);
             expect(readAcpConfigOptionIntentFromMetadata(sessionClient.getMetadataSnapshot(), effortId)?.value)
-                .toBe(carriedEffort === 'high' ? undefined : 'low');
+                .toBe(carriedEffort === 'high' ? null : 'low');
             return AgentSessionConfigurationSnapshotV1Schema.parse(opens.at(-1)?.configuration);
         }
         if (replaceTeamModel) {
@@ -392,15 +396,19 @@ describe('native model selection provenance', () => {
         await readOpenedConfiguration(metadata, false, binding, 'late', false, undefined, undefined, 'high');
     });
 
-    it('keeps the later Direct effort when the native runtime stops and reopens', async () => {
+    it.each([
+        ['with levels', true],
+        ['without levels', false],
+    ] as const)('keeps the later Direct effort when the native runtime stops and reopens a model %s', async (_label, listsLevels) => {
         const effortId = PROVIDER_REASONING_EFFORT_OPTION_ID;
         const binding: AgentSessionProviderBinding = {
             source: { kind: 'team_resource', resourceId: 'shared-resource', resourceRevision: 3, reasoningEffortAtAdmission: 'off' },
             upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' },
-            model: { id: selection.modelId, name: 'Selected model', capabilities: { reasoningControls: 'supported' }, modelOptions: [{
-                id: effortId, name: 'Thinking', type: 'select', currentValue: 'off',
-                options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }],
-            }] }, materialization: { v: 1, kind: 'spawnEnv' },
+            model: { id: selection.modelId, name: 'Selected model', ...(listsLevels ? {
+                capabilities: { reasoningControls: 'supported' },
+                modelOptions: [{ id: effortId, name: 'Thinking', type: 'select', currentValue: 'off',
+                    options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] }],
+            } : {}) }, materialization: { v: 1, kind: 'spawnEnv' },
         };
         const reopened = await readOpenedConfiguration({}, true, binding, 'team', false, undefined, 'on');
         expect(reopened.options[effortId]?.value).toBe('on');

@@ -169,7 +169,7 @@ import { useSessionModelUnarm } from "@/providers/session/useSessionModelUnarm";
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { admitTeamCredentialSelection } from "@/components/sessions/teamCredentials/teamCredentialSelection";
-import { resourceHasAvailableTeamCredentialProviderModel } from "@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness";
+import { findCurrentTeamCredentialProviderModel, resourceHasAvailableTeamCredentialProviderModel } from "@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness";
 import { useScmSessionAutoRefresh } from "@/scm/refresh/useScmSessionAutoRefresh";
 import { storage, useStorage, useLocalSetting, useMachine, useServerScopedMachine, useSetting, useSocketStatus, useWorkspaceReviewCommentsDrafts } from "@/sync/domains/state/storage";
 import { useAccountSettingsScope, useScopedAccountSetting, useSettingsValues } from "@/sync/store/settingsReadHooks";
@@ -1404,6 +1404,16 @@ export function useSessionComposerController({
     }, [existingSessionComposerOwner, sessionId]);
     const actionExecutorOptions = React.useMemo<NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>>(() => ({
         currentAgentCapabilities: currentLifecycleAgentCapabilities,
+        readSelectedTeamModelOptions: (targetSessionId, scope, selection) => {
+            const catalog = teamCredentialSelectionCatalogRef.current;
+            if (targetSessionId !== sessionId || !catalog.scope || !areServerAccountScopesEqual(catalog.scope, scope)
+                || catalog.resourceStatusByKey.get(`${selection.teamId}:${selection.resourceId}`)?.kind !== 'current') return undefined;
+            for (const resource of catalog.resources) {
+                const model = findCurrentTeamCredentialProviderModel(resource, selection);
+                if (model?.availability === 'available') return model.descriptor.modelOptions ?? null;
+            }
+            return undefined;
+        },
         ...(sessionAccountScope ? { currentSessionPresentationApply: {
             ...sessionAccountScope,
             sessionId,

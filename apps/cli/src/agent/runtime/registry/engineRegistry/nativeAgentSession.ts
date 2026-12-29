@@ -286,7 +286,7 @@ import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/tran
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
-import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionPermissionModeIntent, applySessionTerminalRetirement, clearDiscardedSessionReasoningEffort, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionPermissionModeIntent, applySessionTerminalRetirement, resetDiscardedSessionReasoningEffort, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
 import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -3249,7 +3249,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             hasOwnerMetadataAuthority: () => hostRuntimeParams.session.hasOwnerMetadataAuthority?.() ?? true },
                         facts: { discardedReasoningEffort },
                         writeLocally: () => hostRuntimeParams.session.updateMetadata((current) =>
-                            clearDiscardedSessionReasoningEffort(current, discardedReasoningEffort)),
+                            resetDiscardedSessionReasoningEffort(current, discardedReasoningEffort)),
                         publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
                     });
                 } catch {

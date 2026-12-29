@@ -8,7 +8,8 @@ import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema, SessionSecretGrantResultV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { computeSessionKeyDigestV1, createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, createSessionOwnerMetadataV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import tweetnacl from 'tweetnacl';
 import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -44,7 +45,7 @@ const selection = { kind: 'team_credential_provider_model' as const, teamId: 'te
     expectedResourceRevision: 3, deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
 
 /** The Home's Session key is either the one the owner record names, or another one made with the Account's public key. */
-async function changeModel(servedKey: 'named by the owner' | 'another key') {
+async function changeModel(servedKey: 'named by the owner' | 'another key', effort?: 'high' | 'low') {
     const homeId = `srv_model_key_${servedKey === 'another key' ? 'other' : 'own'}`;
     const serverUrl = `https://${homeId.replaceAll('_', '-')}.test`;
     const secret = new Uint8Array(32).fill(24);
@@ -58,7 +59,10 @@ async function changeModel(servedKey: 'named by the owner' | 'another key') {
         body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }),
     });
 
-    const metadata = { host: 'host', homeDir: '/home/user', path: '/project', machineId, flavor: 'codex' };
+    const metadata = { host: 'host', homeDir: '/home/user', path: '/project', machineId, flavor: 'codex',
+        ...(effort ? { sessionConfigOptionOverridesV1: {
+            v: 1 as const, updatedAt: 12, overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAt: 12 } },
+        } } : {}) };
     const owner = createSessionOwnerMetadataV1({ metadata });
     if (!owner.ok) throw new Error('Expected owner metadata');
     const ownerKey = new Uint8Array(32).fill(21);
@@ -119,9 +123,15 @@ async function changeModel(servedKey: 'named by the owner' | 'another key') {
     await publishMachineInventoryForTest({ serverId, accountId }, [createHydratedPlainMachineFixture({ id: machineId, accountId })]);
     await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, hydrateMessages: false })).resolves.toMatchObject({ kind: 'available' });
 
-    const result = await createDefaultActionExecutor().execute('session.model.set',
+    const executorOptions = {
+        readSelectedTeamModelOptions: () => effort ? [{
+            id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: 'Thinking', type: 'select' as const, currentValue: 'medium',
+            options: [{ name: 'Low', value: 'low' }, { name: 'Medium', value: 'medium' }],
+        }] : undefined,
+    };
+    const result = await createDefaultActionExecutor(executorOptions).execute('session.model.set',
         { sessionId, teamCredentialModel: selection, applyTiming: 'next_prompt' }, { serverId, surface: 'ui', expectedAccountId: accountId });
-    return { result, grants, opened: homes.requestsFor(materialPath), homeId, ownerKey, publicKey, paths: homes.requests.map(({ path }) => path) };
+    return { result, grants, opened: homes.requestsFor(materialPath), homeId, ownerKey, publicKey, secret, paths: homes.requests.map(({ path }) => path) };
 }
 
 it('seals the shared value with the Session key its owner record names', async () => {
@@ -135,6 +145,21 @@ it('seals the shared value with the Session key its owner record names', async (
         installationXWingSeed: installationXWingSeedFixture(publicKey), sessionCipher: createSessionDataKeyCipher(ownerKey),
     })).resolves.toMatchObject({ kind: 'teamCredential', payload: { material: { credential: { values: { accessToken: 'team-value' } } } } });
 });
+
+it.each([['high', null], ['low', 'low']] as const)('commits the chosen model and the corresponding %s effort in the same owner write',
+    async (effort, expected) => {
+        const { result, grants, secret } = await changeModel('named by the owner', effort);
+        expect(result).toMatchObject({ ok: true, result: { status: 'intent_updated' } });
+        const written = grants.find(request => request.operation === 'set');
+        if (written?.operation !== 'set' || !written.modelChange) throw new Error('Expected the model change');
+        const owner = openSessionOwnerMetadataEnvelopeV1({
+            envelope: written.modelChange.ownerMetadata, accountMode: 'e2ee', material: { type: 'legacy', secret },
+        });
+        expect(owner).toMatchObject({ ok: true, ownerMetadata: { runtime: {
+            modelSelectionIntentV2: { ref: { modelId: selection.modelId } },
+            sessionConfigOptionOverridesV1: { overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: expected } } },
+        } } });
+    });
 
 it('opens and sends nothing when the served key is not the one the owner record names', async () => {
     const { result, grants, opened, paths } = await changeModel('another key');

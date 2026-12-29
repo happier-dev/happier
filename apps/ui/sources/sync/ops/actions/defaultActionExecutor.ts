@@ -113,6 +113,8 @@ import { forgetHistoricalEncryptionKey } from '@/sync/ops/account/forgetHistoric
 import { AccountEncryptionModeChangedError, convertAccountEncryptionMode, refuseEncryptionWithoutAccountKey, type ConfirmAccountEncryptionModeConversion } from '@/sync/ops/account/convertAccountEncryptionMode';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE, canChangeAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
@@ -946,6 +948,12 @@ function deferActionPort<T>(create: () => T): () => T {
 
   function buildDefaultActionExecutor(opts?: Readonly<{
   admittedVoiceBinding?: VoiceActionExecutorBinding;
+  /** The mounted Session's exact Team model projection, retained on this device. */
+  readSelectedTeamModelOptions?: (
+    sessionId: string,
+    scope: ServerAccountScope,
+    selection: TeamCredentialProviderModelSelectionV1,
+  ) => ProviderModelDescriptorV1['modelOptions'] | null;
   /** Mounted draft destination; Action policy and draft settlement remain canonical. */
   sessionAuthoringPresentation?: import('@/components/sessions/new/newSessionSeedNavigation').SessionAuthoringPresentation;
   /** One mounted browser gesture. Only an admitted Action that copies supplies its text. */
@@ -6369,7 +6377,10 @@ function deferActionPort<T>(create: () => T): () => T {
           agentTargetKey: requested.agentTargetKey, modelId: requested.modelId,
           ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
         } });
-        const candidate = createModelIntentV2MetadataCasCandidate({ selection });
+        const selectedModelOptions = accountContext && opts?.readSelectedTeamModelOptions?.(
+          normalizedSessionId, accountContext.accountLifetime.scope, requested,
+        );
+        const candidate = createModelIntentV2MetadataCasCandidate({ selection, selectedModelOptions });
         const uncommitted = () => ({
           ok: false, errorCode: 'team_resource_active_transition_unsupported', error: 'team_resource_active_transition_unsupported',
           details: { status: 'team_resource_active_transition_unsupported', reason: 'session_activated_before_team_resource_commit' },

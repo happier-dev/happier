@@ -27,13 +27,13 @@ import {
   applyAcpSessionModeIntentSessionMetadata,
   applyPermissionModeIntentSessionMetadata,
   applyProviderSessionIdSessionMetadata,
-  clearAcpConfigOptionIntentSessionMetadata,
+  applyAcpConfigOptionIntentSessionMetadata,
   clearModelIntentSessionMetadata,
   createModelIntentMetadataCasCandidate,
   createModelIntentV2MetadataCasCandidate,
 } from '@happier-dev/agents/session/state/metadataWriters';
 
-import { readAcpSessionModeIntentFromMetadata, readModelIntentUpdatedAtFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { readAcpConfigOptionIntentFromMetadata, readAcpSessionModeIntentFromMetadata, readModelIntentUpdatedAtFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
@@ -357,7 +357,7 @@ export function applySessionOwnerRuntimeFacts(
   publishedTurn?: PublishedTurn,
 ): Metadata {
   let metadata = current;
-  if (facts.discardedReasoningEffort) metadata = clearDiscardedSessionReasoningEffort(metadata, facts.discardedReasoningEffort);
+  if (facts.discardedReasoningEffort) metadata = resetDiscardedSessionReasoningEffort(metadata, facts.discardedReasoningEffort);
   if (facts.lifecycleExit) metadata = applySessionLifecycleExit(metadata, facts.lifecycleExit);
   if (facts.nativeResumeIdentity) metadata = applySessionNativeResumeIdentity(metadata, facts.nativeResumeIdentity);
   if (facts.terminalRetirement) metadata = applySessionTerminalRetirement(metadata, facts.terminalRetirement);
@@ -390,11 +390,16 @@ export function applySessionOwnerRuntimeFacts(
   return next;
 }
 
-export function clearDiscardedSessionReasoningEffort(
+export function resetDiscardedSessionReasoningEffort(
   metadata: Metadata,
   intent: NonNullable<SessionOwnerRuntimeFacts['discardedReasoningEffort']>,
 ): Metadata {
-  return clearAcpConfigOptionIntentSessionMetadata(metadata, { configId: PROVIDER_REASONING_EFFORT_OPTION_ID, ...intent });
+  const configId = PROVIDER_REASONING_EFFORT_OPTION_ID;
+  const current = readAcpConfigOptionIntentFromMetadata(metadata, configId);
+  if (current?.updatedAt !== intent.updatedAt || current.value !== intent.value) return metadata;
+  return applyAcpConfigOptionIntentSessionMetadata(metadata, {
+    v: 1, configId, value: null, updatedAt: Math.max(intent.updatedAt + 1, readModelIntentUpdatedAtFromMetadata(metadata)),
+  });
 }
 
 /**

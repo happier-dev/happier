@@ -85,6 +85,10 @@ import { resolvePendingPriorityInvocation } from '@happier-dev/protocol/sessions
 import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers/types';
 import { SESSION_PROVIDER_BINDING_METADATA_KEY_V1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { configuration } from '@/configuration';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { createModelIntentV2MetadataCasCandidate, readSessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
+import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
@@ -401,6 +405,7 @@ type EngineSessionConversation = EngineConversation & {
   /** Responds to the open form using choice labels or the App’s structured answer. */
   answerQuestions(answer: readonly string[] | PersonQuestionForm | null): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
+  chooseTeamModel(selection: SessionModelSelectionV2, model: AgentSessionProviderBinding['model']): Promise<void>;
   chooseMode(modeId: string, updatedAt?: number): Promise<void>;
   answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
@@ -419,6 +424,7 @@ export async function openSession(
   closedTranscript: readonly unknown[] = [],
   storedAgentState?: AgentState,
   providerHandoff?: ProviderBindingLaunchHandoffV1,
+  teamBinding?: SessionTeamCredentialBindingIntentV1,
 ): Promise<EngineSessionConversation> {
   const { agent, pluginId, backend, contributions } = readAgent(engine);
   const resume = stored ? readProviderSessionIdSessionState(stored).value : null;
@@ -537,7 +543,8 @@ export async function openSession(
       } } } : {}),
       sessionModeId: engine.acpSessionModeId,
       ...(stored ? {} : { sessionConfigOptionOverrides: options(engine) }),
-      ...(resume ? { resume } : {}),
+      ...(resume ? { resume, ...(teamBinding ? { existingSessionId: session.sessionId } : {}) } : {}),
+      ...(teamBinding ? { teamCredentialBindings: [teamBinding], allowAttachedTeamCredentialBinding: true } : {}),
       nativeArgs: engine.nativeArgs,
       environmentVariables: { ...nativeHome, ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
     }),
@@ -614,7 +621,11 @@ export async function openSession(
     const localId = `input-${seq}`;
     const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
     if (!homeSession) written.push(new EngineAppInputRow(message, localId));
-    receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending, meta: {
+    receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending,
+      ...(teamBinding ? { inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+        actorAccountId: readAccountIdFromToken(credentials.token), sessionRelationship: 'owner' } } : {}),
+      meta: {
+      ...(teamBinding ? readSessionMessageChoices(stored) : {}),
       ...(requestedPermission ? { permissionMode: requestedPermission } : {}),
       happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(requestedPermission ?? admittedPermission) } } } } as UserMessage);
     return localId;
@@ -664,7 +675,7 @@ export async function openSession(
     async reopen(message) {
       await close();
       const metadata = session.getMetadataSnapshot() as Metadata;
-      return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written], structuredClone(readState()));
+      return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written], structuredClone(readState()), providerHandoff, teamBinding);
     },
     shown: () => JSON.stringify(written.filter(row => !(row instanceof EngineAppInputRow))),
     readOutcomes: () => outcomes.slice(),
@@ -709,6 +720,10 @@ export async function openSession(
         metadataReason: 'ui-acp-session-mode',
       });
       if (!result.ok) throw new Error(`Session state metadata update failed: ${result.reason}`);
+    },
+    chooseTeamModel: async (selection, model) => {
+      const modelChange = { selection, selectedModelOptions: model.modelOptions ?? null };
+      await session.updateMetadata(createModelIntentV2MetadataCasCandidate(modelChange).update);
     },
     chooseEffort: async effort => {
       const updatedAt = Date.now();

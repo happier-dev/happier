@@ -16,7 +16,7 @@ import {
 import { readAcpConfigOptionIntentFromMetadata, readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readSessionModelSelectionIntentSourceV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import { findReasoningEffortOption, isCarriedReasoningEffortUnavailable, offersModelReasoningEffort, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption, RUN_PROVIDER_MODEL_CHOSEN_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { findReasoningEffortOption, isCarriedReasoningEffortUnavailable, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption, RUN_PROVIDER_MODEL_CHOSEN_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import {
@@ -55,16 +55,20 @@ export function resolveNativeAgentProviderBindingConfiguration(
     const choice = intent.options[PROVIDER_REASONING_EFFORT_OPTION_ID];
     let options = intent.options;
     let discardedReasoningEffort: DiscardedProviderReasoningEffort | undefined;
-    // On a replacement or reopen, a preference carries only where the bound model offers it.
+    // Only a choice from an earlier model needs to carry across a model change.
     if (phase === 'existing' && providerBinding && choice?.value != null
-        && !offersModelReasoningEffort(providerBinding.model.modelOptions, choice.value)) {
+        && isCarriedReasoningEffortUnavailable(
+            { value: choice.value, updatedAt: choice.updatedAtMs },
+            intent.model.updatedAtMs,
+            providerBinding.model.modelOptions,
+        )) {
         const { [PROVIDER_REASONING_EFFORT_OPTION_ID]: _unavailable, ...remaining } = options;
         options = remaining;
         discardedReasoningEffort = { value: choice.value, updatedAt: choice.updatedAtMs };
     }
     const effortOption = providerBinding && readProviderReasoningEffortOption(providerBinding.model);
     const defaultEffort = source?.reasoningEffortAtAdmission ?? source?.reasoningEffortDefault
-        ?? (discardedReasoningEffort && effortOption ? effortOption.currentValue : undefined);
+        ?? ((discardedReasoningEffort || choice?.value === null) && effortOption ? effortOption.currentValue : undefined);
     // The first open uses the Home's exact admission. After that, a surviving member choice takes precedence.
     const effort = (phase === 'start' ? source?.reasoningEffortAtAdmission : undefined)
         ?? (defaultEffort !== undefined

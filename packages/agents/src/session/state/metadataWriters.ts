@@ -28,6 +28,8 @@ import type {
   SessionStateFieldId,
   SessionStateFieldValue,
 } from '@happier-dev/protocol';
+import { isCarriedReasoningEffortUnavailable, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { ProviderBoundModelRefSchema, SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionModelSelectionV2Schema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/schemas';
 import type { SessionModelMutationExpectedV1, SessionModelMutationReversalV1, SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -35,6 +37,7 @@ import type { SessionModelMutationExpectedV1, SessionModelMutationReversalV1, Se
 import type { SessionStateFieldWriteValue } from './_types.js';
 import {
   clearMatchingAcpConfigOptionIntentFromMetadata,
+  readAcpConfigOptionIntentFromMetadata,
   writeAcpConfigOptionIntentToMetadata,
   writeAcpSessionModeIntentToMetadata,
   writeModelIntentToMetadata,
@@ -293,6 +296,8 @@ export function withPickedModelAccount(saved: ConnectedServiceBindingsV2 | null,
  */
 export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
   selection: SessionModelSelectionV2;
+  /** Exact projected model options, or null when the selected model declares none. */
+  selectedModelOptions?: NonNullable<ProviderModelDescriptorV1['modelOptions']> | null;
   /** The exact account picked with the model. The model choice itself names no account. */
   connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
   nowMs?: () => number;
@@ -310,7 +315,9 @@ export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
       accepted = false;
       const record = metadata as Record<string, unknown>;
       const currentUpdatedAt = readModelIntentUpdatedAtFromMetadata(metadata);
-      updatedAt ??= Math.max(nowMs(), currentUpdatedAt + 1);
+      const effort = input.selectedModelOptions === undefined
+        ? null : readAcpConfigOptionIntentFromMetadata(metadata, PROVIDER_REASONING_EFFORT_OPTION_ID);
+      updatedAt ??= Math.max(nowMs(), currentUpdatedAt + 1, (effort?.updatedAt ?? 0) + 1);
       if (currentUpdatedAt >= updatedAt) return metadata;
 
       const persisted = SessionModelSelectionV2Schema.parse({ ...requested, updatedAt });
@@ -327,7 +334,9 @@ export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
       delete next.modelSelectionIntentV1;
       delete next.modelOverrideV1;
       accepted = true;
-      return next as TMetadata;
+      return (effort && isCarriedReasoningEffortUnavailable(effort, updatedAt, input.selectedModelOptions)
+        ? writeAcpConfigOptionIntentToMetadata(next, { configId: effort.configId, value: null, updatedAt })
+        : next) as TMetadata;
     },
     readState: () => ({ accepted, updatedAt }),
   });

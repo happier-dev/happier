@@ -978,8 +978,10 @@ A Provider model may list no effort levels. The Agent's optional
 `sendsUnlistedReasoningEffort` declaration says which of these models still get
 the chosen effort: `any_model` (Claude, Codex, Oh My Pi) or `reasoning_models`,
 those the Provider reports as reasoning (CodeBuddy, Pi). Otherwise start
-admission returns `provider_model_config_option_unsupported`. A reopened, reset
-or forked Session that already carries such an effort opens without it.
+admission returns `provider_model_config_option_unsupported`. When reopening,
+resetting or forking with the same model, an admitted choice for that model
+still applies. When the Session changes models, an earlier effort carries
+forward only if the new model lists it.
 
 `ProviderConnectionDetailScreen` mounts `ProviderConnectionUsageSection` for
 connections with declared usage sources. The section groups money rows by
@@ -4153,10 +4155,11 @@ default if the member leaves it unset. The first request uses that effort and
 the sealed key without contacting the lender or probing the model again.
 
 When a Session changes Provider models, its Thinking choice carries forward if
-the new model offers it. Otherwise the Session drops that choice and the Agent
-uses the newly bound model’s default, including the share’s default for a Team
-model. This applies when the change runs in the current Agent or opens another
-Agent runtime.
+the new model offers it. Otherwise the Session saves Default for Thinking and
+the Agent uses the newly bound model’s default, including the share’s default
+for a Team model. When the App selects a Team model from its catalog, it saves
+the model and the reset together so the next message and other devices use the
+same choice. The default also applies when opening another Agent runtime.
 
 After Direct delivery, the running Session uses its execution Machine's accepted
 source context and existing in-session model publication path. An Agent's model
