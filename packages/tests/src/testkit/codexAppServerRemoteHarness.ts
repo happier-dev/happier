@@ -119,6 +119,11 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   terminalCommand?: string;
   /** A turn whose input contains `text` stays at work until this file exists. */
   holdTurn?: Readonly<{ text: string; untilFile: string }>;
+  /**
+   * A turn whose input contains `text` asks every client of the shared server before it runs `command`.
+   * The first answer counts. Every answer is kept in the request log as `permission/answer`.
+   */
+  askPermission?: Readonly<{ text: string; command: string }>;
   initialGoal?: FakeCodexAppServerGoal | null;
   goalSetBehavior?: 'objectiveRequired' | 'nativePartial';
   vendorPlugins?: readonly FakeCodexAppServerVendorPlugin[];
@@ -150,6 +155,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'if (process.argv[2] === "features" || process.argv[2] === "login") process.exit(0);',
     `const terminalCommand = ${JSON.stringify(params.terminalCommand ?? null)};`,
     `const holdTurn = ${JSON.stringify(params.holdTurn ?? null)};`,
+    `const askPermission = ${JSON.stringify(params.askPermission ?? null)};`,
+    'let permissionRequests = 0;',
     'if (terminalCommand && process.argv.includes("--remote")) {',
     '  const endpoint = process.argv[process.argv.indexOf("--remote") + 1];',
     '  const threadId = process.argv[process.argv.indexOf("resume") + 1];',
@@ -164,6 +171,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    const message = JSON.parse(payload.toString());',
     '    if (message.id === 2) console.log("CODEX TERMINAL READY");',
     '    if (message.method === "item/completed" && message.params.item.type === "agentMessage") console.log(message.params.item.text);',
+    '    if (message.method === "item/commandExecution/requestApproval") console.log(`PERMISSION ${message.id} OPEN`);',
+    '    if (message.method === "serverRequest/resolved") console.log(`PERMISSION ${message.params.requestId} CLOSED`);',
     '  });',
     '  client.on("close", () => process.exit(0));',
     '  client.on("error", (error) => { console.error(error.message); process.exit(1); });',
@@ -345,6 +354,10 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'async function handleRequest(line, write) {',
     '  if (!line.trim()) return;',
     '  const msg = JSON.parse(line);',
+    '  if (msg.method === undefined && Number.isInteger(msg.id) && msg.id < permissionRequests) {',
+    '    await appendFile(requestLogPath, JSON.stringify({ method: "permission/answer", params: { requestId: msg.id, answer: msg.result ?? msg.error } }) + "\\n");',
+    '    if (!hostReplies.has(msg.id)) return;',
+    '  }',
     '  if (msg.method === undefined && hostReplies.has(msg.id)) {',
     '    const settle = hostReplies.get(msg.id);',
     '    hostReplies.delete(msg.id);',
@@ -584,6 +597,23 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      }',
     '    }, turnDelayMs + 5);',
     '    while (holdTurn && promptText.includes(holdTurn.text) && !(await stat(holdTurn.untilFile).catch(() => null))) await new Promise((resolve) => setTimeout(resolve, 50));',
+    // Codex 0.162.1, as in the recordings codex-approval and codex-script-refusal.
+    '    if (askPermission && promptText.includes(askPermission.text)) {',
+    '      await new Promise((resolve) => setTimeout(resolve, turnDelayMs + 6));',
+    '      const { command } = askPermission;',
+    '      const commandActions = [{ type: "unknown", command }];',
+    '      const item = { type: "commandExecution", id: `${turnId}-asked`, command, cwd: process.cwd(), processId: null, source: "agent", status: "inProgress", commandActions, aggregatedOutput: null, exitCode: null, durationMs: null };',
+    '      const requestId = permissionRequests++;',
+    '      write(JSON.stringify({ method: "item/started", params: { threadId, turnId, item } }) + "\\n");',
+    '      const { result } = await new Promise((resolve) => {',
+    '        hostReplies.set(requestId, resolve);',
+    '        write(JSON.stringify({ method: "item/commandExecution/requestApproval", id: requestId, params: { kind: "command", threadId, turnId, itemId: item.id, environmentId: "local", reason: null, command, cwd: item.cwd, commandActions,',
+    '          proposedExecpolicyAmendment: [command], availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: [command] } }, "cancel"] } }) + "\\n");',
+    '      });',
+    '      write(JSON.stringify({ method: "serverRequest/resolved", params: { threadId, requestId } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/completed", params: { threadId, turnId, item: result?.decision === "accept"',
+    '        ? { ...item, status: "completed", aggregatedOutput: "ok\\n", exitCode: 0, durationMs: 1 } : { ...item, status: "declined" } } }) + "\\n");',
+    '    }',
     '    setTimeout(() => {',
     '      write(JSON.stringify({ method: "item/agentMessage/delta", params: { ...(terminalCommand ? { threadId, turnId } : {}), itemId: messageId, delta: responseText ?? `reply:${promptText}:` } }) + "\\n");',
     '    }, turnDelayMs + 6);',
@@ -679,7 +709,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  sockets.on("connection", socket => {',
     '    socket.on("message", payload => {',
     '      void handleRequest(payload.toString(), line => {',
-    '        const receivers = terminalCommand && JSON.parse(line).id === undefined ? sockets.clients : [socket];',
+    '        const receivers = terminalCommand && JSON.parse(line).method !== undefined ? sockets.clients : [socket];',
     '        for (const receiver of receivers) if (receiver.readyState === receiver.OPEN) receiver.send(line.trimEnd());',
     '      });',
     '    });',
