@@ -134,6 +134,7 @@ type CurrentUiContextLocation = Readonly<{
     sessionId: string | null;
     sessionAddress: SessionAddress | null;
     sessionRouteId: string | null;
+    sessionRunId: string | null;
     visibleModalId: string | null;
     modalVisible: boolean;
 }>;
@@ -182,6 +183,7 @@ export type CurrentUiContextReader = Readonly<{
     readCurrentRecordRef?: (recordScope?: ServerAccountScope) => CurrentUiContextRecordRef | null;
     /** Host-private Action scope authority; never serialized into the safe snapshot. */
     readCurrentSessionId?: () => string | null;
+    readCurrentSessionRun?: () => Readonly<{ sessionId: string; runId: string }> | null;
     readCurrentSessionAddress?: () => SessionAddress | null;
     readCurrentSessionRouteHydration?: () => import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState | null;
     readSelectedActionTargets?: () => readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
@@ -434,6 +436,12 @@ export function CurrentUiContextProvider(props: Readonly<{ children: React.React
 const selectRouteEntityId = (params: Readonly<Record<string, string | string[] | undefined>>) =>
     typeof params.id === 'string' ? params.id : undefined;
 
+const selectSessionRunId = (params: Readonly<Record<string, string | string[] | undefined>>) => {
+    const runId = Array.isArray(params.runId) ? params.runId[0] : params.runId;
+    return runId?.trim() || null;
+};
+const ignoreRouteParams = () => null;
+
 const selectFocusedDetailsWorkspace = (value: AppPaneContextValue) => hasActiveDetailsWorkspace(value.state);
 
 type CurrentUiContextNavigationObserverProps = Readonly<{
@@ -530,6 +538,7 @@ function CurrentUiContextNavigationObserver(
     // The exact route identity stays private to this provider and its keyed sources.
     const routeEntityId = useCurrentRouteParamsSelector(selectRouteEntityId);
     const sessionRouteId = isSessionRoute ? normalizeSessionId(routeEntityId) : '';
+    const sessionRunId = useCurrentRouteParamsSelector(route.route === 'session/:id/runs/:id' ? selectSessionRunId : ignoreRouteParams);
     // Both sources are keyed to the one foreground route entity. Do not
     // subscribe to the Session or machine collections merely to enrich its
     // already-current framework snapshot.
@@ -607,10 +616,11 @@ function CurrentUiContextNavigationObserver(
             sessionId: sessionActive ? sessionRouteId : null,
             sessionAddress: sessionActive ? focusedSessionAddress : null,
             sessionRouteId: sessionRouteId || null,
+            sessionRunId: navigation.screen === route.route ? sessionRunId : null,
             visibleModalId,
             modalVisible: visibleModalKind !== null,
         });
-    }, [focusedSessionAddress, mountLifecycleActive, navigation, publishedLocalCommands, publishSnapshot, replaceMountRecord, sessionActive, sessionRouteId,
+    }, [focusedSessionAddress, mountLifecycleActive, navigation, publishedLocalCommands, publishSnapshot, replaceMountRecord, route.route, sessionActive, sessionRouteId, sessionRunId,
         syncLocalCommands, visibleModalId, visibleModalKind]);
 
     return null;
@@ -692,6 +702,7 @@ function CurrentUiContextProviderContent(props: Readonly<{
             && previous.mountRecord === mountRecord
             && previous.sessionId === location.sessionId
             && previous.sessionRouteId === location.sessionRouteId
+            && previous.sessionRunId === location.sessionRunId
             && previous.visibleModalId === location.visibleModalId
             && previous.modalVisible === location.modalVisible
             && previous.sessionAddress?.serverId === location.sessionAddress?.serverId
@@ -838,6 +849,13 @@ function CurrentUiContextProviderContent(props: Readonly<{
         readCurrentSessionId: () => readHostActivelyViewed()
             ? readCurrentSessionAddress()?.sessionId ?? committedSnapshotRef.current?.sessionId ?? null
             : null,
+        readCurrentSessionRun: () => {
+            if (!readHostActivelyViewed()) return null;
+            const committed = committedSnapshotRef.current;
+            return committed?.sessionRouteId && committed.sessionRunId
+                ? { sessionId: committed.sessionRouteId, runId: committed.sessionRunId }
+                : null;
+        },
         readCurrentSessionAddress,
         readCurrentSessionRouteHydration,
         resolveCurrentUiCommand: (rawCommandId: string, recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope, purpose?: 'reveal') => {

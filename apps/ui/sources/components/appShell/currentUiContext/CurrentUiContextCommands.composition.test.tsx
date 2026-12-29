@@ -278,6 +278,20 @@ describe('mounted current-context descendant commands', () => {
         expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: 'nowhere.unknown' }, { turnOrigin: 'person' })))
             .toMatchObject({ ok: false });
         expect(push).toHaveBeenCalledTimes(1);
+
+        let modalId = '';
+        await act(async () => { modalId = Modal.show({ component: () => <View /> }); });
+        try {
+            expect(observed.port?.readCurrentUiContext()?.navigation.area).toBe('modal');
+            expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: setting.anchor }, { turnOrigin: 'person' })))
+                .toMatchObject({ ok: false });
+            expect(push).toHaveBeenCalledTimes(1);
+        } finally {
+            await act(async () => { Modal.hide(modalId); });
+        }
+        expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: setting.anchor }, { turnOrigin: 'person' })))
+            .toEqual({ ok: true, opening: true });
+        expect(push).toHaveBeenCalledTimes(2);
     });
 
     it('names the open terminal to Voice and points at it without focusing its input', async () => {

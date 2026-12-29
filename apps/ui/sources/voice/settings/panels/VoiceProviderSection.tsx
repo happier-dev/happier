@@ -28,7 +28,6 @@ import { PluginSettingTextField } from '@/components/settings/plugins/detail/Plu
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import type { VoiceCredentialSourceSelection } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { VOICE_SPOKEN_REPLIES_CHOICES } from '@happier-dev/protocol/voice/settings/voiceSettings';
 import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { Modal } from '@/modal';
@@ -70,8 +69,7 @@ import { ExternalVoiceServiceField, HappierVoicePersonaField, resolveVoiceSelect
 import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
 import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
-import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
-import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
+import { readSpokenRepliesSetting } from '@/voice/settings/voiceSettingBinding';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import type { VoiceSettingsRetryFact } from '@/voice/settings/voiceSettingsRecovery';
 import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
@@ -1083,8 +1081,7 @@ function SpokenRepliesSetting(props: Readonly<{ voice: VoiceSettings; setVoice: 
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const { providerId } = voice;
   const service = providerId ? registry.get(providerId) : null;
-  const capabilities = providerId ? resolveVoiceAdapterSurfaceCapabilities(providerId, voice) : null;
-  const alwaysSpeaks = capabilities !== null && capabilities.textReplies !== true;
+  const { readOnly: alwaysSpeaks, value, choices } = readSpokenRepliesSetting(voice);
   return (
     <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.spokenReplies}>
       <SegmentedChoiceItem
@@ -1095,9 +1092,9 @@ function SpokenRepliesSetting(props: Readonly<{ voice: VoiceSettings; setVoice: 
         subtitleLines={0}
         disabled={alwaysSpeaks}
         testIDPrefix="settings.voice.spokenReplies"
-        value={alwaysSpeaks ? 'always' : readVoiceSpokenReplies(voice)}
+        value={value}
         onChange={(spokenReplies) => props.setVoice({ ...voice, spokenReplies })}
-        options={VOICE_SPOKEN_REPLIES_CHOICES.map((id) => ({ id, label: t(`voicePresence.spokenReplies.${id}`) }))}
+        options={choices.map((id) => ({ id, label: t(`voicePresence.spokenReplies.${id}`) }))}
       />
     </SettingAnchor>
   );

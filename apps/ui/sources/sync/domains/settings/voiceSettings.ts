@@ -1,6 +1,6 @@
 export * from '@happier-dev/protocol/voice/settings/voiceSettings';
 import {
-  createVoiceSettingsOwner, VOICE_DEFAULT_ACCESS_CHOICES, VOICE_OBSERVATION_MODE_CHOICES, VOICE_SUMMON_SHARE_CHOICES, type VoiceSettings,
+  createVoiceSettingsOwner, VOICE_DEFAULT_ACCESS_CHOICES, readVoiceObservationMode, VOICE_SUMMON_SHARE_CHOICES, type VoiceSettings,
 } from '@happier-dev/protocol/voice/settings/voiceSettings';
 import { BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS } from '@/voice/registry/generatedBundledVoiceEntries';
 import { resolveExternalVoiceProviderSettingsOwner } from '@/voice/settings/providerSettings';
@@ -21,7 +21,7 @@ const voiceVisualDeviceChoices = createPersistentUiState('voice-visual-choices-v
 function projectVoiceVisualPreferences(account: VoiceSettings['visual'], device: VoiceVisualDeviceChoices | undefined) {
   return {
     ...account,
-    observationMode: account.observationMode === 'turn_snapshot' ? 'auto' : account.observationMode,
+    observationMode: readVoiceObservationMode(account.observationMode),
     summonShare: device?.summonShare ?? account.summonShare,
     defaultAccess: device?.defaultAccess ?? account.defaultAccess,
     pointOnScreenEnabled: device?.pointOnScreenEnabled ?? false,
@@ -48,8 +48,6 @@ export function writeVoiceVisualDeviceChoice(scope: ServerAccountScope, field: k
     return false;
   }
 }
-
-export const VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES = VOICE_OBSERVATION_MODE_CHOICES.filter(choice => choice !== 'turn_snapshot');
 
 export const voiceSettingsOwner = createVoiceSettingsOwner({
   bundledContributions: BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS,

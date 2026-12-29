@@ -27,7 +27,8 @@ export function resolveVoiceConversationLanguageSetting(voice: VoiceSettings, re
 export function projectVoiceSettingsPageDeclarations(declarations: readonly SettingsPageDeclaration[], voice: VoiceSettings, registry: VoiceProviderRegistry): readonly SettingsPageDeclaration[] {
     const setting = resolveVoiceConversationLanguageSetting(voice, registry);
     return declarations.map((page) => page.pageId === 'voiceConversations'
-        ? { ...page, settings: { ...page.settings, assistantLanguage: setting } } : page);
+        ? { ...page, settings: { ...page.settings, assistantLanguage: setting,
+            spokenReplies: { ...page.settings.spokenReplies!, storage: voiceSettingBinding('spokenReplies', voice) } } } : page);
 }
 
 /**

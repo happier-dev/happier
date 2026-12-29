@@ -85,6 +85,7 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
   emptyAction: z.ZodMiniOptional<typeof InputOptionsEmptyActionSchema>;
   machineRecipeDetails: z.ZodMiniOptional<z.ZodMiniReadonly<z.ZodMiniArray<typeof PluginProjectedMachineRecipeEntryV1Schema>>>;
   executionRunDetails: z.ZodMiniOptional<z.ZodMiniReadonly<z.ZodMiniArray<typeof ExecutionRunOptionDetailV1Schema>>>;
+  executionRunListIncomplete: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   modelCatalog: z.ZodMiniOptional<z.ZodMiniObject<{
     nativeModels: z.ZodMiniReadonly<z.ZodMiniArray<z.ZodMiniObject<{
       value: z.ZodMiniString<string>;
@@ -105,6 +106,7 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
   emptyAction: z.optional(InputOptionsEmptyActionSchema),
   machineRecipeDetails: z.optional(z.readonly(z.array(PluginProjectedMachineRecipeEntryV1Schema))),
   executionRunDetails: z.optional(z.readonly(z.array(ExecutionRunOptionDetailV1Schema))),
+  executionRunListIncomplete: z.optional(z.literal(true)),
   modelCatalog: z.optional(z.strictObject({
     nativeModels: z.readonly(z.array(z.strictObject({
       value: z.string().check(z.minLength(1)),
@@ -126,6 +128,9 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
   }
   if (value.executionRunDetails !== undefined && value.optionsSourceId !== EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID) {
     ctx.addIssue({ code: 'custom', path: ['executionRunDetails'], message: 'Run details belong to the execution Run choices' });
+  }
+  if (value.executionRunListIncomplete === true && value.executionRunDetails === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['executionRunListIncomplete'], message: 'A partial list requires execution Run details' });
   }
   if (value.modelCatalog !== undefined
     && (value.actionId !== 'session.spawn_new' || value.fieldPath !== 'modelSelection')) {

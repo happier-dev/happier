@@ -2963,6 +2963,52 @@ describe('declared settings owner', () => {
             .toMatchObject({ errorCode: 'invalid_setting_value' });
         expect(owner.local().voiceHoldToTalkEnabled).toBe(true);
     });
+    it('reads legacy spoken replies and offers only current visual observation choices', async () => {
+        const voice = { ...settingsDefaults.voice, providerId: 'local_conversation' as const };
+        const legacy = writeLocalConversationVoiceSettings(voice, { ...readLocalConversationVoiceSettings(voice),
+            tts: { ...readLocalConversationVoiceSettings(voice).tts, autoSpeakReplies: false } });
+        const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
+        const owner = createOwner(undefined, true, true, settingsParse({ ...accountDefaults, voiceSettingsV1: {
+            ...legacy, visual: { ...legacy.visual, observationMode: 'turn_snapshot' },
+        } }));
+        expect(owner.account().voice.providerId).toBe('local_conversation');
+        expect(readLocalConversationVoiceSettings(owner.account().voice).tts.autoSpeakReplies).toBe(false);
+        const replies = 'voiceConversations.spokenReplies';
+        const observation = 'voiceConversations.observationMode';
+        expect.soft(await owner.action({ actionId: 'settings.get', input: { anchor: replies } }))
+            .toEqual({ anchor: replies, value: 'off' });
+        expect.soft(await owner.action({ actionId: 'settings.get', input: { anchor: observation } }))
+            .toEqual({ anchor: observation, value: 'auto' });
+        expect.soft(owner.account().voice.visual.observationMode).toBe('turn_snapshot');
+        const listing = await owner.action({ actionId: 'settings.list', input: { pageId: 'voiceConversations' } });
+        expect(listing).toMatchObject({ items: expect.arrayContaining([
+            expect.objectContaining({ anchor: observation, allowedValues: ['auto', 'live_watch'] }),
+        ]) });
+    });
+
+    it('disallows Off for a selected conversation service that always speaks', async () => {
+        const { resolveVoiceAdapterSurfaceCapabilities } = await import('@/voice/session/voiceAdapterRegistry');
+        const selected = voiceSettingsDeclarationRegistry.list().flatMap(entry => {
+            if (entry.declaration?.kind !== 'conversation' || !entry.providerSettings || entry.declaration.capabilities.turn.textReplies === true) return [];
+            const voice = { ...writeVoiceProviderSettingsConfig(settingsDefaults.voice, entry.providerId, entry.providerSettings.defaultConfig),
+                providerId: entry.providerId, spokenReplies: 'off' as const };
+            const capabilities = resolveVoiceAdapterSurfaceCapabilities(entry.providerId, voice);
+            return capabilities && capabilities.textReplies !== true ? [voice] : [];
+        })[0];
+        if (!selected) throw new Error('Expected an available speech-only service');
+        const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
+        const owner = createOwner(undefined, true, true, settingsParse({ ...accountDefaults, voiceSettingsV1: selected }));
+        expect(owner.account().voice.providerId).toBe(selected.providerId);
+        const anchor = 'voiceConversations.spokenReplies';
+        const listed = await owner.action({ actionId: 'settings.list', input: { pageId: 'voiceConversations' } });
+        if (!('items' in listed) || !listed.items) throw new Error('Expected settings discovery');
+        expect(listed.items.find(item => item.anchor === anchor))
+            .toMatchObject({ readable: true, writable: false, allowedValues: ['always'] });
+        expect(await owner.action({ actionId: 'settings.get', input: { anchor } })).toEqual({ anchor, value: 'always' });
+        expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: 'off' } })).toMatchObject({ errorCode: 'setting_read_only' });
+        expect(owner.account().voice.spokenReplies).toBe('off');
+    });
+
     it('loads sharing choices for the admitted Home and Account after a switch and reload', async () => {
         const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
         const account = settingsParse({ ...accountDefaults, voiceSettingsV1: { ...settingsDefaults.voice,
@@ -2994,6 +3040,19 @@ describe('declared settings owner', () => {
         expect(await read(open({ ...scope, accountId: 'account-b' }))).toMatchObject([{ value: 'front_window' }, { value: 'use' }]);
         expect(first.account()).toEqual(account);
         expect(second.account()).toEqual(account);
+
+        const persistence = getPersistenceStorage();
+        const getString = persistence.getString.bind(persistence);
+        const deviceTwo = vi.spyOn(persistence, 'getString').mockImplementation(key =>
+            key.startsWith('ui-state:voice-visual-choices-v1:') ? undefined : getString(key));
+        try {
+            publishPersistenceStorageCleared();
+            expect(await read(open(scope))).toMatchObject([{ value: 'active_browser_tab' }, { value: 'use' }]);
+        } finally {
+            deviceTwo.mockRestore();
+            publishPersistenceStorageCleared();
+        }
+        expect(await read(open(scope))).toMatchObject([{ value: 'whole_display' }, { value: 'see' }]);
 
         expect(await first.action({ actionId: 'settings.reset', input: { anchor: summon } })).toMatchObject({ value: 'none' });
         expect(await read(first)).toMatchObject([{ value: 'none' }, { value: 'see' }]);

@@ -15,15 +15,21 @@ export type VoiceCurrentUiToolPort = CurrentUiContextVoiceToolPort;
 /** What Voice learns of the screen: the snapshot, and the Session "this" and "it" mean on it. */
 export type VoiceCurrentUiContext = CurrentUiContextReadResultV1 & Readonly<{
   session?: Readonly<{ sessionId: string; title?: string }>;
+  executionRun?: Readonly<{ sessionId: string; runId: string }>;
 }>;
 
 /** Adds the open Session to a snapshot. Its name is the page title, which the App leaves out while names aren't shared. */
 export function describeVoiceCurrentUi(
-  port: Pick<VoiceCurrentUiToolPort, 'readCurrentSessionId'>,
+  port: Pick<VoiceCurrentUiToolPort, 'readCurrentSessionId' | 'readCurrentSessionRun'>,
   snapshot: CurrentUiContextReadResultV1 | null,
 ): VoiceCurrentUiContext | null {
-  const sessionId = snapshot ? port.readCurrentSessionId?.() : null;
-  if (!snapshot || !sessionId) return snapshot;
+  if (!snapshot) return null;
+  const sessionId = port.readCurrentSessionId?.();
+  const executionRun = snapshot.navigation.screen === 'session/:id/runs/:id' ? port.readCurrentSessionRun?.() : null;
   const title = snapshot.navigation.area === 'session' ? snapshot.navigation.title : undefined;
-  return { ...snapshot, session: { sessionId, ...(title === undefined ? {} : { title }) } };
+  return {
+    ...snapshot,
+    ...(sessionId ? { session: { sessionId, ...(title === undefined ? {} : { title }) } } : {}),
+    ...(executionRun ? { executionRun } : {}),
+  };
 }

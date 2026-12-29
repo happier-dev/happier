@@ -462,6 +462,7 @@ export async function resolveInputOptions(params: Readonly<{
   teamCatalogFailureCause?: NonNullable<PublicActionResultById['action.options.resolve']['teamCatalogFailureCause']>;
   machineRecipeDetails?: NonNullable<PublicActionResultById['action.options.resolve']['machineRecipeDetails']>;
   executionRunDetails?: readonly ExecutionRunOptionDetailV1[];
+  executionRunListIncomplete?: true;
 }>> {
   const { deps, ctx, actionId, optionsSourceId } = params;
   const otherPersonRefusal = readAccountChangeRefusalV1(ctx);
@@ -814,7 +815,8 @@ export async function resolveInputOptions(params: Readonly<{
         .filter(run => sessionScope === undefined || run.happySessionId === sessionScope)
         .map(run => readExecutionRunOptionDetail(run, machine.id, nameMachines ? machine.label : undefined)))
       .sort((left, right) => right.startedAtMs - left.startedAtMs);
-    return { ok: true, executionRunDetails: details,
+    const incomplete = answered.length < reads.length || (typeof sessionScope !== 'string' && reads.length < machines.length);
+    return { ok: true, executionRunDetails: details, ...(incomplete ? { executionRunListIncomplete: true } : {}),
       result: details.map(detail => ({ value: detail.runId, label: detail.title ?? detail.intent, description: detail.status })) };
   }
 

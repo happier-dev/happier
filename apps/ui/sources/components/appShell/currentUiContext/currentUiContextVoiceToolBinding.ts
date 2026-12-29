@@ -67,6 +67,9 @@ export function bindCurrentUiContextVoiceToolPortToAdmission(
         ...(port.readCurrentSessionId ? {
             readCurrentSessionId: () => isCurrent() ? port.readCurrentSessionId!() : null,
         } : {}),
+        ...(port.readCurrentSessionRun ? {
+            readCurrentSessionRun: () => isCurrent() ? port.readCurrentSessionRun!() : null,
+        } : {}),
         resolveCurrentUiCommand: (...args: Parameters<CurrentUiContextVoiceToolPort['resolveCurrentUiCommand']>) => isCurrent()
             ? port.resolveCurrentUiCommand(...args)
             : null,

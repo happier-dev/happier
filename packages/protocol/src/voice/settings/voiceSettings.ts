@@ -140,6 +140,11 @@ export function voicePrivacySettingsParse(rawValue: unknown): VoiceSettings['pri
 export const VOICE_SUMMON_SHARE_CHOICES = ['none', 'active_browser_tab', 'front_window', 'whole_display'] as const;
 export const VOICE_DEFAULT_ACCESS_CHOICES = ['see', 'use'] as const;
 export const VOICE_OBSERVATION_MODE_CHOICES = ['auto', 'turn_snapshot', 'live_watch'] as const;
+export const VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES = VOICE_OBSERVATION_MODE_CHOICES.filter(choice => choice !== 'turn_snapshot');
+
+export function readVoiceObservationMode(mode: (typeof VOICE_OBSERVATION_MODE_CHOICES)[number]) {
+  return mode === 'turn_snapshot' ? 'auto' : mode;
+}
 
 const VoiceVisualSettingsSchema = z.strictObject({
   // Sharing defaults live on each device now. An Account's earlier choice stays readable as its first value.
@@ -207,6 +212,13 @@ export {
 /** Automatic answers the way the turn arrived: aloud when spoken, in text when typed. Every reply is also text. */
 export const VOICE_SPOKEN_REPLIES_CHOICES = ['automatic', 'always', 'off'] as const;
 export type VoiceSpokenReplies = (typeof VOICE_SPOKEN_REPLIES_CHOICES)[number];
+
+export function readVoiceSpokenRepliesPreference(
+  voice: VoiceSettings, owner: Pick<VoiceSettingsOwner, 'readLocalConversationVoiceSettings'>,
+): VoiceSpokenReplies {
+  return voice.spokenReplies ?? (voice.providerId === 'local_conversation' && !owner.readLocalConversationVoiceSettings(voice).tts.autoSpeakReplies
+    ? 'off' : 'automatic');
+}
 
 function createCanonicalVoiceSettingsSchema(createDefaultProviderEnvelopes: () => Record<string, VoiceProviderSettingsEnvelopeV1>) {
   return z.object({

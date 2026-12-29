@@ -7,7 +7,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
-import type { ExecutionRunOptionDetailV1 } from '@happier-dev/protocol/inputs/executionRunOptionDetailsV1';
+import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { MemorySearchResultV1Schema } from '@happier-dev/protocol/memory/memorySearch';
 import { VoiceHeldItemV1Schema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
@@ -846,12 +846,12 @@ export function createVoiceToolHandlers(
     const isRunAction = (ACTION_ID_FAMILIES_V1.execution_run_control as readonly ActionId[]).includes(actionId) && !normalizeId(input?.sessionId);
     const allRuns = actionId === 'execution.run.list' && isRunAction;
     const allRunsInput = { actionId: 'execution.run.list', fieldPath: 'sessionId', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID };
-    const readAllRuns = (result: ActionExecuteResult) => result.ok
-      ? (result.result as { executionRunDetails?: readonly ExecutionRunOptionDetailV1[] }).executionRunDetails : undefined;
+    const readRunChoices = (result: ActionExecuteResult) => result.ok
+      ? result.result as PublicActionResultById['action.options.resolve'] : undefined;
     // That list also knows where a Run named by its id alone is, which no words of the person say.
     const namedRunId = isRunAction ? normalizeId(input?.runId) : null;
-    const namedRun = namedRunId ? readAllRuns(await actionExecute('action.options.resolve', allRunsInput, { surface: 'voice', defaultSessionId: null,
-      ...(serverId ? { serverId } : {}), ...(ctx?.signal ? { signal: ctx.signal } : {}) }))?.find(run => run.runId === namedRunId) : undefined;
+    const namedRun = namedRunId ? readRunChoices(await actionExecute('action.options.resolve', allRunsInput, { surface: 'voice', defaultSessionId: null,
+      ...(serverId ? { serverId } : {}), ...(ctx?.signal ? { signal: ctx.signal } : {}) }))?.executionRunDetails?.find(run => run.runId === namedRunId) : undefined;
     if (namedRun) actionInput = { ...asPlainObject(actionInput), sessionId: namedRun.sessionId ?? null };
     const handle = deps.readVoiceAgentHandle?.();
     const presentHomes = boundHomeId !== undefined && (!handle?.actionInvocation || handle.actionInvocation.caller.kind === 'host');
@@ -1003,10 +1003,11 @@ export function createVoiceToolHandlers(
     )) {
       return jsonError('tool_cancelled', 'tool_cancelled');
     }
-    const listed = allRuns ? readAllRuns(res)?.filter(run => input?.status === undefined || run.status === input.status) : undefined;
+    const choices = allRuns ? readRunChoices(res) : undefined;
+    const listed = choices?.executionRunDetails?.filter(run => input?.status === undefined || run.status === input.status);
     if (listed && res.ok) {
-      res = { ...res, result: { total: listed.length, runs: listed.slice(0, typeof input?.limit === 'number' ? input.limit : undefined)
-        .map(({ machineId: _machineId, ...run }) => run) } };
+      res = { ...res, result: { ...(choices?.executionRunListIncomplete ? { incomplete: true } : { total: listed.length }),
+        runs: listed.slice(0, typeof input?.limit === 'number' ? input.limit : undefined).map(({ machineId: _machineId, ...run }) => run) } };
     }
     const found = memoryQuery && res.ok ? MemorySearchResultV1Schema.safeParse(res.result) : null;
     const foundScope = found?.success ? readToolAccountScope(ctx) : null;

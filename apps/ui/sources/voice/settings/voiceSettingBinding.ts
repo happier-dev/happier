@@ -9,6 +9,7 @@ import type { SettingStorageBinding } from '@/components/settings/catalog/settin
 import { rebaseVoiceSettingsEdit } from './voiceSettingsEdit';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { acceptHostedVoiceProcessing, needsHostedVoiceProcessingAcceptance } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
 import { confirmHostedVoiceSettingWrite } from './confirmHostedVoiceDisclosure';
 
 const registry = createDefaultVoiceProviderRegistry();
@@ -38,10 +39,14 @@ export const voiceSettingsEditBinding = {
     },
 } satisfies SettingStorageBinding;
 
-export const { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceServiceChoiceBinding, voiceConversationLanguageBinding, voiceSettingBinding, voiceLocalConversationBinding, voiceGreetingBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, updateVoiceConversationLanguagePreference, updateVoiceLocalConversationSetting,
+export const { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceServiceChoiceBinding, voiceConversationLanguageBinding, voiceSettingBinding, readSpokenRepliesSetting, voiceLocalConversationBinding, voiceGreetingBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, updateVoiceConversationLanguagePreference, updateVoiceLocalConversationSetting,
  voiceMemoryRestoreBinding, resolveVoiceMemoryRestoreChoice, applyVoiceMemoryRestoreChoice, voiceExecutionMachineBinding, voiceDiagnosticsCaptureBinding } = createVoiceSettingBindingsV1<Settings>({
  owner: voiceSettingsOwner, registry, unavailableValue: SETTING_VALUE_UNAVAILABLE,
  confirmHostedProcessing: confirmHostedVoiceSettingWrite,
+ readSpokenRepliesTextSupport: voice => {
+     const capabilities = voice.providerId ? resolveVoiceAdapterSurfaceCapabilities(voice.providerId, voice) : null;
+     return capabilities === null ? undefined : capabilities.textReplies === true;
+ },
  resolveDictationNeuralExecution: requestedExecution => resolveLocalNeuralExecutionPolicy({ requestedExecution }).preferredExecution,
  captureLanguageOwner: (providerId, capturedRegistry) => captureConversationLanguagePreferenceOwner(providerId, capturedRegistry as VoiceProviderRegistry),
 });

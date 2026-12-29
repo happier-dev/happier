@@ -68,10 +68,13 @@ describe('shared Voice settings owner', () => {
     const binding = voiceSettingBinding('visual.observationMode');
     expect(binding.read(settings)).toBe('auto');
     expect(binding.parse('unknown')).toEqual({ success: false });
-    const next = binding.mutate(settings, 'turn_snapshot');
+    const legacy = { voice: { ...settings.voice, visual: { ...settings.voice.visual, observationMode: 'turn_snapshot' as const } } };
+    expect(binding.read(legacy)).toBe('auto');
+    expect(binding.parse('turn_snapshot')).toEqual({ success: false });
+    const next = binding.mutate(legacy, 'live_watch');
     if (!next) throw new Error('The binding did not apply visual observation');
-    expect(binding.read(next)).toBe('turn_snapshot');
-    expect(next.voice.visual).toEqual({ summonShare: 'active_browser_tab', defaultAccess: 'see', observationMode: 'turn_snapshot' });
+    expect(binding.read(next)).toBe('live_watch');
+    expect(next.voice.visual).toEqual({ summonShare: 'active_browser_tab', defaultAccess: 'see', observationMode: 'live_watch' });
   });
 
   it('uses normal approval policy for a new Voice Agent and keeps released Voice Agents read-only', () => {

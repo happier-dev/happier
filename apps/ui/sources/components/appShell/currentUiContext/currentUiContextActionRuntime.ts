@@ -10,7 +10,7 @@ import type { CurrentUiContextVoiceActionSchemas, CurrentUiContextVoiceToolPort,
 import type { PluginSurfaceActionInvocationSurface, PluginSurfaceHostActionBinding } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import type { CurrentUiContextReader } from './CurrentUiContextProvider';
-import type { CurrentUiContextMountedCommand } from './currentUiContextModel';
+import { canActivateCurrentUiContextMount, type CurrentUiContextMountedCommand } from './currentUiContextModel';
 import { isVoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { PluginError, type Disposable } from '@happier-dev/plugin-sdk';
@@ -182,7 +182,9 @@ export async function executeCurrentUiContextAction(
             const { resolveSettingAnchorHref } = await import('@/components/settings/catalog/settingAnchorHref');
             const [href, { router }] = await Promise.all([resolveSettingAnchorHref(settingAnchor), import('expo-router')]);
             if (href === null) return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable' };
-            if (request.context.signal?.aborted || port.readCurrentUiContext(undefined, requesterScope) === null) return rendererUnavailable();
+            const foreground = port.readCurrentUiContext(undefined, requesterScope);
+            if (request.context.signal?.aborted || foreground === null) return rendererUnavailable();
+            if (!canActivateCurrentUiContextMount(foreground)) return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable' };
             // The row marks itself on arrival, exactly as it does for a person who opened it from search.
             router.push(href as Parameters<typeof router.push>[0]);
             return { ok: true, result: { opening: true } };
