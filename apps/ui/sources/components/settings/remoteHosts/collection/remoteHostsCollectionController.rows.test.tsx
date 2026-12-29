@@ -681,48 +681,62 @@ it('refuses finite-Home navigation into another applied Account editor', async (
   expect(navigationBoundary.spies.replace).not.toHaveBeenCalled();
 });
 
-it('does not navigate a retired Account after its real unsaved-draft decision resolves', async () => {
+it.each(['keep editing', 'retire Account'] as const)('keeps the existing draft route when the user chooses to %s', async decision => {
   navigationBoundary.spies.push.mockClear();
   navigationBoundary.spies.replace.mockClear();
   const serverId = await home.addHome({ name: 'Guarded Home', serverUrl: 'https://remote-host-guarded.test', accountId: 'original' });
   const scope = { serverId, accountId: 'original' };
   resetRemoteHostCatalogSnapshotsForTests();
-  const admittedSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'remote_hosts.add': ['ui'] } } };
+  const destination = { id: 'existing-host', name: 'Existing host', createdAt: 1, updatedAt: 2, lastUsedAt: null,
+    ssh: { target: 'dev@private.example', authMode: 'agent' as const } };
+  const admittedSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
+    'remote_hosts.add': ['ui'], 'remote_hosts.edit': ['ui'],
+  } } };
   storage.setState({ profileScope: scope, settingsScope: scope, settings: settingsParse(admittedSettings) });
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
-  applyRemoteHostCatalogSnapshot(scope, { status: 'ready', revision: 4, hosts: [], diagnostics: [] }, true);
+  applyRemoteHostCatalogSnapshot(scope, { status: 'ready', revision: 4, hosts: [destination], diagnostics: [] }, true);
   home.answer(serverId, '/v2/account/settings', { body: { version: 4, content: { t: 'plain', v: admittedSettings } } });
   home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 4 }) });
   home.answer(serverId, '/v2/account/settings/history', { body: { snapshots: [] } });
   home.answer(serverId, '/v1/account/entity-rows/profiles/transfer', { body: { status: 'absent' } });
   home.answer(serverId, '/v1/account/entity-rows/remote-hosts', { body: { status: 'present', revision: 4,
-    content: { t: 'plain', v: { v: 1, hosts: [] } } } });
+    content: { t: 'plain', v: { v: 1, hosts: [destination] } } } });
   const decisionShown = createDeferred<void>();
   let decisionButtons: Parameters<IModal['alert']>[2];
   // The native dialog presentation is a boundary. The Page, dirty editor,
   // canonical guard and its actual discard continuation remain real.
+  modalBoundary.spies.alert.mockClear();
   modalBoundary.spies.alert.mockImplementation((_title, _message, buttons) => {
     if (!buttons?.some(button => button.style === 'destructive')) return;
     decisionButtons = buttons;
     decisionShown.resolve();
   });
+  const actions: { openHost?: ReturnType<typeof useRemoteHostsCollectionController>['openHost'] } = {};
   function GuardedDraft() {
     const controller = useRemoteHostsCollectionController({ availability: 'available', runner: getDefaultSystemTaskRunner(),
       secretMaterialAllowed: false, remoteSshMachineSetupAllowed: false, nativeSshTransportAllowed: false, supportsWholeRowPress: false });
+    actions.openHost = controller.openHost;
     return <RemoteHostsCollectionProvider value={controller}><RemoteHostPage hostId={null} /></RemoteHostsCollectionProvider>;
   }
   const screen = await renderScreen(<GuardedDraft />);
-  let settled: ReturnType<ReturnType<typeof createDefaultActionExecutor>['execute']> | undefined;
+  let settled: ReturnType<NonNullable<typeof actions.openHost>> | undefined;
   try {
     await act(async () => { screen.changeTextByTestId('remote-host-form-name', 'Unsaved host'); });
-    settled = createDefaultActionExecutor().execute('remote_hosts.add', {}, {
-      surface: 'ui', authority: 'present_user', serverId, expectedAccountId: 'original',
-    });
+    await vi.waitFor(() => expect(getRemoteHostCatalogSnapshot(scope)?.stale).toBe(false));
+    if (!actions.openHost) throw new Error('Remote Hosts collection did not mount');
+    settled = actions.openHost(decision === 'keep editing' ? destination.id : null, navigationBoundary.spies.push);
     expect(await Promise.race([decisionShown.promise.then(() => true), settled.then(() => false)])).toBe(true);
     expect(navigationBoundary.spies.push).not.toHaveBeenCalled();
-    await home.switchAccount(serverId, 'replacement');
-    await act(async () => { decisionButtons?.find(button => button.style === 'destructive')?.onPress?.(); });
-    expect(await settled).not.toMatchObject({ ok: true, result: { status: 'opened' } });
+    if (decision === 'keep editing') {
+      await act(async () => { decisionButtons?.find(button => button.style === 'cancel')?.onPress?.(); });
+      expect(await settled).toMatchObject({ ok: false, errorCode: 'cancelled' });
+      expect(modalBoundary.spies.alert).toHaveBeenCalledTimes(1);
+      expect(screen.findAllByTestId('remote-host-form-name').some(node => node.props.value === 'Unsaved host')).toBe(true);
+    } else {
+      await home.switchAccount(serverId, 'replacement');
+      await act(async () => { decisionButtons?.find(button => button.style === 'destructive')?.onPress?.(); });
+      expect(await settled).not.toMatchObject({ ok: true, result: { status: 'opened' } });
+    }
     expect(navigationBoundary.spies.push).not.toHaveBeenCalled();
     expect(navigationBoundary.spies.replace).not.toHaveBeenCalled();
   } finally {
