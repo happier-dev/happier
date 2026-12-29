@@ -1,5 +1,6 @@
 import tweetnacl from 'tweetnacl';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -16,6 +17,7 @@ export function buildSettledSignedSessionApprovalOrigin(input: Readonly<{
     serverIdentityId: string;
     accountId: string;
     requesterAccountId?: string;
+    admittedAttribution?: ActionRequestAttributionV1;
     sessionId: string;
     machineId: string;
     installationId: string;
@@ -34,7 +36,7 @@ export function buildSettledSignedSessionApprovalOrigin(input: Readonly<{
     const target = { kind: 'machine' as const, machineId };
     const actionInput = input.ask?.input ?? input.invoke ?? { reason: input.reason };
     const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
-    const actionRequestAttributionV1 = { requestRef: 'original-input',
+    const actionRequestAttributionV1 = input.admittedAttribution ?? { requestRef: 'original-input',
         requester: { serverId: serverIdentityId, accountId: input.requesterAccountId ?? accountId },
         persona: { serverId: serverIdentityId, sessionId }, origin: null };
     const privateKey = input.installationPrivateKey ?? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41)).secretKey;

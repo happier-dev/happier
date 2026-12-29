@@ -1,15 +1,20 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
+import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { SESSION_MESSAGE_PROVENANCE_META_KEY, readSessionInputRequestV1, readSessionMessageProvenanceV1, settleSessionInputRequestV1,
+import { SESSION_MESSAGE_PROVENANCE_META_KEY, readSessionInputAuthorityV1, readSessionInputRequestV1, readSessionMessageProvenanceV1, settleSessionInputRequestV1,
     settleSessionMessageProvenanceV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -34,6 +39,10 @@ import { settlePendingInputAdmission } from '../../../../../server/sources/app/s
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '../../../../../server/sources/testkit/accountEncryption';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { db } from '../../../../../server/sources/storage/db';
+import { registerApprovalRpcHandlers } from '../../../../../cli/src/rpc/handlers/approvals';
+import { RpcHandlerManager } from '../../../../../cli/src/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest } from '../../../../../cli/src/api/machine/machineRpcAuthorization';
+import { createTurnRequester } from '../../../../../cli/src/agent/runtime/session/turn/turnRequester';
 import { ApiMachineClient } from '../../../../../cli/src/api/apiMachine';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { sendSessionMessage } from '../../../../../cli/src/session/services/sendSessionMessage';
@@ -81,6 +90,7 @@ type HomeOptions = Readonly<{
     encrypted?: boolean;
     /** The person said no. */
     declined?: boolean;
+    colleague?: 'approve' | 'deny' | 'send-again';
 }>;
 
 /**
@@ -159,8 +169,32 @@ async function openFinishedRequest(options: HomeOptions = {}) {
     const localId = `approval-result:${artifactId}`;
     const attribution = { requestRef: 'original-input', requester: { serverId: homeIdentity, accountId: account.id },
         persona: { serverId: homeIdentity, sessionId: session.id }, origin: null };
-    const actionId = options.ordinaryRequest ? 'session.stop' : 'session.status.set_reason';
-    const approval = ApprovalRequestV2Schema.parse({ v: 2, status: options.declined ? 'rejected' : 'executed', createdAtMs: 1, updatedAtMs: 2,
+    let askingInputId: string | undefined;
+    let admittedAttribution: ReturnType<typeof deriveSessionInputActionRequestAttributionV1>;
+    if (options.colleague) {
+        const colleague = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: account.id,
+            accountId: colleague.id, accessLevel: 'edit', canApprovePermissions: false } });
+        const inputId = askingInputId = randomUUID();
+        const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
+            headers: { 'x-test-user-id': colleague.id, 'x-happier-account-stored-content-protocol': '4' },
+            payload: { localId: inputId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Please connect this Session' } } } } });
+        expect(response.statusCode, response.body).toBe(200);
+        const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: inputId } } });
+        const persona = { serverId: homeIdentity, sessionId: session.id };
+        admittedAttribution = deriveSessionInputActionRequestAttributionV1({ requestRef: inputId, persona, messageRole: 'user',
+            inputAdmissionReceipt: row.inputAdmissionReceipt, origin: { kind: 'session', session: persona, messageId: inputId } });
+        expect(admittedAttribution?.requester?.accountId).toBe(colleague.id);
+        expect(admittedAttribution?.requester?.accountId).not.toBe(account.id);
+    }
+    const providerBinding = options.colleague ? { action: 'bindSecret', scope: 'account', connectionId: 'pc_session',
+        credentialSlotId: 'apiKey', savedSecretId: formatSharedSavedSecretRefV1('approved-saved-secret') } : undefined;
+    const providerBind = PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.bindSecret;
+    const actionId = providerBinding ? providerBind : options.ordinaryRequest ? 'session.stop' : 'session.status.set_reason';
+    const open = options.colleague === 'deny';
+    const denied = options.declined || open;
+    const approval = ApprovalRequestV2Schema.parse({ v: 2, status: open ? 'open' : denied ? 'rejected' : 'executed', createdAtMs: 1, updatedAtMs: 2,
         createdBy: { surface: 'agent', sessionId: session.id }, requestedSurface: 'agent',
         approval: { flow: 'deferred', result: 'optional' },
         executionOriginV1: options.ordinaryRequest ? { v: 1, authority: 'account_automation', surface: 'agent',
@@ -168,11 +202,16 @@ async function openFinishedRequest(options: HomeOptions = {}) {
             serverId: home.id, serverIdentityId: homeIdentity, accountId: account.id, actionRequestAttributionV1: attribution,
             machineId: machine.id, requesterSessionMachineId: machine.id, actionId, requestId: randomUUID() }
             : buildSettledSignedSessionApprovalOrigin({ serverId: home.id, serverIdentityId: homeIdentity, accountId: account.id,
-                sessionId: session.id, machineId: 'retired-birth-machine', installationId: 'retired-installation', reason: 'Completed' }),
-        actionId, actionArgs: options.ordinaryRequest ? { sessionId: session.id } : null, summary: 'Set status',
-        decision: { kind: options.declined ? 'reject' : 'approve', decidedAtMs: 1, authority: 'present_user' },
-        ...(options.declined ? {} : { execution: { executedAtMs: 2, ok: true,
-            result: { ok: true, sessionId: session.id, reason: 'Completed', version: 2 } } }),
+                sessionId: session.id, machineId: options.colleague ? machine.id : 'retired-birth-machine',
+                installationId: options.colleague ? installationId : 'retired-installation', reason: 'Completed', admittedAttribution,
+                ...(providerBinding ? { ask: { actionId: providerBind, input: providerBinding } } : {}) }),
+        actionId, actionArgs: open ? providerBinding : options.ordinaryRequest ? { sessionId: session.id } : null,
+        summary: providerBinding ? 'Connect a provider' : 'Set status',
+        ...(open ? {} : { decision: { kind: denied ? 'reject' : 'approve', decidedAtMs: 1, authority: 'present_user' } }),
+        ...(options.colleague === 'send-again' ? { delivery: { status: 'rejected', code: 'session_input_target_unavailable',
+            failureCause: { phase: 'session.message.input_schema', errorClass: 'Error', errorCode: 'admission_unavailable', httpStatus: null } } } : {}),
+        ...(denied ? {} : { execution: { executedAtMs: 2, ok: true,
+            result: providerBinding ? { ok: true } : { ok: true, sessionId: session.id, reason: 'Completed', version: 2 } } }),
     });
     const observed = buildApprovalDecisionResult(approval);
     if (!observed.ok || !observed.result || typeof observed.result !== 'object' || Array.isArray(observed.result)) {
@@ -190,11 +229,20 @@ async function openFinishedRequest(options: HomeOptions = {}) {
     storage.getState().applyMachines([createMachineFixture({ id: machine.id, active: options.computerOnline === true, activeAt: Date.now(),
         presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, managedMachineRef: null })],
         true, { sourceServerId: home.id });
+    const updateStored = async (request: ApprovalRequest) => {
+        const row = artifacts.read(artifactId)!;
+        const saved = await artifacts.handle(`/v1/artifacts/${artifactId}`, { method: 'POST', body: JSON.stringify({
+            header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(request)), body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }),
+            expectedHeaderVersion: row.headerVersion, expectedBodyVersion: row.bodyVersion,
+        }) });
+        expect(await saved?.json()).toMatchObject({ success: true });
+        return { ok: true } as const;
+    };
     const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => home.id });
-    return { account, custodian, machine: { ...machine, installationId }, session, target, app, home, artifactId, localId, attribution, approval, message,
+    return { account, custodian, machine: { ...machine, installationId }, session, target, app, home, artifactId, localId, attribution, admittedAttribution, askingInputId, approval, message, updateStored,
         /** A person's Send again repeats the stored decision; a host's own retry only replays the record. */
         send: (callerAuthority: 'present_user' | 'account_automation' = 'present_user') => callerAuthority === 'present_user'
-            ? executor.execute('approval.request.decide', { artifactId, decision: options.declined ? 'reject' : 'approve' }, { surface: 'ui', authority: 'present_user',
+            ? executor.execute('approval.request.decide', { artifactId, decision: denied ? 'reject' : 'approve' }, { surface: 'ui', authority: 'present_user',
                 actionCaller: { kind: 'host' }, serverId: home.id })
             : executor.replayApprovedApprovalRequest({ artifactId, callerAuthority,
                 currentAccount: { accountId: account.id, serverId: home.id, serverIdentityId: homeIdentity } }),
@@ -202,6 +250,9 @@ async function openFinishedRequest(options: HomeOptions = {}) {
         openAgain: () => { closing = null; closed = false; },
         readStored: () => ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!)),
         openStored: async () => ApprovalRequestV2Schema.parse(JSON.parse((await codec!.artifact.decryptBody(artifacts.read(artifactId)!.body!))!.body!)),
+        removeAskingInput: () => askingInputId && db.sessionPendingMessage.delete({
+            where: { sessionId_localId: { sessionId: session.id, localId: askingInputId } },
+        }),
         readWaiting: () => db.sessionPendingMessage.findMany({ where: { sessionId: session.id } }),
         readMessages: () => db.sessionMessage.findMany({ where: { sessionId: session.id } }),
         close: async () => { await homes.dispose(); await app.close(); } };
@@ -250,12 +301,19 @@ async function connectComputer(request: FinishedRequest) {
         admissions.push(response);
         return response;
     } }) });
-    return { admissions, close: () => app.close(),
-        send: (message: string) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => sendSessionMessage({
-            credentials: { token, encryption: null }, idOrPrefix: request.session.id, message, localId: request.localId,
+    const send = (message: string, localId: string, inputAdmission: ReturnType<typeof buildTrustedHostSessionInputAdmissionV1>) =>
+        runWithServerHttpBaseUrl(serverHttpBaseUrl, () => sendSessionMessage({
+            credentials: { token, encryption: null }, idOrPrefix: request.session.id, message, localId,
             explicitMessageSend: true, executionAuthority: 'account_automation', requestedAction: { v: 1, kind: 'enqueue' },
-            inputAdmission: buildTrustedHostSessionInputAdmissionV1('mcp', request.attribution), wait: false, timeoutMs: 30_000,
-            machineAdmissionTransport: (input, sendOptions) => client.enqueueSessionPendingByMachine(input, sendOptions) })) };
+            inputAdmission, wait: false, timeoutMs: 30_000,
+            machineAdmissionTransport: (input, sendOptions) => client.enqueueSessionPendingByMachine(input, sendOptions) }));
+    return { admissions, close: () => app.close(),
+        send: (message: string) => send(message, request.localId, buildTrustedHostSessionInputAdmissionV1('mcp', request.attribution)),
+        sendResult: async ({ message, localId, inputAdmission }: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]) => {
+            if (!localId || !inputAdmission) throw new Error('Missing admitted result input');
+            const sent = await send(message, localId, inputAdmission);
+            return sent.ok ? sent.admissionResult : sent;
+        } };
 }
 
 /** The Session's publisher claims the next waiting message and settles it into the transcript; false when none waits. */
@@ -447,7 +505,7 @@ let answerComputerCall: (call: SocketRpcRequestPayload) => Promise<unknown>;
 /** Routes the app's computer calls through the Home's real admission; only the Socket.IO connections are replaced. */
 async function routeComputerCalls(request: FinishedRequest, hooks: Readonly<{
     beforeHome?: () => Promise<void>;
-    answerOnComputer?: () => Promise<unknown>;
+    answerOnComputer?: (request: SocketRpcRequestPayload) => Promise<unknown>;
 }>) {
     const replay = `${request.machine.id}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`;
     const token = await createAccountTokenForTests(request.account.id, { kind: 'account', authority: 'present_user' });
@@ -455,9 +513,9 @@ async function routeComputerCalls(request: FinishedRequest, hooks: Readonly<{
     const computerData: Record<string, unknown> = { clientType: 'machine-scoped', userId: request.custodian.id, machineId: request.machine.id,
         verifiedMachineInstallationId: request.machine.installationId };
     qualifyCurrentAccountStoredContentSocket({ data: computerData });
-    const computer = { id: `computer-${request.machine.id}`, data: computerData, timeout: () => ({ emitWithAck: async () => {
+    const computer = { id: `computer-${request.machine.id}`, data: computerData, timeout: () => ({ emitWithAck: async (_event: string, payload: SocketRpcRequestPayload) => {
         if (!hooks.answerOnComputer) throw new Error('The Home forwarded a call it had to refuse');
-        return await hooks.answerOnComputer();
+        return await hooks.answerOnComputer(payload);
     } }) };
     const io = createSocketRoomDiscoveryHarness(async room =>
         room === computer.id || room === `rpc:${request.custodian.id}:${replay}` ? [computer] : []);
@@ -533,6 +591,74 @@ it('queues nothing when the access to a shared computer was withdrawn', async ()
         expect(request.readStored()).toMatchObject({ status: 'executed', delivery: { status: 'outcomeUnknown' } });
         expect(await request.readWaiting()).toEqual([]);
     } finally {
+        await request.close();
+    }
+});
+
+it.each(['approve', 'deny', 'send-again'] as const)(
+    'returns a provider connection answer to a colleague’s Session once (%s)', async colleague => {
+    const request = await openFinishedRequest({ computerOnline: true, colleague });
+    const computer = await connectComputer(request);
+    const currentAccount = { accountId: request.account.id, serverId: request.home.id, serverIdentityId: homeIdentity };
+    const receiver = createActionExecutor({
+        approvalsGet: async () => request.readStored(),
+        approvalsUpdate: ({ request: next }) => request.updateStored(next),
+        sessionSendMessage: computer.sendResult,
+    });
+    const manager = new RpcHandlerManager({ scopePrefix: request.machine.id, localMachineId: request.machine.id,
+        encryptionMode: 'plain', logger: () => {},
+        authorizeRequest: (rpc, source) => authorizeMachineRpcRequest(rpc, {
+            machineId: request.machine.id, resolveCustodianAccountId: async () => request.account.id,
+            resolveInstallationId: () => request.machine.installationId,
+            // Socket installation authentication is a fixture. Currentness still reads this Home's Machine.
+            verifyMachineAdmission: async ({ context }) => Boolean(await db.machine.findFirst({ where: {
+                id: context.machineId, accountId: context.custodianAccountId, installationId: context.installationId, revokedAt: null,
+            } })),
+        }, source === 'authenticated_home_socket' ? source : undefined),
+    });
+    registerApprovalRpcHandlers({ rpcHandlerManager: manager, actionExecutor: {
+        ...receiver, replayApprovedApprovalRequest: (args, ingress) =>
+            receiver.replayApprovedApprovalRequest({ ...args, currentAccount }, ingress),
+    } });
+    const answers = await routeComputerCalls(request, { answerOnComputer: rpc => manager.handleRequest(rpc, undefined, 'authenticated_home_socket') });
+    try {
+        expect(request.admittedAttribution?.requester).toBeDefined();
+        // The Agent already read the asking input before it asked for approval.
+        await request.removeAskingInput();
+        const status = colleague === 'deny' ? 'rejected' : 'executed';
+        if (colleague === 'send-again') expect(presentApprovalResultDelivery(request.readStored().delivery)?.kind).toBe('not_sent');
+        const result = await request.send();
+        expect(result, JSON.stringify({ result, answers, admissions: computer.admissions })).toMatchObject({
+            ok: true, result: { status, delivery: { status: 'accepted', localId: request.localId } },
+        });
+        expect(request.readStored()).toMatchObject({ status, delivery: { status: 'accepted', localId: request.localId } });
+        expect(await request.readWaiting()).toMatchObject([
+            { localId: request.localId, inputAdmissionReceipt: { issuer: 'authenticatedMachine' } },
+        ]);
+        expect(await deliverNext(request)).toBe(true);
+        const delivering = await request.readWaiting();
+        expect(await request.send()).toMatchObject({ ok: true, result: { status, delivery: { status: 'accepted' } } });
+        expect(await request.readWaiting()).toEqual(delivering);
+        expect(await deliverNext(request)).toBe(false);
+        expect(computer.admissions).toHaveLength(1);
+        const transcript = await request.readMessages();
+        expect(transcript).toHaveLength(1);
+        const row = transcript[0]!;
+        const stored = row.content as { t: 'plain'; v: { role: string; content: { text: string }; meta: Record<string, unknown> } };
+        expect(JSON.parse(stored.v.content.text)).toMatchObject({ artifactId: request.artifactId, status,
+            actionId: request.approval.actionId });
+        const nextRequester = deriveSessionInputActionRequestAttributionV1({
+            requestRef: row.localId, persona: request.admittedAttribution!.persona, messageRole: stored.v.role,
+            inputAdmissionReceipt: row.inputAdmissionReceipt, inputAuthority: readSessionInputAuthorityV1(stored.v.meta, 'stored'), origin: null,
+        });
+        const turn = createTurnRequester({ sessionId: request.session.id, ownAccountId: request.account.id,
+            createdHere: true, readLastTypedSender: async () => null, didOthersWrite: async () => false });
+        const { person } = turn.limit(nextRequester) ?? {};
+        expect(person).toEqual(request.admittedAttribution);
+        expect(readAccountChangeRefusalV1({ actionRequestAttributionV1: person, runtimeAccountId: request.account.id }))
+            .toMatchObject({ errorCode: 'permission_denied' });
+    } finally {
+        await computer.close();
         await request.close();
     }
 });
