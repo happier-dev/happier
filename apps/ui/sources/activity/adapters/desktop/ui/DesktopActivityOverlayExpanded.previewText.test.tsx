@@ -10,7 +10,7 @@ import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionCho
 
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
-import { buildActivitySurfaceViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
+import { buildActivitySurfaceViewModel, resolvePrimaryActivitySurfaceTarget } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 import { DESKTOP_ACTIVITY_OVERLAY_TURN_COMPLETE_AUTO_DISMISS_MS } from '../desktopActivityOverlayTiming';
@@ -1118,7 +1118,7 @@ describe('DesktopActivityOverlayExpanded', () => {
             };
             const candidate = buildSessionActivityAttention({ session, nowMs });
             const viewModel = buildActivitySurfaceViewModel({
-                candidate, policy, showMachinePath: true, showPreviewText: true, nowMs,
+                candidate, policy, showMachinePath: true, showPreviewText: true, isPrimary: false, nowMs,
             });
             const completionStates = buildDesktopActivityOverlayCompletionSnapshots({
                 candidates: [candidate], sessionViewModels: [viewModel], nowMs,
@@ -1128,7 +1128,8 @@ describe('DesktopActivityOverlayExpanded', () => {
                 bots: { faces: [], overflowCount: 0 },
                 counts: { unread: 0, permissionRequired: 0, actionRequired: 0, thinking: 0, totalAttention: 0 },
                 summaryCounts: { attentionCount: 0, runningCount: 0, permissionCount: 0 },
-                permissionRequests: [], userQuestions: [], quotaSummaries: [], completionStates, defaultTarget: null,
+                permissionRequests: [], userQuestions: [], quotaSummaries: [], completionStates,
+                defaultTarget: resolvePrimaryActivitySurfaceTarget(policy, null),
                 labels: { sessionsTitle: 'Sessions', emptyTitle: 'No active sessions' },
             }, []);
             return <DesktopActivityOverlayExpanded

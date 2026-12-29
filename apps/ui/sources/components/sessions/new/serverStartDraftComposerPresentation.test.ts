@@ -13,6 +13,7 @@ import {
     createTriageBulkEntrySessionsController,
     type TriageBulkHostV1,
 } from '../../../../../../packages/plugins/triage/src/sessions/bulkEntrySessionsController';
+import { testkitLocator } from '../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support';
 import { composeSessionServerStartDraft } from './serverStartDraftComposer';
 import { presentSessionServerStartDraftComposer } from './serverStartDraftComposerPresentation';
 
@@ -110,7 +111,7 @@ describe('Session server-start draft composer presentation', () => {
                     return { key, workflowSubject: 'issue',
                         entryRef: { source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1(key) },
                         sourceInstance: { source: REVIEW_TRIAGE_SOURCE_V1, sourceInstanceId: '11111111-1111-4111-8111-111111111111' },
-                        display: { scopeLabel: 'Reviews' }, presentation: { label } };
+                        display: { locator: testkitLocator({ displayPath: label, webUrl: undefined }), scopeLabel: 'Reviews' }, presentation: { label } };
                 }),
             });
             await owner.waitForSettled();
