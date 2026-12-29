@@ -208,6 +208,34 @@ describe('useLazyDirectoryTree', () => {
         expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['created.ts']);
     });
 
+    it.each([
+        { name: 'stays open', collapse: false },
+        { name: 'is closed and opened again', collapse: true },
+    ])('shows a file written during a folder’s first listing when the folder $name', async ({ collapse }) => {
+        const settleSrc: ((result: LazyDirectoryTreeLoadResult) => void)[] = [];
+        const reads: string[] = [];
+        const loadDirectoryEntries = async (path: string): Promise<LazyDirectoryTreeLoadResult> => {
+            reads.push(path);
+            if (path === '') return { ok: true, entries: [directory('src')] };
+            return await new Promise<LazyDirectoryTreeLoadResult>(resolve => { settleSrc.push(resolve); });
+        };
+        const getCachedEntries = () => null;
+        const hook = await renderHook(() => {
+            const [expandedPaths, setExpandedPaths] = React.useState<readonly string[]>([]);
+            return useLazyDirectoryTree({ scopeKey: 'write-during-first-listing', enabled: true, rootDirectoryPath: '',
+                expandedPaths, onExpandedPathsChange: setExpandedPaths, getCachedEntries, loadDirectoryEntries });
+        });
+        await act(async () => { void hook.getCurrent().toggleDirectory('src'); });
+        expect(settleSrc).toHaveLength(1);
+        if (collapse) await act(async () => { void hook.getCurrent().toggleDirectory('src'); });
+        await act(async () => { hook.getCurrent().reconcilePaths(['src/new.ts']); });
+        await act(async () => { settleSrc[0]({ ok: true, entries: [file('src/old.ts')] }); });
+        if (collapse) await act(async () => { void hook.getCurrent().toggleDirectory('src'); });
+        await act(async () => { settleSrc[1]?.({ ok: true, entries: [file('src/new.ts'), file('src/old.ts')] }); });
+        expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['src', 'src/new.ts', 'src/old.ts']);
+        expect(reads).toEqual(['', 'src', 'src']);
+    });
+
     it('drops reconciliation results when the workspace changes while awaiting', async () => {
         let resolvePending: ((value: LazyDirectoryTreeLoadResult) => void) | undefined;
         let requests = 0;
