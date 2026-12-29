@@ -1023,6 +1023,7 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
     readHistoryRequests: () => homes.requests.filter(({ path }) => path === SESSION_RECORD_HISTORY_PATH_V1).map(({ input }) => input),
     selectedWorkflows: () => [initialWorkflowSession?.sessionId ?? null, otherWorkflowSession?.sessionId ?? null],
     expectFresh, remoteRecord: (id: string) => remoteRecords.get(canonicalSessionDraftAddressV2(draftTarget(id).address)),
+    remoteSessionDraft: (sessionId: string) => remoteRecords.get(canonicalSessionDraftAddressV2({ kind: 'session', sessionId })),
     dispose, reload: async () => {
       if (editor()) await flushSessionDraftLocally(draftTarget(draftId()));
       await act(async () => root.unmount());
@@ -1345,7 +1346,8 @@ it('uses a pushed record pin in the header and the Workflow Session selector', a
 it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
   'carries the record attachment only from an eligible draft when picking a Recent Session (%s)',
   async scenario => {
-    await withSeedLifecycle(`switcher-draft-context-${scenario.toLowerCase()}`, false, async h => {
+    const synced = scenario === 'Workflow' || scenario === 'refused';
+    await withSeedLifecycle(`switcher-draft-context-${scenario.toLowerCase()}`, synced, async h => {
       const session = h.registerSession(createSessionFixture({
         id: 'existing-chat', serverId: h.scope.serverId,
         ...(scenario === 'viewer' ? { accessLevel: 'view' as const } : {}),
@@ -1372,6 +1374,16 @@ it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
         structuredInputMentions: [previousMention], composerAttachments: [previousAttachment] }));
       const beforeSwitch = owner.read().document;
       expect(beforeSwitch.structuredInputMentions).toHaveLength(1);
+      const syncedComposer = () => {
+        const content = h.remoteSessionDraft(session.sessionId)?.content;
+        const document = content?.t === 'plain' ? content.v.document : undefined;
+        return document && 'composer' in document ? document.composer : undefined;
+      };
+      if (synced) {
+        expect(await flushSessionDraft({ scope: h.scope, address: { kind: 'session', sessionId: session.sessionId } }))
+          .toMatchObject({ status: 'clean' });
+        expect(syncedComposer()).toMatchObject({ text: { value: previousText }, attachments: { value: [previousAttachment] } });
+      }
       const click = async (testId: string) => {
         const node = await vi.waitFor(() => {
           const button = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
@@ -1405,6 +1417,13 @@ it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
       expect(saved.text).toBe(previousText);
       expect(saved.structuredInputMentions).toEqual(beforeSwitch.structuredInputMentions);
       expect(saved.composerAttachments[0]).toEqual(previousAttachment);
+      if (synced) {
+        await vi.waitFor(() => {
+          expect(syncedComposer()).toMatchObject({
+            text: { value: previousText }, attachments: { value: saved.composerAttachments },
+          });
+        });
+      }
 
       if (carriesRecord) {
         const id = scenario === 'Workflow' ? initialWorkflow.id : lifecycleRecord.id;

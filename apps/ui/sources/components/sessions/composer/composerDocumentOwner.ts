@@ -298,7 +298,7 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
         const attachmentsChanged = !sameComposerList(document.composerAttachments, next.composerAttachments);
         if (!textChanged && !mentionsChanged && !attachmentsChanged) return revision;
 
-        document = next;
+        document = attachmentsChanged ? next : Object.freeze({ ...next, composerAttachments: document.composerAttachments });
         revision += 1;
         if (textChanged) textMutationRevision += 1;
         if (mentionsChanged) structuredInputMentionsMutationRevision += 1;

@@ -200,7 +200,7 @@ export function returnUnarrivedSend({ message, started, errorCode, clear, restor
 }
 
 /** Messages this device still keeps from a page that closed between Send and handover. */
-export function useAbandonedSends(lifetime: ServerAccountScopeLifetime | null, address: SessionDraftAddressV2 | null, onSettled?: () => void): void {
+export function useAbandonedSends(lifetime: ServerAccountScopeLifetime | null, address: SessionDraftAddressV2 | null): void {
     React.useEffect(() => {
         if (!lifetime || (address?.kind !== 'session' && address?.kind !== 'run')) return undefined;
         const { scope } = lifetime;
@@ -210,7 +210,6 @@ export function useAbandonedSends(lifetime: ServerAccountScopeLifetime | null, a
                     ...(address.kind === 'run' ? { recipient: { kind: 'execution_run', runId: address.runId } } : {}) };
                 const settled = () => {
                     fireAndForget(flushSessionDraft({ scope, address }), { tag: 'composer.settleAbandonedSend' });
-                    onSettled?.();
                 };
                 returnUnarrivedSend({ message, started: true,
                     clear: () => { clearSessionDraftCurrentnessLocal({ scope, address, currentness }); settled(); },
@@ -219,5 +218,5 @@ export function useAbandonedSends(lifetime: ServerAccountScopeLifetime | null, a
         };
         settleAll();
         return subscribeSessionDraft(scope, address, settleAll);
-    }, [address, lifetime, onSettled]);
+    }, [address, lifetime]);
 }

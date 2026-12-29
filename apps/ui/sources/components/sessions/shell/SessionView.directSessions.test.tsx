@@ -87,6 +87,8 @@ import { SessionSendUserTextInputFieldsSchema } from '@happier-dev/protocol/acti
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { ComposerContentClaimRequestV1Schema, ComposerContentHandleV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { SessionViewPresentation } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
@@ -1042,7 +1044,10 @@ const { localSettingsDefaults } = await import('@/sync/domains/settings/localSet
 const { settingsDefaults, settingsParse } = await import('@/sync/domains/settings/settings');
 const { connectedServiceProfileKey } = await import('@/sync/domains/connectedServices/connectedServiceProfilePreferences');
 const { sessionRunnerRuntimeStatusRetention } = await import('@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatusRetention');
-const { deleteSessionDraft, flushSessionDraft, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const {
+  createSessionDraftRepository, deleteSessionDraft, flushSessionDraft, getSessionDraftSnapshot,
+  materializeExactSessionDraftWithScopedRuntime, resetSessionDraftRepositoryForTests, writeExistingSessionDraft,
+} = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 const { storage } = await import('@/sync/domains/state/storage');
 const { sync } = await import('@/sync/sync');
@@ -1089,6 +1094,76 @@ describe('SessionView (direct sessions)', () => {
     }
     return document;
   }
+
+  it.each(['page', 'sideChat'] as const)('shows Workflow attachments materialized into the open Session composer (%s)', async placement => {
+    const { createSessionDraftCipher } = await import('@/sync/encryption/sessionDraftEncryption');
+    const address = { kind: 'session', sessionId: 's1' } as const;
+    const scope = canonicalDraftScope;
+    const text = 'Review the release before Friday';
+    const attachment = ComposerAttachmentDraftV1Schema.parse({
+      v: 1, instanceId: 'workflow-record', attachment: CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1,
+      key: 'release-workflow', value: { navigation: { area: 'hub', screen: 'workflows' },
+        recordRef: { kind: 'workflow', id: '00000000-0000-4000-8000-000000000005' }, commands: [] },
+      presentation: { label: 'Release checklist', typeLabel: 'Workflow' },
+    });
+    const cipher = createSessionDraftCipher({
+      accountStorage: () => null, getSessionContext: () => ({ mode: 'plain' }),
+      randomBytes: length => new Uint8Array(length),
+    });
+    const persisted = new Map<string, string>();
+    const author = createSessionDraftRepository({
+      scope, cipher, syncEnabled: false, storage: {
+        getString: key => persisted.get(key), getAllKeys: () => [...persisted.keys()],
+        set: (key, value) => persisted.set(key, value), delete: key => persisted.delete(key),
+      },
+    });
+    const materialize = async (revision: number) => {
+      const draft = author.getSessionDraftSnapshot(scope, address);
+      if (!draft) throw new Error('Expected the author device draft');
+      const remote: SessionDraftRecordV2 = {
+        address, revision, createdAt: 1, updatedAt: revision, content: await cipher.seal(address, draft.document),
+      };
+      await act(async () => {
+        expect(await materializeExactSessionDraftWithScopedRuntime({
+          scope, address, isCurrent: () => true,
+          runtime: { cipher, transport: {
+            read: async () => ({ status: 'present', record: remote }),
+            list: async () => { throw new Error('Unexpected collection read'); },
+            mutate: async () => { throw new Error('Unexpected receiver write'); },
+          } },
+        })).toBe('present');
+      });
+    };
+    author.writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { text } });
+    await materialize(1);
+    const renderComposer = (surface: typeof placement) => renderSessionViewAndSettle({
+      routeServerId: scope.serverId, ...(surface === 'sideChat' ? {
+        presentation: { kind: 'embedded', composer: 'auto', panePlacement: 'sideChat' } as const,
+      } : {}),
+    });
+    const screen = await renderComposer(placement);
+    const expectComposer = (view: typeof screen, hasWorkflow: boolean, expectedText = text) => {
+      const input = findAgentInput(view);
+      expect(readComposerText(input)).toBe(expectedText);
+      expect(input.props.attachmentRowItems?.find((item: { key: string }) => item.key === 'composer-attachment:workflow-record'))
+        .toEqual(hasWorkflow ? expect.objectContaining({ accessibilityLabel: 'Workflow: Release checklist' }) : undefined);
+    };
+    expectComposer(screen, false);
+    const receiverText = `${text}. Include the deployment notes.`;
+    await act(async () => { findAgentInput(screen).props.onChangeText(receiverText); });
+    expectComposer(screen, false, receiverText);
+    author.writeExistingSessionDraft({ scope, sessionId: address.sessionId,
+      patch: { attachments: [StrictJsonValueSchema.parse(attachment)] } });
+    await materialize(2);
+    expect(readCurrentSessionDraftDocument()?.composer.attachments.value).toEqual([attachment]);
+    expectComposer(screen, true, receiverText);
+    await act(async () => { screen.unmount(); });
+    const reopened = await renderComposer(placement === 'page' ? 'sideChat' : 'page');
+    expectComposer(reopened, true, receiverText);
+    author.writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { attachments: [] } });
+    await materialize(3);
+    expectComposer(reopened, false, receiverText);
+  });
 
   function useCanonicalDraftScope() {
     expect(storage.getState().settingsScope).toEqual(canonicalDraftScope);

@@ -169,7 +169,13 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
                 ? next.repositoryRevision
                 : observed.revision + (documentChanged ? 1 : 0);
         if (documentChanged || revision !== observed.revision) {
-            observed = { document: documentChanged ? next.document : observed.document, revision };
+            const document = documentChanged ? Object.freeze({
+                ...next.document,
+                composerAttachments: changes.composerAttachments
+                    ? next.document.composerAttachments
+                    : observed.document.composerAttachments,
+            }) : observed.document;
+            observed = { document, revision };
         }
         return { document: observed.document, revision: observed.revision };
     };

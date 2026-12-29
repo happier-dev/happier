@@ -868,7 +868,6 @@ export function useSessionComposerController({
         const text = draft && 'composer' in draft ? draft.composer.text.value : undefined;
         return typeof text === 'string' ? text : '';
     });
-    const [composerDocumentRenderEpoch, setComposerDocumentRenderEpoch] = React.useState(0);
     const rawUiFontScale = useLocalSetting('uiFontScale');
     const uiFontScale = typeof rawUiFontScale === 'number' ? rawUiFontScale : undefined;
     const inputComposerPersistence = useSessionAgentInputComposerPersistence({
@@ -3607,14 +3606,18 @@ export function useSessionComposerController({
             return { ...document, text, revision: document.revision + 1 };
         });
     }, [setComposerDraftValue, updatePendingMessageComposerDocument]);
-    React.useEffect(() => {
-        return existingSessionComposerOwner.observe(() => {
-            // useDraft is the single repository-to-text bridge. This observer
-            // only invalidates semantic Composer presentations (references,
-            // attachments, and transaction revisions).
+    const subscribeSessionComposerAttachments = React.useCallback((listener: () => void) =>
+        existingSessionComposerOwner.observe(() => {
+            listener();
             notifyComposerPresentationTargetChanged({ kind: 'session', sessionId });
-        });
-    }, [existingSessionComposerOwner, sessionId]);
+        }), [existingSessionComposerOwner, sessionId]);
+    const readSessionComposerAttachments = React.useCallback(
+        () => existingSessionComposerOwner.read().document.composerAttachments,
+        [existingSessionComposerOwner],
+    );
+    const sessionComposerAttachments = React.useSyncExternalStore(
+        subscribeSessionComposerAttachments, readSessionComposerAttachments, readSessionComposerAttachments,
+    );
     const { publish: publishPendingMessageEditDrainHold, clear: clearPendingMessageEditDrainHold }
         = usePendingMessageEditDrainHold(sessionId, routeServerId);
     const captureComposerSemanticDraftSnapshot = React.useCallback((): ComposerSemanticDraftSnapshot => {
@@ -3703,9 +3706,6 @@ export function useSessionComposerController({
                     cleared.push(fieldId);
                 }
             }
-        }
-        if (composerPresentationMountedRef.current && cleared.includes('structuredInput.composerAttachments')) {
-            setComposerDocumentRenderEpoch((current) => current + 1);
         }
         return { clearedFieldIds: cleared, textCleared: composerClear.changes.text };
     }, [acceptedSessionAccountLifetime, captureComposerSemanticDraftSnapshot, existingSessionComposerOwner, sessionAccountScope, sessionId]);
@@ -3797,9 +3797,6 @@ export function useSessionComposerController({
                 },
             },
         });
-        if (fieldsToRestore.includes('structuredInput.composerAttachments')) {
-            setComposerDocumentRenderEpoch((current) => current + 1);
-        }
         return fieldsToRestore;
     }, [
         sessionAccountLifetime,
@@ -3834,7 +3831,6 @@ export function useSessionComposerController({
     ): boolean => {
         if (!sessionAccountLifetime?.isCurrent()) return false;
         const currentness = submission.currentness;
-        let clearedComposerAttachments = false;
         const didClearComposer = clearComposerAfterOutboundHandoff({
             snapshot: {
                 sessionId,
@@ -3859,7 +3855,7 @@ export function useSessionComposerController({
                         );
                         const didClear = clearMentions || clearAttachments;
                         if (didClear) {
-                            const result = existingSessionComposerOwner.apply(ownerSnapshot.revision, {
+                            existingSessionComposerOwner.apply(ownerSnapshot.revision, {
                                 text: ownerSnapshot.document.text,
                                 references: [...composerReferencesFromStructuredMentions({
                                     text: ownerSnapshot.document.text,
@@ -3870,10 +3866,6 @@ export function useSessionComposerController({
                                         entriesById: composerAttachmentAvailabilityEntriesById,
                                     })),
                             });
-                            clearedComposerAttachments = clearAttachments && result.status === 'applied';
-                        }
-                        if (clearedComposerAttachments) {
-                            setComposerDocumentRenderEpoch((current) => current + 1);
                         }
                         return didClear;
                     },
@@ -4021,11 +4013,10 @@ export function useSessionComposerController({
             { tag: 'composer.clearAcceptedHomePictures' });
         if (!cleared) return;
         if (existingSessionComposerOwner.read().document.text === '') clearTransientInputState();
-        setComposerDocumentRenderEpoch((current) => current + 1);
         fireAndForget(flushSessionDraft({ scope: sessionAccountScope, address }), { tag: 'composer.clearSentDraft' });
     }, [clearTransientInputState, existingSessionComposerOwner, sentDraftAttempt, sentDraftStandsAtHome,
         sessionAccountLifetime, sessionAccountScope, sessionId]);
-    useAbandonedSends(sessionAccountLifetime, sessionDraftAddress, React.useCallback(() => setComposerDocumentRenderEpoch((current) => current + 1), []));
+    useAbandonedSends(sessionAccountLifetime, sessionDraftAddress);
     const isPendingMessageEditAccountCurrent = React.useCallback((edit: PendingMessageComposerEditState): boolean => {
         if (edit.accountLifetime) return edit.accountLifetime.isCurrent();
         return edit.accountScope === null && sessionAccountScope === null;
@@ -4110,14 +4101,9 @@ export function useSessionComposerController({
             }
             const owner = pendingComposerDocumentOwnerRef.current;
             if (!owner) return { status: 'composerUnavailable' };
-            const previous = owner.read().document;
             const result = owner.apply(input.expectedRevision, input.mutation);
             if (result.status !== 'applied') return result;
             const next = owner.read().document;
-            const attachmentsChanged = !sameStrictJsonValue(
-                previous.composerAttachments,
-                next.composerAttachments,
-            );
             const nextDocument = {
                 text: next.text,
                 mentions: next.structuredInputMentions,
@@ -4125,9 +4111,6 @@ export function useSessionComposerController({
                 revision: result.revision,
             } satisfies PendingMessageComposerEditState['document'];
             updatePendingMessageComposerDocument(() => nextDocument);
-            if (attachmentsChanged) {
-                setComposerDocumentRenderEpoch((current) => current + 1);
-            }
             return result;
         }
 
@@ -4140,9 +4123,6 @@ export function useSessionComposerController({
         }
         if (!sameStrictJsonValue(previous.structuredInputMentions, next.structuredInputMentions)) {
             inputComposerPersistence.structuredInputPersistence.onMentionsChange(next.structuredInputMentions);
-        }
-        if (!sameStrictJsonValue(previous.composerAttachments, next.composerAttachments)) {
-            setComposerDocumentRenderEpoch((current) => current + 1);
         }
         return result;
     }, [
@@ -4240,7 +4220,6 @@ export function useSessionComposerController({
             if (recovery.status === 'restored') {
                 cancelPendingMessageEdit();
                 if (!sessionAccountScope) composerTextStore.setPrompt(existingSessionComposerOwner.read().document.text);
-                setComposerDocumentRenderEpoch((current) => current + 1);
                 notifyComposerPresentationTargetChanged({ kind: 'session', sessionId });
                 composerFocusRequestRef.current?.();
             }
@@ -4348,7 +4327,6 @@ export function useSessionComposerController({
             && sameStrictJsonValue(document.attachments, admittedDocument.attachments))) return;
         if (appendMessageToComposer(existingSessionComposerOwner, { text: document.text,
             structuredInputMentions: document.mentions, composerAttachments: document.attachments }).status !== 'applied') return;
-        setComposerDocumentRenderEpoch((current) => current + 1);
         Modal.alert(t('session.pendingMessages.errors.editedMessageGoneTitle'), t('session.pendingMessages.errors.editedMessageGoneBody'));
     }, [clearPendingMessageEditDrainHold, existingSessionComposerOwner, isComposerSending, pendingMessages, sessionId]);
     React.useEffect(() => {
@@ -6046,14 +6024,7 @@ export function useSessionComposerController({
                 operations: [{ kind: 'attachment.remove', instanceId }],
             });
         }, [activeComposerRef, sessionRouteServerId]);
-        const composerAttachmentDrafts = React.useMemo(() => (
-            pendingComposerDocument?.attachments
-            ?? existingSessionComposerOwner.read().document.composerAttachments
-        ), [
-            composerDocumentRenderEpoch,
-            existingSessionComposerOwner,
-            pendingComposerDocument?.attachments,
-        ]);
+        const composerAttachmentDrafts = pendingComposerDocument?.attachments ?? sessionComposerAttachments;
         const composerAttachmentViews = React.useMemo(
             () => composerAttachmentDrafts.map((attachment) => composerAttachmentDraftToView(attachment, {
                 entriesById: composerAttachmentAvailabilityEntriesById,
@@ -9288,7 +9259,6 @@ export function useSessionComposerController({
                                 submitted: {
                                     hold: () => {
                                         if (!existingSessionComposerOwner.holdSubmitted(semanticDraftSnapshot.composerCurrentness, sentMessage.localId)) return;
-                                        if (composerPresentationMountedRef.current) setComposerDocumentRenderEpoch((current) => current + 1);
                                         if (sessionAccountScope) {
                                             // Send doesn't wait for this device's storage; a failed save shows in the draft's status.
                                             flushSessionDraftLocally({ scope: sessionAccountScope, address: sessionComposerRef }).catch(() => {});
@@ -9298,8 +9268,7 @@ export function useSessionComposerController({
                                         message: sentMessage, started: submissionStarted, errorCode,
                                         clear: clearSubmittedDraft,
                                         restore: () => {
-                                            if (existingSessionComposerOwner.restoreSubmitted(semanticDraftSnapshot.composerCurrentness)
-                                                && composerPresentationMountedRef.current) setComposerDocumentRenderEpoch((current) => current + 1);
+                                            existingSessionComposerOwner.restoreSubmitted(semanticDraftSnapshot.composerCurrentness);
                                         },
                                     }),
                                 },

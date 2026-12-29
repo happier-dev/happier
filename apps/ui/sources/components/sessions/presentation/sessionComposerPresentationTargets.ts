@@ -66,7 +66,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { storage } from '@/sync/domains/state/storage';
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
 import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
-import { subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { flushSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { buildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -754,22 +755,31 @@ function createPersistentSessionComposerTarget(
         });
     };
 
+    const commitDocument: NonNullable<ComposerPresentationTarget['commitDocument']> = ({ expectedRevision, mutation }) => {
+        const result = owner.apply(expectedRevision, mutation);
+        // Mounted editors arm the draft save in useDraft. An explicitly scoped caller owns its own flush.
+        if (!binding && result.status === 'applied' && result.revision !== expectedRevision) {
+            fireAndForget(flushSessionDraft({ scope, address: ref }), { tag: 'composer.savePersistentSessionDraft' });
+        }
+        return result;
+    };
+
     return Object.freeze({
         readRevision: () => owner.read().revision,
         replace: (text, expectedRevision) => {
             const snapshot = readSnapshot();
             if (snapshot.revision !== expectedRevision) return snapshot.revision;
-            const result = owner.apply(expectedRevision, {
+            const result = commitDocument({ expectedRevision, mutation: {
                 text,
                 references: snapshot.references,
                 attachments: snapshot.attachments,
-            });
+            } });
             return result.status === 'applied' ? result.revision : owner.read().revision;
         },
         isCurrent,
         readScope: () => scope,
         readSnapshot,
-        commitDocument: ({ expectedRevision, mutation }) => owner.apply(expectedRevision, mutation),
+        commitDocument,
         commitDocumentEmitsChange: true,
         createAttachmentInstanceId: randomUUID,
     });
@@ -2317,7 +2327,8 @@ function subscribePersistentSessionComposerTarget(
     if (!sessionId || !scope) return () => undefined;
 
     let signature = persistentSessionDraftStateSignature(scope, sessionId);
-    const unsubscribeSemanticRevision = subscribeSessionDraft(scope, { kind: 'session', sessionId }, () => {
+    const owner = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId } });
+    const unsubscribeSemanticRevision = owner.observe(() => {
         // A mounted target owns its current visual document. Its registration
         // and retirement already emit through this module's one target map.
         if (readRegisteredTarget(ref)) return;
