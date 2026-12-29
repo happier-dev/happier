@@ -21406,6 +21406,7 @@ settingsSession: {
         unsupported: "このマシンではこのプロジェクトを準備できません。",
         cloneUnsupported: "このマシンではリポジトリをクローンできません。",
         hostingProviderUnavailable: "このSourceのホスティングプロバイダーは、このマシンでは利用できません。",
+        repositoryNotFound: "リポジトリが見つかりませんでした。アドレスと、このマシンで使う Git アカウントにアクセス権があるかを確認してください。",
         gitDeniedHint: "読み取れる Git アカウントを接続してから、もう一度開いてください。",
         githubAccountNeeded: "このリポジトリを読み取れる GitHub アカウントを接続してください。",
         githubPrivateByName: "非公開リポジトリは、owner/name のように完全な名前を入力すると見つかります。",

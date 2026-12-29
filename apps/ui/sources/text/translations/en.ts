@@ -23920,6 +23920,7 @@ const enProjects = {
       unsupported: "This machine cannot prepare this project.",
       cloneUnsupported: "This machine cannot clone repositories.",
       hostingProviderUnavailable: "This Source’s hosting provider is unavailable on this machine.",
+      repositoryNotFound: "The repository wasn’t found. Check the address and whether the Git account on this machine has access.",
       gitDeniedHint: "Connect a Git account that can read it, then open again.",
       githubAccountNeeded: "Connect a GitHub account that can read this repository.",
       githubPrivateByName: "Type a private repository’s full name to find it, like owner/name.",

@@ -21588,6 +21588,7 @@ settingsSession: {
         unsupported: "Esta máquina não consegue preparar este projeto.",
         cloneUnsupported: "Esta máquina não consegue clonar repositórios.",
         hostingProviderUnavailable: "O provedor de hospedagem desta Source não está disponível nesta máquina.",
+        repositoryNotFound: "O repositório não foi encontrado. Confira o endereço e se a conta Git usada nesta máquina tem acesso.",
         gitDeniedHint: "Conecte uma conta Git que possa lê-lo e abra novamente.",
         githubAccountNeeded: "Conecte uma conta do GitHub que possa ler este repositório.",
         githubPrivateByName: "Digite o nome completo de um repositório privado para encontrá-lo, como proprietário/nome.",

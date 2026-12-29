@@ -21370,6 +21370,7 @@ settingsSession: {
         unsupported: "Cette machine ne peut pas préparer ce projet.",
         cloneUnsupported: "Cette machine ne peut pas cloner de dépôts.",
         hostingProviderUnavailable: "L’hébergeur du dépôt de cette Source est indisponible sur cette machine.",
+        repositoryNotFound: "Le dépôt est introuvable. Vérifiez l’adresse et si le compte Git utilisé sur cette machine y a accès.",
         gitDeniedHint: "Connectez un compte Git qui peut le lire, puis ouvrez à nouveau.",
         githubAccountNeeded: "Connectez un compte GitHub qui peut lire ce dépôt.",
         githubPrivateByName: "Saisissez le nom complet d’un dépôt privé pour le trouver, par exemple propriétaire/nom.",

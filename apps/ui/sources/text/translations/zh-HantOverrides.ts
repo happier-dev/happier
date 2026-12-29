@@ -17044,6 +17044,7 @@ settingsSession: {
             unsupported: "此機器無法準備此專案。",
             cloneUnsupported: "此機器無法複製儲存庫。",
             hostingProviderUnavailable: "此 Source 的程式碼託管服務在此機器上無法使用。",
+            repositoryNotFound: "找不到此儲存庫。請檢查位址，並確認這部機器上的 Git 帳戶是否有存取權限。",
             gitDeniedHint: "連接一個可以讀取它的 Git 帳戶，然後重新開啟。",
             githubAccountNeeded: "連接一個可以讀取此儲存庫的 GitHub 帳戶。",
             githubPrivateByName: "輸入私有儲存庫的完整名稱即可找到它，例如 owner/name。",

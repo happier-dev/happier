@@ -1204,6 +1204,54 @@ describe('Project Open rendered choices', () => {
         expect(screen.findByTestId('projects.open.subject.address.refusal')).toBeNull();
     });
 
+    it.each([
+        ['REMOTE_NOT_FOUND', /repository wasn’t found.*check the address.*git account.*access/iu],
+        ['REMOTE_NETWORK_FAILED', t('errors.networkError')],
+        ['NOT_REPOSITORY', t('files.sourceControlOperations.preflightReasons.notRepository')],
+    ] as const)('explains %s after opening a typed SSH repository address', async (code, expected) => {
+        const { serverId } = await addProjectOpenHome();
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId, accountId: 'account' };
+        const { machine } = await seedOpenDraft(draftId, scope);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId,
+            materialization: { kind: 'clone', destinationParentPath: '', destinationDirectoryName: '' } } } });
+        const setMachines = (machines: typeof machine[]) => {
+            storage.setState({ machines: Object.fromEntries(machines.map(row => [row.id, row])),
+                machineListByServerId: { [serverId]: machines }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        };
+        // GitHub's built-in address resolver can identify the SSH selector before a Machine is available.
+        setMachines([]);
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
+        const address = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.subject.address');
+        await vi.waitFor(() => expect(address()).toBeDefined());
+        const sshUrl = 'git@github.com:example-owner/missing-repository.git';
+        await act(async () => { address()!.props.onCommit(sshUrl); });
+        await vi.waitFor(() => expect(address()).toBeUndefined());
+        await act(async () => { setMachines([machine]); });
+        const where = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
+        await vi.waitFor(() => expect(where()).toBeDefined());
+        await act(async () => { where()!.props.onSelect(machine.id); });
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.submit')?.props.disabled).toBe(false));
+
+        projectOpenAccountActionBoundary.opened = { kind: 'refused', code };
+        projectOpenAccountActionBoundary.capture = true;
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.refused.details')).not.toBeNull());
+        await screen.pressByTestIdAsync('projects.open.refused.details');
+        expect(screen.findByTestId('projects.open.refused.detailsContent')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(code);
+        expect(projectOpenAccountActionBoundary.calls).toEqual([expect.objectContaining({
+            machineId: machine.id,
+            input: expect.objectContaining({ source: { kind: 'repository', selector: expect.objectContaining({
+                protocol: 'ssh', repository: expect.objectContaining({ sshUrl }),
+            }) } }),
+        })]);
+        expect(screen.getTextContent()).toMatch(expected);
+    });
+
     it('says which Machine is reading the repository address while that Machine has not answered', async () => {
         // The Machine is listed but silent: the person must see the check is under way (Source detail and New app do), not a bare field.
         const draftId = '00000000-0000-4000-8000-000000000082';

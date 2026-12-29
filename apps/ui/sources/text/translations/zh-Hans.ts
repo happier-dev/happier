@@ -21117,6 +21117,7 @@ settingsSession: {
         unsupported: "此机器无法准备此项目。",
         cloneUnsupported: "此机器无法克隆仓库。",
         hostingProviderUnavailable: "此 Source 的代码托管服务在此机器上不可用。",
+        repositoryNotFound: "找不到该仓库。请检查地址，并确认此计算机上的 Git 账户是否有访问权限。",
         gitDeniedHint: "连接一个可以读取它的 Git 账户，然后重新打开。",
         githubAccountNeeded: "连接一个可以读取此仓库的 GitHub 账户。",
         githubPrivateByName: "输入私有仓库的完整名称即可找到它，例如 owner/name。",

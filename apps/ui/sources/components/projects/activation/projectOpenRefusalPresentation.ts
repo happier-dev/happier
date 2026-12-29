@@ -57,6 +57,9 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
         t('projects.open.githubAccountNeeded'));
     if (code === 'REMOTE_RATE_LIMITED') return shown(t('projects.open.githubRateLimited'),
         remediation?.action === 'connect_github' ? t('projects.open.githubConnectHint') : undefined);
+    if (code === 'REMOTE_NOT_FOUND') return shown(t('projects.open.repositoryNotFound'));
+    if (code === 'REMOTE_NETWORK_FAILED') return shown(t('errors.networkError'), t('diagnosis.findings.noOnlineMachines.steps.checkNetwork'));
+    if (code === 'NOT_REPOSITORY') return shown(t('files.sourceControlOperations.preflightReasons.notRepository'));
     if (code === 'FEATURE_UNSUPPORTED') return shown(t('projects.open.cloneUnsupported'), t('projects.open.cloneUnsupportedHint'));
     if (code === 'BACKEND_UNAVAILABLE') return shown(t('projects.open.hostingProviderUnavailable'), t('projects.open.hostingProviderUnavailableHint'));
     if (code === 'target_mismatch') return shown(t('projects.open.targetMismatch'), t('projects.open.targetMismatchHint'));
