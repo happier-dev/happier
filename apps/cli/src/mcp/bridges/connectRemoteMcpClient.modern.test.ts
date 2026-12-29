@@ -143,9 +143,12 @@ async function withMcpEndpoint(
           reply.once('close', () => events.off(`update:${uri}`, update));
           events.emit('watch-opened', {
             uri,
-            end(_terminal: 'success') {
-              reply.end(`data: ${JSON.stringify({
-                jsonrpc: '2.0', id: body.id, result: { resultType: 'complete' },
+            end(terminal: 'success' | 'error' | 'eof') {
+              if (terminal === 'eof') reply.end();
+              else reply.end(`data: ${JSON.stringify({
+                jsonrpc: '2.0', id: body.id,
+                ...(terminal === 'success' ? { result: { resultType: 'complete' } }
+                  : { error: { code: -32603, message: 'Provider watch ended' } }),
               })}\n\n`);
             },
           });
@@ -442,6 +445,50 @@ describe('outbound MCP wire era negotiation', () => {
         expect(wire).toEqual(['server/discover', 'subscriptions/listen', 'tools/list', 'tools/call']);
       } finally {
         await client.close();
+      }
+    });
+  });
+
+  it.each(['success', 'error', 'eof'] as const)('reopens a declared resource watch after provider %s', async terminal => {
+    await withMcpEndpoint('modern', async (url, _wire, peer) => {
+      const client = await connectPlugin({ kind: 'http', url });
+      const first = 'test://first';
+      const second = 'test://second';
+      const updates: string[] = [];
+      const record = ({ uri }: { uri: string }) => { updates.push(uri); };
+      try {
+        const opening = once(peer, 'watch-opened');
+        const stale = await client.subscribeResource(first, record);
+        const [oldWatch] = await opening;
+        const neighbour = await client.subscribeResource(second, record);
+        peer.emit(`update:${first}`);
+        await expect.poll(() => updates).toEqual([first]);
+
+        const closed = once(peer, 'stream-closed');
+        oldWatch.end(terminal);
+        await closed;
+        let replacement: Awaited<ReturnType<typeof client.subscribeResource>> | undefined;
+        // The socket close is observed by the peer first. Probe the explicit subscribe
+        // until the connector has consumed the terminal message or EOF.
+        await expect.poll(async () => {
+          const candidate = await client.subscribeResource(first, record);
+          if (peer.listenerCount(`update:${first}`) === 0) return false;
+          replacement = candidate;
+          return true;
+        }).toBe(true);
+        await stale.dispose();
+        peer.emit(`update:${first}`);
+        await expect.poll(() => updates).toEqual([first, first]);
+        peer.emit(`update:${second}`);
+        await expect.poll(() => updates).toEqual([first, first, second]);
+
+        const replacementClosed = once(peer, 'stream-closed');
+        await replacement!.dispose();
+        await replacementClosed;
+        expect(peer.listenerCount(`update:${first}`)).toBe(0);
+        await neighbour.dispose();
+      } finally {
+        await client.dispose();
       }
     });
   });

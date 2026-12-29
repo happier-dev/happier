@@ -252,7 +252,21 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
         const lifetimeSignal = composeSignals(seed.signal, signal);
         const clientInfo = { name: 'happier-plugin-mcp', version: '1.0.0' };
         const capabilities = elicitation.mode === 'hostMediated' ? { elicitation: { form: {} } } : {};
-        const peer = { clientInfo, capabilities, signal: lifetimeSignal };
+        const subscriptions = new Map<string, {
+            ready: Promise<void>;
+            listeners: Set<McpResourceSubscriptionRecord>;
+        }>();
+        const retireResourceWatch = (uri: string) => {
+            const watch = subscriptions.get(uri);
+            if (!watch) return;
+            subscriptions.delete(uri);
+            for (const subscription of watch.listeners) {
+                subscription.retire();
+                subscription.disposePromise ??= Promise.resolve();
+            }
+            watch.listeners.clear();
+        };
+        const peer = { clientInfo, capabilities, signal: lifetimeSignal, onResourceWatchEnded: retireResourceWatch };
         let preparedStdio: PreparedMcpStdioTransport | undefined;
         let releaseExecutable: (() => void) | null = null;
         const release = () => {
@@ -293,19 +307,8 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                 finally { release(); }
             }
         };
-        const subscriptions = new Map<string, {
-            ready: Promise<void>;
-            listeners: Set<McpResourceSubscriptionRecord>;
-        }>();
         const retireSubscriptions = () => {
-            for (const watch of subscriptions.values()) {
-                for (const subscription of watch.listeners) {
-                    subscription.retire();
-                    subscription.disposePromise ??= Promise.resolve();
-                }
-                watch.listeners.clear();
-            }
-            subscriptions.clear();
+            for (const uri of subscriptions.keys()) retireResourceWatch(uri);
         };
         client.onclose = retireSubscriptions;
         const dispatchSubscriptionUpdate = async (uri: string) => {
