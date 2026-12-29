@@ -354,6 +354,7 @@ export function mergeDiscussionMessages(
     previous: readonly DiscussionOpenedMessageV1[],
     incoming: readonly DiscussionOpenedMessageV1[],
     atReadStart?: readonly DiscussionOpenedMessageV1[],
+    onReactionConflict?: (current: DiscussionOpenedMessageV1) => void,
 ): readonly DiscussionOpenedMessageV1[] {
     if (incoming.length === 0) return previous;
     const byId = new Map(previous.map((row) => [row.id, row]));
@@ -380,7 +381,9 @@ export function mergeDiscussionMessages(
             const preserve = atReadStart === undefined
                 ? reconciled.reactions === undefined
                 : before !== undefined && current.reactions !== before.get(row.id);
-            const reactions = preserve ? current.reactions : retainDeep(current.reactions, reconciled.reactions);
+            const incomingReactions = retainDeep(current.reactions, reconciled.reactions);
+            if (preserve && incomingReactions !== current.reactions) onReactionConflict?.(current);
+            const reactions = preserve ? current.reactions : incomingReactions;
             if (reactions !== reconciled.reactions) reconciled = { ...reconciled, reactions };
         }
         // Overlapping history pages can repeat immutable messages, and their
@@ -484,6 +487,22 @@ export function createDiscussionRepository(options: Readonly<{
         & Readonly<{ localId: string; content: DiscussionMessageContentV1 }> => Boolean(message?.localId && message.content
             && message.producerV1 === null && message.authorAccountId === options.scope.accountId);
     const listeners = new Set<() => void>();
+    let reactionOrder = 0;
+    const reactionWriteStarts = new WeakMap<NonNullable<DiscussionOpenedMessageV1['reactions']>, number>();
+    const captureReactionRead = (discussionId: string, before: readonly DiscussionOpenedMessageV1[], signal?: AbortSignal) => {
+        const order = ++reactionOrder;
+        const conflicts: DiscussionOpenedMessageV1[] = [];
+        return {
+            merge: (current: readonly DiscussionOpenedMessageV1[], incoming: readonly DiscussionOpenedMessageV1[]) =>
+                mergeDiscussionMessages(current, incoming, before, row => {
+                    const writeStart = row.reactions && reactionWriteStarts.get(row.reactions);
+                    if (writeStart !== undefined && writeStart < order) conflicts.push(row);
+                }),
+            // The read began during a save and the two answers disagree.
+            // Reuse the exact batch to settle the affected rows after both answers.
+            reconcile: () => conflicts.length > 0 ? readRetainedMessageBatch(discussionId, conflicts, signal) : undefined,
+        };
+    };
     const listPages: Record<'active' | 'archived', ListPage[]> = { active: [], archived: [] };
     const anchorPages = new Map<string, { anchor: ListAnchor; pages: Record<'active' | 'archived', ListPage[]> }>();
     const retainedAnchors = () => [...anchorPages.values()].map(entry => entry.anchor);
@@ -1031,6 +1050,7 @@ export function createDiscussionRepository(options: Readonly<{
             updateThread(discussionId, { ...retained, status: 'loading', errorCode: null });
         }
         const messages = retained.messages;
+        const reactionRead = captureReactionRead(discussionId, messages, signal);
         let messageSeq = retained.messageSeq;
         let observedHasMoreOlder: boolean | null = null;
         let oldestHistorySeq = retained.oldestHistorySeq;
@@ -1103,7 +1123,7 @@ export function createDiscussionRepository(options: Readonly<{
         // flight, so the response reconciles against the current thread instead of
         // the snapshot it captured before awaiting.
         const current = snapshot.threads[discussionId] ?? retained;
-        const merged = mergeDiscussionMessages(current.messages, received, messages);
+        const merged = reactionRead.merge(current.messages, received);
         const incomplete = merged.some((row) => row.content === null);
         updateThread(discussionId, {
             ...current,
@@ -1118,6 +1138,11 @@ export function createDiscussionRepository(options: Readonly<{
             errorCode: null,
             incomplete,
         });
+        const correction = reactionRead.reconcile();
+        if (correction) {
+            await correction;
+            if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
+        }
         // A proven single append on caught-up history cannot change earlier
         // originals. Ambiguous changes can carry delivery or attachment changes.
         if (changes?.appendedSeq === undefined || (retained.newestHistorySeq ?? 0) < changes.appendedSeq - 1) {
@@ -1278,10 +1303,10 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
 
-    const settleMessageRead = (discussionId: string, outcome: DiscussionClientOutcome<Readonly<{
+    const settleMessageRead = async (discussionId: string, outcome: DiscussionClientOutcome<Readonly<{
         messages: readonly DiscussionOpenedMessageV1[];
         messageSeq?: number;
-    }>>, atReadStart: readonly DiscussionOpenedMessageV1[] | undefined): readonly DiscussionOpenedMessageV1[] | null => {
+    }>>, reactionRead: ReturnType<typeof captureReactionRead>): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         const current = snapshot.threads[discussionId] ?? emptyThread();
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
@@ -1289,23 +1314,25 @@ export function createDiscussionRepository(options: Readonly<{
             else updateThread(discussionId, { ...current, status: statusForFailure(code), errorCode: code });
             return null;
         }
-        const messages = mergeDiscussionMessages(current.messages, outcome.value.messages, atReadStart);
+        const messages = reactionRead.merge(current.messages, outcome.value.messages);
         const incomplete = messages.some(row => row.content === null);
         const root = outcome.value.messages.some(message => message.seq === 1) ? messages.find(message => message.seq === 1) : undefined;
         const summary = root && current.summary ? { ...current.summary, firstMessage: root } : current.summary;
         updateThread(discussionId, { ...current, summary, messages, messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq ?? current.messageSeq),
             status: incomplete ? 'locked' : 'ready', errorCode: null, incomplete });
+        const correction = reactionRead.reconcile();
+        if (correction) await correction;
         return outcome.value.messages;
     };
 
     /** Isolated message demand shares the history owner without moving its paging cursors. */
     const readMessagePage = async (discussionId: string, query: Parameters<DiscussionRepositoryClient['read']>[1], signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         const operationEpoch = captureOperation(discussionId);
-        const atReadStart = snapshot.threads[discussionId]?.messages ?? [];
+        const reactionRead = captureReactionRead(discussionId, snapshot.threads[discussionId]?.messages ?? [], signal);
         const outcome = await client.read(discussionId, query, signal);
         // A read that its caller gave up says nothing about the retained thread.
         if (!isCurrentOperation(operationEpoch) || signal?.aborted && outcome.kind !== 'succeeded') return null;
-        return settleMessageRead(discussionId, outcome, atReadStart);
+        return settleMessageRead(discussionId, outcome, reactionRead);
     };
 
     const readExactMessage = async (discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionOpenedMessageV1 | null> => {
@@ -1318,12 +1345,12 @@ export function createDiscussionRepository(options: Readonly<{
         signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         if (rows.length === 0 || signal?.aborted) return null;
         const operation = captureOperation(discussionId);
-        const atReadStart = snapshot.threads[discussionId]?.messages ?? [];
+        const reactionRead = captureReactionRead(discussionId, snapshot.threads[discussionId]?.messages ?? [], signal);
         const outcome = await client.exactMessages(rows.map(row => ({ discussionId, messageId: row.id })), signal, { includeReactions: true });
         if (!isCurrentOperation(operation)) return null;
-        if (outcome.kind !== 'succeeded') return settleMessageRead(discussionId, outcome, atReadStart);
+        if (outcome.kind !== 'succeeded') return settleMessageRead(discussionId, outcome, reactionRead);
         const group = outcome.value.discussions.find(row => row.discussionId === discussionId);
-        return group ? settleMessageRead(discussionId, { kind: 'succeeded', value: group }, atReadStart) : [];
+        return group ? settleMessageRead(discussionId, { kind: 'succeeded', value: group }, reactionRead) : [];
     };
 
     const loadOlderMessages = async (discussionId: string, signal?: AbortSignal): Promise<void> => {
@@ -1332,6 +1359,7 @@ export function createDiscussionRepository(options: Readonly<{
         const beforeSeq = retained.oldestHistorySeq;
         if (beforeSeq === undefined || !retained.hasMoreOlder) return;
         updateThread(discussionId, { ...retained, status: 'loading', errorCode: null });
+        const reactionRead = captureReactionRead(discussionId, retained.messages, signal);
         const outcome = await client.read(discussionId, { beforeSeq }, signal);
         if (!isCurrentOperation(operationEpoch)) return;
         if (outcome.kind !== 'succeeded') {
@@ -1345,7 +1373,7 @@ export function createDiscussionRepository(options: Readonly<{
             return;
         }
         const current = snapshot.threads[discussionId] ?? retained;
-        const merged = mergeDiscussionMessages(current.messages, outcome.value.messages, retained.messages);
+        const merged = reactionRead.merge(current.messages, outcome.value.messages);
         const incomplete = merged.some((row) => row.content === null);
         updateThread(discussionId, {
             ...current,
@@ -1357,6 +1385,8 @@ export function createDiscussionRepository(options: Readonly<{
             errorCode: null,
             incomplete,
         });
+        const correction = reactionRead.reconcile();
+        if (correction) await correction;
     };
 
     const recordMutation = (intent: MutationIntent, status: DiscussionMutationStatus, detail?: Pick<DiscussionRepositoryMutation, 'artifactId' | 'errorCode' | 'failureCause' | 'recovery' | 'missingAccountIds'>) => {
@@ -2273,6 +2303,7 @@ export function createDiscussionRepository(options: Readonly<{
             const threadAtWriteStart = snapshot.threads[discussionId];
             const context = threadAtWriteStart?.summary ?? undefined;
             const reactionsAtWriteStart = threadAtWriteStart?.messages.find(row => row.id === messageId)?.reactions;
+            const writeStart = ++reactionOrder;
             const outcome = await client.mutateReaction(context ?? discussionId, messageId, change, signal);
             if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' } as const;
             if (outcome.kind === 'failed') invalidateMutationKeyContext(discussionId, context, outcome.errorCode);
@@ -2287,10 +2318,14 @@ export function createDiscussionRepository(options: Readonly<{
                         await readExactMessage(discussionId, messageId, signal);
                     }
                 } else {
-                    updateThread(discussionId, { ...retained, messages: mergeDiscussionMessages(retained.messages, [{ ...current, reactions: outcome.value }]) });
+                    const reactions = retainDeep(current.reactions, outcome.value);
+                    if (reactions !== current.reactions) reactionWriteStarts.set(reactions, writeStart);
+                    updateThread(discussionId, { ...retained, messages: mergeDiscussionMessages(retained.messages, [{ ...current, reactions }]) });
                 }
             }
-            return outcome;
+            if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            const settled = snapshot.threads[discussionId]?.messages.find(row => row.id === messageId);
+            return settled?.reactions ? { ...outcome, value: settled.reactions } : outcome;
         },
         retry,
         inviteMissingAndRetry,

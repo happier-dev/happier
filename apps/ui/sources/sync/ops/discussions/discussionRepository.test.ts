@@ -392,6 +392,83 @@ it.each(['add', 'remove'] as const)('keeps an accepted reaction %s when an older
     }
 });
 
+it.each(['add', 'withdraw'] as const)('settles a peer %s when a mounted exact read returns after the receipt', async peerChange => {
+    const id = 'discussion-a';
+    const target = storedMessage(id, 2);
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const fact = (actorId: string) => {
+        const identity = { targetKind: 'discussion_message', targetId: target.id, actorId } as const;
+        return { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+            encryptedPayload: { t: 'plain', v: reaction } } as const;
+    };
+    const a = fact(scope.accountId);
+    const b = fact('account-b');
+    const before = peerChange === 'withdraw' ? [b] : [];
+    const receipt = [a, ...before];
+    const current = peerChange === 'withdraw' ? [a] : [a, b];
+    const write = createDeferred<Response>();
+    const sent = createDeferred<void>();
+    const read = createDeferred<Response>();
+    const reading = createDeferred<void>();
+    const discussion = { ...storedSummary(id), messageSeq: 2 };
+    const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
+    const edited = { ...target, reactions: current, content: {
+        t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Edited while saving' }] },
+    } };
+    const batch = () => response({ discussions: [{
+        discussionId: id, titleContent, keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+        messages: [edited],
+    }] });
+    let overlapping = false;
+    let servedRead = false;
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        if (path === `/v1/discussions/${id}`) return response({ discussion });
+        if (path.endsWith('/reactions')) {
+            sent.resolve();
+            return write.promise;
+        }
+        if (path === '/v1/discussions/messages/read') {
+            if (servedRead) return batch();
+            servedRead = true;
+            reading.resolve();
+            return read.promise;
+        }
+        return messagePageResponse(init, discussion, {
+            messages: [storedMessage(id, 1), overlapping ? edited : { ...target, reactions: before }],
+            hasMoreOlder: false, messageSeq: 2,
+        });
+    }) });
+    let leave = repository.mount({ discussionId: id });
+    const targetRow = () => repository.getSnapshot().threads[id]?.messages.find(row => row.id === target.id);
+    const actors = () => targetRow()?.reactions?.map(row => row.actorId) ?? [];
+    try {
+        await repository.refreshDiscussion(id);
+        expect(actors()).toEqual(before.map(row => row.actorId));
+        const accepted = repository.mutateReaction(id, target.id, { operation: 'add', reaction });
+        await sent.promise;
+        overlapping = true;
+        publishMountedDiscussionChanges({ ...scope, afterCursor: 1, changes: [{
+            cursor: 2, kind: 'discussion', entityId: id, changedAt: 2,
+            hint: { v: 1, discussions: true, changes: { resource: true },
+                messageChanges: { latestSeq: 2, previous: [], previousResourceCursor: 1 } },
+        }] });
+        await reading.promise;
+        write.resolve(response({ facts: receipt }));
+        expect((await accepted).kind).toBe('succeeded');
+        read.resolve(batch());
+        await vi.waitFor(() => {
+            expect(targetRow()?.content).toMatchObject({ parts: [{ t: 'text', text: 'Edited while saving' }] });
+            expect(actors()).toEqual(current.map(row => row.actorId));
+        });
+        leave();
+        leave = repository.mount({ discussionId: id });
+        expect(actors()).toEqual(current.map(row => row.actorId));
+    } finally {
+        leave();
+        repository.clear();
+    }
+});
+
 it.each([true, false])('keeps both reactions when a mutation and newer read overlap (committed before read: %s)', async committedBeforeRead => {
     const id = 'discussion-a';
     const target = storedMessage(id, 2);
@@ -427,7 +504,7 @@ it.each([true, false])('keeps both reactions when a mutation and newer read over
         expect(actors()).toEqual((committedBeforeRead ? both : [b]).map(row => row.actorId));
         mutationAnswered = true;
         held.resolve(response({ facts: committedBeforeRead ? [a] : both }));
-        expect((await accepted).kind).toBe('succeeded');
+        expect(await accepted).toMatchObject({ kind: 'succeeded', value: both.map(row => ({ actorId: row.actorId })) });
         await vi.waitFor(() => expect(actors()).toEqual(both.map(row => row.actorId)));
     } finally {
         repository.clear();
