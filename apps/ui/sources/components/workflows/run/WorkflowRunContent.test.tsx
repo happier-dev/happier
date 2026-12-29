@@ -11,6 +11,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 
 import {
   flushHookEffects,
+  pressTestInstanceAsync,
   installBrowserClipboardBoundary,
   invokeTestInstanceHandler,
   renderScreen,
@@ -50,6 +51,8 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveWorkflowFlowScopedNodeId } from '@/components/workflows/flow/workflowFlowProjection';
+// The app entry registers the actual Sync engine before a step opens its transcript.
+import '@/sync/syncEngine';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import {
@@ -2865,6 +2868,50 @@ describe('WorkflowRunContent', () => {
         await act(async () => store.setState({ sessions: prior }));
       }
     };
+
+    it('pages to the next and previous hold from the phone header after Discuss', async () => {
+      viewport.window = { width: 390, height: 844 };
+      await withSession('owner', async () => {
+        const onSelectInvocation = vi.fn();
+        const holds = ['first-hold', 'next-hold'] as const;
+        const progress = new Map(holds.map(id => [id, {
+          ...sessionProgress('review-session'), logicalInvocationRecordId: id,
+        }]));
+        const renderReviewCard = (id: typeof holds[number]) => (onDiscuss?: () => void) => (
+          <WorkflowReviewCard progress={progress.get(id)!} contract={{ kind: 'text' }}
+            waitForYou={false} onChangeDraft={() => {}} onComplete={async () => {}}
+            onDiscuss={onDiscuss} lifecycle="waiting_for_review" />
+        );
+        const screen = await renderContent({
+          active: true,
+          invocationPage: true,
+          run: createWorkflowRunSummaryFixture({ state: 'waiting_for_review', attentionRequired: true }),
+          selectedInvocationId: holds[0],
+          selectedInvocationProgress: progress.get(holds[0]),
+          invocationProgressById: progress,
+          invocations: holds.map(id => createWorkflowInvocationIndexFixture({ id, parentRecordId: 'root', lifecycle: 'waiting_for_review' })),
+          onSelectInvocation,
+          renderReviewCard: renderReviewCard(holds[0]),
+        });
+        const pressHeaderPager = async (direction: 'next' | 'previous') => {
+          expect(screen.visibleModals()).toHaveLength(1);
+          await screen.pressByTestIdAsync('workflow-review-discuss');
+          expect(screen.visibleModals()).toEqual([]);
+          const header = screen.findByTestId('workflow-run-selected-header');
+          expect(header).not.toBeNull();
+          const testID = `workflow-run-${direction}-hold`;
+          const button = header?.findAll(node => node.props.testID === testID && typeof node.props.onPress === 'function').at(-1);
+          await pressTestInstanceAsync(button, testID);
+        };
+        await pressHeaderPager('next');
+        expect(onSelectInvocation).toHaveBeenLastCalledWith(holds[1]);
+        await screen.update(<WorkflowRunContent {...screen.contentProps}
+          selectedInvocationId={holds[1]} selectedInvocationProgress={progress.get(holds[1])}
+          renderReviewCard={renderReviewCard(holds[1])} />);
+        await pressHeaderPager('previous');
+        expect(onSelectInvocation).toHaveBeenLastCalledWith(holds[0]);
+      });
+    });
 
     it('keeps a wide held result and its conversation available together through Discuss and back', async () => {
       await withSession('owner', async () => {

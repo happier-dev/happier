@@ -246,6 +246,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                     </View>
                     {factsLine.probe}
                 </View>
+                {props.lineTrailing ? <View style={styles.lineTrailing}>{props.lineTrailing}</View> : null}
             </View>
         );
     }
