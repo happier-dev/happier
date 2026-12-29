@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { scheduledPosts, SOCIAL_BROKER_PUBLISH_ACTION_ID } from '@happier-dev/plugins-social/scheduled-posts';
 import {
     BROKER_ENTRIES_PATH_V1, BrokerEntrySubmissionV1Schema, HOME_BROKER_ENTRIES_PATH_V1,
@@ -46,8 +46,14 @@ it('reconnects from the retained Home credential after an activated reconnect lo
 it('returns the confirmed links when a thread response is lost', () =>
     exerciseBrokerAccount('e2ee', { loseThreadResponse: true }));
 
+it.each(['plain', 'e2ee'] as const)('retains the confirmed History when a group receipt is interrupted (%s)', mode =>
+    exerciseBrokerAccount(mode, { interruptGroupReceipt: true }));
+
+it.each([false, true])('reopens a partial publication and publishes only the remaining reply (lost reply: %s)', lostReply =>
+    exerciseBrokerAccount('e2ee', { continueImmediateThread: true, loseContinuationReply: lostReply }));
+
 async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
-    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean;
+    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; loseContinuationReply?: boolean;
 }) {
     const brokerOrigin = 'https://broker.internal.test';
     const submitToken = randomBytes(32).toString('base64url');
@@ -82,6 +88,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000 };
         const providerCalls: string[] = [];
         const publishedThreadParts: string[] = [];
+        const attemptedReplies: { text: string; reply: unknown }[] = [];
         const foreignDisplayName = 'Foreign Broker Name';
         let authorizingForeignEntry = false;
         broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: pin.brokerId,
@@ -102,9 +109,14 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 expect(path).toBe('/2/tweets');
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fresh-access');
                 const body = await new Response(init?.body).json();
-                if (options?.loseThreadResponse) {
+                if (options?.continueImmediateThread) {
+                    const number = attemptedReplies.push(body);
+                    if (number === 2) return Response.json({ error: 'rate_limited' }, { status: 429 });
+                    return Response.json({ data: { id: `vendor-post-${number}` } }, { status: 201 });
+                }
+                if (options?.interruptGroupReceipt || options?.loseThreadResponse) {
                     const number = publishedThreadParts.push(body.text);
-                    if (number === 3) throw new Error('Provider response lost');
+                    if (options?.loseThreadResponse && number === 3) throw new Error('Provider response lost');
                     return Response.json({ data: { id: `vendor-post-${number}` } }, { status: 201 });
                 }
                 expect(body).toEqual({ text: 'Compose through the Broker' });
@@ -157,6 +169,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 claimant.close();
             }
         }
+        let dropNextPublicationReply = false;
         connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId, credentials,
             configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
                 const url = new URL(String(input));
@@ -184,6 +197,10 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     return new Response(null, { status: 503 });
                 }
                 const response = await homeApi.inject(request);
+                if (url.pathname === HOME_BROKER_JOBS_PATH_V1 && response.statusCode === 200 && dropNextPublicationReply) {
+                    dropNextPublicationReply = false;
+                    return new Response(null, { status: 503 });
+                }
                 if (url.pathname === HOME_BROKER_JOBS_PATH_V1 && response.statusCode === 200) {
                     const replay = await homeApi.inject(request);
                     expect(replay.statusCode).toBe(200);
@@ -213,7 +230,8 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             const begin = (
                 expectedCredentialRevision: Parameters<typeof app.begin>[0]['expectedCredentialRevision'] = null,
                 expectedConfigurationRevision: Parameters<typeof app.begin>[0]['expectedConfigurationRevision'] = null,
-            ) => app.begin({ ref, modeId: 'oauth', authorizeOrigin: 'https://x.com',
+                destination = ref,
+            ) => app.begin({ ref: destination, modeId: 'oauth', authorizeOrigin: 'https://x.com',
                 settings: { clientId: 'fixture-client' }, secrets: { clientSecret: 'fixture-secret' },
                 expectedCredentialRevision, expectedConfigurationRevision,
                 stagedAccountConfigurationContent: { values: { clientId: 'fixture-client' }, secretRefs: {},
@@ -331,6 +349,110 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             const lifetime = scope.captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected an active Account');
             const publish = socialSchedule.createUiCloudSocialScheduleBroker(lifetime.scope, new AbortController().signal);
+            if (options?.continueImmediateThread) {
+                const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
+                const signal = new AbortController().signal;
+                const context = {
+                    invokedAtMs: Date.now(), signal,
+                    services: {
+                        connectedAccounts: { getBinding: async () => ({ account: ref, secretLocation: 'broker' }) },
+                        actions: { cloudSocialSchedule: publish, execute: async () => {
+                            throw new Error('The Computer cannot open a Broker credential');
+                        } },
+                        storage: { account: { collection: () => history } },
+                    },
+                } as unknown as Parameters<typeof publishFromAccount>[1];
+                const reply = { text: 'Remaining reply' };
+                const result = await publishFromAccount({ targets: [{ account: ref, parts: [{ text: 'Confirmed parent' }, reply] }] }, context);
+                expect(result).toMatchObject({ targets: [{ outcome: { status: 'partial', posts: [{ id: 'vendor-post-1' }], failedIndex: 1 } }] });
+                const historyPage = () => history.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'asc' }, { signal });
+                const [previous] = (await historyPage()).rows;
+                expect(previous?.value.outcome).toMatchObject({ status: 'partial' });
+                const continuation = { account: ref, scheduledPostId: previous!.rowId, startIndex: 1, parts: [reply] };
+                const later = { ...context, invokedAtMs: context.invokedAtMs + 1 };
+                const olderApp = { ...later, services: { ...later.services, actions: {
+                    ...later.services.actions, cloudSocialSchedule: { ...publish!, continuePublication: undefined },
+                } } };
+                await expect(publishFromAccount(continuation, olderApp)).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
+                expect(attemptedReplies).toHaveLength(2);
+                if (options.loseContinuationReply) {
+                    dropNextPublicationReply = true;
+                    await expect(publishFromAccount(continuation, later)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+                    expect(attemptedReplies).toHaveLength(3);
+                    await expect(publishFromAccount(continuation, { ...later, invokedAtMs: later.invokedAtMs + 1 })).rejects.toThrow();
+                    expect(attemptedReplies).toHaveLength(3);
+                    expect((await historyPage()).rows[0]?.value.outcome).toMatchObject({ status: 'partial' });
+                    return;
+                }
+                await expect(publishFromAccount(continuation, later)).resolves.toMatchObject({
+                    status: 'published', posts: [{ id: 'vendor-post-1' }, { id: 'vendor-post-3' }],
+                });
+                expect((await historyPage()).rows).toEqual([
+                    expect.objectContaining({ rowId: previous!.rowId, value: expect.objectContaining({
+                        outcome: expect.objectContaining({ status: 'published', posts: [
+                            expect.objectContaining({ id: 'vendor-post-1' }), expect.objectContaining({ id: 'vendor-post-3' }),
+                        ] }),
+                    }) }),
+                ]);
+                await expect(publishFromAccount(continuation, later)).rejects.toMatchObject({ code: 'already_settled' });
+                expect(attemptedReplies).toEqual([
+                    { text: 'Confirmed parent' },
+                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' } },
+                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' } },
+                ]);
+                return;
+            }
+            if (options?.interruptGroupReceipt) {
+                const second = { ...ref, accountId: 'publisher-second' };
+                const third = { ...ref, accountId: 'publisher-third' };
+                expect(await finish(await begin(null, null, second))).toEqual(second);
+                expect(await finish(await begin(null, null, third))).toEqual(third);
+                await storage.database.exec(`
+                    CREATE FUNCTION refuse_second_group_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF OLD.result #>> '{progress,result,targets,1,outcome,status}' = 'outcome_unknown'
+                            AND NEW.result #>> '{progress,result,targets,1,outcome,status}' = 'published' THEN
+                            RAISE EXCEPTION 'Injected failure writing the second provider receipt';
+                        END IF;
+                        RETURN NEW;
+                    END $$;
+                    CREATE TRIGGER refuse_second_group_receipt BEFORE UPDATE OF result ON broker_operation
+                        FOR EACH ROW EXECUTE FUNCTION refuse_second_group_receipt();
+                `);
+                const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
+                const signal = new AbortController().signal;
+                const context = {
+                    invokedAtMs: Date.now(), signal,
+                    services: {
+                        connectedAccounts: { getBinding: async (_purpose: string, { expectedAccount }: { expectedAccount: typeof ref }) => ({ account: expectedAccount, secretLocation: 'broker' }) },
+                        actions: { cloudSocialSchedule: publish },
+                        storage: { account: { collection: () => history } },
+                    },
+                } as unknown as Parameters<typeof publishFromAccount>[1];
+                const destinations = [ref, second, third];
+                const posts = ['First target complete', 'Second target in flight', 'Third target untouched'];
+                const result = await publishFromAccount({ targets: destinations.map((account, index) => ({
+                    account, parts: [{ text: posts[index]! }],
+                })) }, context);
+                expect(publishedThreadParts).toEqual(posts.slice(0, 2));
+                expect(result).toMatchObject({ targets: [
+                    { account: ref, outcome: { status: 'published', posts: [{ id: 'vendor-post-1' }] } },
+                    { account: second, outcome: { status: 'outcome_unknown' } },
+                    { account: third, outcome: { status: 'failed', cause: { code: 'verified_unsent' } } },
+                ] });
+                const saved = await history.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'asc' }, { signal });
+                expect(saved.rows.map(item => item.value)).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ account: ref, outcome: expect.objectContaining({ status: 'published' }) }),
+                    expect.objectContaining({ account: second, outcome: expect.objectContaining({ status: 'outcome_unknown' }) }),
+                ]));
+                expect(saved.rows).toHaveLength(2);
+                await expect(publishFromAccount({ targets: [{ account: third, parts: [{ text: posts[2]! }] }] },
+                    { ...context, invokedAtMs: context.invokedAtMs + 1 })).resolves.toMatchObject({
+                    targets: [{ account: third, outcome: { status: 'published', posts: [{ id: 'vendor-post-3' }] } }],
+                });
+                expect(publishedThreadParts).toEqual(posts);
+                return;
+            }
             const operationId = randomUUID();
             await expect(publish.publish!({
                 operationId, targets: [{ account: ref, parts: [{ text: 'Compose through the Broker' }] }],

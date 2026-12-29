@@ -54,6 +54,31 @@ export function createUiCloudSocialScheduleBroker(
         entries.set(key, pending);
         return pending;
     }
+    async function publish(
+        { operationId, targets, continuationOperationId }: Parameters<NonNullable<CloudSocialScheduleBroker['publish']>>[0]
+            & { continuationOperationId?: string },
+    ) {
+        const bound = await bind();
+        const selected = await Promise.all(targets.map(({ account }) => entryFor(account)));
+        if (!bound || selected.some(entry => !entry)) throw new PluginError({ code: 'broker_signer_unavailable' });
+        const entries = selected.flatMap(entry => entry ? [entry] : []);
+        const input = brokerScheduledPublicationInput.parse({
+            targets: targets.map(({ account, parts }, index) => ({ destination: account, entryDigest: entries[index]!.entryDigest, parts })),
+            ...(continuationOperationId ? { continuationOperationId } : {}),
+        });
+        const job = await prepareInstalledBrokerPress(await bound.authority(), {
+            actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, brokerId: bound.pin.brokerId, entries,
+            proofLifetimeMs: bound.pin.proofLifetimeMs, input, operationId,
+        });
+        if (!job) throw new PluginError({ code: 'broker_signer_unavailable' });
+        const response = BrokerJobSuccessV1Schema.safeParse(await bound.post(HOME_BROKER_JOBS_PATH_V1, job));
+        const receipt = response.success ? brokerPublicationReceipt.safeParse(response.data.result) : undefined;
+        if (!receipt?.success || receipt.data.operationId !== operationId || receipt.data.targets.length > entries.length
+            || receipt.data.targets.some((target, index) => target.entryDigest !== entries[index]!.entryDigest)) {
+            throw new PluginError({ code: 'outcome_unknown' });
+        }
+        return receipt.data;
+    }
     return {
         async review({ targets, replaces, automationId, triggerId, triggerRevision, scheduledAt }) {
             const trigger = AutomationTriggerIdSchema.safeParse(triggerId);
@@ -89,27 +114,8 @@ export function createUiCloudSocialScheduleBroker(
             }
             return { brokerId: bound.pin.brokerId, permission: permission.ref, stop, entryDigests };
         },
-        async publish({ operationId, targets }) {
-            const bound = await bind();
-            const selected = await Promise.all(targets.map(({ account }) => entryFor(account)));
-            if (!bound || selected.some(entry => !entry)) throw new PluginError({ code: 'broker_signer_unavailable' });
-            const entries = selected.flatMap(entry => entry ? [entry] : []);
-            const input = brokerScheduledPublicationInput.parse({
-                targets: targets.map(({ account, parts }, index) => ({ destination: account, entryDigest: entries[index]!.entryDigest, parts })),
-            });
-            const job = await prepareInstalledBrokerPress(await bound.authority(), {
-                actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, brokerId: bound.pin.brokerId, entries,
-                proofLifetimeMs: bound.pin.proofLifetimeMs, input, operationId,
-            });
-            if (!job) throw new PluginError({ code: 'broker_signer_unavailable' });
-            const response = BrokerJobSuccessV1Schema.safeParse(await bound.post(HOME_BROKER_JOBS_PATH_V1, job));
-            const receipt = response.success ? brokerPublicationReceipt.safeParse(response.data.result) : undefined;
-            if (!receipt?.success || receipt.data.operationId !== operationId || receipt.data.targets.length !== entries.length
-                || receipt.data.targets.some((target, index) => target.entryDigest !== entries[index]!.entryDigest)) {
-                throw new PluginError({ code: 'outcome_unknown' });
-            }
-            return receipt.data;
-        },
+        publish,
+        continuePublication: publish,
         async preparePress({ brokerId, entryDigest, account, parts, continuationOperationId }) {
             const bound = await bind();
             const entry = await entryFor(account);

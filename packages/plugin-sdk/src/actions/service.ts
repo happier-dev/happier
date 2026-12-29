@@ -240,6 +240,14 @@ export type CloudSocialScheduleBroker = Readonly<{
       parts: readonly JsonValue[];
     }>[];
   }>): Promise<JsonValue>;
+  continuePublication?(input: Readonly<{
+    operationId: string;
+    continuationOperationId: string;
+    targets: readonly Readonly<{
+      account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
+      parts: readonly JsonValue[];
+    }>[];
+  }>): Promise<JsonValue>;
   preparePress?(input: Readonly<{
     account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
     brokerId: string;

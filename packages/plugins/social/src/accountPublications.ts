@@ -223,12 +223,14 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
     const answer = brokerPublicationReceipt.safeParse(await publish({ operationId, targets: prepared.map(({ account, parts }) => ({
         account, parts: parts.map(describeBrokerSocialPart),
     })) }));
-    if (!answer.success || answer.data.operationId !== operationId || answer.data.targets.length !== prepared.length) {
+    if (!answer.success || answer.data.operationId !== operationId || answer.data.targets.length > prepared.length) {
         throw refusal('outcome_unknown');
     }
     const { invokedAtMs, signal } = context;
     return Promise.all(prepared.map(async ({ account, parts, target, contentHash }, index) => {
-        const { outcome: raw } = answer.data.targets[index]!;
+        const sent = answer.data.targets[index];
+        if (!sent) return { status: 'failed' as const, cause: { code: 'verified_unsent' } };
+        const { outcome: raw } = sent;
         const result = asObject(raw);
         const outcome = result.status === 'failed' ? { status: 'failed', cause: { code: result.code } } : result;
         const checked = publishComposeResult.safeParse({ targets: [{ account, outcome }] });
@@ -239,7 +241,8 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
         try {
             await collection(context).put({
                 id: publicationId(`${operationId}:${index}`), account, parts: draftInput(parts), scheduledAt: invokedAtMs,
-                automationId: null, outcome: raw, contentHash,
+                automationId: null, outcome: targetOutcome.status === 'partial' ? jsonValue.parse({ ...result, brokerOperationId: operationId }) : raw,
+                contentHash,
                 ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
                 ...(publicToken === undefined ? {} : { publicToken }), ...(attributionSiteId === undefined ? {} : { attributionSiteId }),
             }, { expectedRevision: 'absent', signal });
@@ -251,6 +254,32 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
 }
 
 type Immediate = Omit<Extract<PublishInput, { parts: unknown }>, 'scheduledPostId'> & { attributionSiteId?: string };
+
+async function continueImmediatePublication(
+    request: Extract<PublishInput, { parts: unknown }>, saved: SavedPost, continuationOperationId: string, context: Context,
+) {
+    const { row } = await readPublicationPress(request, context, saved);
+    const continuePublication = context.services.actions.cloudSocialSchedule?.continuePublication;
+    if (!continuePublication) throw refusal('broker_signer_unavailable');
+    const operationId = publicationId(`${continuationOperationId}:${saved.rowId}:continue`);
+    const receipt = brokerPublicationReceipt.safeParse(await continuePublication({
+        operationId, continuationOperationId, targets: [{ account: row.account, parts: row.parts.map(describeBrokerSocialPart) }],
+    }));
+    if (!receipt.success || receipt.data.operationId !== operationId || receipt.data.targets.length !== 1) {
+        throw refusal('outcome_unknown');
+    }
+    const { publishedAt, ...recorded } = asObject(receipt.data.targets[0]!.outcome);
+    if (recorded.status === 'failed' && typeof recorded.code === 'string') throw refusal(recorded.code);
+    const outcome = brokerTextPublicationOutcome.safeParse(recorded);
+    if (!outcome.success) throw refusal('outcome_unknown');
+    const firstPublishedAt = timestamp.safeParse(asObject(row.outcome).publishedAt);
+    const publication = { ...outcome.data, posts: [...outcome.data.posts] };
+    return recordPublication(publication, firstPublishedAt.success ? firstPublishedAt.data : timestamp.parse(publishedAt),
+        value => collection(context).put({
+            ...row,
+            outcome: { ...value, brokerOperationId: operationId },
+        }, { expectedRevision: saved.revision, signal: context.signal }));
+}
 
 async function publishText(request: Immediate, account: QualifiedConnectedAccountRef, context: Context, index?: number) {
     const { parts, contentHash, campaign, keywordListIds, publicToken, attributionSiteId } = request;
@@ -305,7 +334,12 @@ export async function publishFromAccount(request: PublishInput, context: Context
             : actions.execute(child.publish, request, options);
     }
     const saved = await savedPost(request.scheduledPostId, context);
-    if (!saved.value.brokerPublication) return actions.execute(child.publish, request, options);
+    if (!saved.value.brokerPublication) {
+        const { brokerOperationId } = asObject(saved.value.outcome);
+        return saved.value.automationId === null && typeof brokerOperationId === 'string'
+            ? continueImmediatePublication(request, saved, brokerOperationId, context)
+            : actions.execute(child.publish, request, options);
+    }
     if (!actions.cloudSocialSchedule?.preparePress) throw refusal('broker_signer_unavailable');
     return runCloudPublication(await readPublicationPress(request, context, saved), context, pressId(context, 'publish-now'));
 }
