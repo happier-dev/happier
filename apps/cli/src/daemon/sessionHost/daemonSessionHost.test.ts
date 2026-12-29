@@ -141,6 +141,9 @@ import { createOwnerOnlyLocalEndpoint, resolveOwnerOnlySocketRoot } from '@/util
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 
 import { createDaemonControlApp } from '../controlServer';
+import { AGENT_RUNTIME_DAEMON_SERVICES_PATH } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { createSessionStartupReadinessHandler } from '../startup/sessionStartupReadiness';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
@@ -157,7 +160,8 @@ import type { SessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
 import { endLocalSessionHostSession, hasLocalSessionHostEndpoint, holdLocalSessionHost, SESSION_HOST_HANDOVER_EXIT_CODE, type SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
-import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { createAgentRuntimeDaemonServiceAuthorityPath, createRunnerAgentSessionBootstrapAuthorization,
+  publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { SessionHostLaunchAccountChangedError } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
 import { PLUGIN_MANIFEST as codexManifest } from '../../../../../packages/plugins/codex/src/manifest';
 
@@ -1668,6 +1672,88 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       settleExit();
       harness.releaseAll();
       await record.hostedSession!.observed;
+    }
+  });
+
+  it('ends a hosted Session preparing plugin MCP while computer Stop holds admission', { timeout: 120_000 }, async () => {
+    const sessionId = 'stop-hosted-mcp-preparation';
+    const controlToken = 'bulk-stop-control';
+    const capability = 'A'.repeat(43);
+    const prepare = Promise.withResolvers<void>();
+    const prepared = Promise.withResolvers<{ status: number; body: unknown }>();
+    const stopBound = Promise.withResolvers<void>();
+    let address: string;
+    const harness = await createHarness(undefined, undefined, async () => {
+      bindHostedSessionStop(async () => { await prepared.promise; });
+      stopBound.resolve();
+      await prepare.promise;
+      try {
+        const result = await fetch(new URL(AGENT_RUNTIME_DAEMON_SERVICES_PATH, address), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-happier-daemon-token': capability },
+          body: JSON.stringify({ v: 1, context: { token: capability, sessionId },
+            operation: { kind: 'mcp.plugin.prepare', preparationId: '4a6109ec-b317-450a-85ac-0ebcbd80b682',
+              directory: testHome, catalog: { bindings: [] } } }),
+        });
+        prepared.resolve({ status: result.status, body: await result.json() });
+      } catch (error) {
+        prepared.reject(error);
+      }
+    });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const drain = createDaemonAdmissionDrain();
+    const stop = createStopSession({
+      trackedSessionsByKey: harness.tracked,
+      waitForTrackedRunnersExit: async () => { throw new Error('Expected hosted End observation'); },
+      ownerRemainder: {
+        capture: async () => { prepare.resolve(); return undefined; },
+        captureTree: async () => undefined,
+        observeEnd: async () => ({ status: 'complete', outcomes: [] }),
+        end: async () => ({ status: 'complete', outcomes: [] }),
+      },
+    });
+    const dispatch = vi.fn(async () => ({ ok: false as const, error: {
+      code: 'unexpected_mcp_dispatch', message: 'Preparation should be refused while stopping',
+    } }));
+    const app = createDaemonControlApp({ getChildren: () => [...harness.tracked.values()],
+      machineId: 'bulk-stop-machine', admissionDrain: drain, controlToken,
+      spawnSession: async () => { throw new Error('Unexpected spawn'); }, onHappySessionWebhook() {},
+      stopSession: id => stop(id), requestShutdown() {}, agentRuntimeDaemonServices: { dispatch } });
+    address = await app.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const { record } = await harness.spawnSession(sessionId);
+      await stopBound.promise;
+      const retainedAgent = createAgentSessionRunnerFactoryBinding({
+        v: 1, pluginId: 'acme.plugin', pluginVersion: '1.2.3', agentId: 'acme-agent', localAgentId: 'acme-agent',
+        sourceCustody: { kind: 'managed', immutableGenerationId: `sha256:${'1'.repeat(64)}`, installSource: 'npm' },
+        locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+        normalizedModulePath: '/immutable/acme/runtime.mjs', loadMode: 'immutable-js',
+      });
+      const runner = { pid: record.pid, processStartTimeMs: record.processStartTimeMs!,
+        processCommandHash: record.processCommandHash!, snapshotIdentity: 'snapshot:hosted-preparing' };
+      const authorityPath = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
+      const authority = await publishAgentRuntimeDaemonServiceAuthority({
+        ...configuration, path: authorityPath, sessionId, runner, retainedAgent, capability,
+        httpPort: Number(new URL(address).port), readPluginHardRevocationRevision: async () => 0,
+      });
+      record.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
+      record.agentRuntimeDaemonServiceCapabilityHash = authority.capabilityDigest;
+      record.runnerAgentSourceCustodyV1 = retainedAgent.sourceCustody;
+      record.runnerAgentInvocationContext = { cwd: testHome, environment: {}, providerBindingActive: false };
+      const response = await app.inject({ method: 'POST', url: '/stop',
+        headers: { 'x-happier-daemon-token': controlToken }, payload: { stopSessions: true } });
+      expect(response.json()).toEqual({ status: 'stopping', sessionResults: [
+        { sessionId, result: { status: 'stopped' } },
+      ] });
+      await expect(prepared.promise).resolves.toEqual({
+        status: 503, body: { ok: false, errorCode: 'daemon_shutting_down' },
+      });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(harness.tracked.has(record.trackingKey)).toBe(false);
+    } finally {
+      prepare.resolve();
+      drain.beginShutdown();
+      await app.close();
     }
   });
 

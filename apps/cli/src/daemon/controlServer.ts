@@ -24,7 +24,7 @@ import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protoco
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { DoctorSnapshotResourceVitalsSchema, type DoctorSnapshotResourceVitals } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
-import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonAdmission, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
+import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonWorkAdmission, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { logger } from '@/ui/logger';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
@@ -3667,14 +3667,15 @@ export function createDaemonControlApp({
         },
       };
     }
-    const releasesNewWork = request.body.operation.kind === 'turn.admission.authorize'
+    const neededForSessionEnd = request.body.operation.kind === 'mcp.plugin.prepare'
+      || request.body.operation.kind === 'mcp.plugin.materialize'
+      || request.body.operation.kind === 'mcp.plugin.discover'
+      || request.body.operation.kind === 'mcp.secret.acquire';
+    const releasesNewWork = neededForSessionEnd
+      || request.body.operation.kind === 'turn.admission.authorize'
       || request.body.operation.kind === 'native_realtime.input.admit'
       || request.body.operation.kind === 'execution_run.snapshot.acquire_v1'
       || request.body.operation.kind === 'mcp.request_auth.open'
-      || request.body.operation.kind === 'mcp.plugin.prepare'
-      || request.body.operation.kind === 'mcp.plugin.materialize'
-      || request.body.operation.kind === 'mcp.plugin.discover'
-      || request.body.operation.kind === 'mcp.secret.acquire'
       || request.body.operation.kind === 'session.input.admit'
       || request.body.operation.kind === 'managed_server.supervision.authorize';
     // A message whose preparation arrives during a replacement waits like its turn. Nothing of it has started.
@@ -3849,12 +3850,12 @@ export function createDaemonControlApp({
     }
     // New native input uses the same incumbent drain lifetime as ordinary admission.
     while (releasesNewWork ? isDaemonQuiescing() : preparesTurn && admissionDrain.isPublicationQuiescing()) {
-      try {
-        await waitForDaemonAdmission(admissionDrain, requestLifetime.signal);
-      } catch (error) {
-        if (!admissionDrain.isFinalShutdown()) throw error;
+      // Hosted startup joins these requests during End. Parking them behind
+      // the drain that is waiting for End would hold both sides.
+      const errorCode = await waitForDaemonWorkAdmission(admissionDrain, requestLifetime.signal, neededForSessionEnd);
+      if (errorCode) {
         reply.code(503);
-        return daemonAdmissionRefusedResponse();
+        return { ok: false as const, errorCode };
       }
       requestLifetime.signal.throwIfAborted();
       if (!await isCurrent()) {
@@ -4898,7 +4899,7 @@ export function createDaemonControlApp({
   }, async (request, reply) => {
     const stopSessions = request.body?.stopSessions === true;
     const sessionResults: Array<{ sessionId: string; result: StopSessionResult }> = [];
-    const releaseDrain = admissionDrain.beginTemporaryDrain();
+    const releaseDrain = admissionDrain.beginTemporaryDrain(stopSessions);
     try {
     logger.debug('[CONTROL SERVER] Stop daemon request received', {
       stopSessions,
