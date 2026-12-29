@@ -433,7 +433,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
     }, [workspaceRunExecuteAction, runOperation]);
 
-    const load = React.useCallback(async (reason?: 'prompt' | 'settled_turn') => {
+    const load = React.useCallback(async (reason?: 'prompt' | 'settled_turn' | 'refresh') => {
         loadControllerRef.current?.abort();
         // Presence changes re-enter this same loader when the computer returns.
         if (detachedMachineOffline) return;
@@ -560,6 +560,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ...(props.sessionId === null ? { permissionOffers: result.permissionOffers, questionOffers: result.questionOffers } : {}),
             source: 'session_rpc',
         });
+        if (reason === 'refresh' && props.sessionId !== null) {
+            const sidechainId = resolveExecutionRunTranscriptToolId(result);
+            if (sidechainId) {
+                await sync.ensureSidechainMessagesLoaded(props.sessionId, sidechainId, { refresh: true });
+            }
+        }
         return result;
     }, [readWorkspaceRun, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript, setState]);
 
@@ -640,7 +646,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     }, []);
 
     React.useImperativeHandle(ref, () => ({
-        reload: async () => { await load(); },
+        reload: async () => { await load('refresh'); },
     }), [load]);
 
     // Activity carries state for attached Runs and an exact read hint for detached Runs.

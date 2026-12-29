@@ -3022,6 +3022,49 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             && request.url.searchParams.get('sidechainId') === runState.sidechainId)).toHaveLength(1);
     });
 
+    it('refreshes the live Run transcript when the Home saved rows after the opening read', async () => {
+        recyclerBoundary.measured = true;
+        runState = liveRun({ intent: 'delegate', ioMode: 'streaming', turnInFlight: true });
+        const details = React.createRef<React.ElementRef<typeof SessionExecutionRunDetailsView>>();
+        await mount({ ref: details, presentation: 'screen' });
+        await loaded();
+        const sidechainReads = () => httpReads.filter(request =>
+            request.url.searchParams.get('scope') === 'sidechain'
+                && request.url.searchParams.get('sidechainId') === runState.sidechainId);
+        await vi.waitFor(() => expect(sidechainReads()).toHaveLength(1));
+        expect(screen.findByTestId('session-run-details-pre-marker-state')).not.toBeNull();
+
+        // Home has persisted a Claude text, Read and tool result. The open App
+        // has seen no newer transcript delivery when the person presses Refresh.
+        const sidechainId = runState.sidechainId;
+        sidechainHistory = SessionMessagesPageV1Schema.parse({
+            messages: [
+                { type: 'message', message: 'Reading the draft now.' },
+                { type: 'tool-call', callId: 'toolu_live_read', name: 'Read', input: { file_path: '/repo/draft.txt' } },
+                { type: 'tool-result', callId: 'toolu_live_read', output: 'The prepared draft.', isError: false },
+            ].map((data, index) => ({
+                id: `read-row-${index}`, seq: index + 6, createdAt: index + 6,
+                sidechainId, messageRole: 'agent',
+                content: { t: 'plain', v: {
+                    role: 'agent', isSidechain: true, sidechainId,
+                    content: { type: 'acp', agentId: 'claude', data: { ...data, sidechainId } },
+                } },
+            })),
+            hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+        });
+
+        await act(async () => { await details.current!.reload(); });
+        expect(sidechainReads()).toHaveLength(2);
+        expect(sidechainReads()[1]?.url.searchParams.has('afterSeq')).toBe(true);
+        expect(info().run).toMatchObject({ status: 'running', turnInFlight: true });
+        expect(screen.findByType(ChainTranscriptList).props.messages).toEqual([
+            expect.objectContaining({ kind: 'agent-text', text: 'Reading the draft now.' }),
+            expect.objectContaining({ kind: 'tool-call', tool: expect.objectContaining({ name: 'Read',
+                state: 'completed', result: 'The prepared draft.' }) }),
+        ]);
+        expect(screen.findByTestId('session-run-details-pre-marker-state')).toBeNull();
+    });
+
     it('renders committed direct-start sidechain rows and the exact Run pending queue with one mounted composer', async () => {
         runState = liveRun();
         const child: NormalizedMessage = { id: 'sc-agent', localId: null, createdAt: 2, seq: 2, role: 'agent',

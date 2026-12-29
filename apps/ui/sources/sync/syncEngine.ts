@@ -14881,7 +14881,11 @@ class Sync {
           }
       }
 
-      public async ensureSidechainMessagesLoaded(sessionId: string, sidechainId: string): Promise<'loaded' | 'not_ready' | 'in_flight'> {
+      public async ensureSidechainMessagesLoaded(
+          sessionId: string,
+          sidechainId: string,
+          options?: Readonly<{ refresh: boolean }>,
+      ): Promise<'loaded' | 'not_ready' | 'in_flight'> {
           const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
           const normalizedSidechainId = typeof sidechainId === 'string' ? sidechainId.trim() : '';
           if (!normalizedSessionId || !normalizedSidechainId) return 'not_ready';
@@ -14891,7 +14895,7 @@ class Sync {
           }
 
           try {
-              return await this.ensureHostedSidechainMessagesLoaded(normalizedSessionId, normalizedSidechainId);
+              return await this.ensureHostedSidechainMessagesLoaded(normalizedSessionId, normalizedSidechainId, undefined, options);
           } catch (error) {
               console.error('Failed to fetch sidechain messages:', error);
               return 'not_ready';
@@ -14902,6 +14906,7 @@ class Sync {
           sessionId: string,
           sidechainId: string,
           reconnectRead?: Parameters<Parameters<Sync['withSessionTranscriptRead']>[1]>[0],
+          options?: Readonly<{ refresh: boolean }>,
       ): Promise<'loaded' | 'not_ready' | 'in_flight'> {
           const pagingKey = this.buildSessionMessagesPaginationKey({
               sessionId,
@@ -14923,7 +14928,7 @@ class Sync {
           const fetchedThroughSeq = this.sessionMessagesFetchedLatestByKey.get(pagingKey);
           const offlineForMs = this.readSocketOfflineDurationMsForTranscript(pagingKey);
           const coversKnownHead = fetchedThroughSeq !== undefined && fetchedThroughSeq >= remoteSeqHint;
-          if (offlineForMs <= 0 && (reconnectRead || coversKnownHead)) {
+          if (!options?.refresh && offlineForMs <= 0 && (reconnectRead || coversKnownHead)) {
               return 'loaded';
           }
           const sessionEncryptionMode = storage.getState().sessions[sessionId]?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
