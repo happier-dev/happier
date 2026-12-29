@@ -135,8 +135,19 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     return result.status === 'updated' ? { ...result, record: value.record } : result;
   };
   const readAdmittedCatalog = async (key: ConnectedAccountCatalogKeyV1) => {
-    const storage = await readStorageContext('identity');
-    const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, signal: input.signal, readRow: () => readRow(key) });
+    const opening = readStorageContext('identity');
+    // A purpose row read with the same Account sign-in can overlap admission.
+    // The catalog still opens its envelope under the admitted mode, then checks currentness.
+    const purposeRow = key === 'purposes' && !input.authorizeRequest
+      ? readRow(key).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+      : undefined;
+    const storage = await opening;
+    const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, signal: input.signal, readRow: async () => {
+      if (!purposeRow) return readRow(key);
+      const result = await purposeRow;
+      if (!result.ok) throw result.error;
+      return result.value;
+    } });
     const current = await readStorageContext('identity');
     await verifyCurrent();
     return current.mode === storage.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
