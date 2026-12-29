@@ -10172,6 +10172,7 @@ export const zhHans: TranslationStructure = {
       unavailable: {
         unsupportedSession: ({ agent }: { agent: string }) => `此会话无法由 ${agent} 继续。`,
         updateCli: "请更新这台机器上的 CLI 以切换代理。",
+        startNewSessionForAnotherAgent: "请开始新会话以使用其他代理。",
         updateOrReconnect: "无法检查代理切换。请关闭并重新打开选择器以重试。",
         targetNoSessions: ({ agent }: { agent: string }) => `${agent} 无法运行会话。`,
         noMachine: "此会话没有可运行其他智能体的机器。",

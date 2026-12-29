@@ -10792,6 +10792,7 @@ localTailscale: {
       unavailable: {
         unsupportedSession: ({ agent }: { agent: string }) => `このセッションを ${agent} で続けることはできません。`,
         updateCli: "エージェントを切り替えるには、このマシンの CLI を更新してください。",
+        startNewSessionForAnotherAgent: "別のエージェントを使うには、新しいセッションを開始してください。",
         updateOrReconnect: "エージェントの切り替えを確認できませんでした。選択画面を閉じて開き直すと再試行できます。",
         targetNoSessions: ({ agent }: { agent: string }) => `${agent} はセッションを実行できません。`,
         noMachine: "このセッションには別のエージェントを実行するマシンがありません。",

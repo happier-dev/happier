@@ -8966,6 +8966,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 unavailable: {
                     unsupportedSession: ({ agent }: { agent: string }) => `這個工作階段無法由 ${agent} 繼續。`,
                     updateCli: '請更新這台機器上的 CLI 以切換代理。',
+                    startNewSessionForAnotherAgent: "請開始新工作階段以使用其他代理。",
                     updateOrReconnect: "無法檢查代理切換。請關閉並重新開啟選擇器以重試。",
                     targetNoSessions: ({ agent }: { agent: string }) => `${agent} 無法執行工作階段。`,
                     noMachine: "此工作階段沒有可執行其他智慧體的機器。",

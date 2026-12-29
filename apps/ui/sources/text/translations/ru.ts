@@ -11029,6 +11029,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       unavailable: {
         unsupportedSession: ({ agent }: { agent: string }) => `Эту сессию нельзя продолжить с ${agent}.`,
         updateCli: "Обновите CLI на этой машине, чтобы сменить агента.",
+        startNewSessionForAnotherAgent: "Начните новый сеанс, чтобы использовать другого агента.",
         updateOrReconnect: "Не удалось проверить переключение агента. Закройте и снова откройте список, чтобы повторить попытку.",
         targetNoSessions: ({ agent }: { agent: string }) => `${agent} не может вести сессию.`,
         noMachine: "У этой сессии нет машины, на которой мог бы работать другой агент.",

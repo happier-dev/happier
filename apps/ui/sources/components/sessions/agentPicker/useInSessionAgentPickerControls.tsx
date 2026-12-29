@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isSessionWithoutRequesterSignInCauseV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedServiceBindingSelectionV2Schema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
@@ -449,6 +450,9 @@ function resolveTargetRowUnavailableText(
     agentLabel: string,
 ): string | null {
     if (eligibility.kind === 'refused') {
+        if (isSessionWithoutRequesterSignInCauseV1(eligibility.failure.failureCause)) {
+            return t('session.agentContinuation.unavailable.startNewSessionForAnotherAgent');
+        }
         return resolveActionExecutionFailureMessage(eligibility.failure, t('session.agentContinuation.unavailable.updateOrReconnect'));
     }
     if (eligibility.kind === 'continuation') {
@@ -1058,7 +1062,8 @@ export function useInSessionAgentPickerControls(
                 // reason on the row itself, including an inconclusive read.
                 if (eligibility.status === 'unavailable' || eligibility.status === 'indeterminate') {
                     const text = resolveTargetRowUnavailableText(eligibility, entry.title);
-                    if (text && (unavailableTextCounts.get(text) ?? 0) > 1) {
+                    if (text && (text === t('session.agentContinuation.unavailable.startNewSessionForAnotherAgent')
+                        || (unavailableTextCounts.get(text) ?? 0) > 1)) {
                         return {
                             accessibilityLabel: `${entry.title}, ${text}`,
                             section: { id: `unavailable:${text}`, label: text, rank: 1 },

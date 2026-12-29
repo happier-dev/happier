@@ -2,7 +2,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
-import { createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { useEffect } from 'react';
+import { createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { AgentInputChipPickerPanel } from '@/components/sessions/agentInput/components/AgentInputChipPickerPanel';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -58,7 +61,9 @@ beforeEach(async () => {
     const serverIdentityId = 'srv_draft_actions';
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
     const action = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'account-1',
-        machineId: 'machine-1', actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1, tokenEpoch: 0, execute: inspect });
+        machineId: 'machine-1', actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1, tokenEpoch: 0, execute: inspect,
+        failure: result => result && typeof result === 'object' && 'ok' in result && result.ok === false
+            ? refuseActionOnSessionWithoutRequesterSignInV1() : null });
     const sessionReads = createSessionReadBatchHttpBoundary(request => sessionHttp.handle(request.url) ?? undefined);
     account = await serveAccountHomes({ homes: [{ key: 'picker', serverUrl, serverIdentityId, accountId: 'account-1', currentAccount: true }],
         route: async request => {
@@ -107,6 +112,28 @@ async function mountPicker(
 }
 
 describe('mounted Session draft Actions', () => {
+    it('shows how to use another Agent when this Session cannot inspect a switch', async () => {
+        inspect.mockImplementation(() => refuseActionOnSessionWithoutRequesterSignInV1());
+        const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: ['claude', 'codex'] });
+
+        function Picker() {
+            const picker = useInSessionAgentPickerControls({ sessionId: 'session-1', accountScope: scope,
+                currentAgentId: 'claude', currentAgentLabel: 'Claude Code', projectionCurrent: true,
+                entries, featureDecision: { state: 'enabled' }, source,
+                machine: { machineId: 'machine-1', serverId: scope.serverId, connectionGeneration: 1, daemonGeneration: 'daemon-1' },
+                detail: { capabilityServerId: scope.serverId, machineId: 'machine-1', cwd: '/repo' } });
+            useEffect(() => picker.onAgentPickerVisibilityChange(true), [picker.onAgentPickerVisibilityChange]);
+            return <AgentInputChipPickerPanel title="Agent" options={picker.composeAgentPickerOptions([])}
+                selectedOptionId={picker.agentPickerSelectedOptionId ?? source.currentBackendTargetKey ?? ''}
+                onSelect={() => {}} onRequestClose={() => {}} />;
+        }
+
+        const screen = await renderScreen(<Picker />);
+        await vi.waitFor(() => {
+            const text = screen.findAllByType('Text' as never).map(node => [node.props.children].flat().join(''));
+            expect(text).toContain('Start a new Session to use another Agent.');
+        });
+    });
     it('arms the existing picker, changes its model, and leaves input and runtime untouched', async () => {
         const hook = await mountPicker();
         expect(inspect).not.toHaveBeenCalled();

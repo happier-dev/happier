@@ -10482,6 +10482,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       unavailable: {
         unsupportedSession: ({ agent }: { agent: string }) => `Esta sesión no puede continuar con ${agent}.`,
         updateCli: "Actualiza la CLI de esta máquina para cambiar de agente.",
+        startNewSessionForAnotherAgent: "Inicia una sesión nueva para usar otro agente.",
         updateOrReconnect: "No se pudo comprobar el cambio de agente. Cierra y vuelve a abrir el selector para reintentar.",
         targetNoSessions: ({ agent }: { agent: string }) => `${agent} no puede ejecutar una sesión.`,
         noMachine: "Esta sesión no tiene una máquina para ejecutar otro agente.",

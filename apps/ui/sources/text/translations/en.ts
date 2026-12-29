@@ -11193,6 +11193,7 @@ const enSession = {
       unsupportedSession: ({ agent }: { agent: string }) =>
         `This Session can’t continue with ${agent}.`,
       updateCli: 'Update the CLI on this machine to switch Agents.',
+      startNewSessionForAnotherAgent: "Start a new Session to use another Agent.",
       updateOrReconnect: "Agent switching could not be checked. Close and reopen the picker to retry.",
       targetNoSessions: ({ agent }: { agent: string }) =>
         `${agent} can’t run a Session.`,

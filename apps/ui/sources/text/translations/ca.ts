@@ -9883,6 +9883,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             unavailable: {
                 unsupportedSession: ({ agent }: { agent: string }) => `Aquesta sessió no pot continuar amb ${agent}.`,
                 updateCli: 'Actualitza la CLI d’aquesta màquina per canviar d’agent.',
+                startNewSessionForAnotherAgent: "Inicia una sessió nova per utilitzar un altre agent.",
                 updateOrReconnect: "No s’ha pogut comprovar el canvi d’agent. Tanca i torna a obrir el selector per reintentar-ho.",
                 targetNoSessions: ({ agent }: { agent: string }) => `${agent} no pot executar una sessió.`,
                 noMachine: "Aquesta sessió no té cap màquina per executar un altre agent.",

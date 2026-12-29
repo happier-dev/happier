@@ -10580,6 +10580,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       unavailable: {
         unsupportedSession: ({ agent }: { agent: string }) => `Esta sessão não pode continuar com ${agent}.`,
         updateCli: "Atualize a CLI nesta máquina para trocar de agente.",
+        startNewSessionForAnotherAgent: "Inicie uma nova sessão para usar outro agente.",
         updateOrReconnect: "Não foi possível verificar a troca de agente. Feche e reabra o seletor para tentar novamente.",
         targetNoSessions: ({ agent }: { agent: string }) => `${agent} não pode executar uma sessão.`,
         noMachine: "Esta sessão não tem uma máquina para executar outro agente.",

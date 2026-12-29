@@ -10325,6 +10325,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       unavailable: {
         unsupportedSession: ({ agent }: { agent: string }) => `Cette session ne peut pas continuer avec ${agent}.`,
         updateCli: "Mets à jour le CLI sur cette machine pour changer d’agent.",
+        startNewSessionForAnotherAgent: "Démarrez une nouvelle session pour utiliser un autre agent.",
         updateOrReconnect: "Impossible de vérifier le changement d’agent. Fermez puis rouvrez le sélecteur pour réessayer.",
         targetNoSessions: ({ agent }: { agent: string }) => `${agent} ne peut pas exécuter de session.`,
         noMachine: "Cette session n’a pas de machine pour exécuter un autre agent.",

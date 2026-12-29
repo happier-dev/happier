@@ -10714,6 +10714,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       unavailable: {
         unsupportedSession: ({ agent }: { agent: string }) => `Questa sessione non può continuare con ${agent}.`,
         updateCli: "Aggiorna la CLI su questa macchina per cambiare agente.",
+        startNewSessionForAnotherAgent: "Avvia una nuova sessione per usare un altro agente.",
         updateOrReconnect: "Impossibile verificare il cambio di agente. Chiudi e riapri il selettore per riprovare.",
         targetNoSessions: ({ agent }: { agent: string }) => `${agent} non può eseguire una sessione.`,
         noMachine: "Questa sessione non ha una macchina su cui eseguire un altro agente.",

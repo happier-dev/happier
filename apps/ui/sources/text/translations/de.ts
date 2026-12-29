@@ -10535,6 +10535,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             unavailable: {
                 unsupportedSession: ({ agent }: { agent: string }) => `Diese Session kann nicht weiterlaufen mit ${agent}.`,
                 updateCli: 'Aktualisiere die CLI auf diesem Rechner, um Agents zu wechseln.',
+                startNewSessionForAnotherAgent: "Starte eine neue Sitzung, um einen anderen Agenten zu verwenden.",
                 updateOrReconnect: "Der Agent-Wechsel konnte nicht geprüft werden. Schließe die Auswahl und öffne sie erneut, um es nochmals zu versuchen.",
                 targetNoSessions: ({ agent }: { agent: string }) => `${agent} kann keine Session ausführen.`,
                 noMachine: "Diese Session hat keinen Rechner, auf dem ein anderer Agent laufen könnte.",
