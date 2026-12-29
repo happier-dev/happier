@@ -116,7 +116,7 @@ describe('session access failure presentation', () => {
     });
 
     it.each([
-        ['session_access_subject_ineligible', 'This person, group, or team can no longer receive access.'],
+        ['session_access_subject_ineligible', 'This person, group, or team can’t receive access. A person must first be your friend or in a Team with you.'],
         ['session_access_team_policy_required', 'Team policy requires this access.'],
     ] as const)('keeps %s distinct for locked manager controls', (code, message) => {
         expect(presentSessionAccessReason(code)).toEqual({ code, message });

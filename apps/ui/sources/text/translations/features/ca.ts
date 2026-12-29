@@ -17539,7 +17539,7 @@ const sessionAccessTranslations = { "ca": {
         custom: "Accés personalitzat",
         required: "Obligatori per la política de l’equip",
         subjectNotFound: "Aquesta persona, grup o equip ja no està disponible.",
-        subjectIneligible: "Aquesta persona, grup o equip ja no pot rebre accés.",
+        subjectIneligible: "Aquesta persona, grup o equip no pot rebre accés. Una persona ha de ser primer amiga teva o compartir un equip amb tu.",
         teamPolicyRequired: "La política de l’equip exigeix aquest accés.",
         sessionNotAvailable: "Aquesta sessió ja no està disponible.",
         delegationForbidden: "Demana a la persona propietària de la sessió o a un administrador que pugui aprovar sol·licituds de permís que faci aquest canvi.",

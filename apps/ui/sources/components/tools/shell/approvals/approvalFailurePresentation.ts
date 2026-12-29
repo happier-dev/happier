@@ -15,6 +15,8 @@ import { presentActionExecutionFailure, readRuntimeActionDisabledReason } from '
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 
 /** Live errors and durable execution failures retain the same typed outcome. */
 export function isApprovalDecisionStale(error: unknown): boolean {
@@ -101,6 +103,9 @@ export function presentApprovalFailure(
     if (code === 'session_not_running') return { reason: t('approvals.resumeSessionToAnswer'), code };
     // The saved item an Ask needs is another person's, or gone. Nothing was sent.
     if (code === 'collection_unavailable') return { reason: t('plugins.database.failure.collection_unavailable'), code };
+    // Sharing a Session is refused here in the words of its Share page.
+    const accessRefusal = SessionAccessErrorCodeV1Schema.safeParse(code);
+    if (accessRefusal.success && accessRefusal.data.startsWith('session_access_')) return { reason: presentSessionAccessReason(accessRefusal.data).message, code: accessRefusal.data };
     if (code === 'machine_manage_required') return { reason: t('toolView.actionOutcome.cause.machineManageRequired'), code };
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'preview_changed') return { reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code };

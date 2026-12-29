@@ -17575,7 +17575,7 @@ const sessionAccessTranslations = { "fr": {
         custom: "Accès personnalisé",
         required: "Requis par la politique de l’équipe",
         subjectNotFound: "Cette personne, ce groupe ou cette équipe n’est plus disponible.",
-        subjectIneligible: "Cette personne, ce groupe ou cette équipe ne peut plus recevoir l’accès.",
+        subjectIneligible: "Cette personne, ce groupe ou cette équipe ne peut pas recevoir l’accès. Une personne doit d’abord faire partie de vos amis ou d’une équipe avec vous.",
         teamPolicyRequired: "La politique de l’équipe exige cet accès.",
         sessionNotAvailable: "Cette session n’est plus disponible.",
         delegationForbidden: "Demande au propriétaire de la session ou à un admin qui peut approuver les demandes de permission d’effectuer ce changement.",

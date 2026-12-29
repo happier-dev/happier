@@ -17488,7 +17488,7 @@ const sessionAccessTranslations = { "ja": {
         custom: "カスタムアクセス",
         required: "チームのポリシーで必須",
         subjectNotFound: "このユーザー、グループ、またはチームは利用できなくなりました。",
-        subjectIneligible: "このユーザー、グループ、またはチームにはアクセス権を付与できなくなりました。",
+        subjectIneligible: "このユーザー、グループ、またはチームにはアクセス権を付与できません。ユーザーの場合は、先に友達になるか、同じチームに入っている必要があります。",
         teamPolicyRequired: "チームポリシーにより、このアクセス権が必要です。",
         sessionNotAvailable: "このセッションは利用できなくなりました。",
         delegationForbidden: "セッションのオーナー、または権限リクエストを承認できる管理者に、この変更を依頼してください。",

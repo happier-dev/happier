@@ -78,7 +78,7 @@ describe('access editor server projection',()=>{
         expect(JSON.stringify(result.viewerAccess)).not.toContain('private-group-id');
     });
     it.each([
-        ['session_access_subject_ineligible', 'This person, group, or team can no longer receive access.'],
+        ['session_access_subject_ineligible', 'This person, group, or team can’t receive access. A person must first be your friend or in a Team with you.'],
         ['session_access_team_policy_required', 'Team policy requires this access.'],
     ] as const)('preserves the manager recovery for %s instead of flattening it to permission denied', (reason, message) => {
         const original = snapshot();

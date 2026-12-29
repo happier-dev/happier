@@ -17533,7 +17533,7 @@ const sessionAccessTranslations = { "pt": {
         custom: "Acesso personalizado",
         required: "Exigido pela política da equipe",
         subjectNotFound: "Esta pessoa, grupo ou equipe não está mais disponível.",
-        subjectIneligible: "Esta pessoa, grupo ou equipe não pode mais receber acesso.",
+        subjectIneligible: "Esta pessoa, grupo ou equipe não pode receber acesso. Uma pessoa precisa primeiro estar entre seus amigos ou em uma equipe com você.",
         teamPolicyRequired: "A política da equipe exige este acesso.",
         sessionNotAvailable: "Esta sessão já não está disponível.",
         delegationForbidden: "Peça ao proprietário da sessão ou a um administrador que possa aprovar pedidos de permissão para fazer esta alteração.",

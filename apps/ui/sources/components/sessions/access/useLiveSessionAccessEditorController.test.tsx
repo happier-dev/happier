@@ -635,7 +635,7 @@ describe('Team grant refusals', () => {
     it.each([
         ['session_access_session_not_found', 404, /session.*no longer available/i],
         ['session_access_subject_not_found', 404, /person, group, or team.*no longer available/i],
-        ['session_access_subject_ineligible', 400, /can no longer receive access/i],
+        ['session_access_subject_ineligible', 400, /can’t receive access/i],
         ['session_access_permission_delegation_forbidden', 403, /session owner.*permission requests/i],
         ['session_access_permission_delegation_requires_edit', 400, /can steer.*permission requests/i],
         ['session_access_external_sharing_disabled', 403, /sharing outside the Team.*not allowed/i],

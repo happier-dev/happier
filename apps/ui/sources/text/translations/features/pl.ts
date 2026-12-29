@@ -17570,7 +17570,7 @@ const sessionAccessTranslations = { "pl": {
         custom: "Dostęp niestandardowy",
         required: "Wymagane przez zasady zespołu",
         subjectNotFound: "Ta osoba, grupa lub zespół nie są już dostępne.",
-        subjectIneligible: "Ta osoba, grupa lub zespół nie mogą już otrzymać dostępu.",
+        subjectIneligible: "Ta osoba, grupa lub zespół nie mogą otrzymać dostępu. Osoba musi najpierw być wśród Twoich znajomych lub w zespole z Tobą.",
         teamPolicyRequired: "Zasady zespołu wymagają tego dostępu.",
         sessionNotAvailable: "Ta sesja nie jest już dostępna.",
         delegationForbidden: "Poproś właściciela sesji lub administratora, który może zatwierdzać prośby o uprawnienia, o wprowadzenie tej zmiany.",
