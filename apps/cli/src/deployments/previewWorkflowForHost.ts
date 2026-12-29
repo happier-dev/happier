@@ -224,10 +224,10 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     } else if (existing) {
         if (!existing.environment.runtimeTargetLinkId) return { kind: 'refused', reason: 'target_mismatch' };
         // The template's variables as they are now. What only the preview has stays, and so does the connection to its own database.
-        const pendingConnections = resumeHosted && pending.success ? pending.data.set.filter(binding => binding.purpose === 'variable'
-            && PREVIEW_CONNECTION_VARIABLES.includes(binding.name) && binding.source.kind === 'secret') : [];
+        const pendingConnections = resumeHosted && pending.success ? pending.data.set.flatMap(binding => binding.purpose === 'variable'
+            && PREVIEW_CONNECTION_VARIABLES.includes(binding.name) && binding.source.kind === 'secret' ? [binding] : []) : [];
         const changed = [...pendingConnections, ...policy.bindingBlueprints.filter(next => !(next.purpose === 'variable' && existing.dataVariables?.includes(next.name))
-            && !pendingConnections.some(binding => binding.name === next.name)
+            && !(next.purpose === 'variable' && pendingConnections.some(binding => binding.name === next.name))
             && (existing.bindings ?? []).every(now => environmentSecretBindingIdentityV1(now) !== environmentSecretBindingIdentityV1(next)
                 || now.purpose === 'variable' && !sameStrictJsonValue(now.source, next.source)
                     && !(now.source.kind === 'secret' && PREVIEW_CONNECTION_VARIABLES.includes(now.name))))];
