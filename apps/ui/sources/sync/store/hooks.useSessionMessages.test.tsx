@@ -157,7 +157,7 @@ describe('useSessionMessages', () => {
             messages: [mainRow, qaRow], discarded: [mainDiscarded, qaDiscarded],
         });
         const mounted = await renderHook((scope: typeof qa | null) => useSessionPendingMessages(sessionId, undefined, scope), {
-            initialProps: qa,
+            initialProps: qa as typeof qa | null,
         });
         try {
             expect(mounted.getCurrent().messages.map(message => message.text)).toEqual(['qa-only']);

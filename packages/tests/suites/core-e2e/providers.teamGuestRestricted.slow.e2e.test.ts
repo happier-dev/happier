@@ -292,8 +292,9 @@ it.each([
     if (!action.ok) throw new Error(`New Session refused: ${action.errorCode}`);
     const started = SessionSpawnNewResultV1Schema.parse(action.result);
     if (started.type === 'error') {
-      throw new Error(`New Session refused: ${[started.code, started.launchError?.code, started.providerError?.code,
-        started.failureCause?.phase].filter(Boolean).join(' / ')}`);
+      throw new Error(`New Session refused: ${[started.code, 'launchError' in started && started.launchError?.code,
+        'providerError' in started && started.providerError?.code,
+        'failureCause' in started && started.failureCause?.phase].filter(Boolean).join(' / ')}`);
     }
     if (started.type !== 'success') throw new Error(`New Session returned ${started.type}`);
     expect(started.initialInput?.status).toMatch(/^(accepted|alreadyAccepted)$/);

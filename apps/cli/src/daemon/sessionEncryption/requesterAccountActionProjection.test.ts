@@ -35,6 +35,7 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { buildDiscussionModelSessionCreationProofPayloadV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { DiscussionSecondOpinionStartInputV1Schema, readDiscussionSecondOpinionModelChildV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -697,7 +698,7 @@ describe('admitted requester Action projection', () => {
         serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
         externalActionMachineInstallationId: 'source-installation', externalActionMachineRequestPrivateKey: sourceKeys.secretKey });
       const diagnostics = vi.spyOn(logger, 'infoFile');
-      const preflight = await deps.sessionSpawnNewDirectoryApprovalPreflight!({ input: launch, context });
+      const preflight = await deps.sessionSpawnNewDirectoryApprovalPreflight!({ input: SessionSpawnNewInputV2Schema.parse(launch), context });
       const refusal = diagnostics.mock.calls.find(([message]) => message === '[MachineRPC] exact target refused')?.[1];
       expect(preflight, JSON.stringify({ refusal, preflight, methods: requests.map(request => request.method) })).toMatchObject({ type: 'not_required', preparedTarget });
       if (preflight.type !== 'not_required') throw new Error('Expected the prepared reviewer folder');
@@ -719,7 +720,7 @@ describe('admitted requester Action projection', () => {
       expect(derivesPreflight('model-machine', preflightRequest, checkoutInput)).toBeNull();
 
       const admittedInput = SessionSpawnNewInputV2Schema.parse(spawn);
-      await expect(deps.sessionSpawnNew!({ ...admittedInput, creationKey: spawn.creationKey, sessionCreationTag, admittedInput, actionCaller,
+      await expect(deps.sessionSpawnNew!({ ...admittedInput, creationKey: SessionCreationKeyV1Schema.parse(spawn.creationKey), sessionCreationTag, admittedInput, actionCaller,
         context: { ...context, sessionCreationPreparedTarget: preflight.preparedTarget } })).resolves.toEqual(birth);
       expect(requests.map(request => request.method)).toEqual([
         `model-machine:${preflightMethod}`, `model-machine:${RPC_METHODS.SESSION_SPAWN_NEW}`,
@@ -728,7 +729,7 @@ describe('admitted requester Action projection', () => {
 
       const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null };
       spawnReply = { ok: false, errorCode: 'action_failed', error: 'action_failed', failureCause };
-      await expect(deps.sessionSpawnNew!({ ...admittedInput, creationKey: spawn.creationKey, sessionCreationTag, admittedInput, actionCaller,
+      await expect(deps.sessionSpawnNew!({ ...admittedInput, creationKey: SessionCreationKeyV1Schema.parse(spawn.creationKey), sessionCreationTag, admittedInput, actionCaller,
         context: { ...context, sessionCreationPreparedTarget: preflight.preparedTarget } })).resolves.toEqual(spawnReply);
 
       expect(await verify()).toBe(true);
