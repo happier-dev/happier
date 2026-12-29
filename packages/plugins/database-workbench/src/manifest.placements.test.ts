@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { PLUGIN_MANIFEST } from './manifest.js';
+import { collectionMigrations, readManifest } from './daemon.js';
+import { PLUGIN_MANIFEST, collectionMigrations as authoredCollectionMigrations } from './manifest.js';
 
 const destinations = () => (PLUGIN_MANIFEST.contributes.ui?.views ?? [])
     .filter(view => view.container === 'rightSidebarTab' || view.container === 'detailsTab');
@@ -23,4 +24,9 @@ it('marks each database destination with the database glyph and Insights with th
 it('marks the Workbench app page with the database glyph in tabs and the phone bar', () => {
     const page = (PLUGIN_MANIFEST.contributes.ui?.views ?? []).find(view => view.container === 'appPage');
     expect(page && 'icon' in page ? page.icon : undefined).toBe('database');
+});
+
+it('keeps the authored manifest and Collection callbacks available to the daemon migration reader', () => {
+    expect(readManifest()).toEqual(PLUGIN_MANIFEST);
+    expect(collectionMigrations).toEqual(authoredCollectionMigrations);
 });

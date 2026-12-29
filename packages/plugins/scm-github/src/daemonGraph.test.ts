@@ -14,7 +14,7 @@ describe('GitHub daemon import boundary', () => {
   it('retains Triage execution for first use without loading it for the Event observer activation', async () => {
     const { metafile } = await build({
       absWorkingDir: pluginRoot,
-      entryPoints: ['index.ts'],
+      entryPoints: ['daemon.ts'],
       outdir: 'unused-daemon-graph',
       platform: 'node',
       format: 'esm',
@@ -36,7 +36,7 @@ describe('GitHub daemon import boundary', () => {
         if (!dependency.external && dependency.kind !== 'dynamic-import') visit(dependency.path);
       }
     }
-    visit('index.ts');
+    visit('daemon.ts');
     for (const path of triageOperations) {
       expect(inputs[path], `${path} must remain available to its registered Actions`).toBeDefined();
     }

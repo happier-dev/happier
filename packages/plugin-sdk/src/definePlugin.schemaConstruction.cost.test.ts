@@ -5,6 +5,7 @@ import { defineProtocolObject, defineProtocolString } from '../../protocol/src/p
 import { definePlugin } from './definePlugin.js';
 import { defineContributionPoint, defineContributionProtocol } from './targetedContributionAuthoring.js';
 import { parsePluginManifest } from './manifest.js';
+import { createPluginRegistrationScope } from './registration/scope.js';
 
 it('captures author input without building unused Action descriptors or copying owned parsers', () => {
     const clones = vi.spyOn(strictJson, 'cloneStrictPluginJsonValue');
@@ -85,4 +86,35 @@ it('short-circuits primitive author fields before checking schema ownership duri
     } finally {
         ownedSpy.mockRestore();
     }
+});
+
+
+it('loads and activates a storage runtime before projecting an unrelated Action schema', async () => {
+    const runtime = await import('./test-support/definePluginStorageRuntime.js');
+    expect(runtime.schemaReads).toBe(0);
+    const scope = createPluginRegistrationScope({
+        pluginId: 'test.cold-storage',
+        target: { realm: 'daemon' },
+        rights: [{ family: 'actions', localId: 'read', target: { realm: 'daemon' } }],
+    });
+    await runtime.activate(scope.api);
+    expect(runtime.schemaReads).toBe(0);
+
+    const { contributes } = runtime.plugin.manifest;
+    expect(contributes.actions?.[0]?.inputSchema).toMatchObject({
+        type: 'object',
+        properties: { name: { type: 'string' } },
+    });
+    expect(contributes.daemonDatabases).toEqual([{ id: 'index', migrations: [{ id: 'index-v1', version: 1 }], incumbentQueryFixtureId: 'read-index' }]);
+    expect(contributes.accountCollections).toMatchObject([{
+        id: 'records',
+        migrations: [{ id: 'records-v2', fromSchemaVersion: 1, toSchemaVersion: 2 }],
+    }]);
+    expect(runtime.daemonDatabases).toEqual({
+        index: { migrations: [{ id: 'index-v1', version: 1, up: runtime.migrateDatabase }], incumbentQueryFixture: runtime.incumbentQueryFixture },
+    });
+    expect(runtime.collectionMigrations).toEqual({
+        records: [{ id: 'records-v2', fromSchemaVersion: 1, toSchemaVersion: 2, migrate: runtime.migrateRecord }],
+    });
+    expect(runtime.schemaReads).toBe(1);
 });

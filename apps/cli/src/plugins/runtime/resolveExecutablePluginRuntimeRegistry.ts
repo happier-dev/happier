@@ -1377,9 +1377,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const module = await loadPluginModule({ source, ...(cacheKey ? { cacheKey } : {}) });
         // A prepared graph already projected its author manifest at admission;
         // its executable namespace contains callbacks, not a second manifest.
-        return projectPluginAuthorModule(source.kind === 'prepared'
-            ? { ...module, manifest: target.manifest }
-            : module);
+        if (source.kind === 'prepared') {
+            return projectPluginAuthorModule({ ...module, manifest: target.manifest });
+        }
+        // A bundled daemon entry can defer its author projection until this
+        // validation needs it. Older bundled entries export the document directly.
+        if (source.kind === 'bundled' && module.manifest === undefined && typeof module.readManifest === 'function') {
+            return projectPluginAuthorModule({ ...module, manifest: module.readManifest() });
+        }
+        return projectPluginAuthorModule(module);
     };
     const accountStorageHost = createAccountPluginDataStorageHost({
         retirementSignal: consumerAssembly.allRetirementSignal,

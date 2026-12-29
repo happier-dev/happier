@@ -28,7 +28,7 @@ async function isPublicProviderCommentAction(action: PluginContributionIdentityV
   const localId = action.localId;
   switch (action.pluginId) {
     case 'happier.scm.forge.github': {
-      const { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1: ids } = await import('@happier-dev/plugins-scm-github/manifest');
+      const { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1: ids } = await import('@happier-dev/plugins-scm-github/daemon');
       return localId === ids.commentCreate || localId === ids.commentEdit || localId === ids.issueComment
         || localId === ids.pullRequestReviewCommentCreate || localId === ids.pullRequestThreadReply
         || localId === ids.pullRequestSubmitReview || localId === ids.pendingReviewCreate || localId === ids.pendingReviewSubmit;

@@ -151,7 +151,7 @@ export async function executeLocalSessionSqliteRead(input: SessionSqliteRead, de
   const { read, rootPath, placement } = input;
   if (read.input.target.kind !== 'session_file') throw new PluginError({ code: 'database_target_unavailable' });
   const path = await admitLocalSqliteFileRead(read.input.target.path, rootPath, deps, signal);
-  const { executeAdmittedSessionSqliteRead } = await import('@happier-dev/plugins-database-workbench');
+  const { executeAdmittedSessionSqliteRead } = await import('@happier-dev/plugins-database-workbench/daemon');
   return executeAdmittedSessionSqliteRead(read, { path, placement, signal, onCleanupFailure: () => reportRequesterMaterialCleanupFailure() });
 }
 

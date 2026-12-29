@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
-const entryUrl = new URL('./index.ts', import.meta.url).href;
+const entryUrl = new URL('./daemon.ts', import.meta.url).href;
 
 it('keeps the production collector cold until its registered background service starts', () => {
     const source = `
@@ -17,7 +17,7 @@ it('keeps the production collector cold until its registered background service 
             [...loaded].some(url => url.endsWith('/telemetry/src/telemetry/' + name)));
 
         const entry = await import(${JSON.stringify(entryUrl)});
-        const host = await createPluginTestkit({ manifest: entry.manifest, module: entry });
+        const host = await createPluginTestkit({ manifest: entry.readManifest(), module: entry });
         try {
             if (!host.registration('backgroundServices', 'local-capture')) throw new Error('Local Capture is missing');
             const beforeStart = collectorModules();

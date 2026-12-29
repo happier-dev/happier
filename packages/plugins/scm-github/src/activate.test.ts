@@ -12,9 +12,10 @@ import {
   PluginWebhookActionResultSchema,
 } from '@happier-dev/plugin-sdk/webhooks';
 
-import { activate, activateAccount } from './activate.js';
+import { activate, activateAccount, collectionMigrations, readManifest } from './daemon.js';
 import {
   GITHUB_TRIAGE_ACTION_IDS_V1,
+  collectionMigrations as authoredCollectionMigrations,
   GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1,
   GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1,
   PLUGIN_MANIFEST,
@@ -58,6 +59,8 @@ const GITHUB_CHANNEL_PROVIDER_ACTIONS = [
 describe('activate', () => {
   it('serializes one checkpointed-pull provider contribution while retaining webhook reception as generic Webhooks', async () => {
     assertConversationProviderContributionV1(PLUGIN_MANIFEST);
+    expect(readManifest()).toEqual(PLUGIN_MANIFEST);
+    expect(collectionMigrations).toEqual(authoredCollectionMigrations);
     const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
 
     try {

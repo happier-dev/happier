@@ -30,7 +30,7 @@ export async function fetchWorkspacePullRequestHead(input: Omit<Parameters<typeo
 }>): Promise<void> {
     const { provider, number, ...checkout } = input;
     // The GitHub plugin loads with the first pull request, not with the daemon.
-    const ref = provider === 'github' ? (await import('@happier-dev/plugins-scm-github')).githubPullRequestHeadRef(number)
+    const ref = provider === 'github' ? (await import('@happier-dev/plugins-scm-github/daemon')).githubPullRequestHeadRef(number)
         : provider === 'gitlab' ? `refs/merge-requests/${number}/head` : null;
     if (ref === null) throw Object.assign(new Error('SCM pull request ref is unavailable'), {
         code: SCM_OPERATION_ERROR_CODES.NOT_FOUND,

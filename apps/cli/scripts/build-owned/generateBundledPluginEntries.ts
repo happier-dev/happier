@@ -71,7 +71,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import type { AgentId } from '@happier-dev/agents';
 import { createCliSourceLoader } from '../../../../packages/cli-common/cliSourceLoader.mjs';
-import { resolveWorkspaceSource } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { resolveBundledDaemonEntryPath, resolveWorkspaceSource } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { readAgentNativeHomeEnvironmentKeys } from '../../src/plugins/authoring/agentNativeHomeEnvironmentKeys.ts';
 import { projectPackedSessionRunnerModulePath } from '../../src/plugins/authoring/projectPackedSessionRunnerModulePath.ts';
 import { isPluginTestSupportPath, parseBundledPluginPublicationFailures } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
@@ -2180,10 +2180,10 @@ async function stageBundledPluginDaemonRuntime(params: Readonly<{
     pluginId: params.manifest.id,
     daemonRelativePath,
   });
-  const sourceEntryPath = resolve(params.packageRoot, 'src', 'index.ts');
+  const sourceEntryPath = resolveBundledDaemonEntryPath(params.packageRoot, 'source');
   if (!existsSync(sourceEntryPath) || !lstatSync(sourceEntryPath).isFile()) {
     throw new Error(
-      `Bundled executable package '${params.manifest.id}' must provide src/index.ts for canonical runtime staging`,
+      `Bundled executable package '${params.manifest.id}' must provide a source daemon entry for canonical runtime staging`,
     );
   }
 

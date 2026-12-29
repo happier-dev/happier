@@ -38,6 +38,7 @@ import type {
     PluginRelativeModuleResolution,
 } from './activationSources';
 import { resolvePluginModuleCandidatePaths } from './loadPluginModule';
+import { resolveBundledDaemonEntryPath } from '@happier-dev/cli-common/sourceRuntimeEntries';
 
 type BundledActivationTarget = Readonly<{
     pluginId: string;
@@ -656,7 +657,7 @@ export function createBundledActivationSourceResolver(params: Readonly<{
             const pluginId = parseFirstPartyPluginIdFromPackageName(daemonEntryPath);
             if (!pluginId) return null;
             const packageRoot = resolve(repoRoot, 'packages', 'plugins', pluginId);
-            const entryPath = resolve(packageRoot, 'src', 'index.ts');
+            const entryPath = resolveBundledDaemonEntryPath(packageRoot, 'source', existsSync);
             return existsSync(entryPath)
                 ? { entryPath, rootPath: packageRoot, loadMode: 'source-ts' }
                 : null;
@@ -711,7 +712,7 @@ export function createBundledActivationSourceResolver(params: Readonly<{
             const pluginId = parseFirstPartyPluginIdFromPackageName(daemonEntryPath);
             if (!pluginId) return null;
             const packageRoot = resolve(repoRoot, 'packages', 'plugins', pluginId);
-            const distEntryPath = resolve(packageRoot, 'dist', 'index.js');
+            const distEntryPath = resolveBundledDaemonEntryPath(packageRoot, 'dist', existsSync);
             if (existsSync(distEntryPath)) {
                 return { entryPath: distEntryPath, rootPath: packageRoot, loadMode: 'immutable-js' };
             }

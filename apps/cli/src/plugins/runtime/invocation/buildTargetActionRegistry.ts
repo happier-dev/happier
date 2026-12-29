@@ -906,7 +906,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             };
             const cleanups: (() => void | Promise<void>)[] = [];
             try {
-                const { prepareGithubPreviewSourceRead } = await import('@happier-dev/plugins-scm-github');
+                const { prepareGithubPreviewSourceRead } = await import('@happier-dev/plugins-scm-github/daemon');
                 const source = prepareGithubPreviewSourceRead(definition);
                 signal.throwIfAborted();
                 if (!isCurrent()) return refuse('plugin_action_generation_retired');

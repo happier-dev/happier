@@ -21,7 +21,7 @@ type PullRequestRead = Readonly<{
 /** Undefined means there is no usable GitHub sign-in on this computer for the repository. */
 export async function readGithubPullRequestForAdmission(input: PullRequestRead): Promise<ScmPullRequestSummary | null | undefined> {
   const { signal } = input;
-  const { GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } = await import('@happier-dev/plugins-scm-github');
+  const { GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } = await import('@happier-dev/plugins-scm-github/daemon');
   signal?.throwIfAborted();
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
   try {
@@ -39,7 +39,7 @@ export async function readGithubPullRequestFromRuntime(
   { repository, number, signal }: PullRequestRead,
   runtime: Parameters<typeof createHostScmHostingProviderRuntimeServices>[0],
 ): Promise<ScmPullRequestSummary | null | undefined> {
-  const { GITHUB_SCM_HOSTING_PROVIDER_ID } = await import('@happier-dev/plugins-scm-github');
+  const { GITHUB_SCM_HOSTING_PROVIDER_ID } = await import('@happier-dev/plugins-scm-github/daemon');
   const services = createHostScmHostingProviderRuntimeServices(runtime);
   const registry = await services.resolveScmHostingProviderRegistry(signal ? { signal } : undefined);
   const detected = registry.detectRemote({ remoteName: null, remoteUrl: `${repository.deployment}/${repository.repository}` });

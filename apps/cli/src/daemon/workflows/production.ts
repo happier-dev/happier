@@ -2594,7 +2594,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent') {
         // The daemon starts without loading any plugin's code; only an event-started Run needs these.
         const { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead } =
-          await import('@happier-dev/plugins-scm-github');
+          await import('@happier-dev/plugins-scm-github/daemon');
         const payload = matchedOccurrence?.payload;
         const prPayload = isWorkflowJsonObject(payload) ? payload.pullRequest : undefined;
         const id = cause.evidence.eventRef.localId;

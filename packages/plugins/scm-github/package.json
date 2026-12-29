@@ -21,6 +21,11 @@
       "types": "./dist/githubManagedRepositoryWebhook.d.ts",
       "default": "./dist/githubManagedRepositoryWebhook.js"
     },
+    "./daemon": {
+      "happier-source": "./src/daemon.ts",
+      "types": "./dist/daemon.d.ts",
+      "default": "./dist/daemon.js"
+    },
     "./manifest": {
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",

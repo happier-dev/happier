@@ -3154,11 +3154,11 @@ function definePluginImplementation<
     let collectionMigrations: PluginAccountCollectionMigrationRuntimeProjection | undefined;
     const readDaemonDatabases = () => daemonDatabases ??= normalizePluginDaemonDatabaseRuntimeProjection(
         authorInput.daemonDatabases,
-        readManifest().contributes.daemonDatabases ?? [],
+        manifest?.contributes.daemonDatabases ?? DAEMON_DATABASES_ADAPTER.project(authorInput).daemonDatabases ?? [],
     );
     const readCollectionMigrations = () => collectionMigrations ??= normalizePluginAccountCollectionMigrationRuntimeProjection(
         projectPluginAccountCollectionMigrationRuntimeProjection(authorInput.accountCollections),
-        readManifest().contributes.accountCollections ?? [],
+        manifest?.contributes.accountCollections ?? ACCOUNT_COLLECTIONS_ADAPTER.project(authorInput).accountCollections ?? [],
     );
     const actionContracts = projectActionContracts(capturedInput.id, authorInput.actions) as DefinedPlugin<
         TPluginId,
