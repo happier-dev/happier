@@ -171,9 +171,10 @@ async function stopSessionOnOwningMachine(params: Readonly<{
         : { status: 'incomplete', reason: 'target_daemon_unavailable' };
     }
     const result = StopSessionResultSchema.safeParse(response);
-    return result.success
-      ? result.data
-      : { status: 'incomplete', reason: 'target_daemon_unavailable' };
+    if (result.success) return result.data;
+    const daemonRefusal = readActionFailureEnvelope(response, { treatReturnedErrorEnvelopeAsFailure: true });
+    if (daemonRefusal?.failureCause?.phase === 'rpc.admission.session_action_origin') return daemonRefusal;
+    return { status: 'incomplete', reason: 'target_daemon_unavailable' };
   } catch (error) {
     const failureCause = projectActionFailureCauseV1(error, 'stop.owner_rpc');
     const rpcErrorCode = readRpcErrorCode(error);
@@ -201,6 +202,17 @@ async function stopSessionOnOwningMachine(params: Readonly<{
       && error.details && 'reason' in error.details && error.details.reason === 'machine_offline') {
       return { status: 'incomplete', reason: 'target_daemon_unavailable', failureCause,
         effectAttempted: false, [MACHINE_STOP_NOT_SENT]: true };
+    }
+    if (rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
+      && failureCause.phase === 'rpc.admission.session_action_origin'
+      && isRpcError(error)) {
+      return {
+        ok: false,
+        errorCode: rpcErrorCode,
+        error: error.message,
+        failureCause,
+        ...('effectAttempted' in error && error.effectAttempted === false ? { effectAttempted: false } : {}),
+      };
     }
     if (rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
       || rpcErrorCode === RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED

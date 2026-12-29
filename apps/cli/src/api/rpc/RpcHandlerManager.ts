@@ -840,6 +840,13 @@ export class RpcHandlerManager {
             // Home spent the reviewed Session start when admitting this exact preflight.
             const homeAdmittedDirectoryPreflight = source === 'authenticated_home_socket'
                 && targetMethod === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+            const effectActionId = resolveMachineRpcExternalActionEffectV1(targetMethod, binding);
+            // Home admits Archive's Stop against the active Session placement. The
+            // Machine receiver keeps the Archive root and opens the stamped Session.
+            const stopAuthorization = source === 'authenticated_home_socket' && targetMethod === RPC_METHODS.STOP_SESSION
+                ? parseSocketRpcAuthorizationContext(request.authorization) : null;
+            const homeAdmittedArchiveStop = binding.actionId === 'session.archive' && effectActionId === 'session.stop'
+                && stopAuthorization?.kind === 'session.write' && stopAuthorization.authority === 'sessionOwner';
             return binding.machineId === this.scopePrefix && binding.machineId === this.localMachineId
                 && admission.machineId === binding.machineId && admission.installationId === binding.installationId
                 && admission.actorAccountId === binding.accountId && admission.custodianAccountId === binding.custodianAccountId
@@ -849,7 +856,7 @@ export class RpcHandlerManager {
                     : binding.target.kind === 'machine' && binding.target.machineId === binding.machineId)
                 && request.method === `${this.scopePrefix}:${this.readUnprefixedMethod(request.method)}`
                 && (homeAdmittedDirectoryPreflight
-                    || resolveMachineRpcExternalActionEffectV1(targetMethod, binding) === binding.actionId
+                    || homeAdmittedArchiveStop || effectActionId === binding.actionId
                     || isReviewScmPreparationEffectV1(binding.actionId, targetMethod))
                 && request.callerAuthority === expectedAuthority
                 && isDeepStrictEqual(binding.sessionActionOrigin, request.sessionActionOrigin);
@@ -924,7 +931,10 @@ export class RpcHandlerManager {
                 && !writerTargetInputAuthorizationMatchesRequest && !seedInputAuthorizationMatchesRequest
                 && !homeSessionActionRelay
                 && !isSessionActionRpcMethodV1(this.readUnprefixedMethod(request.method)))) {
-            return await deny('session_action_origin', { error: 'Invalid Session Action origin', errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            return await deny('session_action_origin', {
+                error: 'This computer could not match the Action to the Session turn it came from. Try again from that Session.',
+                errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            });
         }
         const parsedTransferRouting = request.transferRouting === undefined
             ? null : SessionTransferRoutingV1Schema.safeParse(request.transferRouting);

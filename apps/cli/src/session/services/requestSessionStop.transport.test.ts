@@ -1375,6 +1375,20 @@ describe('requestSessionStop machine transport', () => {
     });
   });
 
+  it.each(['plain', 'e2ee'] as const)('reports a daemon Session origin refusal from the %s Stop transport', async mode => {
+    const refusal = {
+      error: 'Invalid Session Action origin', errorCode: 'RPC_FORBIDDEN', effectAttempted: false,
+      failureCause: { phase: 'rpc.admission.session_action_origin', errorClass: 'UnknownThrownValue',
+        errorCode: 'RPC_FORBIDDEN', httpStatus: null },
+    };
+    boundary.stopAcknowledgement = { ok: true, result: refusal };
+    await expect(requestSessionStop({
+      stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId,
+      // The plaintext decoder returns the nested acknowledgement unchanged.
+      ...(mode === 'plain' ? { invokeMachineRpc: async () => refusal } : {}),
+    })).resolves.toMatchObject({ ok: false, ...refusal });
+  });
+
   const offlineDiagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
   const offlineAtAdmission = {
     ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', effectAttempted: false,

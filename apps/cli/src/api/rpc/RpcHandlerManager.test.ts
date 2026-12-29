@@ -2456,6 +2456,66 @@ describe('RpcHandlerManager.handleRequest (encrypted)', () => {
     });
   });
 
+  it.each([
+    ['session.archive', 'plain'],
+    ['session.archive', 'e2ee'],
+    ['session.stop', 'e2ee'],
+  ] as const)('delivers an admitted %s Stop phase on an active Session (%s)', async (actionId, encryptionMode) => {
+    const machineId = 'machine_1';
+    const sessionId = 'active-child';
+    const installationId = 'install-1';
+    const accountId = 'account-1';
+    const method = `${machineId}:${RPC_METHODS.STOP_SESSION}`;
+    const encryptionKey = new Uint8Array(32).fill(11);
+    const origin = { v: 1 as const, caller: { kind: 'session' as const, sessionId: 'parent', starterDepth: 0, turnDepth: 1 },
+      callerPermissionMode: 'default' as const, sourceTurnId: 'active-turn', requestId: 'original-request' };
+    const target = { kind: 'machine' as const, machineId };
+    const input = { sessionId };
+    const envelope = { v: 1 as const, requestId: origin.requestId, target, input };
+    const proof = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-token', binding: {
+      accountId, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home',
+      machineId, custodianAccountId: accountId, installationId, actionId, requestId: origin.requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+      sessionActionOrigin: origin, sessionActionSource: { machineId, installationId },
+    } });
+    const machine = {
+      machineId,
+      resolveCustodianAccountId: async () => accountId,
+      resolveInstallationId: () => installationId,
+      verifyMachineAdmission: async () => false,
+    };
+    const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId,
+      encryptionMode, encryptionKey, encryptionVariant: 'dataKey',
+      authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, machine, source), logger: () => {} });
+    const stopped: unknown[] = [];
+    rpc.registerHandler(RPC_METHODS.STOP_SESSION, request => {
+      stopped.push(request);
+      return Promise.resolve({ status: 'stopped' });
+    });
+    const encode = (payload: typeof input) => encryptionMode === 'e2ee' ? sealRpcRequest(encryptionKey, method, payload) : payload;
+    const read = async (result: { result: unknown }) => encryptionMode === 'e2ee'
+      ? openRpcResponse(encryptionKey, result.result) : result.result;
+    const request = { method, params: await encode(input), requestId: 'stop-relay',
+      authorization: { kind: 'session.write' as const, authority: 'sessionOwner' as const, sessionId },
+      transportResponseEnvelopeVersion: 1 as const,
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId, role: 'use' as const, encryptionMode },
+      callerAuthority: 'account_automation' as const, sessionActionOrigin: origin, callerInputAuthorization: proof };
+
+    expect(await read(await rpc.handleRequest(request, undefined, 'authenticated_home_socket'))).toEqual({ status: 'stopped' });
+    expect(await read(await rpc.handleRequest({ ...request, params: await encode({ sessionId: 'other-session' }) },
+      undefined, 'authenticated_home_socket'))).toMatchObject({
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      failureCause: { phase: 'rpc.admission.session_target' },
+    });
+    expect(await read(await rpc.handleRequest({ ...request, sessionActionOrigin: { ...origin, sourceTurnId: 'another-turn' } },
+      undefined, 'authenticated_home_socket'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    if (actionId === 'session.archive') {
+      expect(await read(await rpc.handleRequest({ ...request, authorization: undefined },
+        undefined, 'authenticated_home_socket'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    }
+    expect(stopped).toEqual([input]);
+  });
+
   it('rejects encrypted requests when the authorization hook rejects', async () => {
     const encryptionKey = new Uint8Array(32).fill(11);
     const rpc = new RpcHandlerManager({
