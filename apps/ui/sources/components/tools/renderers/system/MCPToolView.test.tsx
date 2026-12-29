@@ -213,7 +213,10 @@ describe('MCPToolView', () => {
         const { ThemeDevicePickerView } = await import('@/components/settings/appearance/themeProfiles/ThemeDevicePickerView');
         const { MCPToolView } = await import('./MCPToolView');
         const { createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
-        const { createFrontDoorActionExecute, requireActionSuccess } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { createFrontDoorActionExecute } = frontDoor;
+        // An assertion function needs a written type at its call.
+        const requireActionSuccess: typeof frontDoor.requireActionSuccess = frontDoor.requireActionSuccess;
         const { themeActionDocument } = await import('@/dev/testkit/harness/themeActionHarness');
         const { getThemeTryOnOwner } = await import('@/theme/profiles/themeTryOnRuntime');
         const homes = createHomeGovernanceHarness();
