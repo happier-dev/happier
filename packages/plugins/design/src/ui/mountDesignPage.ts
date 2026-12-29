@@ -868,6 +868,7 @@ export async function mountDesignPage(context: RenderContext) {
                         ...focusFrame(opened(), input.refinementNote.frameId),
                         initialSelection: { frameId: input.refinementNote.frameId, layerId: input.refinementNote.nodeId },
                     } : frameId ? focusFrame(opened(), frameId) : {}),
+                    ...(panelRunId && frameId && revision && !frozen && !input.refinement ? { panelMarkupFrameId: frameId } : {}),
                     ...(!frozen && (signedInLink || !opening.canEdit) ? {
                         onDuplicate: () => duplicateSavedDesign(opened(), signal),
                     } : {}),

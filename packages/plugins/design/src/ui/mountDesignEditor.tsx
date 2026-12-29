@@ -112,15 +112,16 @@ import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
-import { designFeedbackDraftKey } from './editor/designMarkupDrafts.js';
+import { designFeedbackDraftKey, designMarkupDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
-import { designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
+import { designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
+import { sendDesignMarkup } from './editor/designMarkupHandoff.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import { DesignBulkOutputRowsSchema } from '../actions/designRepoContracts.js';
 import {
-  DESIGN_WORK_CONTEXT_KIND, designFormatRows, designMarkupHandoff, designPanelFrames, designSelectionAttachment, designUiContext, designPanelStartInput, designToggledViewports,
+  DESIGN_WORK_CONTEXT_KIND, designFormatRows, designPanelFrames, designSelectionAttachment, designUiContext, designPanelStartInput, designToggledViewports,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignPanelProject, type DesignViewportsChange,
 } from './designWorkIntents.js';
 import { designPanelNewSessionPrompt } from '../artifacts/designExplore.js';
@@ -269,7 +270,7 @@ export type DesignEditorMountInput = Readonly<{
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   appearance?: 'light' | 'dark';
-  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialFeedback' | 'initialTool' | 'onRegenerate' | 'onSelectParts' | 'onBack' | 'backLabel' | 'onDuplicate'>;
+  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialFeedback' | 'initialTool' | 'onRegenerate' | 'onSelectParts' | 'onBack' | 'backLabel' | 'onDuplicate' | 'panelMarkupFrameId'>;
   /** Check Refine against the full revision rendered by this editor. */
   onRefine?(displayedRevision: ArtifactRevisionV1): Promise<void>;
   onRefineNote?(displayedRevision: ArtifactRevisionV1, note: DesignRefinementNote): Promise<void>;
@@ -382,9 +383,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   const workRef = repo?.ref ?? artifactBasis().ref;
   const recordId = artifact?.ref.artifactId ?? (repo ? JSON.stringify([repo.ref.machineId, repo.ref.workspaceId, repo.ref.path]) : '');
-  const pinnedDraft = input.readOnly && artifact ? [artifact.revision.headerVersion, artifact.revision.bodyVersion] : [];
   const markupDraftDevice = draftDevice && !input.frozenPreview && (artifact || !input.readOnly)
-    ? { request: draftDevice, key: `designMarkup:${JSON.stringify([input.serverId, artifact ? 'artifact' : 'repo', recordId, ...pinnedDraft])}` }
+    ? { request: draftDevice, key: designMarkupDraftKey(input.serverId, artifact ? 'artifact' : 'repo', recordId, input.readOnly ? artifact?.revision : undefined) }
     : undefined;
   const waitingEdits = createDesignWaitingEdits(artifact && draftDevice && !input.frozenPreview && !input.readOnly
     ? { request: draftDevice, key: `designWaitingEdits:${JSON.stringify([input.serverId, artifact.ref.artifactId])}` } : undefined);
@@ -3463,16 +3463,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.signal.throwIfAborted();
     const redesignSessionId = input.sessionId
       ?? DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined).redesignSessionId;
-    const handoff = designMarkupHandoff({ title: saved.title, artifactId: recordId, reference: workRef, note, strokes, image, redesignSessionId });
-    let result: DesignHandoff;
-    try {
-      result = readDesignHandoff(await input.executeAction(handoff.actionId, handoff.input, options));
-    } catch (error) {
-      result = await presentDesignMarkupFailure(input.hostApi, error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.'), input.signal, input.presentFailure);
-      if (root && !input.signal.aborted) input.onStatus(result.outcome);
-      return result;
-    }
-    const presented = await presentDesignHandoff(input.hostApi, result, input.signal);
+    const presented = await sendDesignMarkup(input.executeAction, input.hostApi,
+      { title: saved.title, artifactId: recordId, reference: workRef, note, strokes, image, redesignSessionId }, input.signal, input.presentFailure);
     if (root && !input.signal.aborted) input.onStatus(presented.outcome);
     return presented;
   }

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema, isPluginActionApprovalRequestCreated,
   prepareCanvasDiscussionMutationV1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type CanvasDiscussionNoteV1 } from '@happier-dev/plugin-sdk/actions';
@@ -11,13 +11,14 @@ import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import type { DesignRepoRef, DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover, designCommentInputText,
-  type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult } from './editor/designCollaboration.js';
+  type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult, type DesignTellDrawing } from './editor/designCollaboration.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DesignIcon } from './editor/designIcons.js';
-import { designFeedbackDraftKey, designFeedbackDraftTarget } from './editor/designMarkupDrafts.js';
-import { designLayerName } from './editor/designWorkProjection.js';
+import { designFeedbackDraftKey, designFeedbackDraftTarget, designMarkupDraftKey, designPanelMarkupScene, readDesignMarkupDraft, recordDesignMarkupHandoff, type DesignDraftDevice } from './editor/designMarkupDrafts.js';
+import { captureDesignMarkup, sendDesignMarkup, type SavedMarkupScene } from './editor/designMarkupHandoff.js';
+import { designFramePlacements, designLayerName } from './editor/designWorkProjection.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
-import { failureText, presentDesignHandoff, readDesignHandoff, type PresentDesignFailure } from './designMessages.js';
+import { errorMessage, failureText, presentDesignHandoff, readDesignHandoff, type PresentDesignFailure } from './designMessages.js';
 import { designSelectionAttachment, designUiContext } from './designWorkIntents.js';
 import { say } from './designText.js';
 
@@ -91,6 +92,7 @@ export type DesignFeedbackSubject = Readonly<{
   frameId: string;
   title: string;
   work: DesignWorkV1;
+  rasterMedia?: SavedMarkupScene['rasterMedia'];
   storageMode?: 'plain' | 'e2ee';
 }>;
 
@@ -111,6 +113,33 @@ export function DesignFeedbackSheet(props: Readonly<{
 }>) {
   const { subject, signal } = props;
   const { hostApi } = props.presentation;
+  const [drawing, setDrawing] = useState<undefined | 'loading' | { error: string } | {
+    image: Awaited<ReturnType<typeof captureDesignMarkup>>;
+    draft: Awaited<ReturnType<typeof readDesignMarkupDraft>>;
+    device: DesignDraftDevice;
+    scene: string;
+    saveFailed?: boolean;
+  }>(() => subject && typeof hostApi.deviceState === 'function' ? 'loading' : undefined);
+  useEffect(() => {
+    if (!subject || typeof hostApi.deviceState !== 'function') return;
+    let closed = false;
+    const { frameId, ref, revision, work, title, rasterMedia } = subject;
+    const device = { request: hostApi.deviceState.bind(hostApi), key: designMarkupDraftKey(ref.serverId, 'artifact', ref.artifactId, revision) };
+    const scene = designPanelMarkupScene(frameId);
+    async function loadDrawing() {
+      const draft = await readDesignMarkupDraft(device, scene);
+      if (closed || signal.aborted) return;
+      if (!draft.strokes.length) { setDrawing(undefined); return; }
+      const image = await captureDesignMarkup(document, { work, title, revision: revision.bodyVersion, rasterMedia },
+        designFramePlacements(work, frameId), draft.strokes, draft.view ?? { modeOverride: null });
+      if (!closed && !signal.aborted) setDrawing({ draft, image, device, scene });
+    }
+    void loadDrawing().catch(error => {
+      if (!closed && !signal.aborted) setDrawing({ error: errorMessage(error,
+        say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) });
+    });
+    return () => { closed = true; };
+  }, [hostApi, subject, signal]);
   const draftRequest = useMemo(() => hostApi.deviceState?.bind(hostApi), [hostApi]);
   const prepared = useRef<{ key: string; action: ReturnType<typeof prepareDesignComment> }>(undefined);
   const [posted, setPosted] = useState<{ tone: 'failed' | 'waiting'; text: string }>();
@@ -120,9 +149,28 @@ export function DesignFeedbackSheet(props: Readonly<{
   const target = designCanvasNodeRef(subject.work, subject, { frameId: subject.frameId, nodeId: rootId });
   const where = subject.title.trim() || say('plugin.design.name', 'Design');
   const close = () => { setPosted(undefined); props.onClose(); };
+  const removeDrawing = () => setDrawing(undefined);
+  const tellDrawing: DesignTellDrawing | undefined = drawing === 'loading' ? { kind: 'loading' }
+    : drawing && ('image' in drawing
+      ? { kind: 'ready', pngBase64: drawing.image.pngBase64, note: drawing.draft.note,
+        waitingForApproval: Boolean(drawing.draft.approvalPending), saveFailed: drawing.saveFailed, onRemove: removeDrawing }
+      : { kind: 'failed', message: drawing.error, onRemove: removeDrawing });
   async function tell(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult> {
     const note = designCommentInputText(draft).trim();
-    if (!note || !subject) return { accepted: false };
+    if (!subject) return { accepted: false };
+    if (drawing && drawing !== 'loading' && 'image' in drawing) {
+      const handoff = await sendDesignMarkup(props.executeAction, hostApi, {
+        title: where, artifactId: subject.ref.artifactId, reference: { ...subject.ref, kind: 'artifact' },
+        note: [drawing.draft.note.trim(), note].filter(Boolean).join('\n\n'), strokes: drawing.draft.strokes, image: drawing.image,
+        redesignSessionId: props.sessionId,
+      }, signal, props.presentFailure);
+      if (handoff.approvalPending) {
+        const saved = await recordDesignMarkupHandoff(drawing.device, drawing.scene, handoff).catch(() => undefined);
+        setDrawing({ ...drawing, draft: { ...drawing.draft, approvalPending: handoff.approvalPending }, saveFailed: saved?.status !== 'ready' });
+      }
+      return { accepted: false, handoff };
+    }
+    if (!note) return { accepted: false };
     try {
       const result = await tellDesignAgent(props.executeAction, { serverId: subject.ref.serverId, sessionId: props.sessionId,
         title: where, work: subject.work, target, note }, { signal });
@@ -161,7 +209,7 @@ export function DesignFeedbackSheet(props: Readonly<{
             expressionHost={props.presentation.expressionHost}
             itemEncryptionMode={subject.storageMode} accountEncryptionMode={props.presentation.surface.accountEncryptionMode}
             draftDevice={draftRequest && designFeedbackDraftTarget({ request: draftRequest, key: designFeedbackDraftKey(subject.ref) }, target, null)}
-            readCommentTarget={() => target} onAskAgent={tell} onReply={comment} onCommentSettled={close} onClose={close} />
+            readCommentTarget={() => target} onAskAgent={tell} tellDrawing={tellDrawing} onReply={comment} onCommentSettled={close} onClose={close} />
           {posted ? <div className="dce-thread sheet"><p className={`tell ${posted.tone}`} role={posted.tone === 'failed' ? 'alert' : 'status'}>
             <DesignIcon name="alert" size={13} /><span>{posted.text}</span></p></div> : null}
         </div>

@@ -2634,6 +2634,201 @@ describe('Design Panel journeys from the mounted card', () => {
         }
     });
 
+    it.each([
+        { width: 1440, scenario: 'unsent' }, { width: 390, scenario: 'unsent' },
+        { width: 1440, scenario: 'approval from Details' }, { width: 390, scenario: 'approval from Details' },
+        { width: 1440, scenario: 'approval from the card' }, { width: 390, scenario: 'approval from the card' },
+    ])('carries a drawing through card feedback at $width px ($scenario)', async ({ width, scenario }) => {
+        const originalWidth = window.innerWidth;
+        window.innerWidth = width;
+        onTestFinished(() => { window.innerWidth = originalWidth; });
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        const source = pinned('destination');
+        const variants = [{ index: 0, status: 'completed', results: { variant: {
+            variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+        } } }];
+        type Json = import('@happier-dev/plugin-sdk').JsonValue;
+        const values = new Map<string, Json>();
+        const openSurface = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['openSurface']>();
+        const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+        const png = Uint8Array.from(atob(pngBase64), character => character.charCodeAt(0));
+        const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
+        const previousDecode = image.decode;
+        image.decode = async () => undefined;
+        const drawn: HTMLImageElement[] = [];
+        const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            fillRect() {}, drawImage(image: HTMLImageElement) { drawn.push(image); },
+        } as unknown as CanvasRenderingContext2D);
+        const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(done => {
+            done(Object.assign(new Blob([png], { type: 'image/png' }), { arrayBuffer: async () => png.buffer }));
+        });
+        onTestFinished(() => { image.decode = previousDecode; canvas.mockRestore(); encode.mockRestore(); });
+        const staged: unknown[] = [];
+        let refused = true;
+        const approvalResult = Promise.withResolvers<{ bytes: Uint8Array }>();
+        const approvalId = 'drawing-approval';
+        let pendingRequests = 0;
+        const hostApi: Partial<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi> = {
+            openSurface,
+            async deviceState(request) {
+                if (request.operation === 'write') values.set(request.key, structuredClone(request.value));
+                if (request.operation === 'update') {
+                    const value = values.get(request.key) as Record<string, Json> | undefined;
+                    const next = { ...(value ?? request.initial), ...request.set };
+                    if (request.append) {
+                        const { field, items } = request.append;
+                        const prior = next[field];
+                        next[field] = [...(Array.isArray(prior) ? prior : []), ...items];
+                    }
+                    values.set(request.key, structuredClone(next));
+                }
+                return { status: 'ready', value: values.get(request.key) ?? null };
+            },
+            async readResource(resource) {
+                if (typeof resource === 'object' && 'hostRead' in resource && resource.hostRead === 'approval.result'
+                    && resource.input.artifactId === approvalId && resource.input.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+                    return approvalResult.promise;
+                }
+                throw new Error('Unexpected Resource in this journey');
+            },
+            async watchResource() { return { dispose() {} }; },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
+                if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+                    const request = SessionInputHandoffInputV1Schema.parse(input);
+                    if (request.input.mediaSource) {
+                        if (scenario !== 'unsent') {
+                            pendingRequests += 1;
+                            return { kind: 'approval_request_created', artifactId: approvalId, actionId: id };
+                        }
+                        return runSessionInputHandoffV1(request, {
+                            send: async () => { throw new Error('Draw stages media in a composer.'); },
+                            prepareMedia: async media => refused
+                                ? { ok: false, errorCode: 'permission_denied', error: 'Choose a writable Session.' }
+                                : { receipt: media },
+                            compose: async (session, content, _signal, media) => {
+                                staged.push({ session, content, media });
+                                return { ok: true, result: 'composed' };
+                            },
+                        }, { resolvedSession: targetSession });
+                    }
+                }
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        };
+        const surface = createSurfaceContextFixture({ reducedMotion: true });
+        const card = await mountJourney(runId, hostApi, undefined, surface);
+        await card.click('Open in Details');
+        const launch = openSurface.mock.lastCall?.[1];
+        const details = await mountJourney(runId, hostApi, launch, surface);
+        await details.click('Draw');
+        const markup = details.element.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
+        Object.defineProperty(markup, 'setPointerCapture', { value: () => {} });
+        const camera = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/u.exec(markup.querySelector('g')!.getAttribute('transform')!)!;
+        const [, tx, ty, zoom] = camera.map(Number);
+        await act(async () => {
+            for (const [type, x, y] of [['pointerdown', 10, 20], ['pointermove', 80, 60], ['pointerup', 80, 60]] as const) {
+                const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: tx! + x * zoom!, clientY: ty! + y * zoom! });
+                Object.defineProperty(event, 'pointerId', { value: 1 });
+                markup.dispatchEvent(event);
+            }
+        });
+        await act(async () => {
+            const note = details.element.querySelector<HTMLInputElement>('.dce-markbar input')!;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(note, 'Give this more room');
+            note.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        if (scenario === 'approval from Details') {
+            await details.click('Tell the agent');
+            expect(details.element.querySelector('.dce-markbar [role="status"]')?.textContent)
+                .toBe('Waiting for approval before it is sent.');
+        }
+        await act(async () => details.close());
+        expect(staged).toEqual([]);
+
+        const feedback = async () => { await card.click('More'); await card.click('Feedback'); };
+        const preview = () => card.element.querySelector('img[alt="Drawing"]');
+        await feedback();
+        expect(preview()?.getAttribute('src')).toBe('data:image/png;base64,' + pngBase64);
+        expect(decodeURIComponent(drawn[0]!.src)).toContain('stroke-linecap="round"');
+        expect(card.element.textContent).toContain('Give this more room');
+
+        const sendButton = () => card.element.querySelector<HTMLButtonElement>('button[aria-label="Send"]');
+        const expectCardWaiting = () => {
+            expect(sendButton()?.disabled).toBe(true);
+            expect(card.element.querySelector('.dce-thread [role="status"]')?.textContent)
+                .toBe('Waiting for approval before it is sent.');
+            expect(preview()).toBeTruthy();
+        };
+        if (scenario === 'approval from Details') {
+            expectCardWaiting();
+            expect(pendingRequests).toBe(1);
+            return;
+        }
+        if (scenario === 'approval from the card') {
+            await card.click('Send');
+            const reopened = await mountJourney(runId, hostApi, launch, surface);
+            expect(reopened.element.querySelector('.dce-markbar [role="status"]')?.textContent)
+                .toBe('Waiting for approval before it is sent.');
+            expect(reopened.element.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
+            expectCardWaiting();
+            await card.click('Cancel');
+
+            await act(async () => approvalResult.resolve({ bytes: new TextEncoder().encode(JSON.stringify({
+                settled: true, result: { ok: false, errorCode: 'approval_rejected', error: 'Approval was declined.' },
+            })) }));
+            expect(reopened.element.querySelector('.dce-markbar [role="alert"]')?.textContent).toBe('Approval was declined.');
+            expect(reopened.element.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
+            expect(reopened.element.querySelector('.dce-markbar [role="status"]')).toBeNull();
+
+            await feedback();
+            expect(preview()).toBeTruthy();
+            expect(sendButton()?.disabled).toBe(false);
+            expect(pendingRequests).toBe(1);
+            return;
+        }
+
+        await card.click('Comment on design');
+        expect(preview()).toBeNull();
+        await card.click('Tell the agent');
+        expect(preview()).toBeTruthy();
+        await card.click('Send');
+        expect(card.element.querySelector('[role="alert"]')?.textContent).toContain('Choose a writable Session.');
+        expect(preview()).toBeTruthy();
+        expect(card.element.textContent).toContain('Give this more room');
+        refused = false;
+        await card.click('Send');
+        expect(staged).toEqual([expect.objectContaining({ session: targetSession,
+            content: expect.objectContaining({ text: expect.stringContaining('Give this more room'),
+                mediaSource: expect.objectContaining({ pngBase64 }) }),
+        })]);
+        expect(native.sends).toHaveLength(0);
+        expect(card.element.textContent).toContain('Ready in the composer');
+        await card.click('Remove Drawing');
+        expect(preview()).toBeNull();
+        expect(card.element.querySelector<HTMLButtonElement>('button[aria-label="Send"]')?.disabled).toBe(true);
+        await card.click('Cancel');
+        await feedback();
+        expect(preview()).toBeTruthy();
+
+        await card.click('Cancel');
+        const reopened = await mountJourney(runId, hostApi, launch, surface);
+        expect(reopened.element.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
+
+        native.advance(source.ref.artifactId, work('New revision'));
+        const revision = native.revisions.get(source.ref.artifactId)!;
+        await designDisplayedRevision(hostApi).write(source.ref, revision, { signal: new AbortController().signal });
+        await feedback();
+        expect(preview()).toBeNull();
+        expect(card.element.textContent).not.toContain('Give this more room');
+
+        await reopened.click('Clear');
+        expect(reopened.element.querySelector('.dce-markbar')).toBeNull();
+    });
+
     it('tells the agent about the whole design from the card menu without starting a round', async () => {
         const native = await createDesignMixFixture({ targetSession });
         onTestFinished(native.dispose);

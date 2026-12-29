@@ -2,7 +2,7 @@ import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreated
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { SessionInputHandoffResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
+import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { z } from 'zod/v4';
 
@@ -14,6 +14,19 @@ export type DesignDraftDevice = Readonly<{
   request: NonNullable<PluginUiHostApi['deviceState']>;
   key: string;
 }>;
+
+export function designMarkupDraftKey(serverId: string, kind: 'artifact' | 'repo', recordId: string, revision?: ArtifactRevisionV1): string {
+  return `designMarkup:${JSON.stringify([serverId, kind, recordId, ...(revision ? [revision.headerVersion, revision.bodyVersion] : [])])}`;
+}
+
+/** The focused frame in Panel Details and its card are the same pinned drawing surface. */
+export function designPanelMarkupScene(frameId: string): string {
+  return JSON.stringify([frameId]);
+}
+
+function markupKey(device: DesignDraftDevice, scene: string): string {
+  return `${device.key}:${scene}`;
+}
 
 export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref']): string {
   return `designFeedback:${JSON.stringify([ref.serverId, ref.artifactId])}`;
@@ -32,9 +45,15 @@ export function designFeedbackDraftTarget(
   return { request: device.request, key: keyForThread(openingThreadId), keyForThread };
 }
 
+const MarkupViewSchema = z.object({
+  modeOverride: z.string().nullable(),
+  appearance: z.enum(['light', 'dark']).optional(),
+});
+
 const MarkupDraftSchema = z.object({
   strokes: z.array(z.object({ points: z.array(z.tuple([z.number(), z.number()])), width: z.number().positive(), color: z.string().optional() })),
   note: z.string(),
+  view: MarkupViewSchema.nullable().optional(),
   failure: z.union([z.string(), z.object({
     message: z.string(),
     cause: z.custom<NonNullable<DesignHandoff['failure']>>(cause =>
@@ -46,17 +65,49 @@ const MarkupDraftSchema = z.object({
 type MarkupDraft = Readonly<{
   strokes: readonly DesignMarkupStroke[];
   note: string;
+  view: z.infer<typeof MarkupViewSchema> | null;
   failure: string | Readonly<{ message: string; cause: NonNullable<DesignHandoff['failure']> }> | null;
   approvalPending: ActionApprovalRequestCreatedResult | null;
 }>;
-const EMPTY = { strokes: [], note: '', failure: null, approvalPending: null } satisfies MarkupDraft;
+const EMPTY = { strokes: [], note: '', view: null, failure: null, approvalPending: null } satisfies MarkupDraft;
 
-type MarkupEdit = 'clear' | Readonly<{ stroke: DesignMarkupStroke }>
+type MarkupEdit = 'clear' | Readonly<{ stroke: DesignMarkupStroke; view?: MarkupDraft['view'] }>
   | Readonly<{ set: Partial<Omit<MarkupDraft, 'strokes'>> }>;
 
 function applyEdit(draft: MarkupDraft, edit: MarkupEdit): MarkupDraft {
   if (edit === 'clear') return EMPTY;
-  return 'stroke' in edit ? { ...draft, strokes: [...draft.strokes, edit.stroke] } : { ...draft, ...edit.set };
+  return 'stroke' in edit ? { ...draft, strokes: [...draft.strokes, edit.stroke], view: edit.view ?? draft.view } : { ...draft, ...edit.set };
+}
+
+function persistMarkupEdit(device: DesignDraftDevice, scene: string, edit: MarkupEdit) {
+  const mutation = edit === 'clear' ? { set: EMPTY } : 'stroke' in edit ? {
+    ...(edit.view ? { set: { view: projectNativeJsonValueForTransport(edit.view) } } : {}),
+    append: { field: 'strokes', items: [{ points: edit.stroke.points.map(point => [...point]), width: edit.stroke.width,
+      ...(edit.stroke.color === undefined ? {} : { color: edit.stroke.color }) }] },
+  } : { set: projectNativeJsonValueForTransport(edit.set) as Record<string, JsonValue> };
+  return device.request({ operation: 'update', scope: 'plugin', key: markupKey(device, scene), initial: EMPTY, ...mutation });
+}
+
+function markupHandoffEdit(result: DesignHandoff): MarkupEdit {
+  return { set: { approvalPending: result.approvalPending ?? null,
+    failure: result.delivered || result.approvalPending ? null
+      : result.failure ? { cause: result.failure, message: result.outcome } : result.outcome } };
+}
+
+export function recordDesignMarkupHandoff(device: DesignDraftDevice, scene: string, result: DesignHandoff) {
+  return persistMarkupEdit(device, scene, markupHandoffEdit(result));
+}
+
+export async function readDesignMarkupDraft(device: DesignDraftDevice, scene: string): Promise<MarkupDraft> {
+  const result = await device.request({ operation: 'read', scope: 'plugin', key: markupKey(device, scene) });
+  if (result.status !== 'ready') throw new Error(say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.'));
+  const stored = MarkupDraftSchema.safeParse(result.value);
+  if (!stored.success) return EMPTY;
+  const { approvalPending, ...draft } = stored.data;
+  return { ...draft, view: draft.view ?? null, approvalPending: typeof approvalPending === 'object' ? approvalPending : null,
+    // Earlier drafts recorded a lock without its Ask identity. Retain the
+    // marks and give the person a safe recovery with an Inbox check.
+    failure: approvalPending === true ? say('plugins.design.ui.checkInboxForTheEarlier', 'Check Inbox for the earlier request before retrying.') : draft.failure };
 }
 
 /** The in-view projection of the plugin's device draft. Only a completed stroke is persisted. */
@@ -65,7 +116,6 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
   const scenes = new Map<string, SceneDraft>();
   const listeners = new Set<() => void>();
   const changed = () => listeners.forEach(listener => listener());
-  const keyOf = (scene: string) => `${device?.key}:${scene}`;
 
   function open(scene: string): SceneDraft {
     const seen = scenes.get(scene);
@@ -79,15 +129,7 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
         entry.duringRead = undefined;
         changed();
       };
-      void device.request({ operation: 'read', scope: 'plugin', key: keyOf(scene) }).then(result => {
-        const stored = MarkupDraftSchema.safeParse(result.status === 'ready' ? result.value : null);
-        if (!stored.success) { finish(EMPTY); return; }
-        const { approvalPending, ...draft } = stored.data;
-        finish({ ...draft, approvalPending: typeof approvalPending === 'object' ? approvalPending : null,
-          // Earlier drafts recorded a lock without its Ask identity. Retain the
-          // marks and give the person a safe recovery with an Inbox check.
-          failure: approvalPending === true ? say('plugins.design.ui.checkInboxForTheEarlier', 'Check Inbox for the earlier request before retrying.') : draft.failure });
-      }, () => finish(EMPTY));
+      void readDesignMarkupDraft(device, scene).then(finish, () => finish(EMPTY));
     }
     return entry;
   }
@@ -98,11 +140,7 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
     entry.value = applyEdit(entry.value, edit);
     changed();
     if (!device) return;
-    const mutation = edit === 'clear' ? { set: EMPTY } : 'stroke' in edit ? {
-      append: { field: 'strokes', items: [{ points: edit.stroke.points.map(point => [...point]), width: edit.stroke.width,
-        ...(edit.stroke.color === undefined ? {} : { color: edit.stroke.color }) }] },
-    } : { set: projectNativeJsonValueForTransport(edit.set) as Record<string, JsonValue> };
-    void device.request({ operation: 'update', scope: 'plugin', key: keyOf(scene), initial: EMPTY, ...mutation }).then(result => {
+    void persistMarkupEdit(device, scene, edit).then(result => {
       if (result.status !== 'ready') onSaveFailure();
     }, onSaveFailure);
   }
@@ -115,9 +153,7 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
       return () => { listeners.delete(listener); };
     },
     recordHandoff(scene: string, result: DesignHandoff) {
-      editDraft(scene, { set: { approvalPending: result.approvalPending ?? null,
-        failure: result.delivered || result.approvalPending ? null
-          : result.failure ? { cause: result.failure, message: result.outcome } : result.outcome } });
+      editDraft(scene, markupHandoffEdit(result));
     },
     recordObservationFailure(scene: string, cause?: DesignHandoff['failure'], outcome?: string) {
       const message = outcome && outcome !== DESIGN_MARKUP_APPROVAL_INBOX

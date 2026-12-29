@@ -34,7 +34,7 @@ import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.
 import type { DesignMixPart } from './editor/designNavigation.js';
 import { designFailureWords, errorMessage, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
 import { designMixDraftSaveFailure, type DesignPanelMixDraft } from './designPanelMixDraft.js';
-import { DesignFeedbackSheet } from './designFeedback.js';
+import { DesignFeedbackSheet, type DesignFeedbackSubject } from './designFeedback.js';
 import type { DesignArtifactEditorOpened } from './mountDesignEditor.js';
 import { say } from './designText.js';
 
@@ -311,7 +311,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const [refusal, setRefusal] = useState<{ part: string; reason: string; onRemove: () => void }>();
     const [stale, setStale] = useState<{ candidate: DesignPanelCandidateSelection; run: OpenLatest }>();
     const [improving, setImproving] = useState<DesignImproveSetup>();
-    const [feedbackOn, setFeedbackOn] = useState<DesignPanelCandidateSelection>();
+    const [feedbackOn, setFeedbackOn] = useState<DesignFeedbackSubject>();
     // The models are read the first time Keep improving opens, then kept for every later opening of it on this card.
     const [wantsModels, setWantsModels] = useState(false);
     const models = useDesignPanelEngines(wantsModels ? listEngines : undefined);
@@ -576,7 +576,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             onFeedbackPart={input.onFeedbackPart && canPick ? (id, part, audience) => {
                 actOnPart(find(id), part, (candidate, pinned) => input.onFeedbackPart?.(candidate, pinned, audience));
             } : undefined}
-            onFeedback={input.feedbackPresentation && canPick ? id => { void actOn(find(id), candidate => setFeedbackOn(candidate)); } : undefined}
+            onFeedback={input.feedbackPresentation && canPick ? id => { void actOn(find(id), ({ ref, frameId, opened }) => {
+                setFeedbackOn({ ref: { serverId: ref.serverId, artifactId: ref.artifactId }, revision: ref.revision, frameId, title: opened.title,
+                    work: designWorkWithEffectiveViewports(opened.work, opened.breakpointProjection), rasterMedia: opened.media, storageMode: opened.storageMode });
+            }); } : undefined}
             onLockPart={input.onRefine && canPick ? (id, part, locked) => { actOnPart(find(id), part, (candidate, pinned) => refine(candidate, { part: pinned, locked })); } : undefined}
             onShowDrawn={input.onShowDrawn ? (id, drawn) => {
                 void actOn(find(id), async candidate => {
@@ -642,8 +645,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             notice={panelNotice(failure, draftNotice ?? notice, observationFailure?.reload ? observationFailure : focusedReviewFailure ?? observationFailure, reviewFailure)} />
         <DesignImproveSheetHost setup={improving} models={models} onClose={() => setImproving(undefined)} />
         {input.feedbackPresentation && feedbackOn ? <DesignFeedbackSheet presentation={input.feedbackPresentation} sessionId={input.session.sessionId}
-            subject={{ ref: { serverId: feedbackOn.ref.serverId, artifactId: feedbackOn.ref.artifactId }, revision: feedbackOn.ref.revision, frameId: feedbackOn.frameId,
-                title: feedbackOn.opened.title, work: feedbackOn.opened.work, storageMode: feedbackOn.opened.storageMode }}
+            subject={feedbackOn}
             executeAction={input.executeAction} signal={input.signal} onPosted={() => readComments(feedbackOn.ref)} onClose={() => setFeedbackOn(undefined)}
             {...(input.presentFailure ? { presentFailure: input.presentFailure } : {})} /> : null}
     </div>;

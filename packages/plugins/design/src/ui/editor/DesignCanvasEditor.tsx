@@ -29,7 +29,6 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_WORK_CONTEXT_KIND, type DesignMarkupImage } from '../designWorkIntents.js';
 import type { DesignHandoff, DesignMarkupApprovalObservation } from '../designMessages.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -85,14 +84,15 @@ import {
   type DesignMediaSourceIntakeItem,
   type DesignSvgImportMode,
 } from '../../artifacts/designMediaImport.js';
-import { rasterizeMountedDesignFrame, rasterizeMountedDesignMarkup } from '../../render/mountedDesignRender.js';
+import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
-import { createDesignMarkupDrafts, designFeedbackDraftTarget, type DesignDraftDevice } from './designMarkupDrafts.js';
+import { createDesignMarkupDrafts, designFeedbackDraftTarget, designPanelMarkupScene, type DesignDraftDevice } from './designMarkupDrafts.js';
+import { captureDesignMarkup, type SavedMarkupScene } from './designMarkupHandoff.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
 import { DesignLayerRowMenu, type DesignLayerRowActions } from './DesignLayerRowMenu.js';
 import { designLibrarySelection } from './designLibraryPlacements.js';
@@ -201,14 +201,6 @@ export type DesignEditorAgent = Readonly<{
 
 export type DesignChipAnchor = Readonly<{ x: number; y: number; width: number; height: number }>;
 
-type SavedMarkupScene = Readonly<{
-  work: DesignWorkV1;
-  repoTokenModes?: readonly DesignTokenModeV1[];
-  rasterMedia?: Pick<Parameters<typeof rasterizeMountedDesignFrame>[1], 'assets' | 'fontFaces'>;
-  title: string;
-  revision: DesignMarkupImage['revision'];
-}>;
-
 export type DesignCanvasEditorProps = Readonly<{
   work: DesignWorkV1;
   repoTokenModes?: readonly DesignTokenModeV1[];
@@ -265,6 +257,7 @@ export type DesignCanvasEditorProps = Readonly<{
   initialFeedback?: Readonly<{ frameId: string; layerId: string; audience: 'agent' | 'discussion' }>;
   /** Markup drawn on the design, in design pixels, with the person's note. */
   markupDraftDevice?: DesignDraftDevice;
+  panelMarkupFrameId?: string;
   onSettleMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) => Promise<DesignMarkupApprovalObservation>;
   onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string,
     capture: (scene: SavedMarkupScene) => Promise<DesignMarkupImage>) => Promise<DesignHandoff>;
@@ -776,10 +769,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   // Frame edits within that scene do not strand its marks under a different placement list.
   const modeFrameId = playing ? playFrameId : activeFrameId ?? placements[0]?.frameId;
   const modeId = modeForFrame(modeFrameId ? work.frames[modeFrameId]?.modeId : undefined) ?? null;
-  const markupScene = JSON.stringify([pageId, playing ? playFrameId : nodeId ?? pageId, modeForFrame()]);
+  const panelMarkupFrame = !playing && nodeId === props.panelMarkupFrameId ? props.panelMarkupFrameId : undefined;
+  const markupScene = panelMarkupFrame
+    ? designPanelMarkupScene(panelMarkupFrame)
+    : JSON.stringify([pageId, playing ? playFrameId : nodeId ?? pageId, modeForFrame()]);
   useEffect(() => { markupDrafts.open(markupScene); }, [markupDrafts, markupScene]);
   const readMarkup = useCallback(() => markupDrafts.get(markupScene), [markupDrafts, markupScene]);
-  const { strokes, note: markNote, failure: markupFailure, approvalPending: markupApprovalPending } =
+  const { strokes, note: markNote, view: markView, failure: markupFailure, approvalPending: markupApprovalPending } =
     useSyncExternalStore(markupDrafts.subscribe, readMarkup, readMarkup);
   const settleMarkupApproval = props.onSettleMarkupApproval;
   useEffect(() => {
@@ -795,7 +791,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     });
     return () => observer.abort();
   }, [markupApprovalPending, markupDrafts, markupScene, settleMarkupApproval]);
-  const addStroke = useCallback((stroke: DesignMarkupStroke) => markupDrafts.edit(markupScene, { stroke }), [markupDrafts, markupScene]);
+  const addStroke = useCallback((stroke: DesignMarkupStroke) => markupDrafts.edit(markupScene, {
+    stroke,
+    ...(panelMarkupFrame ? { view: { modeOverride, appearance: props.appearance } } : {}),
+  }), [markupDrafts, markupScene, modeOverride, panelMarkupFrame, props.appearance]);
   const viewPage = useCallback((nextPageId: string) => {
     setPageId(nextPageId);
     setNodeId(null);
@@ -1791,21 +1790,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         if (markupSending || markupApprovalPending) return;
         setMarkupSending(true);
         try {
-          const result = await sendMarkup(strokes, markNote, async saved => {
-            const modes = projectDesignSceneTokenModes(saved.work, saved.repoTokenModes);
-            const baseMode = designDefaultModeId(saved.work, props.appearance);
-            const inherited = resolveDesignSceneTokens(undefined, saved.repoTokenModes);
-            const captured = await rasterizeMountedDesignMarkup(document, placements.flatMap(placement => {
-              const frame = saved.work.frames[placement.frameId];
-              if (!frame) return [];
-              const modeId = resolveDesignFrameModeId(frame.modeId, modeOverride, baseMode);
-              const tokens = modes.find(mode => mode.id === modeId)?.tokens ?? inherited ?? {};
-              return [{ x: placement.x, y: placement.y, frameId: placement.frameId, title: placement.title, frameRevision: frame.frameRevision,
-                scene: { frame, viewport: placement.viewport, tokens, ...saved.rasterMedia } }];
-            }), strokes.map(stroke => ({ ...stroke, color: stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color })));
-            return { frames: captured.frames, title: saved.title, revision: saved.revision,
-              pngBase64: encodeBase64(new Uint8Array(await captured.blob.arrayBuffer()), 'base64') };
-          });
+          const result = await sendMarkup(strokes, markNote, saved =>
+            captureDesignMarkup(document, saved, placements, strokes, markView ?? { modeOverride, appearance: props.appearance }));
           markupDrafts.recordHandoff(markupScene, result);
         } catch (error) {
           markupDrafts.edit(markupScene, { set: { failure: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) } });

@@ -556,6 +556,10 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
 }
 
 /** Acknowledgment from the submitting host: a posted comment's thread, or what the Session handoff did. */
+export type DesignTellDrawing = Readonly<{ kind: 'loading' }>
+    | Readonly<{ kind: 'failed'; message: string; onRemove(): void }>
+    | Readonly<{ kind: 'ready'; pngBase64: string; note: string; waitingForApproval: boolean; saveFailed?: boolean; onRemove(): void }>;
+
 export type DesignCommentSubmissionResult = Readonly<{ accepted: boolean; threadId?: string; handoff?: DesignHandoff }>;
 
 type DesignFeedbackTarget = 'agent' | 'comment';
@@ -621,6 +625,7 @@ export function DesignCommentPopover(props: {
     style: React.CSSProperties;
     /** The agent can be told from here, and where that goes: this Session, or a draft in a new one. */
     tell?: Readonly<{ inSession: boolean }>;
+    tellDrawing?: DesignTellDrawing;
     /** Only people with a shared discussion can comment; without one the note can only go to the agent. */
     canComment: boolean;
     expressionHost?: DesignCommentExpressionHost;
@@ -750,7 +755,7 @@ export function DesignCommentPopover(props: {
     const commentMode = props.thread ? props.thread.encryptionMode : itemEncryptionMode;
     const inSession = props.tell?.inSession === true;
     const audience = useId();
-    const [status, setStatus] = useState<DesignTellStatus | null>(null);
+    const [submittedStatus, setStatus] = useState<DesignTellStatus | null>(null);
     useGrowingField(composer, draft);
     const pickerRequest = useRef<AbortController | null>(null);
     useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
@@ -785,14 +790,21 @@ export function DesignCommentPopover(props: {
         composer.current?.setSelectionRange(caret, caret);
     }, [draft]);
     // Expressions belong to the discussion; the Session's input has no place for them, so they wait there.
-    const hasContent = Boolean(draft.trim() || (!telling && pendingExpressions.length > 0));
+    const drawing = telling ? props.tellDrawing : undefined;
+    const waitingForDrawingApproval = drawing?.kind === 'ready' && drawing.waitingForApproval;
+    const status: DesignTellStatus | null = waitingForDrawingApproval
+        ? { tone: 'waiting', text: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') }
+        : submittedStatus;
+    const hasContent = Boolean(draft.trim() || drawing?.kind === 'ready' || (!telling && pendingExpressions.length > 0));
     // An open thread can go to the agent as it is, without another word.
-    const canSendToTarget = !submitting && (telling ? Boolean(props.tell) : props.canComment);
+    const canSendToTarget = !submitting && (telling
+        ? Boolean(props.tell) && (!drawing || drawing.kind === 'ready' && !waitingForDrawingApproval)
+        : props.canComment);
     const canSend = canSendToTarget && (hasContent || (telling && Boolean(threadId)));
     const send = async (standalone?: DesignDraftExpression) => {
         if (standalone ? !canSendToTarget : !canSend) return;
         setSubmitting(true);
-        setStatus(telling ? { tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') } : null);
+        setStatus(telling ? { tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession && !drawing ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') } : null);
         let result: DesignCommentSubmissionResult | undefined;
         let submitted = latestDraft.current;
         if (standalone && !submitted.text && !submitted.expressions?.length) {
@@ -1017,6 +1029,17 @@ export function DesignCommentPopover(props: {
                     </button>;
                 })}
             </div> : null}
+            {drawing ? <div className="dce-tell-drawing">
+                {drawing.kind === 'loading' ? <span role="status">{say('plugins.design.ui.loading2', 'Loading…')}</span> : <>
+                    {drawing.kind === 'ready' ? <>
+                        <img src={`data:image/png;base64,${drawing.pngBase64}`} alt={say('plugins.design.ui.drawing2', 'Drawing')} />
+                        {drawing.note.trim() ? <span>{drawing.note.trim()}</span> : null}
+                    </> : <span role="alert">{drawing.message}</span>}
+                    <button type="button" className="dce-ib" disabled={submitting}
+                        aria-label={say('plugins.design.ui.remove2', 'Remove {name}', { name: say('plugins.design.ui.drawing2', 'Drawing') })}
+                        onClick={() => { drawing.onRemove(); setStatus(null); }}><DesignIcon name="x" size={14} /></button>
+                </>}
+            </div> : null}
             {!props.thread?.resolved ? <div className="compose">
                 <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting} autoFocus={!props.thread}
                     aria-label={telling ? say('plugins.design.ui.feedbackForTheAgent', 'Feedback for the agent') : say('plugins.design.ui.comment', 'Comment')} aria-describedby={props.tell ? audience : undefined}
@@ -1061,6 +1084,9 @@ export function DesignCommentPopover(props: {
                         setSubmitting(true);
                         void retry().finally(() => setSubmitting(false));
                     }}>{say('plugins.design.ui.retry', 'Retry')}</button>
+            </p> : null}
+            {drawing?.kind === 'ready' && drawing.saveFailed ? <p className="tell failed" role="alert">
+                <DesignIcon name="alert" size={13} /><span>{say('plugins.design.ui.couldNotSaveThisDrawing', 'Could not save this drawing on this device.')}</span>
             </p> : null}
             {status ? <p className={`tell ${status.tone}`} role={status.tone === 'failed' ? 'alert' : 'status'}>
                 {status.tone === 'busy' ? <i className="dce-spin" /> : <DesignIcon name={status.tone === 'done' ? 'check' : 'alert'} size={13} />}<span>{status.text}</span>
@@ -1449,6 +1475,9 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread.sheet .compose{margin:0 0 12px;padding:8px}
 .dce-thread.sheet .compose .dce-prompt{font-size:16px}
 .dce-thread.sheet .tell{margin:0 0 12px}
+.dce-tell-drawing{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0 0 8px;padding:8px;border-radius:8px;background:var(--dce-row-sel);color:var(--dce-text2);font-size:var(--dce-meta-size);overflow-wrap:anywhere}
+.dce-tell-drawing img{display:block;max-width:45%;max-height:120px;object-fit:contain;object-position:top left;border-radius:4px}
+.dce-tell-drawing .dce-ib{flex:none;margin-inline-start:auto}
 .dce-feedback-actions{display:grid;gap:4px;padding-block-end:8px}
 .dce-feedback-actions .dce-btn{justify-content:center;min-height:44px}
 .dce-touch .dce-thread .aud .dce-seg button{height:36px}
