@@ -277,7 +277,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                         v: 1, serverId, messageSeq: seq,
                         message: { id: messageId, seq, discussionId: reply.discussionId, createdAt: thread ? nextAt() : 2,
                             localId: reply.localId, authorAccountId: accountScope.accountId, accountActor: null,
-                            producerV1, mentionedAccountIds: [], content: reply.content,
+                            producerV1, mentionedAccountIds: [], content: reply.content, replyTarget: reply.replyTarget,
                             messageRef: { kind: 'discussion', discussion: { serverId, discussionId: reply.discussionId }, messageId },
                             ...disposition(reply.content) },
                     });

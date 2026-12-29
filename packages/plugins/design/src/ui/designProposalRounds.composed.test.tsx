@@ -512,7 +512,7 @@ it.each(['card', 'copy'])('describes the reviewed frame and layer %s when asking
     expect(offered()?.map(command => command?.action)).toEqual([DESIGN_ACTION_IDS.edit]);
 });
 
-it.each(['refused Ask', 'declined adjustment'] as const)('restores ordinary Studio editing after a %s', async state => {
+it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declined adjustment'] as const)('restores ordinary Studio editing after a %s', async state => {
     const refusal = { ok: false as const, errorCode: 'session_access_denied', error: 'session_access_denied', requestId: 'refused-ask' };
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId, ...(state === 'refused Ask' ? { sessionSendRefusal: () => refusal } : {}) });
     onTestFinished(home.dispose);
@@ -520,11 +520,14 @@ it.each(['refused Ask', 'declined adjustment'] as const)('restores ordinary Stud
     const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
     const openSideChat = vi.fn(async () => {});
     let notify!: (event: MountedAction) => void;
+    let listed!: () => void;
+    let adjustment: ProposalRef | undefined;
     const view = surface();
     await act(async () => { view.detach = mountDesignEditor({
         element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit: true, onStatus: vi.fn(),
         executeAction: homeActions(home),
         opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        watchDiscussions: async (_id, listener) => { listed = listener; return { dispose() {} }; },
         initialProposalRef: proposal.firstMessage.messageRef,
         hostApi: { openSideChat, publishCurrentUiContext: publish,
             watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
@@ -543,14 +546,25 @@ it.each(['refused Ask', 'declined adjustment'] as const)('restores ordinary Stud
         expect(home.sends).toHaveLength(1);
         expect(actions()).toEqual([DESIGN_ACTION_IDS.proposalsCreate]);
         const proposed = { ...(commands()![0]!.input as Record<string, JsonValue>), ...change('Second idea') } as Invocation;
-        await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: proposed as JsonValue,
-            result: await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, proposed) as JsonValue }));
+        const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, proposed) as { message: { messageRef: ProposalRef } };
+        adjustment = result.message.messageRef;
+        if (state === 'declined adjustment') {
+            await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: proposed as JsonValue, result }));
+        } else {
+            await act(async () => listed());
+        }
         const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')].find(item => item.textContent?.includes('proposed a change'));
         expect(next).toBeDefined();
         await act(async () => next!.click());
         expect(view.review()).toContain('Why Second idea');
     }
-    await view.press('Decline');
+    if (state === 'peer-declined adjustment') {
+        await home.decideProposal({ proposalRef: adjustment!, decision: 'decline' });
+        await act(async () => listed());
+        expect(view.button('Decline')).toBeUndefined();
+    } else {
+        await view.press('Decline');
+    }
     expect(actions()).toEqual([DESIGN_ACTION_IDS.edit]);
     const openedChats = openSideChat.mock.calls.length;
     await view.press('Edit with an agent');

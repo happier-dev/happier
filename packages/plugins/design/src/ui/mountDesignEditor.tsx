@@ -609,6 +609,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const visibleMessages = discussion.listedProposalSeq === undefined ? messages : messages.filter(({ row }) =>
       row.docEditProposalDispositionV1?.state !== 'open'
       || row.seq <= discussion.listedProposalSeq! || row.seq > (discussion.listedSeq ?? 0));
+    const adjustment = continuation?.adjustment;
+    if (adjustment?.discussion.discussionId === discussion.first.discussionId
+        && !visibleMessages.some(({ row }) => row.id === adjustment.messageId)) {
+      continuation = undefined;
+    }
     discussion.projection = projectDesignDiscussionRead(discussion.first, visibleMessages, ref, work, proposalRevision);
     projected = undefined;
     reportInitialProposalDisposition(discussion);
@@ -868,6 +873,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     // A read begun before the local decision can return the earlier open state.
     if (disposition && disposition.state !== 'open' && message.docEditProposalDispositionV1?.state === 'open') return false;
     discussion.messages.set(message.id, { ...projectDesignDiscussionMessage(message, input.selfAccountId), order });
+    if (continuation?.ref.discussion.discussionId === discussion.first.discussionId) {
+      const content = message.content;
+      const target = content && 'kind' in content && content.kind === 'canvas_edit_proposal' ? content.proposal.target : undefined;
+      const disposition = message.docEditProposalDispositionV1?.state;
+      const adjustment = continuation.adjustment && discussion.messages.get(continuation.adjustment.messageId);
+      if (disposition === 'open' && message.replyTarget?.kind === 'message'
+          && message.replyTarget.messageId === continuation.ref.messageId
+          && target?.baseRevision.bodyVersion === continuation.target.baseRevision.bodyVersion
+          && pluginJsonValuesEqual({ ...target, baseRevision: continuation.target.baseRevision }, continuation.target)
+          && (!adjustment || message.seq > adjustment.row.seq)) {
+        continuation.adjustment = message.messageRef;
+      } else if (disposition === 'declined'
+          && pluginJsonValuesEqual(continuation.adjustment ?? continuation.ref, message.messageRef)) {
+        continuation = undefined;
+      }
+    }
     return true;
   }
 
@@ -1707,8 +1728,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
     else void applyDecision().then(disposition => {
       if (!disposition) return;
-      if (disposition.state === 'declined' && continuation
-        && pluginJsonValuesEqual(continuation.adjustment ?? continuation.ref, proposalRef)) continuation = undefined;
       render();
     }).catch(async error => {
       const message = await refusalText(error, say('plugins.design.ui.theProposalCouldNotBe', 'The proposal could not be decided.'));
@@ -3987,10 +4006,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!isProposing() || !proposed.success || !pluginJsonValuesEqual(proposed.data.target.ref, workRef)) return;
       if (isPluginActionApprovalRequestCreated(event.result)) return;
       try {
-        const received = applyProposalResult(event.result);
-        if (received && continuation && pluginJsonValuesEqual(proposed.data.parentMessageRef, continuation.ref)) {
-          continuation.adjustment = received;
-        }
+        applyProposalResult(event.result);
         render();
       } catch (error) {
         input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignProposalCouldNot', 'The Design proposal could not be opened.')));
