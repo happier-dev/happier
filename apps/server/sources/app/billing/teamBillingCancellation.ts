@@ -7,6 +7,7 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { warn } from "@/utils/logging/log";
 
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { isPolarTeamProduct } from "./polarProductFacts";
 import { writeSubscriberTermsInTx } from "./subscriberIntake";
 import { createPolarClient, PolarRequestError, readPolarConfig, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 
@@ -16,7 +17,7 @@ type CancellationOutcome = "cancelled" | "scheduled" | "pending";
 /** Match provider-owned product kind and Team metadata, including legacy checkout customers. */
 export function isLivePolarTeamSubscription(subscription: PolarUnitSubscription, teamId: string): boolean {
     return subscription.metadata?.team_id === teamId
-        && subscription.product?.metadata?.happier_kind === "team"
+        && isPolarTeamProduct(subscription.product)
         && LIVE_SUBSCRIPTION_STATUSES.has(subscription.status);
 }
 

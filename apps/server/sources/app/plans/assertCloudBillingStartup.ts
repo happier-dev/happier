@@ -4,6 +4,7 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happ
 
 import { findPlanReductions } from "@happier-dev/protocol/plans/planLowerings";
 import { createPolarClient, readPolarConfig, type PolarCatalogProduct } from "@/app/billing/polarClient";
+import { isPolarTeamProduct } from "@/app/billing/polarProductFacts";
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 
@@ -132,6 +133,12 @@ export async function verifyCloudPolarPrices(
             throw new CloudProviderProductsBootError({
                 ok: false, code: "cloud_polar_price_mismatch",
                 error: `Polar product ${productId} does not match the Cloud catalog price or billing interval`,
+            });
+        }
+        if (productId === config.teams?.polarProductId && !isPolarTeamProduct(product)) {
+            throw new CloudProviderProductsBootError({
+                ok: false, code: "cloud_provider_products_invalid",
+                error: `Polar Team product ${productId} must set metadata.happier_kind = "team"`,
             });
         }
     }

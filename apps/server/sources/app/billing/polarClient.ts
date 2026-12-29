@@ -53,6 +53,7 @@ const MetadataSchema = z.nullish(z.record(z.string(), z.unknown()));
 const ProductMetadataSchema = z.nullish(z.object({ metadata: MetadataSchema }));
 const PolarCatalogProductSchema = z.object({
     id: z.string(),
+    metadata: MetadataSchema,
     is_archived: z.boolean(),
     recurring_interval: z.nullable(z.string()),
     recurring_interval_count: z.nullable(z.number()),

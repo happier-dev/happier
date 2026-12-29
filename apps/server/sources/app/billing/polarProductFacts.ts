@@ -18,7 +18,11 @@ export function listMappedPolarAccountPlanProducts(config: PlansConfigV1 | null)
     return [...products.values()];
 }
 
-export function productKind(item: PolarSubscription | PolarOrder): string | null {
+export function isPolarTeamProduct(product: PolarSubscription['product']): boolean {
+    return productKind({ product }) === 'team';
+}
+
+export function productKind(item: Pick<PolarSubscription, 'product'>): string | null {
     const kind = item.product?.metadata?.happier_kind;
     return typeof kind === 'string' ? kind : null;
 }

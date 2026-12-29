@@ -7035,8 +7035,9 @@ replenishment.
 
 Before rollout, run `happier-server --check-cloud-polar-products` with the Cloud
 deployment environment. The command checks the live prices and billing intervals
-for the configured Polar products. It exits with an error if Polar is unreachable
-or a product does not match the catalog. Ordinary server startup can proceed
+for the configured Polar products and verifies that the Team product sets
+`metadata.happier_kind` to `"team"`. It exits with an error if Polar is unreachable
+or a product fails these checks. Ordinary server startup can proceed
 during a Polar outage.
 
 Startup refuses incomplete Polar credentials, missing, duplicate, unknown,
