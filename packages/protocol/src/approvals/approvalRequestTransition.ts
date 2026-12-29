@@ -117,7 +117,9 @@ export function settleApprovalRequestActionArgs(request: ApprovalRequest): unkno
   if (spec.approvalInputCustody === 'live_only') return request.actionArgs;
   if (spec.approvalPresentation?.retainInputOnSettlement && spec.inputSchema.safeParse(request.actionArgs).success) {
     const review = spec.approvalPresentation.projectInput
-      ? spec.approvalPresentation.projectInput(request.actionArgs, readUsageCoachReviewFacts(request.preview)) : request.actionArgs;
+      ? spec.approvalPresentation.projectInput(request.actionArgs, {
+        ...readUsageCoachReviewFacts(request.preview), settlement: true,
+      }) : request.actionArgs;
     return spec.approvalPresentation.inputSchema ? spec.approvalPresentation.inputSchema.parse(review) : review;
   }
   return spec.projectObservationInput?.(request.actionArgs) ?? null;

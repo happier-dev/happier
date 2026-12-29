@@ -62,6 +62,8 @@ export function formatGovernanceApprovalSummary(context: ApprovalPresentationCon
 
 /** What a presenting app knows that an approval summary may use; every field is optional. */
 export type ApprovalPresentationContext = Readonly<{
+  /** A durable review can retain fewer operands than the person sees before deciding. */
+  settlement?: true;
   /** Localize a template while keeping its reviewed values intact. */
   phrase?: (template: string, values: import('./approvalPhrase.js').ApprovalPhraseValues) => string;
   /** Crew name and member changes captured against the admitted revision. */
