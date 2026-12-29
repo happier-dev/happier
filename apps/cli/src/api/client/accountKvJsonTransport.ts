@@ -1,3 +1,4 @@
+import { deriveCliX25519PublicKey } from '@/api/encryption/native25519';
 import { createResourceDataKeyRead, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKeyRead';
 import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
@@ -298,7 +299,7 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
   const snapshot = (() => {
     try {
       return createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
-        ...(encryption.type === 'dataKey' ? { dataKeyPublicKey: encryption.publicKey } : {}) });
+        ...(encryption.type === 'dataKey' ? { dataKeyPublicKey: encryption.publicKey } : {}) }, deriveCliX25519PublicKey);
     } catch {
       throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is invalid');
     }

@@ -22,6 +22,7 @@ import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 
 import { SessionDisplayProjectionV1Schema, type SessionOwnerDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1Sync, openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { deriveCliX25519PublicKey } from '@/api/encryption/native25519';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { normalizeSessionMetadataForRead } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
@@ -265,7 +266,7 @@ function resolveOwnerMigrationCurrentness(params: Readonly<{
     ...(encryption.type === 'dataKey'
       ? { dataKeyPublicKey: encryption.publicKey }
       : {}),
-  });
+  }, deriveCliX25519PublicKey);
   if (
     params.accountEncryptionCurrentness.contentKeyFingerprint === null
     || convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(

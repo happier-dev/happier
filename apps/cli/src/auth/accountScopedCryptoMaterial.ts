@@ -1,7 +1,7 @@
-import tweetnacl from 'tweetnacl';
 import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
+import { deriveCliX25519PublicKey } from '@/api/encryption/native25519';
 import type { Credentials, StoredCredentials } from '@/persistence';
 
 /** Project stored custody into Account-scoped crypto without deriving a predecessor key from a rotated secret. */
@@ -60,9 +60,9 @@ export function createCliAccountScopedCryptoMaterialSnapshot(
     const dataKeyPublicKey = encryption?.type === 'dataKey'
         ? encryption.publicKey
         : material.type === 'dataKey'
-            ? tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey
+            ? 'derive-retained-predecessor' as const
             : undefined;
     return createAccountScopedCryptoMaterialSnapshotV1({
         accountEncryptionMode: 'e2ee', material, dataKeyPublicKey,
-    });
+    }, deriveCliX25519PublicKey);
 }

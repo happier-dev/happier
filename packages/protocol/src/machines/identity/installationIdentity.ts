@@ -424,14 +424,14 @@ export function buildMachineInstallationProofPayloadBytes(
 export function signMachineInstallationProof(params: Readonly<{
     payload: MachineInstallationProofPayloadV1;
     privateKey: string | Uint8Array;
-}>): MachineInstallationProofV1 {
+}>, signMessage = signEd25519Message): MachineInstallationProofV1 {
     const privateKeyBytes = typeof params.privateKey === 'string'
         ? decodeBase64(MachineInstallationPrivateKeySchema.parse(params.privateKey), 'base64url')
         : params.privateKey;
     if (privateKeyBytes.length !== ED25519_SECRET_KEY_BYTES) {
         throw new Error(`Invalid installation private key length: expected ${ED25519_SECRET_KEY_BYTES} bytes`);
     }
-    const signature = signEd25519Message(
+    const signature = signMessage(
         buildMachineInstallationProofPayloadBytes(params.payload),
         privateKeyBytes,
     );

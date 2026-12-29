@@ -170,33 +170,40 @@ function clone32ByteKey(label: string, value: Uint8Array): Uint8Array {
   return new Uint8Array(value);
 }
 
+type DeriveAccountContentPublicKey = (secretKey: Uint8Array) => Uint8Array;
+
+function deriveAccountContentPublicKey(secretKey: Uint8Array): Uint8Array {
+  return tweetnacl.box.keyPair.fromSecretKey(secretKey).publicKey;
+}
+
 /**
  * Captures the Account key material for one validated operation. A root-only
  * credential carries the current content root without a classical fingerprint.
  *
  * Data-key credentials are admitted only when their public/private X25519
- * pair is exact. Legacy credentials derive the same X25519 public key from the
+ * pair is exact. A retained read-only predecessor may carry only its key.
+ * Legacy credentials derive the same X25519 public key from the
  * recovery-secret-derived Account machine key. Input bytes are copied so a
  * later credential refresh cannot mutate the attempt already being sealed.
  */
 export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
   accountEncryptionMode: 'e2ee';
   material: AccountScopedRootOnlySnapshotV1['material'];
-}>): AccountScopedRootOnlySnapshotV1;
+}>, derivePublicKey?: DeriveAccountContentPublicKey): AccountScopedRootOnlySnapshotV1;
 export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
   accountEncryptionMode: 'e2ee';
   material: AccountScopedCryptoMaterial;
-  dataKeyPublicKey?: Uint8Array;
-}>): AccountScopedPredecessorSnapshotV1;
+  dataKeyPublicKey?: Uint8Array | 'derive-retained-predecessor';
+}>, derivePublicKey?: DeriveAccountContentPublicKey): AccountScopedPredecessorSnapshotV1;
 export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
   accountEncryptionMode: 'e2ee';
   material: AccountScopedContentCryptoMaterial;
-}>): AccountScopedCryptoMaterialSnapshotV1;
+}>, derivePublicKey?: DeriveAccountContentPublicKey): AccountScopedCryptoMaterialSnapshotV1;
 export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
   accountEncryptionMode: 'e2ee';
   material: AccountScopedContentCryptoMaterial;
-  dataKeyPublicKey?: Uint8Array;
-}>): AccountScopedCryptoMaterialSnapshotV1 {
+  dataKeyPublicKey?: Uint8Array | 'derive-retained-predecessor';
+}>, derivePublicKey = deriveAccountContentPublicKey): AccountScopedCryptoMaterialSnapshotV1 {
   if (params.accountEncryptionMode !== 'e2ee') {
     throw new Error('Account-scoped crypto material requires E2EE Account mode');
   }
@@ -206,6 +213,10 @@ export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
     return { accountEncryptionMode: 'e2ee', contentPublicKeyFingerprint: null,
       material: { type: 'contentRoot', contentRoot: clone32ByteKey('Account content root', params.material.contentRoot) } };
   }
+  const derivedPredecessorPublicKey = params.material.type === 'dataKey'
+    && params.material.predecessorReadOnly && params.dataKeyPublicKey === 'derive-retained-predecessor'
+    ? derivePublicKey(params.material.machineKey)
+    : undefined;
   const root = params.material.contentRoot;
   const contentRoot = root === undefined ? {} : { contentRoot: clone32ByteKey('Account content root', root) };
   let material: AccountScopedCryptoMaterial;
@@ -220,21 +231,19 @@ export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
     material = { type: 'legacy', secret, ...contentRoot, ...(legacyContentKey ? { legacyContentKey } : {}) };
     const machineKey = resolveAccountContentSecretKey(material);
     try {
-      contentPublicKey = new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
+      contentPublicKey = derivePublicKey(machineKey);
     } finally { machineKey.fill(0); }
   } else {
     const machineKey = clone32ByteKey(
       'Account data-key private machine key',
       params.material.machineKey,
     );
-    const suppliedPublicKey = clone32ByteKey(
+    const suppliedPublicKey = derivedPredecessorPublicKey ? null : clone32ByteKey(
       'Account data-key public key',
-      params.dataKeyPublicKey ?? new Uint8Array(0),
+      typeof params.dataKeyPublicKey === 'string' ? new Uint8Array(0) : params.dataKeyPublicKey ?? new Uint8Array(0),
     );
-    const derivedPublicKey = new Uint8Array(
-      tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
-    );
-    if (!tweetnacl.verify(derivedPublicKey, suppliedPublicKey)) {
+    const derivedPublicKey = derivedPredecessorPublicKey ?? derivePublicKey(machineKey);
+    if (suppliedPublicKey && !tweetnacl.verify(derivedPublicKey, suppliedPublicKey)) {
       throw new Error(
         'Account data-key public key does not match its private machine key',
       );
