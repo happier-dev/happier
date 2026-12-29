@@ -1516,7 +1516,7 @@ it('keeps the Git source in Settings through a refused install and closes after 
         await vi.waitFor(() => expect(installAttempts).toBe(1));
         expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
         await act(async () => { rejectInstall(); });
-        await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledWith('common.error', 'Machine is offline'));
+        await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledWith('common.error', 'errors.daemonUnavailableBody'));
         expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
         await screen.pressByTestIdAsync('plugins.add.git.review');
         await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.url')).toBeNull());

@@ -19,7 +19,7 @@ vi.mock('@/text', async () => {
 
 const capturedPortal: { current: React.ComponentProps<typeof Popover>['portal'] | null } = { current: null };
 
-vi.mock('@/components/ui/popover', async (importOriginal) => {
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => {
     const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
     return createInlinePopoverModuleMock(importOriginal, undefined, {
         onRender: (props) => { capturedPortal.current = props.portal; },

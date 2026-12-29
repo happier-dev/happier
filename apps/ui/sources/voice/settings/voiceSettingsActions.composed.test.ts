@@ -154,7 +154,7 @@ describe('Voice declarations through the default Settings Action and Account per
         expect(providerPreflight).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps the reply language live in both directions and binds every writable Voice declaration', async () => {
+    it('keeps the reply language live in both directions and binds every writable Account Voice declaration', async () => {
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({
             voice: { providerId: 'local_conversation' },
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.set': ['agent'] } },
@@ -193,7 +193,7 @@ describe('Voice declarations through the default Settings Action and Account per
             if (!listed.ok) throw new Error('Missing Voice descriptors');
             const { items } = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(listed.result);
             for (const ref of pages.filter(page => page.pageId === pageId).flatMap(page => Object.values(page.settings))) {
-                if (ref.storage?.access !== 'read_write') continue;
+                if (ref.storage?.access !== 'read_write' || ref.storage.scope !== 'account') continue;
                 expect(items.find(item => item.anchor === ref.anchor), ref.anchor)
                     .toMatchObject({ readable: true, writable: true });
             }

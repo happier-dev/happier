@@ -127,6 +127,7 @@ describe('Work voice source display', () => {
       expect(picker.props.itemTrigger.detailFormatter()).toBe(`${t('sessionVoice.followAccount')} ·\u00A0Neural C`);
       expect(catalogRequests).toEqual([expect.objectContaining({ params: {
         target: { pluginId: 'happier.voice.google', localId: 'google-cloud-tts' }, catalog: 'voices',
+        accountSettingsVersionHint: 1,
       } })]);
     } finally { await account.dispose(); }
   });

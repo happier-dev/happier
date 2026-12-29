@@ -11,6 +11,7 @@ import { clearSessionAttachmentDrafts, readSessionAttachmentDrafts, writeSession
 import type { AttachmentTargetUploadedDraftCheckpoint } from './uploadAttachmentDraftsToSession';
 import { createTransferFinalizeRecovery, settleTransferFinalizeRecovery } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferFinalizeRecovery';
 import type { SessionAttachmentsUploadFinalizeResponse } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
+import { STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferFailureCode';
 import type { TransferFinalizeRecoveryModal } from '@/components/transfers/recovery/TransferFinalizeRecoveryModal';
 import type { IModal } from '@/modal';
 
@@ -241,7 +242,11 @@ describe('uploadSessionMessageAttachmentDrafts', () => {
     });
 
     it('uses existing recovery presentation and refuses unavailable recovery without losing the source', async () => {
-        modalShow.mockImplementation(() => '');
+        modalShow.mockImplementation(config => {
+            const props = config.props as ComponentProps<typeof TransferFinalizeRecoveryModal>;
+            props.onResolve('retry_finalize');
+            return 'recovery-modal';
+        });
         const original = draft();
         const uploadFile = uploader().mockResolvedValue({ success: false, error: 'Finalize uncertain',
             errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED',
@@ -249,8 +254,10 @@ describe('uploadSessionMessageAttachmentDrafts', () => {
                 retryFinalize: async () => settleTransferFinalizeRecovery({ status: 'unavailable', reason: 'expired', error: 'Expired' }),
                 discard: async () => settleTransferFinalizeRecovery({ status: 'discarded' }),
             }) });
-        expect(await uploadSessionMessageAttachmentDrafts({ target, executionTarget, drafts: [original], config,
-            messageLocalId: 'message-a', isCurrent: () => true, uploadFile })).toBeNull();
+        expect(await uploadDrafts({ target, executionTarget, drafts: [original], config,
+            messageLocalId: 'message-a', isCurrent: () => true, uploadFile })).toMatchObject({
+            ok: false, errorCode: STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE,
+        });
         expect(modalShow).toHaveBeenCalled();
         expect(original).toEqual(draft());
     });
