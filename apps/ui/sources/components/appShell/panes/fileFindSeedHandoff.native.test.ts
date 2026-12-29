@@ -123,7 +123,8 @@ describe('native History launch input at the chat handoff owner', () => {
         handoff.stageChat(destination, seed, authority);
         expect(handoff.takeChatCurrent(destination)).toBeNull();
         const cancel = handoff.stageChat(destination, seed, nextAuthority);
-        cancel();
+        expect(cancel).toBeTypeOf('function');
+        cancel?.();
         expect(handoff.takeChatCurrent(destination)).toBeNull();
         handoff.stageChat({ ...destination, accountId: 'another-account' }, seed, nextAuthority);
         expect(handoff.takeChatCurrent(destination)).toBeNull();

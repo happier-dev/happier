@@ -22134,7 +22134,7 @@ return { thisComputerConnectionTranslations };
 })();
 
 const Domain_transcriptFindTranslations = (() => {
-const transcriptFindTranslations = { fr: { searchOlder: 'Chercher dans les messages précédents', searchNewer: 'Chercher dans les messages plus récents', newerRemaining: 'Il reste des messages plus récents à rechercher.', searchingNewer: 'Recherche dans les messages plus récents, déchiffrés sur cet appareil', partialErrors: 'Une partie du contenu n’a pas pu être parcourue. Les résultats sont incomplets.', olderRemaining: 'Des messages précédents restent à parcourir.', findOpen: 'Ouvrir la recherche', findNext: 'Résultat suivant', findPrevious: 'Résultat précédent' } } as const;
+const transcriptFindTranslations = { fr: { searchOlder: 'Chercher dans les messages précédents', searchNewer: 'Chercher dans les messages plus récents', newerRemaining: 'Il reste des messages plus récents à rechercher.', searchingNewer: 'Recherche dans les messages plus récents, déchiffrés sur cet appareil', seedUnavailable: 'Impossible d’ouvrir ce message.', partialErrors: 'Une partie du contenu n’a pas pu être parcourue. Les résultats sont incomplets.', olderRemaining: 'Des messages précédents restent à parcourir.', findOpen: 'Ouvrir la recherche', findNext: 'Résultat suivant', findPrevious: 'Résultat précédent' } } as const;
 
 return { transcriptFindTranslations };
 })();

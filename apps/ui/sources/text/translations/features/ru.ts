@@ -22100,7 +22100,7 @@ return { thisComputerConnectionTranslations };
 })();
 
 const Domain_transcriptFindTranslations = (() => {
-const transcriptFindTranslations = { ru: { searchOlder: 'Искать в старых сообщениях', searchNewer: 'Искать в более новых сообщениях', newerRemaining: 'Более новые сообщения ещё не проверены.', searchingNewer: 'Поиск по более новым сообщениям, расшифрованным на этом устройстве', partialErrors: 'Поиск по части содержимого недоступен. Результаты неполные.', olderRemaining: 'Старые сообщения ещё не просмотрены.', findOpen: 'Открыть поиск', findNext: 'Следующее совпадение', findPrevious: 'Предыдущее совпадение' } } as const;
+const transcriptFindTranslations = { ru: { searchOlder: 'Искать в старых сообщениях', searchNewer: 'Искать в более новых сообщениях', newerRemaining: 'Более новые сообщения ещё не проверены.', searchingNewer: 'Поиск по более новым сообщениям, расшифрованным на этом устройстве', seedUnavailable: 'Не удалось открыть это сообщение.', partialErrors: 'Поиск по части содержимого недоступен. Результаты неполные.', olderRemaining: 'Старые сообщения ещё не просмотрены.', findOpen: 'Открыть поиск', findNext: 'Следующее совпадение', findPrevious: 'Предыдущее совпадение' } } as const;
 
 return { transcriptFindTranslations };
 })();

@@ -423,16 +423,19 @@ export function resolveTranscriptJumpTargetIndex(params: Readonly<{
     }
 
     if (targetSeq == null) return { status: 'not-found', reason: 'invalid-target' };
-    return resolveBySeq({
+    const seqResult = resolveBySeq({
         targetSeq,
         anchors,
         exactIsFound: true,
-        atOrBefore: params.target.atOrBefore,
+        atOrBefore: params.target.exact ? undefined : params.target.atOrBefore,
         isSeqLoaded: params.isSeqLoaded,
         isOnSessionSeqAxis: params.isOnSessionSeqAxis,
         hasMoreOlder: params.hasMoreOlder,
         hasMoreNewer: params.hasMoreNewer,
     });
+    return params.target.exact && seqResult.status === 'nearest'
+        ? { status: 'not-found', reason: 'unavailable' }
+        : seqResult;
 }
 
 export function resolveTranscriptJumpSeqIndex(params: Readonly<{

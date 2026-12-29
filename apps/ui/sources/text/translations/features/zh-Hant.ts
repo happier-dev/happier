@@ -21958,7 +21958,7 @@ return { thisComputerConnectionTranslations };
 })();
 
 const Domain_transcriptFindTranslations = (() => {
-const transcriptFindTranslations = { 'zh-Hant': { searchOlder: '搜尋較早的訊息', searchNewer: '搜尋較新的訊息', newerRemaining: '還有較新的訊息尚未搜尋。', searchingNewer: '正在尋找較新的訊息，於此裝置上解密', partialErrors: '部分內容無法搜尋。結果不完整。', olderRemaining: '還有較早的訊息尚未搜尋。', findOpen: '開啟尋找', findNext: '下一個相符項目', findPrevious: '上一個相符項目' } } as const;
+const transcriptFindTranslations = { 'zh-Hant': { searchOlder: '搜尋較早的訊息', searchNewer: '搜尋較新的訊息', newerRemaining: '還有較新的訊息尚未搜尋。', searchingNewer: '正在尋找較新的訊息，於此裝置上解密', seedUnavailable: '無法開啟該訊息。', partialErrors: '部分內容無法搜尋。結果不完整。', olderRemaining: '還有較早的訊息尚未搜尋。', findOpen: '開啟尋找', findNext: '下一個相符項目', findPrevious: '上一個相符項目' } } as const;
 
 return { transcriptFindTranslations };
 })();

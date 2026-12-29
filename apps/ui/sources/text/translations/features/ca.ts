@@ -22074,7 +22074,7 @@ return { thisComputerConnectionTranslations };
 })();
 
 const Domain_transcriptFindTranslations = (() => {
-const transcriptFindTranslations = { ca: { searchOlder: 'Cerca missatges anteriors', searchNewer: 'Cerca missatges més nous', newerRemaining: 'Encara queden missatges més nous per cercar.', searchingNewer: 'Revisant missatges més nous, desxifrats en aquest dispositiu', partialErrors: 'No s’ha pogut cercar en part del contingut. Els resultats són incomplets.', olderRemaining: 'Queden missatges anteriors sense cercar.', findOpen: 'Obre la cerca', findNext: 'Coincidència següent', findPrevious: 'Coincidència anterior' } } as const;
+const transcriptFindTranslations = { ca: { searchOlder: 'Cerca missatges anteriors', searchNewer: 'Cerca missatges més nous', newerRemaining: 'Encara queden missatges més nous per cercar.', searchingNewer: 'Revisant missatges més nous, desxifrats en aquest dispositiu', seedUnavailable: 'No s’ha pogut obrir aquest missatge.', partialErrors: 'No s’ha pogut cercar en part del contingut. Els resultats són incomplets.', olderRemaining: 'Queden missatges anteriors sense cercar.', findOpen: 'Obre la cerca', findNext: 'Coincidència següent', findPrevious: 'Coincidència anterior' } } as const;
 
 return { transcriptFindTranslations };
 })();

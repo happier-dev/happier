@@ -21937,7 +21937,7 @@ return { thisComputerConnectionTranslations };
 })();
 
 const Domain_transcriptFindTranslations = (() => {
-const transcriptFindTranslations = { 'zh-Hans': { searchOlder: '搜索较早的消息', searchNewer: '搜索较新的消息', newerRemaining: '还有较新的消息尚未搜索。', searchingNewer: '正在查找较新的消息，在此设备上解密', partialErrors: '部分内容无法搜索。结果不完整。', olderRemaining: '还有较早的消息尚未搜索。', findOpen: '打开查找', findNext: '下一个匹配', findPrevious: '上一个匹配' } } as const;
+const transcriptFindTranslations = { 'zh-Hans': { searchOlder: '搜索较早的消息', searchNewer: '搜索较新的消息', newerRemaining: '还有较新的消息尚未搜索。', searchingNewer: '正在查找较新的消息，在此设备上解密', seedUnavailable: '无法打开该消息。', partialErrors: '部分内容无法搜索。结果不完整。', olderRemaining: '还有较早的消息尚未搜索。', findOpen: '打开查找', findNext: '下一个匹配', findPrevious: '上一个匹配' } } as const;
 
 return { transcriptFindTranslations };
 })();

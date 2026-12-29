@@ -1160,22 +1160,23 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         rendererTakeoverRelease = acquiredRenderer?.beginExplicitJumpTakeover?.(operationId);
         beginExplicitJumpWriteBarrier();
         writeBarrierStarted = true;
-        const resolveCutoffRowTarget = (): (Extract<TranscriptJumpTarget, { kind: 'seq' }> & { itemId: string }) | null => {
+        const resolvePreciseRowTarget = (): (Extract<TranscriptJumpTarget, { kind: 'seq' }> & { itemId: string }) | null => {
             const match = resolveJumpTargetIndexFromRenderedWindow(target);
             if (match.status !== 'found' || match.seq === null) return null;
             const row = canonicalWindowedItemsRef.current[match.index];
             return row ? { kind: 'seq', itemId: row.id, seq: match.seq } : null;
         };
         const atOrBefore = target.kind === 'seq' && target.atOrBefore === true;
+        const requiresResolvedRow = atOrBefore || (target.kind === 'seq' && target.exact === true);
         const scrollToTarget = (): boolean => {
             if (!isCurrentOperation()) return false;
-            const cutoffRow = atOrBefore ? resolveCutoffRowTarget() : null;
-            if (atOrBefore && cutoffRow === null) return false;
+            const preciseRow = requiresResolvedRow ? resolvePreciseRowTarget() : null;
+            if (requiresResolvedRow && preciseRow === null) return false;
             const command = resolveViewportCommand({
                 type: 'jump-to-seq',
                 sessionId,
-                seq: cutoffRow?.seq ?? normalizedTargetSeq,
-                itemId: cutoffRow?.itemId ?? itemId,
+                seq: preciseRow?.seq ?? normalizedTargetSeq,
+                itemId: preciseRow?.itemId ?? itemId,
                 routeMessageId,
                 transcriptBlockIndex,
                 role,
@@ -1292,7 +1293,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                     return null;
                 },
                 onJumpLanded: (landing) => {
-                    const cutoffRow = atOrBefore ? resolveCutoffRowTarget() : null;
+                    const cutoffRow = atOrBefore ? resolvePreciseRowTarget() : null;
                     handleJumpLanded(cutoffRow ? { ...landing, target: cutoffRow } : landing);
                 },
                 pageTowardTarget: async () => {

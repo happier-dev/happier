@@ -1620,13 +1620,13 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                             });
                         },
                         navigateToSession: (sessionId, options) => {
-                            const { find, ...destination } = options ?? {};
+                            const { find, query, ...destination } = options ?? {};
                             return openChatWithFindSeed({
                                 handoff: paneContext?.fileFindSeedHandoff,
                                 destination: { sessionId, serverId: destination.serverId ?? '' }, seed: find,
                                 // The destination owns launch custody after Search dismisses.
                                 authority: paneContext?.fileFindSeedAccountBindings.get(resolveServerProfileScopeIdForIdentifier(destination.serverId)),
-                                open: () => navigateToSession(sessionId, destination),
+                                query, open: routeQuery => navigateToSession(sessionId, { ...destination, query: routeQuery }),
                             });
                         },
                         push: (path) => { router.push(path as never); },

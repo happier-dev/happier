@@ -21858,7 +21858,7 @@ return { thisComputerConnectionTranslations };
 })();
 
 const Domain_transcriptFindTranslations = (() => {
-const transcriptFindTranslations = { de: { searchOlder: 'Ältere Nachrichten durchsuchen', searchNewer: 'Neuere Nachrichten durchsuchen', newerRemaining: 'Neuere Nachrichten wurden noch nicht durchsucht.', searchingNewer: 'Neuere Nachrichten werden durchsucht und auf diesem Gerät entschlüsselt', partialErrors: 'Einige Inhalte konnten nicht durchsucht werden. Die Ergebnisse sind unvollständig.', olderRemaining: 'Ältere Nachrichten wurden noch nicht durchsucht.', findOpen: 'Find öffnen', findNext: 'Nächster Suchtreffer', findPrevious: 'Vorheriger Suchtreffer' } } as const;
+const transcriptFindTranslations = { de: { searchOlder: 'Ältere Nachrichten durchsuchen', searchNewer: 'Neuere Nachrichten durchsuchen', newerRemaining: 'Neuere Nachrichten wurden noch nicht durchsucht.', searchingNewer: 'Neuere Nachrichten werden durchsucht und auf diesem Gerät entschlüsselt', seedUnavailable: 'Diese Nachricht konnte nicht geöffnet werden.', partialErrors: 'Einige Inhalte konnten nicht durchsucht werden. Die Ergebnisse sind unvollständig.', olderRemaining: 'Ältere Nachrichten wurden noch nicht durchsucht.', findOpen: 'Find öffnen', findNext: 'Nächster Suchtreffer', findPrevious: 'Vorheriger Suchtreffer' } } as const;
 
 return { transcriptFindTranslations };
 })();
