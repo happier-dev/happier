@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { t } from '@/text';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getCachedServerFeaturesSnapshot, subscribeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -10,6 +11,7 @@ import {
     resolveServerProfileScopeId,
     resolveServerProfileForPortableIdentity,
     subscribeActiveServer,
+    subscribeServerProfiles,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
@@ -200,6 +202,28 @@ export function resolveHomeNameOrHost(profile: HomeDisplayProfile | null | undef
     if (name) return name;
     const address = profile ? resolveHomeConnectionAddress(profile) : serverUrl;
     return (address ? toServerHostDisplay(address) : '') || t('common.homeProductName');
+}
+
+/** The resolved names of a mounted surface's relay rows, with stable identity across unrelated changes. */
+export function useHomeDisplayNamesForRelayUrls(relayUrls: readonly string[]): Readonly<Record<string, string | null>> {
+    const hasRelays = relayUrls.length > 0;
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!hasRelays) return () => {};
+        const unsubscribeFeatures = subscribeServerFeaturesSnapshot(listener);
+        const unsubscribeProfiles = subscribeServerProfiles(listener);
+        return () => {
+            unsubscribeFeatures();
+            unsubscribeProfiles();
+        };
+    }, [hasRelays]);
+    const getSnapshot = React.useMemo(() => {
+        let names: Readonly<Record<string, string | null>> | undefined;
+        return () => {
+            names = retainDeep(names, Object.fromEntries(relayUrls.map(url => [url, resolveHomeDisplayNameForRelayUrl(url)])));
+            return names;
+        };
+    }, [relayUrls]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /** `resolveHomeDisplayName` for a mounted surface; null while the Home has no name. */

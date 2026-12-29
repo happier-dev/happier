@@ -11,7 +11,7 @@ import {
 } from '@/components/settings/machines/localControl/localDaemonSharedState';
 import { refreshLocalDaemonStatus, type LocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { useAppAccountIdentity } from '@/components/settings/machines/localControl/useThisComputerConnection';
-import { resolveHomeDisplayNameForRelayUrl } from '@/components/settings/server/homeDisplayName';
+import { useHomeDisplayNamesForRelayUrls } from '@/components/settings/server/homeDisplayName';
 import { useRelayDriftBanner } from '@/components/settings/server/useRelayDriftBanner';
 import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
 import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
@@ -149,6 +149,16 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     const openDestinationRef = React.useRef(openDestination);
     openDestinationRef.current = openDestination;
 
+    const services = React.useMemo(() => projectThisComputerServiceRowsForApp({
+        status,
+        activeRelayUrl: activeServer.serverUrl,
+        activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
+        appAccountId: accountId,
+        appHomeActiveSessionCount: appHomeSessionCount,
+    }), [accountId, activeServer.activeLocalRelayUrl, activeServer.serverUrl, appHomeSessionCount, status]);
+    const relayUrls = React.useMemo(() => services.status === 'listed' ? services.rows.map(row => row.relayUrl) : [], [services]);
+    const homeNames = useHomeDisplayNamesForRelayUrls(relayUrls);
+
     const previousTrayStateRef = React.useRef<ReturnType<typeof buildDesktopTrayState> & ReturnType<typeof buildDesktopTrayMenuState> | undefined>(undefined);
     const trayState = React.useMemo(() => {
         const next = {
@@ -166,19 +176,13 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
                 t,
             }),
             ...buildDesktopTrayMenuState({
-                services: projectThisComputerServiceRowsForApp({
-                    status,
-                    activeRelayUrl: activeServer.serverUrl,
-                    activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
-                    appAccountId: accountId,
-                    appHomeActiveSessionCount: appHomeSessionCount,
-                }),
+                services,
                 // The tray's "Start at login" is the one setting: every managed service's common mode (A13-02).
                 serviceAutostart: status?.serviceAutostart ?? null,
                 // Forwarded unchanged: a positive count proves a managed service runs even where rows hide it.
                 runningManagedServiceCount: status?.runningManagedServiceCount ?? null,
                 taskParams,
-                homeNameFor: resolveHomeDisplayNameForRelayUrl,
+                homeNameFor: relayUrl => homeNames[relayUrl] ?? null,
                 t,
             }),
         };
@@ -188,17 +192,15 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
         previousTrayStateRef.current = retained;
         return retained;
     }, [
-        accountId,
-        activeServer.activeLocalRelayUrl,
-        activeServer.serverUrl,
-        appHomeSessionCount,
         connectionHealth.kind,
         connectionHealth.machineCount,
         connectionHealth.machineLabelKey,
         connectionHealth.onlineCount,
         connectionHealth.statusLabelKey,
+        homeNames,
         relayDriftBanner?.title,
         reloadWithoutCssLabel,
+        services,
         status,
         taskParams,
         updatesEnabled,

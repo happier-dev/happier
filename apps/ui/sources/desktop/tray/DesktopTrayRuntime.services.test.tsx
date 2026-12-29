@@ -178,6 +178,28 @@ describe('DesktopTrayRuntime — this computer\'s services (R16 c)', () => {
         await act(async () => screen.tree.unmount());
     });
 
+    it('refreshes only the renamed Home row with the daemon status unchanged', async () => {
+        const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const screen = await mountTray();
+        const before = host.trayStates.at(-1)!;
+        expect(before.services.rows[1]).toMatchObject({ name: 'work' });
+        try {
+            await act(async () => primeServerFeaturesSnapshot({
+                serverId: 'work',
+                snapshot: {
+                    status: 'ready',
+                    features: { ...createRootLayoutFeaturesResponse(), homePresentation: { v: 1, displayName: 'Renamed Work' } },
+                },
+            }));
+            await vi.waitFor(() => expect(host.trayStates.at(-1)?.services.rows[1]).toMatchObject({ name: 'Renamed Work' }));
+            expect(host.trayStates.at(-1)?.services.rows[0]).toBe(before.services.rows[0]);
+        } finally {
+            await screen.unmount();
+            resetServerFeaturesClientForTests();
+        }
+    });
+
     it('opens the screen a rebuilt window was asked for, and re-reads after a native service change', async () => {
         host.nextDestination = 'updates';
         const screen = await mountTray();
