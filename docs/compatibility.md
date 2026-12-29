@@ -10862,6 +10862,16 @@ normalization through the existing write boundary, including retained cipher and
 secret formats. Updated UI clients must reload to stop the former write-on-load
 path; this does not require a daemon or server restart.
 
+In 0.3 development, Local Voice Agent mode defaults to remembering previous
+calls through the existing replay path. The canonical Local Voice settings schema
+supplies `persistent` when no mode was saved. Both stored formats preserve explicit
+`persistent` and `ephemeral`: 0.2's
+`voice.adapters.local_conversation.agent.transcript.persistenceMode` and 0.3's
+`voiceSettingsV1.providers.local_conversation.config.agent.transcript.persistenceMode`.
+A saved `ephemeral` stays off because readers cannot distinguish a materialized old
+default from a deliberate Off. The envelope version and transcript epoch contract
+are unchanged. Ordinary Voice History remains available with memory off.
+
 The Voice transcript reset boundary lives in the Account KV row
 `voice:transcript-memory:v1`, through the existing mode-aware JSON/CAS owner.
 Forget advances this boundary for the Home/Account. Initialization reads the

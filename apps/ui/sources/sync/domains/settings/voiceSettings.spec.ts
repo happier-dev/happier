@@ -893,7 +893,7 @@ describe('voiceSettings', () => {
     expect(voiceSettingsDefaults.welcome.enabled).toBe(false);
     expect(voiceSettingsDefaults.welcome.mode).toBe('immediate');
     expect(agent?.commitIsolation).toBe(false);
-    expect(agent?.transcript?.persistenceMode).toBe('ephemeral');
+    expect(agent?.transcript?.persistenceMode).toBe('persistent');
     expect(agent.transcript).not.toHaveProperty('epoch');
   });
 

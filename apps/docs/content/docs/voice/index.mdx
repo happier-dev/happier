@@ -597,6 +597,14 @@ and working-directory policy when you use **Agent** mode. The current 0.3 pipeli
 runs that agent through the selected machine's daemon; it has no separate Voice
 chat-completions service.
 
+In 0.3 development, Local Voice in **Agent** mode continues your last conversation
+by default. When you start again after ending a call, the agent receives recent
+turns from that conversation. A saved choice for **Remember past conversations**
+still applies. Turn it off under **Settings → Voice → Privacy & data** to keep
+earlier turns out of subsequent calls. You can still open the conversation in
+Voice History. Use **Forget everything now** to clear what the agent can restore
+from earlier calls, including when you turn remembering back on later.
+
 ### Agent and model lists are machine-aware
 
 When you use **Agent** mode, Happier does not guess a fake model list locally.

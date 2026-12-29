@@ -119,7 +119,7 @@ export const VoiceLocalConversationSchema = z.object({
       commitIsolation: z._default(z.boolean(), false),
       transcript: z.prefault(z
         .object({
-          persistenceMode: z._default(z.enum(['ephemeral', 'persistent']), 'ephemeral'),
+          persistenceMode: z._default(z.enum(['ephemeral', 'persistent']), 'persistent'),
         }), {}),
       chatModelSource: z._default(z.enum(['session', 'custom']), 'custom'),
       chatModelId: z._default(z.string(), 'default'),

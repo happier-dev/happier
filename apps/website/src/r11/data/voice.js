@@ -338,7 +338,7 @@ export default {
           label: 'Memory & Teleport',
           icon: 'machines',
           title: 'Local Voice agent memory & Teleport',
-          text: 'Let Happier keep the Voice agent on one machine, or pin it to the machine you choose. Teleport it into a session’s project when you want it to work there, choose whether its transcripts are kept, and clear Voice History when you are done.',
+          text: 'Let Happier keep the Voice agent on one machine, or pin it to the machine you choose. Teleport it into a session’s project when you want it to work there. It remembers your last calls unless you turn that off, and you can open or clear them in Voice History.',
           pic: { ...SETTINGS_PRIVACY, crop: [1005, 2464, 1525, 694], alt: 'Voice agent memory in settings: Remember past conversations, how to restore them, how many messages, and Forget everything now.' },
           cap: 'The Voice agent runs on your machine and can move into a project when you ask.',
         },
