@@ -87,8 +87,19 @@ export async function changeVercelTraffic(input: VercelRoleInput<DeploymentTarge
       return deployment.state === 'succeeded' ? { ...deployment, state: 'running' } : deployment;
     }
   }
-  const response = await requestVercelTrafficChange(input.providerIdentity, operation, providerDeploymentId, context);
-  if ('code' in response) return response;
+  try {
+    const response = await requestVercelTrafficChange(input.providerIdentity, operation, providerDeploymentId, context);
+    if ('code' in response) return response;
+  } catch (error) {
+    const cause = isPluginError(error) ? error.data.failureCause : undefined;
+    if (operation !== 'rollback' || cause?.httpStatus !== 422 || cause.errorCode !== 'unprocessable_entity') throw error;
+    // A refused rollback can already be satisfied by an external promotion.
+    const traffic = await readVercelProjectTraffic(input.providerIdentity, context).catch(() => null);
+    const target = readVercelServingTarget(traffic?.production ?? null, providerDeploymentId);
+    if (!target) throw error;
+    return { v: 1, state: 'succeeded', providerDeploymentId, observedAtMs: context.now(),
+      ...projectVercelDeploymentAddresses(target, true) };
+  }
   // The write was acknowledged. A failed following read must retain the exact native id for recovery.
   try { return await observeVercelTraffic({ ...input, providerDeploymentId }, operation, context); }
   catch (error) {

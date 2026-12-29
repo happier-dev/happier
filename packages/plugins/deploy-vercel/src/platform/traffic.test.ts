@@ -140,6 +140,45 @@ it.each([
   expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([...reads, ...reads]);
 });
 
+it.each([
+  { code: 'unprocessable_entity', current: 'dpl_prior', aliasAssigned: true, succeeds: true },
+  { code: 'unprocessable_entity', current: 'dpl_other', aliasAssigned: true, succeeds: false },
+  { code: 'unprocessable_entity', current: 'dpl_prior', aliasAssigned: false, succeeds: false },
+  { code: 'unprocessable_entity', current: null, aliasAssigned: true, succeeds: false },
+  { code: 'invalid_deployment', current: 'dpl_prior', aliasAssigned: true, succeeds: false },
+])('reconciles a refused Vercel rollback from assigned Production ($code, $current, assigned=$aliasAssigned)', async sample => {
+  const requests: string[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    const { pathname, searchParams } = new URL(request.url);
+    expect(searchParams.get('teamId')).toBe('team_exact');
+    requests.push(`${request.method} ${pathname}`);
+    if (request.method === 'POST') {
+      return jsonResponse(422, { error: { code: sample.code, message: 'Rollback was refused.' } });
+    }
+    expect(searchParams.get('rollbackInfo')).toBe('true');
+    if (sample.current === null) return jsonResponse(403, { error: { code: 'forbidden' } });
+    return jsonResponse(200, {
+      id: 'prj_exact', accountId: 'team_exact',
+      lastAliasRequest: { type: sample.succeeds ? 'promote' : 'rollback', toDeploymentId: 'dpl_prior', jobStatus: 'succeeded' },
+      targets: { production: { id: sample.current, aliasAssigned: sample.aliasAssigned, alias: ['fixture.vercel.app'] } },
+    });
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
+  try {
+    const result = kit.invokeAction('rollback', input);
+    if (sample.succeeds) {
+      await expect(result).resolves.toMatchObject({
+        state: 'succeeded', providerDeploymentId: 'dpl_prior', builtInUrls: ['https://fixture.vercel.app'],
+      });
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'provider_request_failed', message: 'Rollback was refused.',
+        data: { failureCause: { phase: 'deployment.provider.send', errorCode: sample.code, httpStatus: 422 } } });
+    }
+    expect(requests).toEqual(['POST /v1/projects/prj_exact/rollback/dpl_prior',
+      ...(sample.code === 'unprocessable_entity' ? ['GET /v9/projects/prj_exact'] : [])]);
+  } finally { await kit.dispose(); }
+});
+
 it('runs the admitted hosted rollback against the same project and refuses teardown-shaped observation', async () => {
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
