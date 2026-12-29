@@ -945,15 +945,21 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         props.onRequestClose?.();
     }, [props.onRequestClose]);
 
+    const effectiveError = deepSearchEnabled ? deepSearchError : rootError;
+    const activeQuery = searchQuery.trim();
+    const pickedBeforeSearch = (deepSearchEnabled || (workspace && typedPath === null && activeQuery !== ''))
+        && pickedUnderQuery !== activeQuery;
+    const footerPathLabel = pickedBeforeSearch ? null : selectedPathLabel;
+    const confirmablePath = pickedBeforeSearch || effectiveError ? null : selectedPath;
     const handleConfirm = React.useCallback(() => {
         if (interaction !== 'confirm') return;
-        if (!selectedPath) return;
+        if (!confirmablePath) return;
         if (selectedExistingProject && props.onOpenExistingProject) {
             props.onOpenExistingProject(selectedExistingProject);
             return;
         }
-        props.onPickPath(selectedPath);
-    }, [interaction, props.onOpenExistingProject, props.onPickPath, selectedExistingProject, selectedPath]);
+        props.onPickPath(confirmablePath);
+    }, [confirmablePath, interaction, props.onOpenExistingProject, props.onPickPath, selectedExistingProject]);
 
     const selectedDirectoryPath = React.useMemo(() => {
         if (!selectedPath) return null;
@@ -1079,10 +1085,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     }, [closeContextMenu, enableContextMenu, folderCaller, isCreatingFolder, props.machineId, props.serverId, retryDirectory, searchQuery, selectionMode,
         props.currentUiContextCommandScope, CommandBridge]);
 
-    const effectiveError = deepSearchEnabled ? deepSearchError : rootError;
-    const pickedBeforeSearch = deepSearchEnabled && pickedUnderQuery !== searchQuery.trim();
-    const footerPathLabel = pickedBeforeSearch ? null : selectedPathLabel;
-    const confirmDisabled = !selectedPath || pickedBeforeSearch || Boolean(effectiveError);
+    const confirmDisabled = !confirmablePath;
     const canCreateFolder = Boolean(selectedDirectoryPath) && !isCreatingFolder && enableContextMenu;
     const canCollapse = expandedPaths.length > 0;
     const toggleHidden = React.useCallback((callerContext?: ActionExecutorContext) => {

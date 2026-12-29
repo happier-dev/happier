@@ -701,6 +701,37 @@ describe('MachinePathBrowserModal', () => {
         expect(screen.findByTestId(PATH_BROWSER_CREATE_FOLDER_TEST_ID)).toBeFalsy();
     });
 
+    it('requires a new pick after filtering the attached workspace', async () => {
+        const scope = await setFolderActionPolicy('allowed');
+        const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, managedId: 'attached',
+            controller: { machineId: 'machine-1', installationId: 'installation' }, rootPath: '/guest' } as const;
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ directoryPath }) => ({
+            ok: true, truncated: false, entries: directoryPath === '/guest'
+                ? ['repo-a', 'repo-b'].map(name => ({ name, path: `/guest/${name}`, type: 'directory' as const }))
+                : [],
+        }));
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" workspace={workspace}
+            selectionMode="directory" onResolve={onResolve} onClose={vi.fn()} />);
+        const a = getPathBrowserRowTestId('/guest/repo-a');
+        const b = getPathBrowserRowTestId('/guest/repo-b');
+        const footerText = () => {
+            const footer = screen.findByTestId('path-browser-footer-path');
+            return footer ? screen.getTextContent(footer) : '';
+        };
+        await waitForTestId(screen, a);
+        await screen.pressByTestIdAsync(a);
+        expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(false);
+        expect(footerText()).toBe('/guest/repo-a');
+        await act(async () => { screen.changeTextByTestId('path-browser-search', 'repo-b'); });
+        expect(screen.findByTestId(a)).toBeNull();
+        expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(true);
+        expect(footerText()).toBe('');
+        await screen.pressByTestIdAsync(b);
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledExactlyOnceWith('/guest/repo-b', 'machine-1');
+    });
+
     it('can select the attached root itself when the guest directory is empty', async () => {
         const scope = await setFolderActionPolicy('allowed');
         const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, managedId: 'attached',
