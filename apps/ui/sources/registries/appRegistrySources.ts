@@ -5,6 +5,9 @@ import { createHappierCommunitySourceV1, createPluginRegistrySourceDescriptorV1,
 import { PLUGIN_MANIFEST as deploymentTemplates } from '../../../../packages/plugins/deployment-templates/src/manifest';
 import starterCatalog from '../../../../packages/plugins/deployment-templates/resources/registry/starters.json';
 
+import { DESIGN_PLUGIN_ID, DESIGN_PLUGIN_VERSION } from '../../../../packages/plugins/design/src/actions/designActionIds';
+import { DESIGN_ILLUSTRATIONS_SOURCE } from '../../../../packages/plugins/design/src/registry/illustrationsSource';
+
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 
@@ -23,15 +26,31 @@ const appStarterSource = createPluginRegistrySourceDescriptorV1({
 const starterContent = { text: JSON.stringify(starterCatalog), fetchedAt: 0 };
 const appStarterContent: RegistryFetchContextV1['packageContent'] = { read: async () => starterContent };
 
+const appIllustrationsSource = createPluginRegistrySourceDescriptorV1({
+    pluginId: DESIGN_PLUGIN_ID,
+    pluginVersion: DESIGN_PLUGIN_VERSION,
+    occurrenceId: 'bundled-app',
+    definition: DESIGN_ILLUSTRATIONS_SOURCE,
+    suppliers: [],
+});
+const appIllustrationsContent: RegistryFetchContextV1['packageContent'] = {
+    read: async () => {
+        const { default: catalog } = await import('../../../../packages/plugins/design/src/registry/illustrations.json');
+        return { text: JSON.stringify(catalog), fetchedAt: 0 };
+    },
+};
+
 export function appRegistryPackageContent(source: RegistrySourceDescriptorV1): RegistryFetchContextV1['packageContent'] {
     if (source.id === appStarterSource.id) return appStarterContent;
+    if (source.id === appIllustrationsSource.id) return appIllustrationsContent;
 }
 
 export function listAppRegistrySources(input: Omit<Parameters<typeof listRegistrySourcesV1>[0], 'communitySource' | 'organizationCatalog'>) {
     const localize = createPluginLocalizedTextResolver({ projection: null });
     const starterSource = { ...appStarterSource, title: localize(deploymentTemplates.id, starterTitle) };
-    // Keep the installed contribution's identity so source composition admits the App copy once.
-    return listRegistrySourcesV1({ ...input, pluginSources: [starterSource, ...input.pluginSources],
+    const illustrationsSource = { ...appIllustrationsSource, title: localize(DESIGN_PLUGIN_ID, DESIGN_ILLUSTRATIONS_SOURCE.title) };
+    // Keep the installed contributions' identities so source composition admits each App copy once.
+    return listRegistrySourcesV1({ ...input, pluginSources: [starterSource, illustrationsSource, ...input.pluginSources],
         communitySource: APP_HAPPIER_COMMUNITY_SOURCE,
         organizationCatalog: getOrganizationPolicyPluginCatalog(readOrganizationPolicy()) });
 }

@@ -109,7 +109,7 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
     handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>, sourceServerUrl?: string,
     alsoKinds: readonly RegistryKindV1[] = [],
     offersCommunity = kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' || kind === 'theme',
-    offersConnectedCommunity = false, additionalSources: readonly RegistrySourceV1[] = []) {
+    offersConnectedCommunity = false, configuredSources?: readonly RegistrySourceV1[]) {
     const serverUrl = `https://store-parity-${suffix}.test`;
     const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' || kind === 'theme' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -121,7 +121,7 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
     // The Crew journeys address the Home by the id this fixture signs in with; an identity would give it a second one.
     if (kind !== 'crew') await setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
-        value: { v: 2, sources: [source, ...additionalSources], disabledSourceIds: [] } }] });
+        value: { v: 2, sources: configuredSources ?? [source], disabledSourceIds: [] } }] });
     type Answer = { body: unknown };
     type Route = Answer | { select: (input: unknown) => Answer | Promise<Answer> };
     const routes = new Map<string, Route>();
@@ -1750,6 +1750,30 @@ it('lists a kind a Community Index gained after it was added', async () => {
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Line icons'));
 });
 
+it('shows all bundled asset packs on a cold Store page while Community is still loading', async () => {
+    const { APP_HAPPIER_COMMUNITY_SOURCE: community } = await import('@/registries/appRegistrySources');
+    const { StoreKindPage } = await import('./StoreKindPage');
+    const held = createDeferred<Response>();
+    onTestFinished(() => held.resolve(new Response(null, { status: 404 })));
+    const { serve } = await setup('cold-bundled-assets', 'asset', async url => url === community.url
+        ? held.promise : Response.json({ v: 1, kind: 'happier-catalog', items: [] }),
+    undefined, [], true, false, []);
+    let homeRequested = false;
+    serve(async path => {
+        if (path !== '/v1/community-index/catalog.json') return null;
+        homeRequested = true;
+        return held.promise;
+    });
+
+    const { screen } = await renderStoreRoute({ view: 'kind', kind: 'asset' }, <StoreKindPage kind="asset" presented />);
+    await waitForHomeGovernance(() => expect(homeRequested).toBe(true));
+    await waitForHomeGovernance(() => {
+        const titles = ['Humaaans', 'Open Peeps', 'Open Doodles', 'IRA Design'];
+        const text = screen.getTextContent();
+        expect(titles.filter(title => text.includes(title))).toEqual(titles);
+    });
+});
+
 it.each(['theme', 'asset'] as const)('shows a cold %s shelf before a Community catalog with editorial content answers', async kind => {
     const { BUILT_IN_REGISTRY_SOURCES_V1, HAPPIER_PICKS_SOURCE_ID } = await import('@happier-dev/protocol/registries');
     const { APP_HAPPIER_COMMUNITY_SOURCE: community } = await import('@/registries/appRegistrySources');
@@ -1758,34 +1782,24 @@ it.each(['theme', 'asset'] as const)('shows a cold %s shelf before a Community c
     const openVsx = new URL(BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.format === 'open-vsx')!.url);
     const held = createDeferred<Response>();
     onTestFinished(() => held.resolve(new Response(null, { status: 404 })));
-    const home = `https://store-parity-cold-${kind}.test`;
-    const assetUrl = `${home}/illustrations.json`;
-    const assetSource: RegistrySourceV1 = { id: deriveMarketplaceSourceId(assetUrl), title: 'Illustrations',
-        url: assetUrl, format: 'happier-catalog', kinds: ['asset'], enabled: true, addedAt: 1 };
-    const catalog = kind === 'asset' ? (await import('../../../../../packages/plugins/design/src/registry/illustrations.json')).default : null;
-    const titles = catalog?.items.map(item => item.summary.title) ?? ['Palette'];
-    const observed = { community: false, healthy: false };
+    const titles = kind === 'asset' ? ['Humaaans', 'Open Peeps', 'Open Doodles', 'IRA Design'] : ['Palette'];
+    let communityRequested = false;
     const { serve } = await setup(`cold-${kind}`, kind, async url => {
         if (url === community.url) return held.promise;
         if (url === picks.url) return Response.json({ v: 1, kind: 'happier-catalog', items: [] });
         const target = new URL(url);
         if (target.origin !== openVsx.origin || target.pathname !== `${openVsx.pathname}/-/search`) return null;
-        observed.healthy = true;
         return Response.json({ offset: 0, totalSize: 1, extensions: [{
             namespace: 'publisher', name: 'palette', version: '1.0.0', displayName: 'Palette',
         }] });
-    }, undefined, ['plugin'], true, false, kind === 'asset' ? [assetSource] : []);
+    }, undefined, ['plugin']);
     serve(async path => {
-        if (path === '/v1/community-index/catalog.json') {
-            observed.community = true;
-            return held.promise;
-        }
-        if (path !== '/illustrations.json' || !catalog) return null;
-        observed.healthy = true;
-        return Response.json(catalog);
+        if (path !== '/v1/community-index/catalog.json') return null;
+        communityRequested = true;
+        return held.promise;
     });
     const { screen } = await renderStoreRoute({ view: 'kind', kind }, <StoreKindPage kind={kind} presented />);
-    await waitForHomeGovernance(() => expect(observed).toEqual({ community: true, healthy: true }));
+    await waitForHomeGovernance(() => expect(communityRequested).toBe(true));
     await waitForHomeGovernance(() => {
         const directory = screen.root.findByType(Directory);
         expect(directory.props.rows.map((row: { title: string }) => row.title))
@@ -1829,11 +1843,13 @@ it('ranks every loaded pack by its uses under Most used, past the section previe
     const { screen } = await renderStoreRoute({ view: 'kind', kind: 'asset' }, <StoreKindPage kind="asset" presented />);
     const { Collection } = await import('@happier-dev/plugin-ui');
     const shown = () => (screen.findByType(Collection).props.model.keys as string[]).map(key => key.split('|')[2]);
-    await waitForHomeGovernance(() => expect(new Set(shown())).toEqual(new Set(['one', 'two', 'three', 'four', 'team'])));
+    const bundled = ['humaaans', 'open-peeps', 'open-doodles', 'ira-design'];
+    await waitForHomeGovernance(() => expect(new Set(shown())).toEqual(new Set(['one', 'two', 'three', 'four', 'team', ...bundled])));
     const catalogOrder = shown();
     await screen.pressByTestIdAsync('store.kind.order.mostUsed');
     expect(shown().slice(0, 3)).toEqual(['six', 'five', 'four']);
-    expect(shown()).toHaveLength(7);
+    expect(new Set(shown())).toEqual(new Set(['one', 'two', 'three', 'four', 'five', 'six', 'team', ...bundled]));
+    expect(shown()).toHaveLength(11);
     await screen.pressByTestIdAsync('store.kind.order.catalog');
     expect(shown()).toEqual(catalogOrder);
 });
