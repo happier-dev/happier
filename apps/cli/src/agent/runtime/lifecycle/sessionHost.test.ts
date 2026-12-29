@@ -30,6 +30,7 @@ import { logger } from '@/ui/logger';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { endSessionCommand } from './runnerTerminationHandlers';
+import { createSessionClientRecoveryRuntime } from '@/api/session/client/lifecycle/createSessionClientRecoveryRuntime';
 
 import { bindHostedSessionActiveRuns, bindHostedSessionLiveWork, onHostedSessionHandover, readHostedSessionScope } from './hostedSessionScope';
 import { bindHostedSessionStop, registerRunnerTerminationHandlers } from './runnerTerminationHandlers';
@@ -908,6 +909,71 @@ describe('session host', () => {
       await Promise.all([ended, siblingEnded]);
     }
   });
+
+  it.each(['admitted', 'different-bearer', 'legacy', 'withdrawn'] as const)(
+    'starts Account Changes under the installed sign-in (%s)', async scenario => {
+      const account = { accountId: 'admitted-account', credentialEpoch: 1, machineId: 'machine-1' };
+      const token = 'admitted-bearer';
+      const requestToken = scenario === 'different-bearer' ? 'other-bearer' : token;
+      const observed: Array<{ path: string; after: string | null; bearer: string | undefined }> = [];
+      const home = createServer((request, response) => {
+        const url = new URL(request.url ?? '/', 'http://home.test');
+        response.setHeader('content-type', 'application/json');
+        if (url.pathname === '/v1/features') {
+          response.end(JSON.stringify({ features: {} }));
+          return;
+        }
+        observed.push({ path: url.pathname, after: url.searchParams.get('after'), bearer: request.headers.authorization });
+        if (scenario === 'withdrawn') {
+          response.statusCode = 401;
+          response.end(JSON.stringify({ error: 'account_access_revoked' }));
+        } else if (url.pathname === '/v1/account/profile') {
+          response.end(JSON.stringify({ id: requestToken === token ? account.accountId : 'other-account' }));
+        } else {
+          response.end(JSON.stringify({ changes: [], nextCursor: 341 }));
+        }
+      });
+      home.listen(0, '127.0.0.1');
+      await once(home, 'listening');
+      const address = home.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture Home');
+      const origin = `http://127.0.0.1:${address.port}`;
+      const sessionId = `changes-${scenario}`;
+      const refused = vi.fn();
+      try {
+        const host = await startHost(async (_argv, _launch, bindInstalledAccountContact) => {
+          await runWithServerHttpBaseUrl(origin, async () => {
+            if (scenario !== 'legacy' && !bindInstalledAccountContact(token)) throw new Error('Contact refused');
+            const runtime = createSessionClientRecoveryRuntime({
+              mode: 'plain', ctx: null, token: requestToken, sessionId,
+              getClosed: () => false, getSessionConnectionSupervisor: () => null,
+              getLastObservedMessageSeq: () => 0, handleUpdate: () => {},
+              syncSessionSnapshotFromServer: async () => true, applyPendingQueueState: () => {},
+            });
+            await runtime.syncChangesOnConnect({ reason: 'connect' }).catch(refused);
+          });
+        });
+        await expect(host.addSession({
+          trackingKey: sessionId, argv: [], cwd: testHome, env: { HAPPY_ENABLE_V2_CHANGES: '1' },
+          ...(scenario === 'legacy' ? {} : { launch: { account } }),
+          accountChangesCheckpoint: { accountId: account.accountId, sessionId, serverHttpBaseUrl: origin, after: 340 },
+        })).resolves.toMatchObject({ exitCode: 0 });
+        const bearer = `Bearer ${requestToken}`;
+        if (scenario === 'withdrawn') {
+          expect(refused).toHaveBeenCalledWith(expect.objectContaining({ response: { status: 401 }, code: 'not_authenticated' }));
+        } else {
+          expect(refused).not.toHaveBeenCalled();
+        }
+        expect(observed).toEqual([
+          ...(scenario === 'different-bearer' || scenario === 'legacy' ? [{ path: '/v1/account/profile', after: null, bearer }] : []),
+          { path: '/v2/changes', after: scenario === 'different-bearer' ? '0' : '340', bearer },
+        ]);
+      } finally {
+        home.closeAllConnections();
+        await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+      }
+    },
+  );
 
   it('passes a pre-birth Account checkpoint only into the admitted local Session scope', async () => {
     const received = new Map<string, unknown>();

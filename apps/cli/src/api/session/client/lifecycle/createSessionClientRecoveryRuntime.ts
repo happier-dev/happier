@@ -47,7 +47,10 @@ export function createSessionClientRecoveryRuntime(
 ): SessionClientRecoveryRuntime {
     const env = params.env ?? sessionProcessEnvironment();
     const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
-    const birthCheckpoint = readHostedSessionScope()?.accountChangesCheckpoint;
+    const hostedScope = readHostedSessionScope();
+    const birthCheckpoint = hostedScope?.accountChangesCheckpoint;
+    const authenticatedAccountId = params.authenticatedAccountId
+        ?? hostedScope?.readAdmittedInstalledAccountId?.(params.token, serverUrl);
     let accountIdPromise: Promise<string> | null = null;
     let changesSyncInFlight: Promise<void> | null = null;
     let liveChangesPending = false;
@@ -76,7 +79,7 @@ export function createSessionClientRecoveryRuntime(
     };
 
     const getAccountId = async (): Promise<string | null> => {
-        if (params.authenticatedAccountId) return params.authenticatedAccountId;
+        if (authenticatedAccountId) return authenticatedAccountId;
         if (params.accountChangesEnabled === false) return null;
         if (accountIdPromise) {
             try {

@@ -3,6 +3,7 @@ import { AsyncResource } from 'node:async_hooks';
 import type { EventEmitter } from 'node:events';
 
 import { logger } from '@/ui/logger';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
   serveLocalSessionHost,
   SESSION_HOST_HANDOVER_EXIT_CODE,
@@ -252,6 +253,9 @@ export async function startSessionHost(params: Readonly<{
             return false;
           }
           session.installedAccount = account;
+          const admittedHome = normalizeServerHttpBaseUrl(resolveServerHttpBaseUrl());
+          scope.readAdmittedInstalledAccountId = (observedToken, serverHttpBaseUrl) =>
+            observedToken === token && normalizeServerHttpBaseUrl(serverHttpBaseUrl) === admittedHome ? account.accountId : undefined;
           scope.onInstalledAccountAuthRefusal = (refusal, observedToken) => {
             if (closing || ended || observedToken !== token) return;
             closing = true;
