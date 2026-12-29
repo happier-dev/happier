@@ -14603,6 +14603,7 @@ requests. Earlier Homes project the original message time. The existing failure 
 defined Stop refusal `held_by_person` as a diagnostic so Home can settle the
 exact activation and keep its input queued. The updated diagnostic readers ship
 with Home and the CLI.
+Use matching 0.3 builds and update Home before its computers because older 0.3 Homes reject the new Team model refusal reasons for waiting messages.
 
 In unreleased 0.3, the daemon can include the optional `homeRenewal` descriptor
 inside its managed SEP-3415 subscription grant. It carries the public endpoint

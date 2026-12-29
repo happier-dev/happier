@@ -128,7 +128,7 @@ import { readTrackedSessionMaterializedStateObservationBinding } from '../sessio
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { reportScopedSessionGivenUp } from '@/daemon/sessions/reopenScopedSession';
+import { openScopedSessionProviderBinding, reportScopedSessionGivenUp } from '@/daemon/sessions/reopenScopedSession';
 import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readTrackedRequester, keepsAccountContentClosed, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { readGuestRuntimeActionAdmission } from '../sessionRuntimeActionAdmission';
 
@@ -16318,7 +16318,7 @@ export async function startDaemonSessionControlRuntime(
                     && operation.consumer?.kind !== 'execution_run' && sessionAgentRunsInManagedTarget(tracked);
                   const providerTarget = placedBroker ? tracked.sessionProviderTarget : undefined;
                   if (placedBroker && !providerTarget) throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'consumer_endpoint');
-                  return await openTeamBinding({
+                  const open = () => openTeamBinding({
                   sessionId,
                   teamId: binding.teamId,
                   resourceId: operation.resourceId,
@@ -16360,6 +16360,12 @@ export async function startDaemonSessionControlRuntime(
                   ...(requester ? { providerSettingsOperationContext: requester.bootstrap.savedSecretOperationContext } : {}),
                   signal,
                   });
+                  const reopen = binding.deliveryMode === 'brokered' && operation.consumer?.kind !== 'execution_run'
+                    ? tracked.spawnOptions?.scopedSessionReopen : undefined;
+                  return reopen ? await openScopedSessionProviderBinding({
+                    token: params.credentials.token, serverId: params.serverId, machineId: params.machineId,
+                    serverHttpBaseUrl: params.serverBaseUrl,
+                  }, reopen, open) : await open();
                 });
                 try {
                   const registry = requester?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry;

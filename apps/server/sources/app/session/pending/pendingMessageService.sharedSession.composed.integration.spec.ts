@@ -447,6 +447,33 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
+    it.each(['team_credential_disabled', 'team_credential_access_removed'] as const)(
+        'keeps the stopped Session’s Team model refusal on the blocked input (%s)', async runtimeReason => {
+            const { owner, session, controller, guest, managed } = await createManagedPendingFixture();
+            const localId = 'input-for-unavailable-team-model';
+            await expect(enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: controller.id,
+                targetMachineId: guest.id, sessionId: session.id, localId,
+                content: { t: 'encrypted', c: 'original-protected-input' }, requestedAction: { v: 1, kind: 'send_now' } }))
+                .resolves.toMatchObject({ status: 'accepted' });
+            const waiting = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+            const activation = mapPendingActivationAuthorization(waiting);
+            if (!activation || activation.status !== 'waiting') throw new Error('Pending input did not request a start');
+            await db.managedMachine.update({ where: { id: managed.id }, data: {
+                observation: { observedAt: Date.now(), availability: 'present', power: 'running' },
+            } });
+            const details = encodeURIComponent(JSON.stringify({ reason: 'spawn-rejected', runtimeReason }));
+            await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+                const result = await app.inject({ method: 'POST',
+                    url: `/v2/sessions/${session.id}/pending/activation/fail?failureDetails=${details}`,
+                    headers: { 'x-test-user-id': owner.id },
+                    payload: { requestId: localId, requestedAt: activation.requestedAt, failureCode: 'runtime_start_failed' } });
+                expect(result.json()).toEqual({ ok: true, didFail: true });
+            });
+            expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id }))
+                .toMatchObject({ ok: true, pending: [{ localId, content: { t: 'encrypted', c: 'original-protected-input' },
+                    deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked', runtimeIssueV1: { code: runtimeReason } } }] });
+        });
+
     it('delivers the blocked input once and before later input after the owner explicitly retries it', async () => {
         const { owner, session, controller, guest, managed } = await createManagedPendingFixture();
         const localId = 'input-from-rejected-start';

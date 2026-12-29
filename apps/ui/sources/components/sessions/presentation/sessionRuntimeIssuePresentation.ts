@@ -42,7 +42,7 @@ import { resourceStateLabel } from '@/components/settings/teams/credentials/read
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { nowServerMs } from '@/sync/runtime/time';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { readSessionModelTransitionFailureStatus, type SessionModelTransitionFailureStatusV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -691,10 +691,9 @@ const PROVIDER_REFUSAL_RECOVERIES: Readonly<Partial<Record<string, 'review_conne
     provider_account_grant_stale: 'review_connection',
     provider_not_enabled_on_machine: 'review_connection',
     provider_machine_grant_stale: 'review_connection',
-    team_credential_provider_binding_unavailable: 'choose_model',
     provider_connection_not_found: 'choose_model',
     provider_model_not_found: 'choose_model',
-} satisfies Partial<Record<ProviderErrorCodeV1 | 'team_credential_provider_binding_unavailable', 'review_connection' | 'choose_model'>>;
+} satisfies Partial<Record<ProviderErrorCodeV1, 'review_connection' | 'choose_model'>>;
 
 export type SessionActivationFailurePresentation = Readonly<{
     message: string;
@@ -769,7 +768,8 @@ export function presentSessionActivationFailure(
     return {
         message: presentSessionStartupFailureCause(reason ?? details?.spawnErrorCode, runtimeIssue)
             ?? (runtimeIssue ? t('errors.errorWithCode', { message: fallback, code: runtimeIssue.code }) : fallback),
-        recovery: (reason ? PROVIDER_REFUSAL_RECOVERIES[reason] : undefined) ?? null,
+        recovery: isPendingActivationTeamModelFailureReasonV1(reason) ? 'choose_model'
+            : (reason ? PROVIDER_REFUSAL_RECOVERIES[reason] : undefined) ?? null,
     };
 }
 

@@ -175,7 +175,7 @@ import { assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/manag
 import { readManagedSessionInputLifecycleInTx } from '@/app/machines/managed/managedWakeBinding';
 import { readManagedWakeForPendingReplayInTx } from '@/app/machines/managed/managedWakePlacement';
 import { ManagedMachineError, readManagedCurrentRequestId } from '@/app/machines/managed/managedRows';
-import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationAuthorizationV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema,
     deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyAdmissionV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createSessionInputReplyProgressInTx, bindSessionInputReplyAcceptedTurnInTx, projectSessionInputRepliesFromTurnInTx,
@@ -4734,9 +4734,10 @@ export type MarkPendingActivationFailedResult =
     | { ok: false; error: "session-not-found" | "forbidden" | "invalid-params" | "internal" };
 
 /** A failed resume proves no provider effect only while this input remains unclaimed. */
-async function blockUnclaimedPendingInputInTx(tx: Tx, sessionId: string, localId: string, reason: PendingDeliveryBlockedReason,
-    recipient: 'foreground' | 'activation' = 'foreground',
-    scopedReopen?: Readonly<{ requestedAt: number; issue: SessionRuntimeIssueV1 }>) {
+async function blockUnclaimedPendingInputInTx(tx: Tx, sessionId: string, localId: string,
+    refusal: PendingDeliveryBlockedReason | Readonly<{ reason: 'runtime_config_blocked'; issue: SessionRuntimeIssueV1 }>,
+    recipient: 'foreground' | 'activation' = 'foreground', scopedReopen?: Readonly<{ requestedAt: number }>) {
+    const { reason, issue } = typeof refusal === 'string' ? { reason: refusal, issue: undefined } : refusal;
     const existing = await tx.sessionPendingMessage.findUnique({
         where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId },
             ...(recipient === 'foreground' ? { targetExecutionRunId: null } : {}),
@@ -4758,8 +4759,8 @@ async function blockUnclaimedPendingInputInTx(tx: Tx, sessionId: string, localId
     const updated = await tx.sessionPendingMessage.updateMany({
         where: { sessionId, localId, targetExecutionRunId: existing.targetExecutionRunId, status: 'queued', deliveryState: existing.deliveryState,
             deliveryBlockedReason: existing.deliveryBlockedReason, providerAction: null, updatedAt: existing.updatedAt },
-        data: { deliveryState: 'blocked', deliveryBlockedReason: reason, deliveryFailure: scopedReopen
-            ? projectSessionRuntimeIssueMetadataV1(scopedReopen.issue) : getActivePrismaRuntime().DbNull },
+        data: { deliveryState: 'blocked', deliveryBlockedReason: reason, deliveryFailure: issue
+            ? projectSessionRuntimeIssueMetadataV1(issue) : getActivePrismaRuntime().DbNull },
     });
     if (updated.count !== 1) return 'conflict' as const;
     if (returnedBeforeDispatch) return 'updated' as const;
@@ -4850,6 +4851,11 @@ export async function markPendingActivationFailed(params: Readonly<{
                 const authority = await assertSessionOwnerInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId });
                 if (!authority.ok) return { ok: false, error: "session-not-found" } as const;
             }
+            const runtimeConfigBlocked = params.failureCode === 'runtime_start_failed' && params.failureDetails?.reason === 'spawn-rejected';
+            const runtimeReason = params.failureDetails?.runtimeReason;
+            const issue: SessionRuntimeIssueV1 | undefined = runtimeConfigBlocked && isPendingActivationTeamModelFailureReasonV1(runtimeReason)
+                ? { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: runtimeReason,
+                    occurredAt: Date.now() } : undefined;
             const didFail = await markPendingActivationAuthorizationFailedInTx({
                 tx,
                 sessionId: params.sessionId,
@@ -4858,7 +4864,7 @@ export async function markPendingActivationFailed(params: Readonly<{
                 failureCode: params.failureCode,
                 failureDetails: params.failureDetails,
             });
-            const blockedReason = params.failureCode === 'runtime_start_failed' && params.failureDetails?.reason === 'spawn-rejected'
+            const blockedReason = issue ? { reason: 'runtime_config_blocked', issue } as const : runtimeConfigBlocked
                 ? 'runtime_config_blocked' : 'session_input_target_unavailable';
             if (didFail && !retainQueueForManualStart && params.failureCode === 'runtime_start_failed' && params.failureDetails
                 && params.failureDetails.runtimeReason !== 'held_by_person') {
@@ -4874,15 +4880,11 @@ export async function markPendingActivationFailed(params: Readonly<{
                 where: { id: params.sessionId },
                 select: { active: true, pendingActivationStatus: true, pendingCount: true, pendingBlockedCount: true, pendingVersion: true },
             });
-            const runtimeReason = params.failureDetails?.runtimeReason;
-            if (!didFail && params.scopedReopen && !session.active && session.pendingActivationStatus !== 'waiting'
-                && blockedReason === 'runtime_config_blocked' && runtimeReason === 'team_credential_provider_binding_unavailable') {
+            if (!didFail && params.scopedReopen && !session.active && session.pendingActivationStatus !== 'waiting' && issue) {
                 // A scoped runner can reopen for input that arrived while its predecessor was active. Its report
                 // names that input's creation time because no Home activation was armed for it.
                 const block = await blockUnclaimedPendingInputInTx(tx, params.sessionId, params.requestId, blockedReason, 'foreground', {
                     requestedAt: params.requestedAt,
-                    issue: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: runtimeReason,
-                        occurredAt: Date.now() },
                 });
                 if (block === 'blocked' || block === 'updated') {
                     const state = await applyPendingSessionStateChange({ tx, sessionId: params.sessionId,

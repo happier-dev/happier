@@ -21,7 +21,14 @@ export const PendingActivationHoldReasonV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type PendingActivationHoldReasonV1 = z.infer<typeof PendingActivationHoldReasonV1Schema>;
 
+const TEAM_MODEL_ACCESS_FAILURE_REASONS_V1 = ['team_credential_disabled', 'team_credential_access_removed'] as const;
+
+export function isPendingActivationTeamModelFailureReasonV1(code: unknown): code is 'team_credential_provider_binding_unavailable' | typeof TEAM_MODEL_ACCESS_FAILURE_REASONS_V1[number] {
+  return code === 'team_credential_provider_binding_unavailable' || TEAM_MODEL_ACCESS_FAILURE_REASONS_V1.some(reason => reason === code);
+}
+
 export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() => z.enum([
+  ...TEAM_MODEL_ACCESS_FAILURE_REASONS_V1,
   'runner_authority_unavailable', 'runner_presence_unproven', 'no_token', 'shutdown',
   'transport_unavailable', 'encryption_material_unavailable', 'runtime_upgrade_required',
   'machine_isolation_policy_unreadable',

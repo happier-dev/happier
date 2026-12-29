@@ -1201,6 +1201,16 @@ describe('a Session whose Agent account refused queued input: one message and on
         expect(resolveSessionDeliveryFailure([{ ...blocked, pendingDeliveryStatus: 'server_queued' }], session, false)).toBeNull();
     });
 
+    it.each(['disabled', 'access_removed'] as const)('offers another model beside a blocked input when its Team share is %s', async reason => {
+        await useLanguage('en');
+        const blocked = { ...blockedFirstInput, pendingDeliveryRuntimeIssue: issue({
+            code: `team_credential_${reason}`, source: 'agent_session_error',
+        }) };
+        expect(getPendingDeliveryBlockedReasonPresentation(blocked, false)).toMatchObject({
+            message: t(`session.startFailure.teamCredentialBinding.${reason}`), chooseModel: true,
+        });
+    });
+
     it('offers account recovery only for credential or pool refusals', async () => {
         await useLanguage('en');
         expect(presentSessionActivationFailure(reconnect)).toEqual({

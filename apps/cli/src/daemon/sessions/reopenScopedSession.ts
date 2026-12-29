@@ -2,15 +2,22 @@ import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/
 import { readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import {
+  isPendingActivationTeamModelFailureReasonV1,
+  type PendingActivationFailureDetailsV1,
+} from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { listPendingQueueV2DeliveryStatusesFromServer } from '@/api/session/pendingQueueV2Transport';
 import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
-import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
@@ -113,6 +120,36 @@ export async function reportScopedSessionGivenUp(host: ScopedSessionHost, sessio
       await reportFailedStart(host, authority, sessionId, request, { reason: 'ineligible' });
     }
   });
+}
+
+/** Starts the accepted provider binding for a Session's waiting input. */
+export async function openScopedSessionProviderBinding<T>(
+  host: ScopedSessionHost, reopen: NonNullable<SpawnSessionOptions['scopedSessionReopen']>, open: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await open();
+  } catch (error) {
+    const code = error instanceof SessionTeamCredentialBindingRejectedError ? teamCredentialRefusalCodeV1(error.reason)
+      : error instanceof SessionTeamCredentialLaunchUnavailableError
+        ? error.code === 'team_credential_provider_selection_not_current' || error.code === 'resource_forbidden'
+          ? 'team_credential_provider_binding_unavailable'
+          : error.code
+        : null;
+    if (isPendingActivationTeamModelFailureReasonV1(code)) {
+      const { sessionId, requestedAt, waitingMessageId, requester } = reopen;
+      await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
+        const signed = await readScopedSessionHomeAuthority(host, requester);
+        if (!signed) return;
+        // The runner can fail after spawn succeeds. Settle the same request before returning its refusal.
+        await reportFailedStart(host, signed.authority, sessionId, { requestId: waitingMessageId, requestedAt }, {
+          reason: 'spawn-rejected', spawnErrorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, runtimeReason: code,
+        });
+      }).catch(reportError => logger.warn('[DAEMON RUN] A scoped Session Team model refusal could not be reported', {
+        sessionId, error: serializeAxiosErrorForLog(reportError),
+      }));
+    }
+    throw error;
+  }
 }
 
 type ScopedSessionAuthority = NonNullable<Awaited<ReturnType<typeof readScopedSessionHomeAuthority>>>['authority'];

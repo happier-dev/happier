@@ -227,7 +227,6 @@ import { keepScopedSessionSignIn } from '../sessions/scopedSessionSignIn';
 import { requesterSessionCredentialPath, retainActionChoicesOfRequest, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { decodeStoredCredentials, type StoredCredentials } from '@/persistence';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
-import { releaseUnretainedRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
@@ -447,17 +446,6 @@ export async function executeSpawnSessionRequest(
     const { connectedAccountRequestAuth: machineRequestAuth, managedProviderOperationAuthority } = params;
     /** The sign-in of the person a scoped start with a Team model runs for. */
     let scopedTeamCredentials: StoredCredentials | null = null;
-    const readScopedTeamCredentials = async (): Promise<StoredCredentials | null> => {
-        if (!scopedStartAuthorization || !scopedSessionRequester) return null;
-        const reopened = options.scopedSessionReopen;
-        if (!reopened) return readScopedSessionStartSignIn(scopedStartAuthorization);
-        const runtime = await params.resolveRequesterSessionRuntimeContext?.(reopened.sessionId,
-            { ...scopedSessionRequester.attribution, serverId: configuration.activeServerId }, params.signal) ?? null;
-        if (!runtime) return null;
-        await releaseUnretainedRequesterSessionRuntimeContext(runtime,
-            [...params.trackedSessionsByKey.values()].map(tracked => tracked.requesterSessionRuntimeContext));
-        return runtime.bootstrap.credentials;
-    };
     /** Read from the Session's own grants once it exists. */
     let sessionGrantConnectedAccounts: SessionGrantConnectedAccounts | undefined;
     /** Filled when the new Session's own grants are read, before its Agent process is prepared. */
@@ -1057,11 +1045,12 @@ export async function executeSpawnSessionRequest(
             // grants. The list of a Team's models is read as the person who picked one, never as this Machine's owner.
             const picksTeamModel = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
                 || options.teamCredentialBindings?.some(binding => binding.resourceId !== null && binding.slot.kind === 'provider_model');
+            // With Restricted access that sign-in isn't here: the Home answers the signed start once the Session exists.
             // A scoped reopen reads its model and binding together at the committed Session attach.
             // The kept launch can still name a credential the owner has since replaced.
             if (scopedSession && !options.scopedSessionReopen && picksTeamModel
                 && scopedStartAuthorization?.binding.sealsRequesterSignIn === true) {
-                scopedTeamCredentials = await readScopedTeamCredentials();
+                scopedTeamCredentials = readScopedSessionStartSignIn(scopedStartAuthorization);
                 if (!scopedTeamCredentials) return await refuseSpawn(projectSpawnValidationFailure('team_credential_provider_binding_unavailable'));
             }
             if (hasTeamSelection && (!scopedSession || scopedTeamCredentials)) {
