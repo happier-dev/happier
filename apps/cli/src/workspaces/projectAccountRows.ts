@@ -296,7 +296,7 @@ async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' 
     result.status >= 500 ? 'project_account_rows_unavailable' : 'project_account_mode_unavailable');
   if (result.kind !== 'resolved') throw rowError('project_account_mode_unavailable');
   if (result.mode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) throw new AccountSettingsEncryptionMaterialUnavailableError(
-    'These Projects are encrypted, and this computer does not have the key to open them.');
+    'These Projects are encrypted, and this computer does not have the key to open them. Run this on a computer signed in with your own Account key to use them.');
   return result.mode;
 }
 async function resolveProjectRowReadStorage(input: ReadInput, credentials: StoredCredentials) {
