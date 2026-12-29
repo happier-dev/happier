@@ -8,6 +8,7 @@ import { createDesignPackageAssetV1 } from '../../artifacts/designPackageV1.js';
 import { createFillTemplate, FILL_TEMPLATE_HERO } from '../../testkit/fillTemplate.js';
 import { blockSandboxedFormSubmission } from '../../testkit/sandboxedFormSubmission.js';
 import { DesignCanvasEditor } from './DesignCanvasEditor.js';
+import { createDesignFillDraft } from './DesignFill.js';
 
 
 it('offers only usable default images and lets Fill create from a saved raster default', async () => {
@@ -28,9 +29,10 @@ it('offers only usable default images and lets Fill create from a saved raster d
     let latest = original;
     function Editor() {
         const [work, setWork] = useState(original);
+        const [draft] = useState(createDesignFillDraft);
         return <DesignCanvasEditor title="Launch kit" work={work} chrome="studio"
             initialSelection={{ frameId: 'og', layerId }} rasterMedia={{ assets }}
-            fill={{ media: { assets, fontFaces: [] }, onCreate: async () => {} }}
+            fill={{ draft, media: { assets, fontFaces: [] }, onCreate: async () => {} }}
             onEdit={(frameId, operations) => {
                 latest = editDesignWorkLayers(latest, frameId, operations, latest.frames[frameId]!.frameRevision + 1).work;
                 setWork(latest);
@@ -133,8 +135,9 @@ it.each(['studio', 'touch'] as const)('preserves multiline defaults through labe
     let latest = original;
     function Editor() {
         const [work, setWork] = useState(latest);
+        const [draft] = useState(createDesignFillDraft);
         return <DesignCanvasEditor title="Launch kit" work={work} chrome={chrome}
-            initialSelection={{ frameId: 'og', layerId }} fill={{ onCreate: async () => {} }}
+            initialSelection={{ frameId: 'og', layerId }} fill={{ draft, onCreate: async () => {} }}
             readCode={async () => { throw new Error('Unexpected code preview'); }}
             onEdit={(frameId, operations) => {
                 latest = editDesignWorkLayers(latest, frameId, operations, latest.frames[frameId]!.frameRevision + 1).work;

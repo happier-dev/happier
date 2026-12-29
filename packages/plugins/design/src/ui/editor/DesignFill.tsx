@@ -5,7 +5,6 @@
  */
 import {
   useDeferredValue,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -30,6 +29,7 @@ import {
 import { isDesignColorValue, isDesignParameterRangeValue } from '../../artifacts/designParameterSchema.js';
 import { DESIGN_RASTER_MIME_TYPES } from '../../artifacts/designMediaImport.js';
 import type {
+  DesignLayerEditV1,
   DesignParameterV1,
   DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
@@ -77,6 +77,7 @@ type DesignFillBatch = Readonly<{
 }>;
 /** What the mount gives Fill: the Work's packaged media (images the parameters point at) and Create. */
 export type DesignFillControls = Readonly<{
+  draft: DesignFillDraft;
   media?: DesignParameterMedia;
   canCreatePerRow?: boolean;
   onAddFormat?(frameId: string, viewport: DesignWorkV1['viewports'][number]): Promise<void>;
@@ -528,17 +529,27 @@ export function DesignParameterField(props: {
 
 type BulkEntry = Readonly<{ row: DesignBulkRow; applied: Applied }>;
 type BulkFailureEntry = Extract<Applied, { ok: false }>;
+type SingleImageRead = Readonly<{
+  key: string;
+  request: Promise<ArrayBuffer>;
+  status: 'reading' | 'failed';
+}>;
+type BulkPictureRead = Readonly<{ index: number; column: string; failed?: true }>;
 type BulkState = Readonly<{
   source: DesignBulkSource;
   text: string;
   baseRecords: readonly DesignBulkRecord[];
   editedRecords: ReadonlyMap<number, DesignBulkRecord>;
   mapping: DesignBulkMapping;
+  pictureRead?: BulkPictureRead | undefined;
 }>;
 /** One outcome per table row; a row left out for a missing or wrong value has none until it is fixed and sent. */
 type SubmittedBulk = Pick<DesignFillBatch, 'retry'> & Readonly<{
   request: DesignFillCreateRequest;
   outcomes: BulkOutcomes;
+  work: DesignWorkV1;
+  media: DesignParameterMedia | undefined;
+  mapping: DesignBulkMapping;
 }>;
 type BulkOutcomes = readonly (DesignBulkRowOutcome | undefined)[];
 type FillDraft = Readonly<{
@@ -550,7 +561,7 @@ type FillDraft = Readonly<{
   submitted: SubmittedBulk | undefined;
   values: Readonly<Record<string, DesignParameterValue>>;
   fileNames: Readonly<Record<string, string>>;
-  imageRead: { key: string; status: 'reading' | 'failed' } | undefined;
+  imageRead: SingleImageRead | undefined;
 }>;
 
 /** Keep the Work's Fill input and settlement across changes of surface. */
@@ -558,20 +569,105 @@ export function createDesignFillDraft() {
   let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, creating: false, submitted: undefined,
     values: {}, fileNames: {}, imageRead: undefined };
   const listeners = new Set<() => void>();
+  let parameters: DesignWorkV1['parameters'];
+  const set = (fields: Partial<FillDraft>) => {
+    draft = { ...draft, ...fields };
+    for (const listener of listeners) listener();
+  };
   return {
     getSnapshot: () => draft,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    set(fields: Partial<FillDraft>) {
-      draft = { ...draft, ...fields };
-      for (const listener of listeners) listener();
+    set,
+    reconcile(next: DesignWorkV1['parameters'], edits: readonly DesignLayerEditV1[] = []) {
+      if (parameters === next) return;
+      parameters = next;
+      const keys = new Set(next?.map(parameter => parameter.key));
+      const renames = edits.filter(edit => edit.op === 'rename_parameter');
+      const currentKey = (key: string) => {
+        for (const edit of renames) {
+          if (key === edit.from) key = edit.to;
+        }
+        return keys.has(key) ? key : undefined;
+      };
+      // Each entry starts at its original key, so a sequence can swap two values.
+      const rekey = <T,>(record: Readonly<Record<string, T>>) => {
+        const entries = Object.entries(record);
+        if (entries.every(([key]) => currentKey(key) === key)) return record;
+        return Object.fromEntries(entries.flatMap(([key, value]) => {
+          const target = currentKey(key);
+          return target === undefined ? [] : [[target, value] as const];
+        }));
+      };
+      const { bulk, imageRead } = draft;
+      const values = rekey(draft.values);
+      const fileNames = rekey(draft.fileNames);
+      const imageKey = imageRead && currentKey(imageRead.key);
+      const nextRead = imageRead && imageKey !== undefined
+        ? imageKey === imageRead.key ? imageRead : { ...imageRead, key: imageKey }
+        : undefined;
+      if (bulk) {
+        const entries = Object.entries(bulk.mapping).map(([column, key]) =>
+          [column, key === null ? null : currentKey(key) ?? null] as const);
+        if (entries.some(([column, key]) => key !== bulk.mapping[column])) {
+          const mapping = Object.fromEntries(entries);
+          const read = bulk.pictureRead;
+          set({
+            values, fileNames, imageRead: nextRead,
+            bulk: { ...bulk, mapping, pictureRead: read && mapping[read.column] != null ? read : undefined },
+          });
+          return;
+        }
+      }
+      if (values !== draft.values || fileNames !== draft.fileNames || nextRead !== imageRead) {
+        set({ values, fileNames, imageRead: nextRead });
+      }
+    },
+    replaceImage(key: string, file: File) {
+      const request = file.arrayBuffer();
+      set({ imageRead: { key, request, status: 'reading' } });
+      void request.then(bytes => {
+        const read = draft.imageRead;
+        if (read?.request !== request) return;
+        set({
+          values: { ...draft.values, [read.key]: fillPictureData(file, bytes) },
+          fileNames: { ...draft.fileNames, [read.key]: file.name },
+          imageRead: undefined,
+        });
+      }).catch(() => {
+        const read = draft.imageRead;
+        if (read?.request === request) set({ imageRead: { ...read, status: 'failed' } });
+      });
+    },
+    replaceBulkPicture(index: number, column: string, file: File) {
+      const bulk = draft.bulk;
+      if (!bulk || draft.creating || (bulk.pictureRead && !bulk.pictureRead.failed)) return;
+      const read = { index, column };
+      set({ bulk: { ...bulk, pictureRead: read } });
+      void file.arrayBuffer().then(bytes => {
+        const current = draft.bulk;
+        if (current?.pictureRead !== read) return;
+        const previous = current.editedRecords.get(index) ?? current.baseRecords[index]!;
+        set({ bulk: {
+          ...current,
+          editedRecords: new Map(current.editedRecords).set(index, { ...previous, [column]: fillPictureData(file, bytes) }),
+          pictureRead: undefined,
+        } });
+      }).catch(() => {
+        const current = draft.bulk;
+        if (current?.pictureRead === read) set({ bulk: { ...current, pictureRead: { ...read, failed: true } } });
+      });
     },
   };
 }
 
 type DesignFillDraft = ReturnType<typeof createDesignFillDraft>;
+
+function fillPictureData(file: File, bytes: ArrayBuffer): DesignParameterValue {
+  return { kind: 'base64', mime: file.type, data: encodeBase64(new Uint8Array(bytes)) };
+}
 
 type BulkComputed = Readonly<{
   baseEntries: readonly BulkEntry[];
@@ -597,26 +693,28 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
   const parameters = useMemo(() => work.parameters ?? [], [work]);
   const [overrides, setOverrides] = useState<BulkOverrides | null>(null);
   const frameIds = useMemo(() => [frameId], [frameId]);
-  const editedRecordsRef = useRef<ReadonlyMap<number, DesignBulkRecord>>(
-    new Map(),
-  );
-  editedRecordsRef.current = bulk?.editedRecords ?? editedRecordsRef.current;
+  const editedRecords = bulk?.editedRecords;
+  const editedRecordsRef = useRef({ records: editedRecords, external: editedRecords });
+  if (editedRecordsRef.current.records !== editedRecords) {
+    editedRecordsRef.current = { records: editedRecords, external: editedRecords };
+  }
+  const externalEdits = editedRecordsRef.current.external;
 
-  // Recompute base entries only when the loaded source, column mapping, source frame, work, or media changes.
+  // Inline edits patch one row below. A picture may finish while another surface owns the editor.
   const baseComputed = useMemo<BulkComputed>(() => {
     if (!bulk) return EMPTY_BULK_COMPUTED;
     const baseEntries: BulkEntry[] = new Array(bulk.baseRecords.length);
     const failedByIndex = new Map<number, BulkFailureEntry>();
     for (let index = 0; index < bulk.baseRecords.length; index++) {
       const record =
-        editedRecordsRef.current.get(index) ?? bulk.baseRecords[index]!;
+        bulk.editedRecords.get(index) ?? bulk.baseRecords[index]!;
       const row = designBulkRow(record, bulk.mapping, work);
       const applied = applyRow(work, media, row, frameIds);
       baseEntries[index] = { row, applied };
       if (!applied.ok) failedByIndex.set(index, applied);
     }
     return { baseEntries, failedByIndex };
-  }, [bulk?.baseRecords, bulk?.mapping, work, media, frameIds]); // eslint-disable-line react-hooks/exhaustive-deps -- editedRecords are patched incrementally in `edit`
+  }, [bulk?.baseRecords, bulk?.mapping, externalEdits, work, media, frameIds]); // eslint-disable-line react-hooks/exhaustive-deps -- editedRecords are patched incrementally in `edit`
 
   const activeOverrides = overrides?.base === baseComputed ? overrides : null;
   const editedEntries = activeOverrides?.editedEntries;
@@ -634,7 +732,6 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
   const loadSource = (source: DesignBulkSource, text: string) => {
     if (draft.getSnapshot().creating) return;
     const emptyEdits = new Map<number, DesignBulkRecord>();
-    editedRecordsRef.current = emptyEdits;
     setOverrides(null);
     draft.set({ submitted: undefined, bulk: {
       source,
@@ -653,7 +750,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     const nextRecord: DesignBulkRecord = { ...previous, [column]: value };
     const nextEditedRecords = new Map(bulk.editedRecords);
     nextEditedRecords.set(index, nextRecord);
-    editedRecordsRef.current = nextEditedRecords;
+    editedRecordsRef.current.records = nextEditedRecords;
     const row = designBulkRow(nextRecord, bulk.mapping, work);
     const applied = applyRow(work, media, row, frameIds);
     const nextEditedEntries = new Map(activeOverrides?.editedEntries);
@@ -668,48 +765,22 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
       failedByIndex: nextFailedByIndex,
     });
   };
-  const editCurrent = useRef(edit);
-  editCurrent.current = edit;
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  const [pictureRead, setPictureRead] = useState<{
-    source: DesignBulkSource; index: number; column: string; failed?: true;
-  }>();
-  const pictureStatus = pictureRead?.source === bulk?.source ? pictureRead : undefined;
+  const pictureStatus = bulk?.pictureRead;
   const readingPicture = !!pictureStatus && !pictureStatus.failed;
-  const replacePicture = (index: number, column: string, file: File) => {
-    if (!bulk || readingPicture) return;
-    const { source } = bulk;
-    const parameter = bulk.mapping[column];
-    const selection = { source, index, column };
-    setPictureRead(selection);
-    void file.arrayBuffer().then(bytes => {
-      if (!mounted.current) return;
-      const current = draft.getSnapshot().bulk;
-      if (current?.source === source && current.mapping[column] === parameter) {
-        editCurrent.current(index, column, {
-          kind: 'base64', mime: file.type, data: encodeBase64(new Uint8Array(bytes)),
-        });
-      }
-      setPictureRead(current => current === selection ? undefined : current);
-    }).catch(() => {
-      if (mounted.current) setPictureRead(current => current === selection ? { ...selection, failed: true } : current);
-    });
-  };
   const map = (column: string, key: string | null) => {
     if (!bulk || draft.getSnapshot().creating) return;
     setOverrides(null);
+    const mapping = Object.fromEntries(
+      Object.entries(bulk.mapping).map(([name, mapped]) => [
+        name,
+        name === column ? key : key !== null && mapped === key ? null : mapped,
+      ] as const),
+    );
+    const read = bulk.pictureRead;
     draft.set({ bulk: {
       ...bulk,
-      mapping: Object.fromEntries(
-        Object.entries(bulk.mapping).map(([name, mapped]) => [
-          name,
-          name === column ? key : key !== null && mapped === key ? null : mapped,
-        ]),
-      ),
+      mapping,
+      pictureRead: read && mapping[read.column] === bulk.mapping[read.column] ? read : undefined,
     } });
   };
   const addRow = () => {
@@ -736,7 +807,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     load: (text: string, name: string) => loadSource(parseDesignBulkRows(text, name), text),
     edit,
     map,
-    replacePicture,
+    replacePicture: draft.replaceBulkPicture,
     readingPicture,
     pictureStatus,
   };
@@ -1376,7 +1447,6 @@ export function DesignFill(props: {
   work: DesignWorkV1;
   title: string;
   controls: DesignFillControls;
-  draft: DesignFillDraft;
   chrome: 'studio' | 'touch';
   /** Start a new format from the frame selected before opening Fill. */
   sourceFrameId?: string | undefined;
@@ -1389,7 +1459,8 @@ export function DesignFill(props: {
   /** The phone's Back returns to Design. */
   onBack: () => void;
 }) {
-  const { work, controls, draft } = props;
+  const { work, controls } = props;
+  const { draft } = controls;
   const media = controls.media;
   const fill = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
   const { kind, perRow, creating, formatKey, submitted: batch, values, fileNames, imageRead } = fill;
@@ -1416,8 +1487,26 @@ export function DesignFill(props: {
     if (bulk.load(text, name)) resetBulkSelection();
   };
   // What another press sends: the refused rows, and the rows left out before that are fixed now.
+  const retryMapping = batch && (batch.work.parameters !== work.parameters || batch.mapping !== fill.bulk?.mapping)
+    ? batch.mapping : undefined;
+  const retryBaseRecords = fill.bulk?.baseRecords;
+  const retryEditedRecords = fill.bulk?.editedRecords;
+  const pinnedRows = useMemo(() => {
+    const rows = new Map<number, DesignBulkRow>();
+    if (batch && retryMapping && retryBaseRecords && retryEditedRecords) {
+      batch.outcomes.forEach((outcome, index) => {
+        if (outcome) return;
+        const record = retryEditedRecords.get(index) ?? retryBaseRecords[index];
+        if (!record) return;
+        const row = designBulkRow(record, retryMapping, batch.work);
+        if (applyRow(batch.work, batch.media, row, batch.request.frameIds).ok) rows.set(index, row);
+      });
+    }
+    return rows;
+  }, [batch, retryBaseRecords, retryEditedRecords, retryMapping]);
   const retryRows = useMemo(() => batch?.outcomes.flatMap((row, index) =>
-    (row ? row.status === 'failed' : !bulk.failedByIndex.has(index)) ? [index] : []) ?? [], [batch, bulk.failedByIndex]);
+    (row ? row.status === 'failed' : retryMapping ? pinnedRows.has(index) : !bulk.failedByIndex.has(index))
+      ? [index] : []) ?? [], [batch, bulk.failedByIndex, pinnedRows, retryMapping]);
   const createdCount = useMemo(() => batch?.outcomes.filter(row => row?.status === 'created').length ?? 0, [batch]);
   const parameters = bulk.parameters;
   const byKey = useMemo(() => new Map(parameters.map(parameter => [parameter.key, parameter])), [parameters]);
@@ -1477,8 +1566,8 @@ export function DesignFill(props: {
     }).finally(() => setSendingSocial(false));
   };
   const createBulk = () => {
-    const source = bulk.bulk?.source;
-    if (!source || !bulkFormat) return;
+    const inputRows = bulk.bulk;
+    if (!inputRows || !bulkFormat) return;
     const rows = bulk.collectRows();
     const sent = rows.flatMap((_row, index) => bulk.failedByIndex.has(index) ? [] : [index]);
     const request: DesignFillCreateRequest = {
@@ -1491,13 +1580,15 @@ export function DesignFill(props: {
     };
     draft.set({ creating: true });
     void controls.onCreate(request).then(settled => {
-      if (!settled || draft.getSnapshot().bulk?.source !== source) return;
+      if (!settled || draft.getSnapshot().bulk?.source !== inputRows.source) return;
       const outcomes: (DesignBulkRowOutcome | undefined)[] = rows.map(() => undefined);
       for (const outcome of settled.outcomes) {
         const rowIndex = sent[outcome.rowIndex];
         if (rowIndex !== undefined) outcomes[rowIndex] = { ...outcome, rowIndex };
       }
-      draft.set({ submitted: { request: { ...request, rows }, retry: settled.retry, outcomes } });
+      draft.set({ submitted: {
+        request: { ...request, rows }, retry: settled.retry, outcomes, work, media, mapping: inputRows.mapping,
+      } });
     }).finally(() => draft.set({ creating: false }));
   };
   const retryBulk = () => {
@@ -1506,7 +1597,7 @@ export function DesignFill(props: {
     const rows = [...batch.request.rows];
     for (const index of retryRows) {
       const refused = batch.outcomes[index];
-      rows[index] = refused ? { ...rows[index]!, title: refused.title } : bulk.entryAt(index)!.row;
+      rows[index] = refused ? { ...rows[index]!, title: refused.title } : pinnedRows.get(index) ?? bulk.entryAt(index)!.row;
     }
     void batch.retry({ ...batch.request, rows: retryRows.map(index => rows[index]!) }).then(outcomes => {
       if (!outcomes || draft.getSnapshot().submitted !== batch) return;
@@ -1544,21 +1635,6 @@ export function DesignFill(props: {
       setDownloadError(errorMessage(error, say('plugins.design.ui.thePngsCouldNotBe', 'The PNGs could not be downloaded.')));
     }).finally(() => setDownloading(false));
   };
-  const replaceImage = (key: string, file: File) => {
-    draft.set({ imageRead: { key, status: 'reading' } });
-    void file.arrayBuffer().then((bytes) => {
-      const current = draft.getSnapshot();
-      draft.set({
-        values: {
-          ...current.values,
-          [key]: { kind: 'base64', mime: file.type, data: encodeBase64(new Uint8Array(bytes)) },
-        },
-        fileNames: { ...current.fileNames, [key]: file.name },
-        imageRead: undefined,
-      });
-    }).catch(() => draft.set({ imageRead: { key, status: 'failed' } }));
-  };
-
   const phone = props.chrome === 'touch';
   const kindSwitch = (
     <Segmented
@@ -1588,7 +1664,7 @@ export function DesignFill(props: {
       onValue={(value) =>
         draft.set({ values: { ...draft.getSnapshot().values, [parameter.key]: value } })
       }
-      onImage={(file) => replaceImage(parameter.key, file)}
+      onImage={(file) => draft.replaceImage(parameter.key, file)}
     />
   ));
   // A refusal that names no parameter (a frame the template cannot fill) is said once, above Create.

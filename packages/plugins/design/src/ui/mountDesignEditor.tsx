@@ -83,7 +83,7 @@ import {
   type DesignEditorChrome,
   type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
-import type { DesignFillControls, DesignFillCreateRequest, DesignFilledFormat } from './editor/DesignFill.js';
+import { createDesignFillDraft, type DesignFillControls, type DesignFillCreateRequest, type DesignFilledFormat } from './editor/DesignFill.js';
 import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWork } from './editor/DesignInsertPanel.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
 import { designViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
@@ -403,6 +403,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const stopped = () => !root || input.signal.aborted;
   const options = { signal: input.signal };
   let committed: DesignWorkV1 | undefined = input.opened.work;
+  const fillDraft = createDesignFillDraft();
   let work = input.opened.work;
   let media: Pick<NonNullable<DesignArtifactEditorOpened['media']>, 'assets' | 'fontFaces'> | undefined = input.opened.media;
   let repoTokenModes = 'ref' in opened ? opened.repoTokenModes : undefined;
@@ -2640,6 +2641,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const addFormat = editable() && canWrite();
     if (!fill || fill.media !== media || fill.addFormat !== addFormat) fill = { media, addFormat, controls: {
       ...(media ? { media: { assets: media.assets, fontFaces: media.fontFaces } } : {}),
+      draft: fillDraft,
       onCreate: createFromTemplate,
       ...(addFormat ? { onAddFormat: addFillFormat } : {}),
       ...(!input.readOnly && openSurface ? { onSendToSocial: async (source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
@@ -2910,6 +2912,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function render() {
+    // An optimistic edit may still be refused. Snapshot-only changes retire orphaned keys.
+    if (!writes && work === committed) fillDraft.reconcile(work.parameters);
     const proposing = isProposing();
     const undoEntry = layerHistory.peek('undo');
     const markupBasis = repo?.basis.files;
@@ -4024,6 +4028,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
       }
     }
+    if (draft && committed && (repo || readRevision(result).bodyVersion === artifactBasis().revision.bodyVersion)) {
+      fillDraft.reconcile(committed.parameters, draft.operations);
+    }
     if (draft?.recordedDraftHistory) {
       input.onStatus('');
       return true;
@@ -4196,6 +4203,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     if (local) {
       work = local.work;
+      if (repo?.failure) fillDraft.reconcile(work.parameters, operations);
       observeLibraries();
       render();
     }
@@ -4316,6 +4324,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       try {
         const next = editLinkedDesignLayers(work, repoTokenModes, entry.frameId, entry.inverse, frame.frameRevision + 1);
         work = next.work;
+        fillDraft.reconcile(work.parameters, entry.inverse);
         observeLibraries();
         layerHistory.record({ frameId: entry.frameId, inverse: next.inverse }, { direction, entry });
         render();
