@@ -42,6 +42,7 @@ import { hashVoiceModelPackManifest } from './voiceModelPackInstaller';
 import * as lifecycleModule from './voiceInferenceWorker.lifecycle';
 import { resolveVoiceInferencePaths } from './voiceInferencePaths';
 import { startVoiceInferenceWorker } from './voiceInferenceWorker';
+import { createVoiceInferenceWorkerExecution } from './voiceInferenceWorker.execution';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineInferenceModelRpcHandlers } from '@/api/machine/rpcHandlers.inferenceModels';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -460,7 +461,11 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       encryptionMode: 'plain',
       logger: () => {},
     });
-    registerMachineInferenceModelRpcHandlers({ rpcHandlerManager: manager, worker });
+    const execution = createVoiceInferenceWorkerExecution({ lifecycle: worker });
+    registerMachineInferenceModelRpcHandlers({
+      rpcHandlerManager: manager,
+      worker: { ...worker, ...execution, readProcessRoots: () => [] },
+    });
     const status = () => manager.invokeLocal(RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, { packIds: [packId] });
     const cutout = worker.runBackgroundRemoval({
       packId, inputPath: join(homeDir, 'input.png'), outputPath: join(homeDir, 'output.png'),

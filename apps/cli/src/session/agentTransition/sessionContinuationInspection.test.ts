@@ -8,6 +8,7 @@ import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, type AcpCatalogRec
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createCustomAcpAdmittedRuntimeFixture } from '@/plugins/testkit/customAcp';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createSessionTransportResolverFixture } from '@/testkit/backends/sessionFixtures';
 
 const mocks = vi.hoisted(() => ({
   fetchAccountMachineReplacements: vi.fn(),
@@ -384,10 +385,10 @@ describe('configured continuation target resolution', () => {
         deps: {
           // The network transport is replaced; metadata decryption, exact persisted
           // identity, configured engine, and Provider preflight all stay real.
-          resolveSessionTransportContext: async () => ({
+          resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
             ok: true, sessionId: 'source-session',
             rawSession, accountEncryptionCurrentness, ctx: null, mode: 'plain',
-          }),
+          })),
         },
       });
       expect(inspections.inspections).toEqual([
