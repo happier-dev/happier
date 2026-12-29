@@ -83,6 +83,7 @@ export type WorkflowReviewCardProps = Readonly<{
     onChangeReading?: (reading: WorkflowReviewReading) => void;
     onComplete: (choice: WorkflowReviewChoice) => Promise<void>;
     onDiscuss?: () => void;
+    onComparePlan?: (event: unknown) => Promise<void>;
     onEditPlan?: (value: JsonValue, expectedContentRevision: string) => Promise<void>;
     onRunPlan?: (value: JsonValue, expectedContentRevision: string) => Promise<void>;
     startedPlanRunId?: string | null;
@@ -632,7 +633,11 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 <Text style={styles.secondary}>{props.resultSourceLabel}</Text>
             </SectionContentRow> : null}
             {plan?.proposal !== undefined && props.planProposalPreview ? <SectionContentRow>
-                <Text style={styles.primary}>{t('workflows.review.proposal')}</Text>{props.planProposalPreview}
+                <Text style={styles.primary}>{t('workflows.review.proposal')}</Text>
+                {props.planProposalPreview}
+                {!props.readOnly && props.onComparePlan ? <RoundButton testID={`${prefix}-plan-compare`}
+                    title={t('workflows.save.compare')} size="small" display="secondary" disabled={blocked}
+                    onPress={(event) => { if (!blocked) return props.onComparePlan?.(event); }} /> : null}
             </SectionContentRow> : null}
             {props.startedPlanRunId ? <Item title={t('workflows.review.planStarted')} showChevron={false}
                 rightElement={props.onOpenPlanRun ? <RoundButton testID={`${prefix}-open-plan-run`} size="small" display="secondary"

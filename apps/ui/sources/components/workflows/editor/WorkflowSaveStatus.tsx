@@ -183,7 +183,8 @@ function readableDraft(draft: WorkflowEditorDraft, description: string | undefin
 
 type WorkflowSaveComparisonProps = Readonly<{
     footer?: React.ReactNode;
-    basis?: 'savedRevisions' | 'storeCopy';
+    basis?: 'savedRevisions' | 'storeCopy' | 'proposal';
+    sourceChangedSinceRun?: boolean;
     bundle?: WorkflowStoreVersionResultV1['comparison'];
     localDraft: WorkflowEditorDraft;
     localDescription?: string | undefined;
@@ -269,7 +270,8 @@ function comparisonAutomationValue(recipe: WorkflowDraftAutomationDifference['lo
 
 function comparisonRows(differences: WorkflowDraftDifferences, localDraft: WorkflowEditorDraft,
     currentDraft: WorkflowEditorDraft, savedRevisions: boolean,
-    prompts?: NonNullable<WorkflowStoreVersionResultV1['comparison']>['prompts']): readonly ComparisonRow[] {
+    prompts?: NonNullable<WorkflowStoreVersionResultV1['comparison']>['prompts'],
+    proposalLabels?: Readonly<{ yours: string; saved: string }>): readonly ComparisonRow[] {
         const changed = t(DIFFERENCE_WORD.changed);
         return [
             ...(differences.name ? [{ key: 'name', label: t('workflows.page.saveStatus.compareName'), word: changed,
@@ -278,8 +280,9 @@ function comparisonRows(differences: WorkflowDraftDifferences, localDraft: Workf
                 values: { yours: differences.description.local || t('common.notProvided'),
                     saved: differences.description.current || t('common.notProvided') } }] : []),
             ...differences.blocks.flatMap(block => {
-                const word = t(savedRevisions && block.kind === 'onlyLocal'
-                    ? 'workflows.page.saveStatus.compareOnlyPrevious' : DIFFERENCE_WORD[block.kind]);
+                const word = proposalLabels && block.kind !== 'changed' ? proposalLabels[block.kind === 'onlyLocal' ? 'yours' : 'saved']
+                    : t(savedRevisions && block.kind === 'onlyLocal'
+                        ? 'workflows.page.saveStatus.compareOnlyPrevious' : DIFFERENCE_WORD[block.kind]);
                 const fields = block.fields ?? [];
                 const names = block.names ?? [];
                 const key = `block:${block.blockId}`;
@@ -343,7 +346,10 @@ function useWorkflowSaverName(savedBy: WorkflowDefinitionGetResultV1['savedBy'])
 function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): React.ReactElement {
     const { localDraft, localDescription, currentDraft, currentDescription, currentRevision, savedBy, savedAt } = props;
     const savedRevisions = props.basis === 'savedRevisions';
-    const leftLabel = t(savedRevisions ? 'workflows.page.saveStatus.previousSavedVersion' : 'workflows.page.saveStatus.yourEdits');
+    const proposal = props.basis === 'proposal';
+    const leftLabel = t(proposal ? 'workflows.review.proposal' : savedRevisions
+        ? 'workflows.page.saveStatus.previousSavedVersion' : 'workflows.page.saveStatus.yourEdits');
+    const rightLabel = t(proposal ? 'workflows.page.saveStatus.saved' : 'workflows.page.saveStatus.newerVersion');
     const name = useWorkflowSaverName(savedAt === undefined ? undefined : savedBy);
     const presented = useLayoutPresentationActive();
     const nowMs = useSaveAgeClock(presented && name !== null ? savedAt ?? null : null, props.nowMs);
@@ -353,24 +359,28 @@ function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): Rea
     const differences = React.useMemo(() => listWorkflowDraftDifferences(localDraft, currentDraft,
         { local: localDescription, current: currentDescription }, props.bundle), [localDraft, currentDraft, localDescription, currentDescription, props.bundle]);
     const prompts = props.bundle?.prompts;
-    const rows = React.useMemo(() => comparisonRows(differences, localDraft, currentDraft, savedRevisions, prompts),
-        [differences, localDraft, currentDraft, savedRevisions, prompts]);
+    const proposalLabels = React.useMemo(() => proposal ? { yours: leftLabel, saved: rightLabel } : undefined,
+        [proposal, leftLabel, rightLabel]);
+    const rows = React.useMemo(() => comparisonRows(differences, localDraft, currentDraft, savedRevisions, prompts, proposalLabels),
+        [differences, localDraft, currentDraft, savedRevisions, prompts, proposalLabels]);
     const technicalLines = React.useMemo(() => [
         { key: 'yours', label: leftLabel, value: readableDraft(localDraft, localDescription) },
-        { key: 'newer', label: t('workflows.page.saveStatus.newerVersion'), value: readableDraft(currentDraft, currentDescription) },
+        { key: 'newer', label: rightLabel, value: readableDraft(currentDraft, currentDescription) },
         ...(currentRevision === null ? [] : [{
             key: 'revision', label: t('workflows.page.saveStatus.compareRevision'), value: formatWorkflowArtifactRevision(currentRevision),
         }]),
-    ], [leftLabel, localDraft, localDescription, currentDraft, currentDescription, currentRevision]);
+    ], [leftLabel, rightLabel, localDraft, localDescription, currentDraft, currentDescription, currentRevision]);
+    const same = rows.length === 0 && !differences.members?.length && !differences.automations?.length;
+    const lead = attribution ?? (proposal ? (same ? t('files.noChanges') : null)
+        : savedRevisions ? t('workflows.page.saveStatus.compareSavedRevisions')
+        : t(same ? 'workflows.page.saveStatus.compareSame' : 'workflows.page.saveStatus.compareIntro'));
     return (
         <HappierDraftComparison testID={props.testID} style={styles.comparison}>
-            <Text style={styles.comparisonLead}>
-                {attribution ?? (savedRevisions ? t('workflows.page.saveStatus.compareSavedRevisions') : rows.length === 0 && !differences.members?.length && !differences.automations?.length
-                    ? t('workflows.page.saveStatus.compareSame')
-                    : t('workflows.page.saveStatus.compareIntro'))}
-            </Text>
+            {props.sourceChangedSinceRun ? <Text style={styles.comparisonLead}>{t('workflows.run.stepIo.editedSinceRun')}</Text> : null}
+            {lead === null ? null : <Text style={styles.comparisonLead}>{lead}</Text>}
             <WorkflowComparisonSection localDraft={localDraft} currentDraft={currentDraft} rows={rows}
                 differences={differences} testID={props.testID} leftLabel={leftLabel} savedRevisions={savedRevisions}
+                proposalLabels={proposalLabels}
                 showMap={props.basis === 'storeCopy'} />
             {differences.members?.map(member => {
                 const content = props.bundle?.members.find(candidate => candidate.key === member.key);
@@ -414,6 +424,7 @@ function WorkflowComparisonSection(props: Readonly<{
     localDraft: WorkflowEditorDraft; currentDraft: WorkflowEditorDraft; rows: readonly ComparisonRow[];
     differences: WorkflowDraftDifferences; testID: string; leftLabel: string; savedRevisions: boolean;
     showMap: boolean;
+    proposalLabels?: Readonly<{ yours: string; saved: string }>;
     wholeKind?: 'changed' | 'onlyLocal' | 'onlyCurrent';
 }>): React.ReactElement {
     const { theme } = useUnistyles();
@@ -445,7 +456,8 @@ function WorkflowComparisonSection(props: Readonly<{
                     {row.storePrompt ? <Text style={styles.status}>{row.word}</Text> : null}
                     {row.values ? (['yours', 'saved'] as const).map(side => <Text key={side}
                         testID={`${props.testID}-${row.key}-${side}`} style={styles.status}>
-                        {props.savedRevisions && side === 'yours' ? `${props.leftLabel} · ${row.values![side]}`
+                        {props.proposalLabels ? `${props.proposalLabels[side]} · ${row.values![side]}`
+                            : props.savedRevisions && side === 'yours' ? `${props.leftLabel} · ${row.values![side]}`
                             : row.storePrompt && side === 'saved' ? `${t('workflows.page.saveStatus.newerVersion')} · ${row.values!.saved}`
                             : t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
                                 { value: row.values![side] })}

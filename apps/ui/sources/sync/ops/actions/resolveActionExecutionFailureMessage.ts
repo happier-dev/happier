@@ -191,7 +191,7 @@ export function isHomeUnreachableFailureCode(code: unknown): boolean {
 
 /** The Machine itself did not answer: its daemon is offline or its socket is gone. */
 export function isMachineUnreachableFailureCode(code: unknown): boolean {
-    return code === 'machine_unavailable' || code === 'machine_offline' || code === 'machine_socket_unavailable'
+    return code === 'machine_unavailable' || code === 'machine_unreachable' || code === 'machine_offline' || code === 'machine_socket_unavailable'
         || code === MACHINE_RPC_UNREACHABLE_ERROR_CODE;
 }
 

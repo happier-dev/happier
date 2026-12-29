@@ -1918,6 +1918,11 @@ names the new Run. The CLI and the HTTP API need one.
 Keep the caller-generated `runId` when admission is uncertain. Repeating it with
 the same normalized request rejoins the Run; changing the definition, inputs,
 saved revision, or target conflicts. A new ID intentionally starts a new Run.
+
+In 0.3 development builds, use **Compare** in Plan review when an Agent proposes
+changes to an existing Workflow. The comparison reads the current saved
+definition so you can review the changes before editing or running the proposal.
+
 In development Plan review, reopening after a lost start response rejoins a Run
 only when its proposal matches the plan you are reviewing. If the Agent has
 published a different proposal, Happier explains that an earlier proposal
