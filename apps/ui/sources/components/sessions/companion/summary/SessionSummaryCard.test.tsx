@@ -282,9 +282,9 @@ describe('SessionSummaryCard (the Companion hero)', () => {
         expect(openWorkTab).toHaveBeenCalledOnce();
     });
 
-    it('mirrors every directional disclosure caret in RTL', async () => {
+    it.each([false, true])('uses the disclosure caret for RTL=%s', async (isRTL) => {
         const previousIsRTL = I18nManager.isRTL;
-        (I18nManager as { isRTL: boolean }).isRTL = true;
+        (I18nManager as { isRTL: boolean }).isRTL = isRTL;
         try {
             const screen = await renderScreen(
                 <SessionSummaryCard
@@ -300,11 +300,8 @@ describe('SessionSummaryCard (the Companion hero)', () => {
                 />,
             );
 
-            const carets = screen.findAllByProps({ name: 'caret-right' });
-            expect(carets.length).toBeGreaterThan(0);
-            for (const caret of carets) {
-                expect(caret.props.mirrored).toBe(true);
-            }
+            expect(screen.findAllByProps({ name: isRTL ? 'caret-left' : 'caret-right' }).length).toBeGreaterThan(0);
+            expect(screen.findAllByProps({ name: isRTL ? 'caret-right' : 'caret-left' })).toHaveLength(0);
         } finally {
             (I18nManager as { isRTL: boolean }).isRTL = previousIsRTL;
         }

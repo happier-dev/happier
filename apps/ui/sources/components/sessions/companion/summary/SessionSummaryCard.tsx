@@ -291,7 +291,7 @@ const DetailRow = React.memo(function DetailRow(props: Readonly<{
                 <Text style={stylesheet.rowValueAction}>{t('sessionBoard.companion.summary.review')}</Text>
             ) : null}
             {props.onPress ? (
-                <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} mirrored={I18nManager.isRTL} />
+                <Icon name={I18nManager.isRTL ? 'caret-left' : 'caret-right'} size={14} color={theme.colors.text.tertiary} />
             ) : null}
         </>
     );
@@ -464,7 +464,7 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
                     style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
                 >
                     <Text style={styles.footerLabel}>{t('sessionBoard.companion.summary.moreDetails')}</Text>
-                    <Icon name="caret-right" size={14} color={theme.colors.text.link} mirrored={I18nManager.isRTL} />
+                    <Icon name={I18nManager.isRTL ? 'caret-left' : 'caret-right'} size={14} color={theme.colors.text.link} />
                 </HappierPressable>
             ) : null}
 
