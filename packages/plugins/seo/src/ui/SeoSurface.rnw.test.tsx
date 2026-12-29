@@ -239,6 +239,26 @@ describe('the site surface', () => {
     expect(nameField()).toBeNull();
   });
 
+  it('reads the list again before saying that a Site opened right after it was added is gone', async () => {
+    const snapshot = (items: typeof SITES) => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items }));
+      return { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    };
+    const [first, added] = SITES;
+    const next = Promise.withResolvers<ReturnType<typeof snapshot>>();
+    const readSitesResource = vi.fn(async () => next.promise).mockImplementationOnce(async () => snapshot([first!]));
+    mounted = await mountSeoSurface(renderSeoSurface, { ...handlers(false, []), readSitesResource }, { siteId: added!.id });
+    await vi.waitFor(() => expect(readSitesResource).toHaveBeenCalledTimes(2));
+    expect(mounted.text()).toContain('Reading the site');
+    expect(mounted.text()).not.toContain('This site could not be read');
+    await act(async () => next.resolve(snapshot([first!, added!])));
+    await settle(mounted, added!.displayName);
+
+    // A Site that is still missing after the fresh read is gone.
+    await act(async () => mounted!.kit.updateLaunchInput(json({ siteId: 'removed-site' })));
+    await settle(mounted, 'This site could not be read');
+  });
+
   it('uses one Account Site read when the desktop rail directly opens the selected site', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(boundary.executeAction);

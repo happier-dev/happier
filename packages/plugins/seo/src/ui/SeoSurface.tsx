@@ -236,8 +236,18 @@ export function SeoSiteSurface(
     maxDifficulty: null,
   });
 
-  const { value: inventory } = useSeoSites({ enabled: initialSite === undefined });
+  const { value: inventory, refresh: refreshSites } = useSeoSites({ enabled: initialSite === undefined });
   const site = initialSite ?? inventory.value?.find(candidate => candidate.id === siteId);
+  // The list can be older than a Site that was just added: read it once more before calling the Site gone.
+  const [confirmedGone, setConfirmedGone] = React.useState<string | null>(null);
+  const missing = !site && inventory.value !== undefined;
+  React.useEffect(() => {
+    if (!missing) return;
+    let current = true;
+    const settled = () => { if (current) setConfirmedGone(siteId); };
+    void refreshSites().then(settled, settled);
+    return () => { current = false; };
+  }, [missing, refreshSites, siteId]);
   const homeRevision = useSeoHomeRevision(site?.id);
   const placement = useSeoSitePlacement(site?.id, homeRevision);
   const historyPlacement = placement.read.kind === 'ready' ? placement.read.value.placement : null;
@@ -492,7 +502,7 @@ export function SeoSiteSurface(
       setSiteForm(null);
     }} /> : null;
 
-  if (!site) return inventory.error || inventory.value
+  if (!site) return inventory.error || (missing && confirmedGone === siteId)
     ? <SeoReadFailure title={text('plugins.seo.ui.thisSiteCouldNotBe', 'This site could not be read')} error={inventory.error ?? SITE_GONE} />
     : <LoadingState title={text('plugins.seo.ui.readingTheSite', 'Reading the site')} />;
   const machineName = machineRead.kind === 'ready' && machineRead.value.status === 'ready'
