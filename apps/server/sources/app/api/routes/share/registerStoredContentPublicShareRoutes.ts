@@ -260,7 +260,7 @@ async function admitPublicSessionMessageInTx(tx: Tx, request: PublicSessionMessa
     } }).then(row => decodeStoredSessionMessage(row));
     if (!message || !publicShareMessagesMatchSessionMode([message], session.encryptionMode)) return { type: 'missing' as const };
     return { type: 'ok' as const, sessionId: share.sessionId, networkOff: share.networkOff, accountId: session.accountId,
-        encryptionMode: session.encryptionMode, message };
+        encryptionMode: session.encryptionMode === 'e2ee' ? 'e2ee' as const : 'plain' as const, message };
 }
 
 function sendPublicSessionMessageError(reply: import('fastify').FastifyReply, type: 'consent' | 'limited' | 'unavailable' | 'missing') {

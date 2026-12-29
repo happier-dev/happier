@@ -58,7 +58,7 @@ export function registerHomeSessionInputPictureRoutes(app: Fastify): void {
         const scoped = plugin.withTypeProvider<ZodTypeProvider>();
         scoped.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
         const config = {
-            allowApiToken: true, allowScopedApiToken: true,
+            allowApiToken: true as const, allowScopedApiToken: true as const,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.messages'),
         };
         const requirePictureUploads = createServerFeatureGatePreHandler('attachments.homeSessionPictures', process.env, {
@@ -109,7 +109,7 @@ export function registerHomeSessionInputPictureRoutes(app: Fastify): void {
         });
         scoped.delete(`${path}/:uploadId`, {
             onRequest: [scoped.authenticate], config,
-            schema: { querystring: targetQuery, params: uploadIdParams, response: { 403: failure } },
+            schema: { querystring: targetQuery, params: uploadIdParams, response: { 204: z.undefined(), 403: failure } },
         }, async (request, reply) => {
             const scope = pictureScope(request.query);
             const authentication = readSessionAccessAuthenticationFromRequest(request);

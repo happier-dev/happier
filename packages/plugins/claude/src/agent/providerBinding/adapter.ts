@@ -1,5 +1,4 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { hasOnlyAnthropicVersionHeader } from '@happier-dev/protocol/providers/credential-headers';
 import type {
   AgentProviderBindingAdapter,
   AgentProviderBindingMaterializeInput,
@@ -211,7 +210,7 @@ async function materializeClaudeProviderBindingV1(
   const isAddressOnlyCustomConnection = input.credential.kind === 'none'
     && 'connectionId' in input.binding.selection
     && input.binding.contributionKey === null
-    && hasOnlyAnthropicVersionHeader(credential.headers);
+    && Object.keys(credential.headers).every(name => name === 'anthropic-version');
   const nativeBaseUrl = new URL(input.binding.endpoint.normalizedUrl);
   nativeBaseUrl.pathname = projectAnthropicNativeBasePath(nativeBaseUrl.pathname);
   return {

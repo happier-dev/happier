@@ -104,7 +104,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         });
         if (birth.kind === 'rejected') return birth;
         const initialInput = {
-            text: firstInput.text, localId: buildSessionSpawnInitialInputLocalIdV1(identity),
+            text: firstInput.text ?? '', localId: buildSessionSpawnInitialInputLocalIdV1(identity),
             pictures: uploadIds && pictureLimits ? { scope, uploadIds, maxFileBytes: pictureLimits.maxFileBytes } : undefined,
         };
         if (birth.kind === 'rejoined' || !prepared) {
