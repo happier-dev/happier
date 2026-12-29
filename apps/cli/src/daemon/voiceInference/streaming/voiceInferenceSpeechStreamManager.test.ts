@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -739,6 +740,46 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     expect(capturedWavBytes.subarray(0, 4).toString('ascii')).toBe('RIFF');
     expect([...capturedWavBytes.subarray(44)]).toEqual([0, 0, 1, 0]);
     await vi.waitFor(async () => expect(await readdir(streamRoot)).toEqual([]));
+  });
+
+  it('transcribes runtime audio even when opening the diagnostic recording fails', async () => {
+    const runtimeSession: RuntimeStreamSession = {
+      appendPcm16: vi.fn(async () => ({ events: [] })),
+      finish: vi.fn(async () => ({ text: 'still transcribed', language: 'en', events: [] })),
+      cancel: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    };
+    nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession: vi.fn(async () => runtimeSession) };
+    const voiceDiagnostics = createVoiceDiagnosticsController({ happyHomeDir: configuration.happyHomeDir });
+    await voiceDiagnostics.configure(VoiceSpeechDiagnosticsSettingsV1Schema.parse({
+      enabled: true, consentVersion: 1, captureSttInput: true,
+    }));
+    const streamRoot = await createTempStreamRoot();
+    const openFile = fs.open;
+    const permissionDenied = Object.assign(new Error('diagnostic staging unavailable'), { code: 'EACCES' });
+    const diagnosticOpen = vi.fn(async () => { throw permissionDenied; });
+    vi.spyOn(fs, 'open').mockImplementation((path, flags, mode) => String(path).endsWith('.diagnostic.wav')
+      ? diagnosticOpen()
+      : openFile(path, flags, mode));
+    const manager = createVoiceInferenceSpeechStreamManager({ streamRoot, voiceDiagnostics, voiceInferenceWorker: worker });
+    managers.push(manager);
+
+    const started = await manager.start({
+      requestId: 'unwritable-runtime-diagnostic', packId, language: 'en', streamingMode: 'runtime',
+      format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
+      diagnostics: { sessionId: 'private-session', captureAllowed: true, durationMs: null, authorizationId: '6a42516d-20ea-4c70-91d5-b0dbaf693637' },
+    });
+    expect(diagnosticOpen).toHaveBeenCalledOnce();
+    expect(started).toMatchObject({ ok: true });
+    if (!started.ok) throw new Error('expected stream start to succeed');
+    const address = { streamId: started.streamId, generation: started.generation };
+    const pcm16Bytes = new Uint8Array([0, 0, 1, 0]);
+    await expect(manager.appendPcm16Bytes({ ...address, seq: 0, pcm16Bytes })).resolves.toMatchObject({ ok: true, ackSeq: 0 });
+    expect(runtimeSession.appendPcm16).toHaveBeenCalledWith(expect.objectContaining({ pcm16Bytes: Buffer.from(pcm16Bytes) }));
+    await expect(manager.finish({ ...address, finalSeq: 0 })).resolves.toMatchObject({ ok: true, finalText: 'still transcribed' });
+    expect(runtimeSession.cancel).not.toHaveBeenCalled();
+    await expect(voiceDiagnostics.status()).resolves.toMatchObject({ artifacts: [] });
+    await expect(readdir(streamRoot)).resolves.toEqual([]);
   });
 
   it('keeps completed streaming STT usable while surfacing and recovering diagnostics retention failure', async () => {

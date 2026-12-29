@@ -22,7 +22,7 @@ import { migrateRetainedSessionWorkContextV1, SessionPromptStackV1Schema,
 import { isActionEnabledWithSessionMemory } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { MEMORY_WRITE_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { renderSessionRoleBlockV1, type SessionRolePromptContextV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
-import { resolveSessionProjectPromptStack, type SessionProjectPromptStackInput } from '@/agent/prompting/coding/sessionProjectPromptStack';
+import { readSessionProjectPromptContext, type SessionProjectPromptStackInput } from '@/agent/prompting/coding/sessionProjectPromptStack';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import { resolveCliMemoryRecallGuidanceEnabled } from './resolveCliMemoryRecallGuidanceEnabled';
 import type { VoicePromptPreparation } from '@/agent/voice/agent/voiceAgentTypes';
@@ -286,7 +286,7 @@ async function resolveBlocks(input?: PreparedCliVoicePromptStackInput) {
     const work = migrateRetainedSessionWorkContextV1(Reflect.get(metadata, 'work'));
     const project = input.projectEntries !== undefined ? { entries: input.projectEntries, projectKey: null }
       : input.credentials && input.machineId
-        ? await observePreparation('project', () => resolveSessionProjectPromptStack({ credentials: input.credentials!, metadata,
+        ? await observePreparation('project', () => readSessionProjectPromptContext({ credentials: input.credentials!, metadata,
             signal: input.signal, machineId: input.machineId!, directory: input.directory,
             serverId: input.serverId ?? undefined, operationContext: input.operationContext,
             admittedProjectKey: input.admittedProjectKey }))

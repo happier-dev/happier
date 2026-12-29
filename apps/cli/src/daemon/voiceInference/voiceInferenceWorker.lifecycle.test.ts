@@ -38,7 +38,7 @@ import {
   resolveDefaultDaemonVoiceModelPackHostCapabilities,
 } from './publicModelPacks/runtime';
 import { installVoiceModelPackPluginArchiveFixture, VOICE_MODEL_PACK_TEST_RUNTIME_LIFECYCLE } from './publicModelPacks/pluginArchiveFixture';
-import { hashVoiceModelPackManifest } from './voiceModelPackInstaller';
+import { hashVoiceModelPackManifest, installVoiceModelPack } from './voiceModelPackInstaller';
 import * as lifecycleModule from './voiceInferenceWorker.lifecycle';
 import { resolveVoiceInferencePaths } from './voiceInferencePaths';
 import { startVoiceInferenceWorker } from './voiceInferenceWorker';
@@ -997,6 +997,52 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       }),
     ]);
     await lifecycle.stop();
+  });
+
+  it('pushes a recovered install to an open model inventory', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest } = createZipformerCatalogManifest();
+    await serveModelPackManifest(manifest);
+    const paths = resolveVoiceInferencePaths();
+    const predecessor = createInferenceInstallBookkeeping({ stateFilePath: paths.installsStateFilePath, now: () => 1 });
+    let interruptedCheckpoint = '';
+    await predecessor.install({
+      modelId: manifest.packId,
+      version: manifest.version,
+      manifestHash: hashVoiceModelPackManifest(manifest),
+      kind: manifest.kind,
+      model: manifest.model,
+      performInstall: async reportProgress => {
+        await installVoiceModelPack({ packsRootDir: paths.packsRootDir, manifest, reportProgress });
+        interruptedCheckpoint = await readFile(paths.installsStateFilePath, 'utf8');
+      },
+    });
+    // The pack was promoted before the stopped predecessor could publish its installed row.
+    await writeFile(paths.installsStateFilePath, interruptedCheckpoint, 'utf8');
+
+    const lifecycle = createVoiceInferenceWorkerLifecycle({ runtimeLoader: async () => ({
+      warmModel: async () => {},
+      synthesizeTts: async () => { throw new Error('unused'); },
+      transcribeAudio: async () => { throw new Error('unused'); },
+    }) });
+    const send = vi.fn(async (_update: unknown) => {});
+    const observation = lifecycle.getModelsStatus(null, { send }).catch(error => error);
+    try {
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'snapshot',
+        models: expect.arrayContaining([expect.objectContaining({
+          packId: manifest.packId, installState: 'error', lastError: 'inference_install_interrupted',
+        })]),
+      })));
+      await lifecycle.warmModelPack(manifest.packId);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith({
+        kind: 'change', models: [expect.objectContaining({ packId: manifest.packId, installState: 'installed' })],
+      }));
+    } finally {
+      await lifecycle.stop();
+      await observation;
+    }
   });
 
   it('does not let a retained pack manifest overrule interrupted-install integrity reconciliation', async () => {
