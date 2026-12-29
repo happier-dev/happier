@@ -613,7 +613,7 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   if (typeof row.metadata !== 'string') throw new Error('Expected encrypted shared metadata');
   expect(openShared(row.metadata)).toEqual({
     v: 1,
-    agentPresentation: { agentId: 'codex' },
+    agentPresentation: { agentId: 'codex', modelId: 'applied-model', permissionMode: 'safe-yolo' },
     modelChoiceByOwner: true,
   });
   expect(row.agentState).toBe(fields.agentState);

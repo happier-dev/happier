@@ -12,7 +12,10 @@ const storage = vi.hoisted(() => ({ authorityPath: '', flushes: [] as string[] }
 // registration, authority publication and spawn settlement stay real.
 vi.mock('node:fs/promises', async importOriginal => {
     const fs = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...fs, async open(...args: Parameters<typeof fs.open>) {
+    // This fake child runs outside the worker's jobs slice.
+    const readFile = (async (...args: Parameters<typeof fs.readFile>) =>
+        args[0] === '/proc/self/cgroup' ? '0::/fixture-session.scope\n' : fs.readFile(...args)) as typeof fs.readFile;
+    return { ...fs, readFile, async open(...args: Parameters<typeof fs.open>) {
         const handle = await fs.open(...args);
         const path = args[0];
         if (typeof path === 'string' && storage.authorityPath) {

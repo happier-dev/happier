@@ -100,6 +100,7 @@ type SettingsPerson = 'guest' | 'withheld' | 'closed' | 'owner';
 async function openAgentSettings(agent: 'claude' | 'opencode', person: SettingsPerson,
   saved: Readonly<{ guest: Readonly<Record<string, JsonValue>>; owner: Readonly<Record<string, JsonValue>> }>) {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, agent, false, undefined, createPluginReloadController(), {
+    ...(person === 'owner' ? { ordinaryAccountSession: true, externalActionAccountId: 'requester' } : {}),
     // The guest's record at the Home, read with their sign-in, and the one this computer reads with its owner's.
     readAdditionalHttpResponse: async url => url.endsWith(`/v1/account/plugin-settings/happier.agent.${agent}`)
       ? { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: saved.guest } } } } : undefined,
@@ -109,7 +110,6 @@ async function openAgentSettings(agent: 'claude' | 'opencode', person: SettingsP
   });
   const { attribution, homeServerIdentityId } = h.requester.bootstrap;
   if (!homeServerIdentityId) throw new Error('Missing the Home of the guest');
-  if (person === 'owner') Object.assign(h.tracked, { requesterWorkAttributionV1: undefined, requesterSessionRuntimeContext: undefined });
   if (person === 'withheld') Object.assign(h.tracked, { requesterSessionRuntimeContext: { ...h.tracked.requesterSessionRuntimeContext,
     bootstrap: { ...h.requester.bootstrap, settingsWithheld: true } } });
   if (person === 'closed') Object.assign(h.tracked, { requesterSessionRuntimeContext: undefined, scopedSessionRequester: { attribution, homeServerIdentityId } });

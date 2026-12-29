@@ -1,8 +1,10 @@
 import { Readable } from 'node:stream';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import * as fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import * as nativeProcess from '@happier-dev/cli-common/process';
+import { getAgentCliRuntimeSpec } from '@happier-dev/agents';
+import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents/resolution';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
@@ -10,12 +12,29 @@ import { ApiMachineClient } from '@/api/apiMachine';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
-import { runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
+import { readScopedRunAsLaunch, runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
+import { isMemberAgentLaunchSpawn, spawnMemberEffectWorker } from '@/daemon/agentIsolation/memberEffectWorker.testkit';
+import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { authorizeResolvedAgentNativeExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
+
+const memberProcess = vi.hoisted(() => ({ homeBacking: '' }));
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+    if (memberProcess.homeBacking && Array.isArray(args[1])) {
+      const launch = readScopedRunAsLaunch(args[0], args[1]);
+      if (isMemberAgentLaunchSpawn(launch.command, launch.args)) {
+        return spawnMemberEffectWorker({ actualSpawn: actual.spawn, options: args[2], backing: memberProcess.homeBacking });
+      }
+    }
+    return actual.spawn(...args);
+  } };
+});
 
 it.skipIf(process.platform !== 'linux')('launches attached Pi, Codex and Side Question with the admitted guest member', async () => {
   const memberAccount = 'run-requester';
@@ -45,9 +64,15 @@ it.skipIf(process.platform !== 'linux')('launches attached Pi, Codex and Side Qu
   fixture.tracked.runnerProcessIdentity = fixture.context.runner;
   let requestId = 0;
   try {
+    // The RunAs worker runs the real CLI resolver against the member's disposable home.
+    memberProcess.homeBacking = join(fixture.directory, 'member-home');
+    const processEnv = buildMemberAgentInstallEnvironment(memberProcess.homeBacking);
     for (const [runId, backendId] of [['pi-delegate', 'pi'], ['codex-delegate', 'codex'], ['side-question', 'codex']] as const) {
       const toolId = `${backendId}-cli`;
-      const executable = join(fixture.directory, backendId);
+      const runtimeSpec = getAgentCliRuntimeSpec(backendId);
+      if (!runtimeSpec) throw new Error(`Missing runtime for ${backendId}`);
+      const executable = resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, { processEnv });
+      await fs.mkdir(dirname(executable), { recursive: true });
       await fs.writeFile(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: { kind: 'backend', backendId },
         nativeRequester: { kind: 'isolated', requester, separationRequired: true } });
@@ -64,7 +89,7 @@ it.skipIf(process.platform !== 'linux')('launches attached Pi, Codex and Side Qu
           phase: 'admit', agentLaunchKind: 'exec' });
         expect(admission, !admission.ok ? JSON.stringify(admission.error) : undefined).toMatchObject({ ok: true });
         const resolved = await dispatch({ kind: 'plugin_exec.system_tools.resolve_v1', ...base(),
-          request: { toolId, purpose: 'Open the Run native process', preferredPath: executable } });
+          request: { toolId, purpose: 'Open the Run native process' } });
         expect(resolved, !resolved.ok ? JSON.stringify(resolved.error) : undefined).toMatchObject({ ok: true });
         if (!resolved.ok || resolved.result.kind !== 'plugin_services.result_v1') throw new Error('Missing native fixture tool grant');
         const { resolutionId } = decodeRunnerDaemonPluginServiceWireValueV1(resolved.result.value) as { resolutionId: string };
@@ -76,12 +101,14 @@ it.skipIf(process.platform !== 'linux')('launches attached Pi, Codex and Side Qu
         const frame = await readAgentLaunchFrame(Readable.from([Buffer.from(value.launch.stdinPreamble, 'base64')], { objectMode: false }), undefined, true);
         if ('action' in frame) throw new Error('Expected native launch frame');
         expect(frame.runtimeHome.startsWith(member.home + '/')).toBe(true);
+        expect(frame.executable).toBe(executable);
       } finally {
         await dispatch({ kind: 'plugin_services.close_v1', ...base() });
         await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId: executionRunSnapshotId });
       }
     }
   } finally {
+    memberProcess.homeBacking = '';
     await fixture.cleanup();
     await machine.shutdown();
     processSpy.mockRestore(); pathSpy.mockRestore();
