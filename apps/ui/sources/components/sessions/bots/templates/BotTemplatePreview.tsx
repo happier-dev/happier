@@ -7,7 +7,7 @@ import { decodeBase64 } from '@/encryption/base64';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { extractFrontMatter } from '@/components/ui/markdown/editor/core/eligibility/markdownFrontmatter';
-import { readSkillText } from '@/components/settings/skills/detail/skillFileContent';
+import { formatSkillFileMode, readSkillText } from '@/components/settings/skills/detail/skillFileContent';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -85,9 +85,7 @@ export function BotTemplateFilePreview(props: Readonly<{
 function PreviewFile(props: Readonly<{ file: SkillFile; skillKey: string; onDownloadFile?: BotTemplatePreviewProps['onDownloadFile'] }>) {
     const testID = `bot-template:file:${props.skillKey}:${props.file.path}`;
     const downloadFile = props.onDownloadFile;
-    const mode = props.file.unixMode;
-    const subtitle = typeof mode === 'number' ? `0o${mode.toString(8)}${mode & 0o111 ? ` · ${t('botTemplateRecipient.executable')}` : ''}` : undefined;
-    return <BotTemplateDisclosure testID={testID} title={props.file.path} description={subtitle}>
+    return <BotTemplateDisclosure testID={testID} title={props.file.path} description={formatSkillFileMode(props.file.unixMode)}>
         <SectionContentRow><BotTemplateFilePreview file={props.file} testID={testID}
             onDownload={downloadFile ? () => downloadFile(props.skillKey, props.file.path) : undefined} /></SectionContentRow>
     </BotTemplateDisclosure>;

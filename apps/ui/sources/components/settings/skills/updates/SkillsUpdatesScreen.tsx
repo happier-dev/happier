@@ -27,7 +27,8 @@ import { t } from '@/text';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useSkillSourceNames } from '../useSkillSourceNames';
 
-import { readSkillText } from '../detail/skillFileContent';
+import { formatSkillFileMode, readSkillText } from '../detail/skillFileContent';
+import { BotTemplateFilePreview } from '@/components/sessions/bots/templates/BotTemplatePreview';
 import { SKILLS_COLLECTION_ROUTE, skillSource } from '../skillsCollectionModel';
 import { useSkillPlaces } from '../useSkillPlaces';
 import {
@@ -58,12 +59,16 @@ function formatTime(ms: number): string {
 }
 
 function fileText(file: SkillUpdateFileV1['mine']): string {
-  if (!file) return '';
-  return file.contentKind === 'utf8' ? readSkillText(file.contentBase64) : '';
+  return file ? readSkillText(file.contentBase64) : '';
 }
 
-/** How many lines differ between the two sides of one file (the larger of added and removed). */
+function isBinaryChange(file: SkillUpdateFileV1): boolean {
+  return file.mine?.contentKind === 'binary' || file.theirs?.contentKind === 'binary';
+}
+
+/** The line count applies only to changes with a textual difference. */
 function changedLines(file: SkillUpdateFileV1): number {
+  if (isBinaryChange(file) || file.mine?.contentBase64 === file.theirs?.contentBase64) return 0;
   const stats = getDiffStats(fileText(file.mine), fileText(file.theirs));
   return Math.max(stats.additions, stats.deletions);
 }
@@ -274,12 +279,13 @@ function ReadyRow(
     diff?.status === 'ready'
       ? diff.diff.files.filter((file) => file.changed)
       : null;
+  const lines = changed?.length === 1 ? changedLines(changed[0]!) : 0;
   const what =
     changed === null
       ? t('capabilities.skillsUpdates.updates.newerWaiting')
-      : changed.length === 1
+      : lines > 0
         ? t('capabilities.skillsUpdates.updates.linesChanged', {
-            count: changedLines(changed[0]!),
+            count: lines,
             file: changed[0]!.path,
           })
         : t('capabilities.skillsUpdates.updates.filesChanged', {
@@ -403,7 +409,7 @@ function ReadyRow(
                     key={file.path}
                     file={file}
                     item={item}
-                    showPath={changed !== null && changed.length > 1}
+                    showPath={lines === 0}
                   />
                 ))}
             </View>
@@ -473,8 +479,9 @@ function ChoiceSection(
           )}
         </SectionContentRow>
       ) : (
-        files.flatMap((file) =>
-          file.changed
+        files.flatMap((file) => {
+          const lines = file.changed ? changedLines(file) : 0;
+          return file.changed
             ? [
                 <SegmentedChoiceItem<SkillFileChoice>
                   key={file.path}
@@ -486,9 +493,9 @@ function ChoiceSection(
                       ? t('capabilities.skillsUpdates.updates.fileTheirsOnly')
                       : file.theirs === null
                         ? t('capabilities.skillsUpdates.updates.fileMineOnly')
-                        : t('capabilities.skillsUpdates.updates.fileDiffers', {
-                            count: changedLines(file),
-                          })
+                        : lines > 0
+                          ? t('capabilities.skillsUpdates.updates.fileDiffers', { count: lines })
+                          : t('capabilities.skillsUpdates.updates.filesChanged', { count: 1 })
                   }
                   options={[
                     {
@@ -534,8 +541,8 @@ function ChoiceSection(
                   )}
                   showChevron={false}
                 />,
-              ],
-        )
+              ];
+        })
       )}
       <SectionContentRow testID={`skills.updates.choice.${item.skillId}.foot`}>
         <View style={styles.foot}>
@@ -592,33 +599,54 @@ function SkillUpdateSides(
   // R5 prose: Yours beside Theirs down to the prose minimum, stacked under it (a phone).
   const [width, setWidth] = React.useState<number | null>(null);
   const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width), []);
+  const { file } = props;
   const theirsRef = contentRefLabel(props.item.upstream?.latest);
+  const oldTitle = t('capabilities.skillDetail.instructions.yours');
+  const newTitle = t('capabilities.skillDetail.instructions.theirs');
+  const modeChanged = file.mine !== null && file.theirs !== null && file.mine.unixMode !== file.theirs.unixMode;
+  const oldMode = modeChanged ? formatSkillFileMode(file.mine?.unixMode) : undefined;
+  const newMode = modeChanged ? formatSkillFileMode(file.theirs?.unixMode) : undefined;
+  const wholeFile = isBinaryChange(file) || (modeChanged && file.mine?.contentBase64 === file.theirs?.contentBase64);
+  const previewId = `skills.updates.preview.${props.item.skillId}.${file.path}`;
   return (
-    <View style={styles.sides} onLayout={onLayout}>
+    <View style={styles.sides} onLayout={wholeFile ? undefined : onLayout}>
       {props.showPath ? (
         <Text variant="label" style={styles.path}>
           {props.file.path}
         </Text>
       ) : null}
-      <DiffViewer
-        mode="text"
-        face="prose"
-        oldText={fileText(props.file.mine)}
-        newText={fileText(props.file.theirs)}
-        filePath={props.file.path}
-        wrapLines
-        presentationStyleOverride={resolveProseDiffPresentation(width)}
-        prose={{
-          oldLabel: <SideLabel title={t('capabilities.skillDetail.instructions.yours')} />,
-          newLabel: <SideLabel title={t('capabilities.skillDetail.instructions.theirs')} detail={theirsRef} />,
-          kept: props.kept === 'mine' ? 'old' : props.kept === 'theirs' ? 'new' : null,
-        }}
-      />
+      {wholeFile ? (
+        <>
+          {file.mine ? <>
+            <SideLabel title={oldTitle} mode={oldMode} />
+            <BotTemplateFilePreview file={file.mine} testID={`${previewId}:mine`} />
+          </> : null}
+          {file.theirs ? <>
+            <SideLabel title={newTitle} detail={theirsRef} mode={newMode} />
+            <BotTemplateFilePreview file={file.theirs} testID={`${previewId}:theirs`} />
+          </> : null}
+        </>
+      ) : (
+        <DiffViewer
+          mode="text"
+          face="prose"
+          oldText={fileText(file.mine)}
+          newText={fileText(file.theirs)}
+          filePath={file.path}
+          wrapLines
+          presentationStyleOverride={resolveProseDiffPresentation(width)}
+          prose={{
+            oldLabel: <SideLabel title={oldTitle} mode={oldMode} />,
+            newLabel: <SideLabel title={newTitle} detail={theirsRef} mode={newMode} />,
+            kept: props.kept === 'mine' ? 'old' : props.kept === 'theirs' ? 'new' : null,
+          }}
+        />
+      )}
     </View>
   );
 }
 
-function SideLabel(props: Readonly<{ title: string; detail?: string | null }>) {
+function SideLabel(props: Readonly<{ title: string; detail?: string | null; mode?: string | undefined }>) {
   return (
     <>
       <Text variant="label" emphasis="semiBold" style={styles.path}>
@@ -627,6 +655,11 @@ function SideLabel(props: Readonly<{ title: string; detail?: string | null }>) {
       {props.detail ? (
         <Text variant="micro" style={styles.sideDetail}>
           {props.detail}
+        </Text>
+      ) : null}
+      {props.mode ? (
+        <Text variant="micro" style={styles.sideDetail}>
+          {props.mode}
         </Text>
       ) : null}
     </>

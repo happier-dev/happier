@@ -5,7 +5,7 @@ import { createProviderSettingsAccountHarness, createProviderSettingsHarness, in
 import { createSeededSkillsAccountHome, createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarness';
 import { createPromptRegistrySkillFixture } from '@/dev/testkit/harness/promptMachineTransferBoundary';
 import { PromptBundleBodyV1Schema, PromptBundleArtifactHeaderV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema,
   McpServerCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema,
@@ -164,7 +164,7 @@ it('runs a finite update check only on presented intent, rejects retained hidden
   } finally { observation.mockRestore(); await hook.unmount(); await home.dispose(); }
 });
 
-function githubUpstream(files: readonly Readonly<{ path: string; content: string }>[]) {
+function githubUpstream(files: Parameters<typeof createPromptRegistrySkillFixture>[0]['files']) {
   const latest = '2'.repeat(40);
   const upstream = createPromptRegistrySkillFixture({
     sourceId: 'link',
@@ -189,14 +189,14 @@ function githubUpstream(files: readonly Readonly<{ path: string; content: string
           ...skill.files.map((file) => ({
             path: `review/${file.path}`,
             type: 'blob',
-            mode: '100644',
+            mode: file.unixMode === 0o755 ? '100755' : '100644',
             sha: file.blobSha,
             size: file.size,
           })),
         ],
       });
     const file = files.find(file => request.endsWith(`/review/${file.path}`));
-    if (file) return new Response(file.content);
+    if (file) return new Response(typeof file.content === 'string' ? file.content : new Uint8Array(file.content));
     return new Response(null, { status: 404 });
   };
   return { latest, ref, github };
@@ -488,6 +488,67 @@ it('retains per-file Mine/Theirs choices and local content after failed Apply, t
     const header = PromptBundleArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(home.boundary.read('release-notes')!.header));
     expect(header.skillLock).toMatchObject({ provenance: { kind: 'link', ref: { commit: latest } }, upstream: { state: 'current' } });
     await vi.waitFor(() => expect(screen.findByTestId(apply)).toBeNull());
+  } finally {
+    await standardCleanup();
+    await home.dispose();
+  }
+});
+
+it.each(['mine', 'theirs'] as const)('shows a binary replacement and an executable-only change, then stores %s', async choice => {
+  const script = '#!/bin/sh\nexit 0\n';
+  const mineBytes = Uint8Array.of(0xff, 0x00);
+  const theirsBytes = Uint8Array.of(0xfe, 0x00);
+  const { ref, github } = githubUpstream([
+    { path: 'SKILL.md', content: SKILL_MD },
+    { path: 'data.bin', content: theirsBytes },
+    { path: 'run.sh', content: script, unixMode: 0o755 },
+  ]);
+  const home = await createSeededSkillsAccountHome(account, {
+    handleExternalRequest: github,
+    skills: [{ id: 'release-notes', text: SKILL_MD, header: { skillLock: {
+      provenance: { kind: 'link', url: 'https://github.com/fixture/skills',
+        ref: { ...ref, commit: '1'.repeat(40), treeSha: '4'.repeat(40) } },
+      importedDigest: 'sha256:' + '0'.repeat(64), updatePolicy: 'manual',
+      upstream: { state: 'update_available', latest: ref },
+    } } }],
+  });
+  try {
+    const stored = home.boundary.read('release-notes')!;
+    const original = PromptBundleBodyV1Schema.parse(JSON.parse(home.boundary.readPlainBody('release-notes')!));
+    home.boundary.replaceStoredRow({ ...stored, body: encodePlainArtifactStoredContent({
+      body: JSON.stringify({ ...original, entries: [
+        { ...original.entries[0]!, unixMode: 0o644 },
+        { path: 'data.bin', contentKind: 'binary', contentBase64: Buffer.from(mineBytes).toString('base64'), unixMode: 0o644 },
+        { path: 'run.sh', contentKind: 'utf8', contentBase64: Buffer.from(script).toString('base64'), unixMode: 0o644 },
+      ] }),
+    }) });
+
+    const screen = await renderScreen(<SkillsUpdatesScreen />);
+    const prefix = 'skills.updates.choice.release-notes';
+    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.run.sh:theirs`)).not.toBeNull());
+    expect(screen.findByTestId(`${prefix}.SKILL.md:mine`)).toBeNull();
+    expect(screen.findByTestId('skills.updates.preview.release-notes.data.bin:mine-identity')).not.toBeNull();
+    expect(screen.findByTestId('skills.updates.preview.release-notes.data.bin:theirs-identity')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('0o644');
+    expect(screen.getTextContent()).toContain('0o755');
+
+    for (const path of ['data.bin', 'run.sh']) {
+      const file = `${prefix}.${path}`;
+      await screen.pressByTestIdAsync(`${file}:${choice === 'mine' ? 'theirs' : 'mine'}`);
+      await screen.pressByTestIdAsync(`${file}:${choice}`);
+    }
+    await screen.pressByTestIdAsync(`${prefix}.apply`);
+    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.apply`)).toBeNull());
+    const body = PromptBundleBodyV1Schema.parse(JSON.parse(home.boundary.readPlainBody('release-notes')!));
+    expect(body.entries.find(file => file.path === 'data.bin')).toMatchObject({
+      contentBase64: Buffer.from(choice === 'mine' ? mineBytes : theirsBytes).toString('base64'),
+      contentKind: 'binary',
+      unixMode: 0o644,
+    });
+    expect(body.entries.find(file => file.path === 'run.sh')).toMatchObject({
+      contentBase64: Buffer.from(script).toString('base64'),
+      unixMode: choice === 'mine' ? 0o644 : 0o755,
+    });
   } finally {
     await standardCleanup();
     await home.dispose();

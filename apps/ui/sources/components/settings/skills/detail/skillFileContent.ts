@@ -1,4 +1,5 @@
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { t } from '@/text';
 
 const sharedUtf8Encoder = new TextEncoder();
 const sharedUtf8Decoder = new TextDecoder();
@@ -17,4 +18,10 @@ export function readSkillText(contentBase64: string): string {
 /** A file whose mode carries an exec bit runs as a script (IR-7, the bundle's one carrier). */
 export function isSkillScript(unixMode: number | undefined | null): boolean {
     return unixMode != null && (unixMode & 0o111) !== 0;
+}
+
+export function formatSkillFileMode(unixMode: number | undefined | null): string | undefined {
+    if (unixMode == null) return undefined;
+    const mode = `0o${unixMode.toString(8)}`;
+    return isSkillScript(unixMode) ? `${mode} · ${t('botTemplateRecipient.executable')}` : mode;
 }
