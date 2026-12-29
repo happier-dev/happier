@@ -140,7 +140,24 @@ it('retries the exact checkout, then opens and saves the same Project’s Work i
         if (options?.machineId === ref.machineId) throw new PluginError({ code: 'machine_offline' });
         return daemon.invokeAction(target.localId, input, { surface: 'plugin', requesterAccount: { accountId: scope.accountId } });
     } } as ActionsService;
-    const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+    function unexpectedStorage(): never {
+        throw new Error('The checkout picker only reads Account preferences.');
+    }
+    const storage: StorageService = {
+        get ephemeral() { return unexpectedStorage(); },
+        get daemonSession() { return unexpectedStorage(); },
+        get daemon() { return unexpectedStorage(); },
+        account: {
+            kv: {
+                async get() { return null; },
+                set: unexpectedStorage,
+                delete: unexpectedStorage,
+                list: unexpectedStorage,
+                transaction: unexpectedStorage,
+            },
+            collection: unexpectedStorage,
+        },
+    };
     const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
     onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
     const controller = new AbortController();

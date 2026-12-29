@@ -15,6 +15,7 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientC
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { GitNextActionMenuExtra } from './GitNextActionButton';
+import type { SessionGitPaneAction } from './sessionGitPaneHeader';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '../sessionPaneRuntimeTestHarness';
 
@@ -275,7 +276,7 @@ describe('SessionRightPanelGitView (remote action visibility)', () => {
             expect(screen.findHostByTestId('session-rightpanel-git-paused')).not.toBeNull();
             const action = screen.findByType(GitNextActionButton)?.props;
             expect(action?.primary).toMatchObject({ key, count, disabled: true });
-            expect(action?.menu.find((entry) => entry.key === key)).toMatchObject({ disabled: true });
+            expect(action?.menu.find((entry: SessionGitPaneAction) => entry.key === key)).toMatchObject({ disabled: true });
         } finally {
             vi.useRealTimers();
             await screen.unmount();

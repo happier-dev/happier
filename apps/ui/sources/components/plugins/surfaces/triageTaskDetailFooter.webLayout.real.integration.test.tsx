@@ -68,7 +68,8 @@ it.each([0, 260])("scrolls a phone task's last lines clear of its pinned actions
     const actions: TriageMountedActionsV1 = {
         read: { kind: 'parsed', value: { v: 1, actions: TRIAGE_DEFAULT_ACTIONS_V1 } }, revision: 'rev-1',
         actions: TRIAGE_DEFAULT_ACTIONS_V1, loaded: true, busy: false, notice: null, unavailableReason: null, retry() {},
-        resolveForExecution: async () => ({ status: 'missing' }), administer: async () => null,
+        resolveForExecution: async () => ({ status: 'missing' }),
+        prepareAdminister: () => null, settleAdminister: async () => null, administer: async () => null,
     };
     const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
     const target = { pluginId: 'happier.triage', occurrenceId: 'triage-task', sourceCustody: custody };
