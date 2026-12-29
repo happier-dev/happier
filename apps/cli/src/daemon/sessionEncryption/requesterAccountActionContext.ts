@@ -1,3 +1,5 @@
+import type { RequestPluginCollectionQueryV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { RequestedSecretAnswerV1, RestrictedReviewBirthV1, ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
@@ -145,7 +147,30 @@ export function readRequesterWorkspaceSyncRows(authorization?: ExternalActionExe
 
 type ApprovedAskRequester = ExternalActionExecutionAuthorizationV1 | AdmittedRequesterSessionBootstrap;
 
-const approvedAskPluginData = new WeakMap<ApprovedAskRequester, readonly RequestPluginDataV1[]>();
+type RequestPluginCollectionQuery = (operation: RequestPluginCollectionQueryV1) => Promise<unknown>;
+
+export function retainRequestPluginCollectionQuery(
+  authorization: ExternalActionExecutionAuthorizationV1,
+  query: RequestPluginCollectionQuery,
+): () => void {
+  const request: ApprovedAskPluginData = { data: readRequestPluginData(authorization), query: async operation => {
+    try {
+      return await query(operation);
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== 'AbortError') throw error;
+      throw new PluginError({ code: 'requester_account_material_unavailable', message: 'Requester Account data is unavailable' });
+    }
+  } };
+  approvedAskPluginData.set(authorization, request);
+  // A Session may borrow this port for an approved call. The same port ends for every borrower.
+  return () => { delete request.query; };
+}
+
+type ApprovedAskPluginData = {
+  readonly data: readonly RequestPluginDataV1[];
+  query?: RequestPluginCollectionQuery;
+};
+const approvedAskPluginData = new WeakMap<ApprovedAskRequester, ApprovedAskPluginData>();
 /** An approved Ask runs under the request that asked. What the same person's App sent with their yes goes along. */
 export function retainApprovedAskPluginData(asked: ApprovedAskRequester, decided: ExternalActionExecutionAuthorizationV1): void {
   const accountId = 'binding' in asked ? asked.binding.accountId : asked.attribution.accountId;
@@ -153,7 +178,11 @@ export function retainApprovedAskPluginData(asked: ApprovedAskRequester, decided
   if (accountId === decided.binding.accountId && homeId === decided.binding.serverIdentityId) {
     const sent = readRequestPluginData(decided);
     // A yes that brings nothing leaves what the asking request brought itself.
-    if (sent.length) approvedAskPluginData.set(asked, sent);
+    const decision = approvedAskPluginData.get(decided);
+    if (sent.length || decision?.query) approvedAskPluginData.set(asked, {
+      data: sent.length ? sent : readRequestPluginData('binding' in asked ? asked : undefined, 'binding' in asked ? undefined : asked),
+      get query() { return decision?.query; },
+    });
   }
 }
 
@@ -162,9 +191,17 @@ export function readRequestPluginData(
   authorization?: ExternalActionExecutionAuthorizationV1,
   bootstrap?: AdmittedRequesterSessionBootstrap,
 ): readonly RequestPluginDataV1[] {
-  return (authorization && approvedAskPluginData.get(authorization))
-    ?? (bootstrap && approvedAskPluginData.get(bootstrap))
+  return (authorization && approvedAskPluginData.get(authorization)?.data)
+    ?? (bootstrap && approvedAskPluginData.get(bootstrap)?.data)
     ?? readRequesterAccountActionContext(authorization)?.invocation?.requesterPolicy?.pluginData ?? [];
+}
+
+export function readRequestPluginCollectionQuery(
+  authorization?: ExternalActionExecutionAuthorizationV1,
+  bootstrap?: AdmittedRequesterSessionBootstrap,
+): RequestPluginCollectionQuery | undefined {
+  return (authorization && approvedAskPluginData.get(authorization)?.query)
+    ?? (bootstrap && approvedAskPluginData.get(bootstrap)?.query);
 }
 
 export const requesterActionContext = Symbol('admittedRequesterAccountActionContext');

@@ -82,7 +82,12 @@ function accounts({ withDotenv = false, databaseEngines = computerOwnerEngines, 
             named.rows?.some(row => row.collectionId === collectionId && row.rowId === rowId && row.ownerAccountId === ownerAccountId));
         const storage: PluginAccountStorageScope = { get kv(): never { throw new Error('Connections and queries are Collection rows'); },
             collection: declared => ofDefinition(declared, collection => ({
-                async query() { throw new PluginError({ code: 'requester_account_material_unavailable' }); },
+                async query(query: Parameters<typeof connections.query>[0]) {
+                    if (declared.id === databaseConnections.id && 'queries' in named && Array.isArray(named.queries) && named.queries.includes(declared.id)) {
+                        return await connections.query(query);
+                    }
+                    throw new PluginError({ code: 'requester_account_material_unavailable' });
+                },
                 batch: refuse,
                 get: (rowId: string) => came(declared.id, rowId) ? collection.get(rowId) : refuse(),
                 sharing: { ...collection.sharing, listGrants: refuse, setGrant: refuse, sharedWithMe: refuse,
@@ -169,6 +174,21 @@ describe('an encrypted person on somebody else’s computer', () => {
         expect(await onComputer('targets/forget', { target })).toEqual({ ok: true });
         expect(await connections.get(target.connectionId)).toBeNull();
     }, 60_000);
+
+    it('lets a guest Session list its saved Workbench catalogue through its admitted Collection', async () => {
+        const { connections, name, onComputer } = accounts();
+        const value = { ownerAccountId: 'nora', connectionId: 'project-db', engine: 'postgresql' as const, label: 'Shop',
+            placement: 'machine' as const, agentAccess: 'none' as const, originMachine: computer,
+            originScope: scope, projectKey: 'shop', savedSecretRef: 'own-login' };
+        await connections.put(value, { expectedRevision: 'absent' });
+        const input = { scope: { kind: 'catalog', projectKey: 'shop' } };
+        const caller = { agentCaller: true, authority: 'account_automation' } as const;
+        const named = await name({ actionId: 'targets/list', input, ...caller });
+        expect(named).toEqual({ queries: [databaseConnections.id] });
+        const listed = DatabaseTargetsListResultV1Schema.parse(await onComputer('targets/list', input, caller, named));
+        expect(listed.targets.map(({ label }) => label)).toEqual(['Shop']);
+        expect(listed.completeness).toEqual({ complete: true });
+    });
 
     it('shows only this checkout’s saved connections in the App, without sending the list or logins to the computer', async () => {
         const contributedEngine = { id: 'warehouse', engineId: 'warehouse', scheme: 'warehouse',

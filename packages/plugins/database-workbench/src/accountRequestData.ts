@@ -79,6 +79,7 @@ const resultSchema = defineProtocolUnion([
     defineProtocolObject({
         rows: defineProtocolArray(defineProtocolObject({ collectionId: text, rowId: text, ownerAccountId: text.optional() }, closed)).optional(),
         secrets: defineProtocolArray(text).optional(),
+        queries: defineProtocolArray(text).optional(),
     }, closed),
     defineProtocolObject({ result: defineProtocolJsonValue() }, closed),
 ]);
@@ -130,6 +131,11 @@ async function nameRequestData({ actionId, resourceId, input, computer, agentCal
         if (!listed.success) return nothing;
         const { scope } = listed.data;
         if (scope.kind === 'connection') return await nameConnection(scope, accountId, context, undefined) ?? nothing;
+        if (scope.kind === 'session') return { queries: [databaseConnections.id] };
+        if (scope.kind === 'catalog') {
+            if (scope.content === 'savedQueries') return { queries: [savedDatabaseQueries.id] };
+            if (scope.teamId || scope.projectKey || scope.cursor) return { queries: [databaseConnections.id] };
+        }
         // Another person's computer never lists the asker's linked Environments; the page says so as before.
         return scope.kind === 'catalog' ? { result: projectDatabaseTargetsList(await listSavedCatalogue(scope, accountId, context,
             async () => ({ targets: [], completeness: { complete: false, reason: 'transport_unproven' } }))) } : nothing;

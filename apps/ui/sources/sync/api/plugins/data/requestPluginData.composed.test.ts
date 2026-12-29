@@ -69,14 +69,14 @@ describe("an encrypted person's saved Capture choice on another person's compute
     let askedBy: unknown;
     let receivingInstallation: typeof installation;
 
-    function answerComputer(actionId: ExternalActionEncryptionBindingV2['actionId'], accountMode: 'plain' | 'e2ee') {
+    function answerComputer(actionId: ExternalActionEncryptionBindingV2['actionId'], accountMode: 'plain' | 'e2ee', homeId = serverIdentityId) {
         homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!envelope.requestId) throw new Error('Expected the request identifier');
             const contribution = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope });
             const admittedMachineRole = contribution && formatQualifiedPluginActionId(contribution) === 'happier.machine.services/actions/http/request'
                 ? 'manage' : 'use';
-            return { body: { v: 1, token: 'home-proof', binding: { ...binding(envelope.requestId, actionId), machineId, installationId, admittedMachineRole,
+            return { body: { v: 1, token: 'home-proof', binding: { ...binding(envelope.requestId, actionId), serverIdentityId: homeId, machineId, installationId, admittedMachineRole,
                 accountEncryptionMode: accountMode, custodianAccountId: 'custodian',
                 ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? {
                     contributedActionId: formatQualifiedPluginActionId(projectExternalActionContributedActionEnvelopeV1({ actionId, envelope })!) } : {}),
@@ -88,7 +88,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
         homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!executionAuthorization) throw new Error('Expected the signed request');
-            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId, installationXWing: installationXWingFixture(receivingInstallation.secretKey) };
+            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(receivingInstallation.secretKey) };
             const context = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true, purpose: { kind: 'external_action' } });
             if (context) expect(context.credentials).not.toHaveProperty('encryption');
             const sent = context?.invocation?.requesterPolicy?.pluginData ?? [];
@@ -319,7 +319,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
         const names = vi.fn((_input: object): object => ({}));
         const tasks = definePlugin({ id: 'acme.tasks', version: '1.0.0', displayName: 'Tasks',
             hostAccess: { required: [{ id: 'account-storage', capability: 'storage.account', reason: 'Keep tasks.', scope: { enabled: true } }], optional: [] },
-            accountCollections: { tasks: { id: 'tasks', schemaVersion: 1, schema: object({ id: { ...text, maxLength: 64 }, title: { ...text, maxLength: 64 } }, ['id', 'title']), rowIdField: 'id',
+            accountCollections: { tasks: { id: 'tasks', schemaVersion: 1, schema: object({ id: { ...text, maxLength: 64 }, title: { ...text, maxLength: 350_000 } }, ['id', 'title']), rowIdField: 'id',
                 serverReadable: ['id'], identityFields: [], indexes: [] } },
             actions: {
                 run: { ...there, title: 'Run' },
@@ -402,6 +402,88 @@ describe("an encrypted person's saved Capture choice on another person's compute
             onComputer = sent => { changeRequestPluginRowV1(sent!, kept, { revision: 1, value: task('kept', 'Added again') }); return { ok: true, result: null }; };
             expect(await run()).toMatchObject({ ok: true });
             expect(rows.get('kept')?.value.title).toBe('Added again');
+        });
+
+        it('answers the approved Agent from their Collection and carries the writer contract', async () => {
+            const { readRequestPluginData } = await import('./requestPluginData');
+            const { PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+            const { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } = await import('@happier-dev/protocol/plugins/data/collectionQueryWireV1');
+            const query = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' } as const;
+            const { pluginId, collectionId, schemaVersion, contractDigest } = contract;
+            const writerContractRef = { pluginId, collectionId, schemaVersion, contractDigest };
+            names.mockClear();
+            names.mockReturnValue({ queries: [collectionId] });
+            const { revision, value } = rows.get('kept')!;
+            const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (input): input is Task => input !== null,
+                value, encryptionMode: 'e2ee', ...sealing });
+            if (encoded.status === 'failed') throw new Error(encoded.reason);
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1}`, { select: body => {
+                expect(body).toMatchObject({ pluginId, collectionId, includeWriterContractRef: true });
+                return { body: { rows: [{ rowId: 'kept', revision, content: encoded.content, projection: encoded.projection }],
+                    changeCursor: 3, writerContractRef } };
+            } });
+            let answer: ((value: unknown) => Promise<unknown>) | undefined;
+            const request = { computer: { machineId, installationId }, approvedAsk: true,
+                caller: { surface: 'agent', authority: 'account_automation',
+                    actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } } as const,
+                readSavedSecrets: async () => { throw new Error('No login is required'); },
+                admitCollectionQuery(handle: NonNullable<typeof answer>) { answer = handle; },
+            };
+            await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime },
+                { kind: 'actions', contribution: { pluginId, localId: 'list' }, input: null }, request);
+            expect(names.mock.calls).toEqual([[{ actionId: 'list', input: null, computer: { machineId, installationId },
+                agentCaller: true, authority: 'account_automation' }]]);
+            expect(answer).toBeTypeOf('function');
+            await expect(answer!({ kind: 'query', pluginId, collectionId, query: { ...query, includeWriterContractRef: true } }))
+                .resolves.toEqual({ rows: [{ rowId: 'kept', revision, value }], changeCursor: 3, writerContractRef });
+        });
+
+        it('reads 50 large rows in order through successive carrier-sized pages', async () => {
+            const { readRequestPluginData } = await import('./requestPluginData');
+            const { PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+            const { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } = await import('@happier-dev/protocol/plugins/data/collectionQueryWireV1');
+            const { SOCKET_HEARTBEAT_PACKET_MAX_BYTES } = await import('@happier-dev/protocol/actions/externalActionLimits');
+            const { pluginId, collectionId } = contract;
+            names.mockReturnValue({ queries: [collectionId] });
+            const expected = Array.from({ length: 50 }, (_, index) => String(index));
+            const pageRows = expected.map(rowId => {
+                const value = task(rowId, 'x'.repeat(320 * 1024));
+                const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (input): input is Task => input !== null,
+                    value, encryptionMode: 'e2ee', ...sealing });
+                if (encoded.status === 'failed') throw new Error(encoded.reason);
+                return { rowId, revision: 1, content: encoded.content, projection: encoded.projection };
+            });
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1}`, { select: raw => {
+                const { cursor, limit = 50 } = raw as { cursor?: string; limit?: number };
+                const start = Number(cursor ?? '0');
+                const end = start + limit;
+                return { body: { rows: pageRows.slice(start, end), changeCursor: 3, ...(end < 50 ? { nextCursor: String(end) } : {}) } };
+            } });
+            type Page = { rows: { rowId: string; value: Task }[]; nextCursor?: string };
+            let answer: ((value: unknown) => Promise<unknown>) | undefined;
+            await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime },
+                { kind: 'actions', contribution: { pluginId, localId: 'list' }, input: null },
+                { computer: { machineId, installationId }, approvedAsk: true,
+                    caller: { surface: 'agent', authority: 'account_automation',
+                        actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } },
+                    readSavedSecrets: async () => new Map(),
+                    admitCollectionQuery(handle: NonNullable<typeof answer>) { answer = handle; },
+                });
+            expect(answer).toBeTypeOf('function');
+            const received: string[] = [];
+            let cursor: string | undefined;
+            do {
+                const page = await answer!({ kind: 'query', pluginId, collectionId,
+                    query: { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', ...(cursor ? { cursor } : {}) } }) as Page;
+                expect(new TextEncoder().encode(JSON.stringify(page)).byteLength * 4 / 3)
+                    .toBeLessThan(SOCKET_HEARTBEAT_PACKET_MAX_BYTES);
+                received.push(...page.rows.map(row => row.rowId));
+                expect(page.rows.every(row => row.value.title.length === 320 * 1024)).toBe(true);
+                expect(page.rows.length).toBeGreaterThan(0);
+                cursor = page.nextCursor;
+            } while (cursor && received.length < expected.length);
+            expect(cursor).toBeUndefined();
+            expect(received).toEqual(expected);
         });
 
         it('keeps a row they changed meanwhile, and refuses a value that belongs to another row', async () => {
@@ -600,6 +682,161 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 expect(names.mock.calls).toEqual([[{ actionId: 'list', input: null, computer: { machineId, installationId }, agentCaller, authority: 'present_user' }]]);
             });
     });
+
+    it.each(['plain', 'e2ee'] as const)('saves a revision together with its predecessor, shares, and unshares in the guest App (%s)', async accountMode => {
+        const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
+        const { savedDatabaseQueries } = await import('../../../../../../../packages/plugins/database-workbench/src/savedQueries');
+        const { projectSavedDatabaseQueryConnection } = await import('../../../../../../../packages/plugins/database-workbench/src/savedQueryMigrationArtifact');
+        const { SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1: save, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1: share,
+            SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1: unshare } =
+            await import('../../../../../../../packages/plugins/database-workbench/src/actionIdsSavedQueries');
+        const { PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+        const { addSealingAccountHomeForTests, makeSignedAccountResourceRecipient, makeClassicalAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const sealingHome = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+        await installed.dispose();
+        account.dispose();
+        const home = { name: 'Guest Workbench', serverUrl: 'https://guest-workbench.test', serverIdentityId: sealingHome,
+            accountId, currentAccount: true };
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+        serverId = accountMode === 'e2ee'
+            ? (await addSealingAccountHomeForTests(homes, { ...home, credentials })).serverId
+            : await homes.addHome({ ...home, accountEncryptionMode: 'plain' });
+        recordAccountStoredContentServerRequirements({ serverUrl: home.serverUrl,
+            requirements: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } });
+        await homes.setActionPolicy(serverId, ACTION_INVOKE_ACTION_ID_V1, 'ui', 'allowed');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: accountMode === 'plain' ? { t: 'plain', v: {} }
+            : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }) } } });
+        homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [] } });
+        for (const actionId of [ACTION_INVOKE_ACTION_ID_V1, 'approval.request.decide'] as const) answerComputer(actionId, accountMode, sealingHome);
+        account = await captureLazyActionAccountContext(serverId);
+        expect(account).toMatchObject({ serverIdentityId: sealingHome, accountId, credentialAuthorityKind: 'account' });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const prior = storage.getState();
+        onTestFinished(() => storage.setState(prior));
+        const ownerMetadataView = { path: '/shop', host: 'guest-workbench', machineId };
+        const ownerMetadata = { v: 1 as const, sessionId: 'their-session', workspace: { machineId },
+            scopedInstallation: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } };
+        const access = { role: 'manage', accessState: 'ready', resourceMode: accountMode, sessionStart: 'scoped',
+            custodian: { accountId: 'custodian', displayName: 'Owner' } } as const;
+        storage.setState({ sessions: { 'their-session': createSessionFixture({ id: 'their-session', serverId, active: true,
+            encryptionMode: accountMode, metadataLayoutVersion: 1, ownerMetadataView,
+            [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataView,
+                ownerMetadataEnvelope: accountMode === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata })
+                    : { t: 'plain', v: ownerMetadata } },
+        }) }, machineListByServerId: { [serverId]: [createMachineFixture({ id: machineId, isShared: true, access })] },
+        machineListStatusByServerId: { [serverId]: 'idle' } });
+        installed = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateDatabase,
+            accountLifetime: account.accountOnlyLifetime, publishProjection: true });
+
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id,
+            contribution: manifest.contributes.accountCollections!.find(({ id }) => id === savedDatabaseQueries.id)! as Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'] });
+        const paths = PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1;
+        const identity = { pluginId: manifest.id, collectionId: contract.collectionId, ownerAccountId: accountId };
+        const audience = { kind: 'team', teamId: 'team-shop' } as const;
+        const address = { ...identity, encryptionMode: accountMode, access: 'owner' };
+        const crypto = accountMode === 'e2ee' ? sealing : { material: null, writePolicy: null, randomBytes: getRandomBytes };
+        const recipient = accountMode === 'e2ee' ? await makeSignedAccountResourceRecipient({ homeId: sealingHome, accountId, recoverySecret: secret }) : null;
+        const classical = makeClassicalAccountResourceRecipient(nacl.box.keyPair.fromSecretKey(secret).publicKey);
+        const { PluginCollectionSharingSetGrantRequestV1Schema, PluginCollectionSharingRevokeTeamGrantsRequestV1Schema } =
+            await import('@happier-dev/protocol/plugins/data/collectionSharingV1');
+        const rows = new Map<string, import('@happier-dev/protocol/plugins/data/collectionsV1').PluginCollectionRowV1>();
+        const grants = new Set<string>();
+        let kv: { key: string; value: string; version: number } | undefined;
+        homes.answer(serverId, 'POST /v1/kv/bulk', { select: raw => {
+            const { keys } = raw as { keys: string[] };
+            return { body: { values: kv && keys.includes(kv.key) ? [kv] : [] } };
+        } });
+        homes.answer(serverId, 'POST /v1/kv', { select: raw => {
+            const { mutations: [mutation] } = raw as { mutations: [{ key: string; value: string; version: number }] };
+            kv = { ...mutation, version: mutation.version + 1 };
+            return { body: { success: true, results: [{ key: kv.key, version: kv.version }] } };
+        } });
+        homes.answer(serverId, `POST ${PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1}`, { body: { access: 'writable', contract } });
+        homes.answer(serverId, `POST ${PLUGIN_COLLECTION_GET_HTTP_PATH_V1}`, { select: raw => ({
+            body: { row: rows.get((raw as { rowId: string }).rowId) ?? null, absenceEpoch: 0 },
+        }) });
+        homes.answer(serverId, `POST ${PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1}`, { select: () => ({
+            body: { rows: [...rows.values()], changeCursor: 3 },
+        }) });
+        homes.answer(serverId, `POST ${PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1}`, { select: raw => {
+            const mutation = PluginCollectionMutationRequestV1Schema.parse(raw);
+            const results = mutation.operations.map(operation => {
+                if (operation.kind !== 'put') throw new Error('Expected only the query revision writes');
+                expect(operation.expectedRevision).toEqual(rows.get(operation.rowId)?.revision ?? 'absent');
+                const revision = operation.expectedRevision === 'absent' ? 1 : operation.expectedRevision + 1;
+                return { rowId: operation.rowId, content: operation.content, projection: operation.projection, revision };
+            });
+            expect(results).toHaveLength(2);
+            for (const row of results) rows.set(row.rowId, row);
+            return { body: { status: 'updated', changeCursor: 4, results: results.map(({ rowId, revision }) => ({ rowId, revision, deleted: false })) } };
+        } });
+        homes.answer(serverId, `POST ${paths.get}`, { select: raw => {
+            const { rowId } = raw as { rowId: string };
+            return { body: { ...address, rowId, encryptedDataKey: null, row: rows.get(rowId) } };
+        } });
+        homes.answer(serverId, `POST ${paths.census}`, { select: raw => ({ body: {
+            ...address, rowId: (raw as { rowId: string }).rowId, dataEncryptionKey: null, callerDataEncryptionKey: null,
+            recipients: recipient ? [{ recipientAccountId: accountId, ...recipient.projection, contentKey: { status: 'available', accountSigningPublicKey: classical.publicKey,
+                    contentPublicKey: encodeBase64(classical.contentPublicKey), contentPublicKeySignature: encodeBase64(classical.contentPublicKeySig) },
+                contentPublicKeyFingerprint: recipient.verified.bindingFingerprint, encryptedDataKey: null,
+                recipientContentPublicKeyFingerprint: null }] : [],
+        } }) });
+        homes.answer(serverId, `POST ${paths.setGrant}`, { select: raw => {
+            const request = PluginCollectionSharingSetGrantRequestV1Schema.parse(raw);
+            expect(request).toMatchObject({ ...identity, principal: audience, accessLevel: 'view' });
+            expect(Boolean(request.promotion)).toBe(accountMode === 'e2ee');
+            grants.add(request.rowId);
+            return { body: { changed: true } };
+        } });
+        homes.answer(serverId, `POST ${paths.revokeTeamGrants}`, { select: raw => {
+            const request = PluginCollectionSharingRevokeTeamGrantsRequestV1Schema.parse(raw);
+            expect(request).toMatchObject(identity);
+            return { body: { changed: request.rowIds.map(id => grants.delete(id)).some(Boolean) } };
+        } });
+        for (const byAgent of [false, true]) {
+            rows.clear();
+            const queryId = byAgent ? 'agent-report' : 'person-report';
+            const rowId = `${queryId}:1`;
+            const definition = { label: 'Report', connectionRef: { ownerAccountId: accountId, connectionId: 'shop' },
+                sql: 'SELECT 1', parameters: [] };
+            const value = { ...definition, rowId, ownerAccountId: accountId, queryId, revision: 1, visibility: 'private' as const };
+            const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (input): input is NonNullable<typeof input> => input !== null,
+                value: { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] }, encryptionMode: accountMode, ...crypto });
+            if (encoded.status === 'failed') throw new Error(encoded.reason);
+            rows.set(rowId, { rowId, revision: 7, content: encoded.content, projection: encoded.projection });
+            const results: unknown[] = [];
+            onComputer = sent => {
+                expect(byAgent).toBe(true);
+                expect(sent?.pluginId).toBe(manifest.id);
+                results.push(sent?.result);
+                return { ok: true, result: sent?.result ?? null };
+            };
+            const act = (localId: string, value: unknown) => {
+                const action = { action: { pluginId: manifest.id, localId }, input: value };
+                const input = byAgent ? { artifactId: 'approved-workbench-query', decision: 'approve', serverIdentityId: sealingHome, originServerId: serverId } : action;
+                const actionBinding = { ...binding(`workbench-${requests += 1}`, byAgent ? 'approval.request.decide' : ACTION_INVOKE_ACTION_ID_V1), serverIdentityId: sealingHome };
+                return executeOriginalAccountActionTransport({ account, accountMode, binding: actionBinding, input, authority: 'present_user',
+                    invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, defaultSessionId: 'their-session' },
+                    ...(byAgent ? { approvedAction: { actionId: ACTION_INVOKE_ACTION_ID_V1, input: action,
+                        askedBy: { surface: 'agent', authority: 'account_automation' as const,
+                            actionCaller: { kind: 'session' as const, sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } } } } : {}),
+                    machineCustody: { accountMode, installationId, installationPublicKey: installation.publicKey, custodian: { accountId: 'custodian' } } });
+            };
+            const assertAction = async (id: string, value: unknown) => {
+                const result = await act(id, value);
+                if (!result.ok) throw new Error(`${byAgent ? 'Agent' : 'person'} ${id}: ${JSON.stringify(result)}`);
+            };
+            const nextId = `${queryId}:2`;
+            await assertAction(save, { ...definition, sql: 'SELECT 2', previous: { rowId, ownerAccountId: accountId, revision: 1 } });
+            expect(rows.get(rowId)?.revision).toBe(8);
+            expect(rows.has(nextId)).toBe(true);
+            await assertAction(share, { audience, query: { rowId: nextId, ownerAccountId: accountId, revision: 2 } });
+            expect([...grants]).toEqual([nextId]);
+            await assertAction(unshare, { rowId: nextId, ownerAccountId: accountId, revision: 2 });
+            expect([...grants]).toEqual([]);
+            expect(results).toHaveLength(byAgent ? 3 : 0);
+        }
+    }, 60_000);
 
     describe("their Agent's changes to a saved database there", () => {
         const pluginId = 'happier.database';

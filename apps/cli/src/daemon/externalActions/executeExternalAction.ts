@@ -1,3 +1,6 @@
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
@@ -316,6 +319,7 @@ type ExecuteExternalActionInput = Readonly<{
   ownerShareUnlisted?: true;
   /** Exact installed Resource dispatcher; only the verified original logs invocation reaches it. */
   sendHostResourceWatchFrame?: RpcHandlerContext['sendHostResourceWatchFrame'];
+  bindActionContinuation?: RpcHandlerContext['bindActionContinuation'];
   sendHandoffRecapFrame?: RpcHandlerContext['sendHandoffRecapFrame'];
   invokeResource?: (method: string, params: unknown, context: RpcHandlerContext) => Promise<unknown>;
   signal?: AbortSignal;
@@ -672,6 +676,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let retainedSessionKey: Uint8Array | undefined;
   let releaseTokenContentAccess: (() => void) | undefined;
   let releaseTokenAccountProjection: (() => void) | undefined;
+  let releaseCollectionQuery: (() => void) | undefined;
   try {
   if (input.signal?.aborted) return cancelledBeforeOpen();
   const tokenSessionBinding = requesterContext?.authorization.binding;
@@ -697,6 +702,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let openedByRunnerSession = false;
   let hasProtectedLogsOperands = false;
   let logsOperands: Pick<NonNullable<ReturnType<typeof openExternalActionRequestV2>>, 'resourceContinuation' | 'machineServiceLogsGeneration'> = {};
+  const carriesCollection = Boolean(input.bindActionContinuation && executionAuthorization?.success
+    && executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId
+    && (actionId.data === ACTION_INVOKE_ACTION_ID_V1 || actionId.data === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1));
+  let collectionContinuation: ReturnType<NonNullable<RpcHandlerContext['bindActionContinuation']>> | undefined;
   let prepare = preparedResponse;
   if (envelope.data.v === 2) {
     const request = envelope.data;
@@ -821,6 +830,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       refuseExternalActionPhase('response_material', input.currentMachineId, error);
       return refuseExternalActionEnvelope(request, 'response_seal_material_unusable');
     }
+    if (carriesCollection && (recipientTransport || (executionAuthorization?.success
+      && executionAuthorization.data.binding.accountEncryptionMode === 'plain')) && material.type === 'dataKey') {
+      collectionContinuation = input.bindActionContinuation?.({
+        mode: 'e2ee', cipher: createExternalActionContinuationCipherV2(request, material, randomBytes),
+      });
+    }
     if (!limitedToken && resolveEncryption === input.resolveEncryption && encryption.accountContentEncryption) {
       openedOwnTransport = { encryption };
     }
@@ -866,6 +881,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     });
   } else {
     diagnoseSessionInput('strict_envelope_open', 'plain_v1');
+    if (carriesCollection && executionAuthorization?.success && executionAuthorization.data.binding.accountEncryptionMode === 'plain') {
+      collectionContinuation = input.bindActionContinuation?.({ mode: 'plain' });
+    }
     decodedInput = envelope.data.input;
     decodedWorkflowPreparation = envelope.data.workflowPreparation;
     registryThemeContent = envelope.data.registryThemeContent;
@@ -1557,6 +1575,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ...(tokenStopAddress?.success ? { openedOperationCancelAddress: tokenStopAddress.data } : {}),
     ...(keepsOpenedTokenDeploymentRoot(admittedAuthorization.binding) ? { openedCiDeploymentRoot: structuredClone(decodedInput) } : {}),
   });
+  if (admittedAuthorization && collectionContinuation) {
+    releaseCollectionQuery = retainRequestPluginCollectionQuery(admittedAuthorization, collectionContinuation);
+  }
   // The executor reads the opened start from the authorization object it is handed, so store it on the final one.
   if (admittedAuthorization && restrictedSessionStart) retainRestrictedSessionBirthCarrier(admittedAuthorization, restrictedSessionStart);
   // Their Before rules and Action settings were applied where they started, or by Home for their API key.
@@ -2111,6 +2132,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     invocationSessionKey?.fill(0);
     retainedSessionKey?.fill(0);
     telemetryEnvironmentContentKey?.fill(0);
+    releaseCollectionQuery?.();
     releaseTokenAccountProjection?.();
     releaseTokenContentAccess?.();
     trace('daemon.cleanup.begin');

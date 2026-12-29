@@ -204,6 +204,7 @@ type ActiveSocketRpcCancellation = {
     ackController?: AbortController;
     targetRequestId: string;
     targetSocketId: string | null;
+    collectionContinuation?: 'cancel' | 'retain_approval';
     cancelled: boolean;
 };
 
@@ -1494,6 +1495,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         : RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW).length - 1), request: callParams,
                     ...(followsHandoffRecap ? { handoffRecap: true } : {}),
                     sharedServiceWatchAccess: params.sharedServiceWatchAccess,
+                    onCollectionSelected(retainApproval) {
+                        active.collectionContinuation = retainApproval ? 'retain_approval' : 'cancel';
+                    },
                     cancel: () => cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true }),
                     continuation: { returnTo: { socketId: params.socket.id, requestId },
                         cancellation: { targetRequestId: active.targetRequestId, signal: active.controller.signal,
@@ -3181,6 +3185,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
         disconnected = true;
         pendingRegistrations.clear();
         for (const active of activeCancellations.values()) {
+            if (active.collectionContinuation && active.targetSocketId) {
+                params.io.to(active.targetSocketId).emit(SOCKET_RPC_EVENTS.CONTINUATION,
+                    { requestId: active.targetRequestId, closed: true });
+                // The approval belongs to the accepted press and publishes independently of its App observer.
+                if (active.collectionContinuation === 'retain_approval') continue;
+            }
             cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true });
         }
         activeCancellations.clear();

@@ -4,13 +4,14 @@ import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, RestrictedMachineCrede
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionActionRpcOriginV1Schema, WorkspaceSyncSourceContextV1Schema, WorkspaceSyncTargetRoutingV1Schema, type SessionActionRpcOriginV1, type WorkspaceSyncTargetRoutingV1 } from './socketWorkspaceSyncRoutingV1.js';
 export { SessionActionRpcOriginV1Schema, WorkspaceSyncSourceContextV1Schema, WorkspaceSyncTargetRoutingV1Schema, type SessionActionRpcOriginV1, type WorkspaceSyncSourceContextV1, type WorkspaceSyncTargetRoutingV1 } from './socketWorkspaceSyncRoutingV1.js';
-import { SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcRequestIdSchema } from './socketTransport.js';
+import { SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SOCKET_RPC_REQUEST_ID_MAX_LENGTH, SocketRpcRequestIdSchema } from './socketTransport.js';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from './socketSessionAuthorization.js';
 export {
   SOCKET_RPC_EVENTS,
   SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1,
   SocketRpcCancellationPayloadSchema,
   SocketRpcRequestIdSchema,
+  SOCKET_RPC_REQUEST_ID_MAX_LENGTH,
   SocketRpcTransportAcknowledgementV1Schema,
   SocketRpcTransportResponseEnvelopeV1Schema,
   projectSocketRpcTargetAcknowledgementV1,
@@ -197,6 +198,7 @@ export const SocketRpcContinuationFrameV1Schema = lazyZodSchema(() => z.strictOb
   returnTo: z.optional(SocketRpcContinuationReturnV1Schema),
 }));
 export const SocketRpcContinuationDeliveryV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ requestId: SocketRpcRequestIdSchema, closed: z.literal(true) }),
   z.strictObject({ requestId: SocketRpcRequestIdSchema, selectedSocketId: z.string().check(z.minLength(1)) }),
   z.strictObject({ requestId: SocketRpcRequestIdSchema, senderSocketId: z.string().check(z.minLength(1)), params: z.unknown(),
     callId: z.string().check(z.regex(/^[0-9a-f]{32}$/u)), reply: z.optional(z.literal(true)), notification: z.optional(z.literal(true)) }),

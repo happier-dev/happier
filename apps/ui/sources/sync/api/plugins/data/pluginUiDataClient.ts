@@ -396,7 +396,12 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
         if (!normalized) {
             throw dataError(COLLECTION_UNDECLARED_CODE, 'The requested Account Collection is not declared');
         }
-        const requested = normalized.ref;
+        return bindCollection<TDefinition>(normalized.ref, normalized.contract);
+    };
+
+    const bindCollection = <TDefinition extends PluginAccountCollectionDefinition>(
+        requested: PluginCollectionContractRefV1, contract: NonNullable<PreparedCollectionDefinition>['contract'],
+    ): PluginAccountCollectionForDefinition<TDefinition> => {
         let rowReader: Pick<ActivePluginCollectionClientV1<PluginAccountCollectionValue<TDefinition>>, 'get' | 'query'> | undefined;
         const acquireRowReader = async (signal?: AbortSignal) => {
             await ensureCollectionAdmitted({ ref: requested }, signal);
@@ -404,7 +409,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
             // The exact get/query endpoint decides reader compatibility in its
             // row snapshot. The compiled definition supplies only the decoder.
             return rowReader ??= createActivePluginCollectionClient<PluginAccountCollectionValue<TDefinition>>({
-                contract: normalized.contract,
+                contract,
                 access: 'readOnly',
                 accountLifetime: input.accountLifetime,
                 assertAdmitted: () => { admit(requested); },
@@ -444,7 +449,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
             }),
             watch(request, listener) {
                 admit(requested);
-                if (!('kind' in request) && !definition.indexes.some(index => index.id === request.index)) {
+                if (!('kind' in request) && !contract.indexes.some(index => index.id === request.index)) {
                     throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection watch names an undeclared index');
                 }
                 const row = 'kind' in request && request.kind === 'row'
@@ -453,14 +458,14 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                     throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection watch names an invalid row');
                 }
                 const indexSelection = 'kind' in request ? undefined : (() => {
-                    const index = normalized.contract.indexes.find(index => index.id === request.index)!;
+                    const index = contract.indexes.find(index => index.id === request.index)!;
                     try {
                         return { indexId: index.id, prefixes: (request.prefixes ?? [request.prefix ?? []]).map(prefix => {
                             if (prefix.length > index.fields.length) throw new Error('Invalid index prefix');
                             const encoded = encodePluginCollectionIndexTuplePrefixV1({ fields: prefix.map((value, position) => {
                                 const field = index.fields[position]!;
                                 return { value, direction: field.direction,
-                                    kind: getPluginCollectionScalarKindV1({ schema: normalized.contract.schema, field: field.field }) };
+                                    kind: getPluginCollectionScalarKindV1({ schema: contract.schema, field: field.field }) };
                             }) });
                             return [...encoded].map(byte => byte.toString(16).padStart(2, '0')).join('');
                         }) };
@@ -565,6 +570,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                         order: request.order,
                         ...(request.cursor ? { cursor: request.cursor } : {}),
                         ...(request.limit ? { limit: request.limit } : {}),
+                        ...(request.includeWriterContractRef ? { includeWriterContractRef: true } : {}),
                     }, options);
                     admit(requested, options?.signal);
                     if (outcome.status === 'ready') {
@@ -578,6 +584,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                             })),
                             ...(outcome.nextCursor ? { nextCursor: outcome.nextCursor } : {}),
                             changeCursor: outcome.changeCursor,
+                            ...(outcome.writerContractRef ? { writerContractRef: outcome.writerContractRef } : {}),
                         });
                     }
                     if (outcome.status === 'rejected') {
@@ -622,6 +629,12 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
             throw dataError(COLLECTION_UNDECLARED_CODE, 'The requested Account Collection is not admitted by the current release');
         }
         return admission.ref;
+    };
+
+    const collectionById = async (collectionId: string, signal?: AbortSignal) => {
+        const ref = await readCurrentCollectionRef(collectionId, signal);
+        const { contract } = await resolve(ref, signal, false);
+        return bindCollection<PluginAccountCollectionDefinition>(ref, contract);
     };
 
     /** One row of a Collection of this plugin by its id, for the host itself; plugin code brings its own definition. */
@@ -685,6 +698,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
     return Object.freeze({
         collection,
         collectionRows,
+        collectionById,
         openCollectionQuery,
         async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], listener: Parameters<PluginUiDataClient['watchAccountData']>[1], options?: Readonly<{ signal?: AbortSignal }>) {
             assertBindingCurrent(options?.signal);
@@ -719,6 +733,6 @@ export function createPluginUiAccountStorageScope(input: PluginUiDataBindingInpu
 
 /** What the host reads and saves of a plugin's data for a computer that can't open the person's Account. */
 export function createPluginUiRequestDataClient(input: PluginUiDataBindingInput) {
-    const { accountKv, collectionRows } = createPluginUiDataBindings(input);
-    return { kv: accountKv, rows: collectionRows };
+    const { accountKv, collectionRows, collectionById } = createPluginUiDataBindings(input);
+    return { kv: accountKv, rows: collectionRows, collectionById };
 }

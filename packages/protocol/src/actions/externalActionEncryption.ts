@@ -246,6 +246,24 @@ function open(ciphertext: string, material: Material, maximumPlaintextBytes: num
   return opened?.format === (frame === 'current' ? 'account_scoped_v2' : 'account_scoped_v1') && opened.kindTag === 'canonical' ? opened.value : null;
 }
 
+/** An Action's already authenticated, invocation-only material carries its finite callbacks. */
+export function createExternalActionContinuationCipherV2(
+  request: ExternalActionRequestEnvelopeV2, material: ExternalActionInvocationMaterialV2, randomBytes: (length: number) => Uint8Array,
+) {
+  const shape = z.strictObject({ direction: z.literal('continuation'), payload: StrictJsonValueSchema });
+  return {
+    encryptRaw: async (value: unknown) => sealExternalActionTransportCiphertext({
+      material, payload: { direction: 'continuation', payload: projectNativeJsonValueForTransport(value) }, randomBytes,
+      framing: { requestCiphertext: request.payload.c },
+    }),
+    decryptRaw: async (ciphertext: string) => {
+      if (!isExternalActionResponseInRequestFrameV2(request.payload.c, ciphertext)) return null;
+      const decoded = shape.safeParse(open(ciphertext, material, EXTERNAL_ACTION_ENCRYPTED_RESPONSE_PLAINTEXT_MAX_BYTES_V2));
+      return decoded.success ? decoded.data.payload : null;
+    },
+  };
+}
+
 export function sealExternalActionRequestV2(params: RequestSealOptions & Readonly<{
   binding: ExternalActionEncryptionBindingV2; input: unknown;
   workflowPreparation?: z.infer<typeof ExternalActionWorkflowPreparationV1Schema>;

@@ -14,7 +14,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -485,9 +485,33 @@ async function readAdmittedTerminalSessionRelay(request: FastifyRequest, actionI
     return { kind: 'admitted', principal, authorization, machineAdmission, authenticationEvidence: request.authTokenAuthenticationEvidence };
 }
 
+type RootRelayRequester = Pick<FastifyRequest, 'userId' | 'authAuthority' | 'authTokenKind' | 'authTokenLegacy' | 'authTokenEpoch' | 'headers'>
+    & Partial<Pick<FastifyRequest, 'apiTokenPrincipal' | 'externalActionExecutionAuthorizationBinding'
+        | 'externalActionExecutionAuthorized' | 'externalActionEffectActionId' | 'externalActionSessionCollectorAdmission'>>;
+
+export function isPluginCollectionActionContinuation(actionId: string): boolean {
+    return actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
+}
+
+export async function readPluginCollectionActionRelay(
+    credential: import('@/app/auth/auth').VerifiedAuthToken,
+    actionId: string,
+    body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
+) {
+    if (!isPluginCollectionActionContinuation(actionId) || credential.authTokenKind !== 'account'
+        || body.envelope.target?.kind !== 'machine' || !isExternalActionRequestWithinLimit(body.envelope)) return refuseRootRelay('proof_shape');
+    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && credential.authority !== 'present_user') return refuseRootRelay('principal');
+    return await readAdmittedRootRelay({
+        userId: credential.userId, authAuthority: credential.authority, authTokenKind: credential.authTokenKind,
+        authTokenLegacy: credential.legacy, authTokenEpoch: credential.tokenEpoch, headers: {},
+    }, actionId, body);
+}
+
 /** A previously admitted root re-enters only its same original request, without fresh caller claims. */
-async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, actionId: string,
-    body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>): Promise<RootRelayAdmission | RootRelayRefusal> {
+async function readAdmittedRootRelay(request: RootRelayRequester, actionId: string,
+    body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
+    httpRequest?: FastifyRequest,
+): Promise<RootRelayAdmission | RootRelayRefusal> {
     const authorization = body.executionAuthorization;
     if (!authorization || body.sessionActionOrigin || body.sessionActionSource || body.installationProof
         || body.workflowActionOrigin || body.managedContinuation || body.handoffContinuation || body.handoffPreflight) return refuseRootRelay('proof_shape');
@@ -497,6 +521,9 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     if (root.restrictedSessionSpawnCodec && !root.enrolledWorkflowRunStep
         && !authorization.requesterAccountContext) return refuseRootRelay('proof_shape');
     if (root.accountId !== request.userId || !isExternalActionHomeRelayAccountEligible(root)) return refuseRootRelay('principal');
+    if (!httpRequest && (!('authentication' in root) || root.authentication.kind !== 'account'
+        || root.authentication.tokenEpoch !== request.authTokenEpoch || root.custodianAccountId === root.accountId
+        || root.telemetryCollectorCodec && !authorization.requesterAccountContext)) return refuseRootRelay('principal');
     if (authorization.invocationTransportKey && 'credentialId' in root
         && (request.authTokenKind !== 'api_token' || request.apiTokenPrincipal?.credentialId !== root.credentialId
             || !isOriginalSessionInputAccountActionCustody(root) || authorization.requesterAccountContext
@@ -535,7 +562,8 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     // A terminal session root was admitted once at mint for this Account, Machine and terminal.
     // Each later page proves the signature, the binding and this request's Account credential,
     // then one still-active Machine access lookup; no new admission or mint.
-    if (root.terminalSession) return readAdmittedTerminalSessionRelay(request, actionId, body, root, authorization);
+    if (root.terminalSession) return httpRequest
+        ? readAdmittedTerminalSessionRelay(httpRequest, actionId, body, root, authorization) : refuseRootRelay('proof_shape');
     // Every presentation of a root to the Home, daemon-signed or person-presented,
     // is new work: it passes full admission here before any dispatch.
     // A verified collector relay already established this principal and live
@@ -1894,7 +1922,7 @@ export function registerExternalActionRoutes(
             let admittedRoot: RootRelayAdmission | null = null;
             let workflowAdmission: WorkflowExternalActionAdmission | undefined;
             if (wrapped.success && wrapped.data.executionAuthorization) {
-                const relay = await readAdmittedRootRelay(app, request, actionId.data, wrapped.data);
+                const relay = await readAdmittedRootRelay(request, actionId.data, wrapped.data, request);
                 if (relay.kind === 'refused') {
                     return relay.authorizationRefusal === undefined
                         ? sendProjectedExternalActionAuthorizationRefusal(reply, wrapped.data.envelope.requestId,

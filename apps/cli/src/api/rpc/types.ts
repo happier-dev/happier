@@ -2,6 +2,7 @@
  * Common RPC types and interfaces for both session and machine clients
  */
 
+import type { SocketRpcContent } from '@happier-dev/sync-client';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -130,6 +131,7 @@ export type RpcHandlerContext = Readonly<{
     /** The issuing App's live Handoff request: it commits the captured endpoint pair and returns the settled selection. */
     settleHandoffWorkspaceEndpoints?: (handback: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsHandbackV1)
         => Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsSettledV1>;
+    bindActionContinuation?: (content: SocketRpcContent) => (value: unknown) => Promise<unknown>;
     sendHandoffRecapFrame?: (frame: unknown) => Promise<unknown>;
     /** Host receipt time, so a domain budget includes request admission/decryption. */
     requestStartedAtMs?: number;

@@ -78,6 +78,7 @@ export function createSocketRpcContinuation(input: Readonly<{
   const listener = (value: unknown) => {
     const delivery = SocketRpcContinuationDeliveryV1Schema.safeParse(value);
     if (!delivery.success || delivery.data.requestId !== input.requestId || disposed) return;
+    if ('closed' in delivery.data) { dispose(); return; }
     if ('selectedSocketId' in delivery.data) {
       // Only the relay emits selection deliveries; callers submit frame schema instead.
       if (!input.returnTo && selectedSocketId === undefined) selectedSocketId = delivery.data.selectedSocketId;
@@ -106,8 +107,13 @@ export function createSocketRpcContinuation(input: Readonly<{
   const cancel = () => { for (const waiter of pending.values()) waiter.reject(createSocketRpcAbortError()); pending.clear(); };
   input.socket.on(SOCKET_RPC_EVENTS.CONTINUATION, listener);
   input.signal?.addEventListener('abort', cancel, { once: true });
-  return { call, notify, dispose() { disposed = true; cancel(); input.signal?.removeEventListener('abort', cancel);
-    input.socket.off!(SOCKET_RPC_EVENTS.CONTINUATION, listener); } };
+  function dispose() {
+    disposed = true;
+    cancel();
+    input.signal?.removeEventListener('abort', cancel);
+    input.socket.off!(SOCKET_RPC_EVENTS.CONTINUATION, listener);
+  }
+  return { call, notify, dispose };
 }
 
 /** Local native observation, distinct from identically worded remote error ACKs. */
@@ -268,6 +274,7 @@ export async function callSocketRpc<R>(params: Readonly<{
   transportResponseEnvelopeVersion?: SocketRpcRequestPayload['transportResponseEnvelopeVersion'];
   createExternalActionExecution?: (request: Readonly<{ method: string; requestId: string; params: unknown }>) => SocketRpcRequestPayload['externalActionExecution'];
   onContinuation?: SocketRpcContinuationHandler;
+  continuationContent?: SocketRpcContent;
 }>): Promise<R> {
   let acknowledged = false;
   let continuation: ReturnType<typeof createSocketRpcContinuation> | undefined;
@@ -325,7 +332,7 @@ export async function callSocketRpc<R>(params: Readonly<{
     if (params.signal?.aborted) throw createSocketRpcAbortError();
     const requestId = params.requestId ?? (params.signal || params.createExternalActionExecution || params.onContinuation ? createSocketRpcRequestId() : undefined);
     if (params.onContinuation && requestId) continuation = createSocketRpcContinuation({ socket: params.socket,
-      requestId, method, content: params.content, onRequest: params.onContinuation, ...(params.signal ? { signal: params.signal } : {}) });
+      requestId, method, content: params.continuationContent ?? params.content, onRequest: params.onContinuation, ...(params.signal ? { signal: params.signal } : {}) });
     const sessionBrowserCapability = params.target.kind === 'session'
       ? resolveSessionBrowserRpcCapabilityV1(params.method) : null;
     const authorization = sessionActionAuthorization ?? (params.target.kind === 'session'

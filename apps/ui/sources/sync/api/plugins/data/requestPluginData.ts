@@ -1,3 +1,7 @@
+import { RequestPluginCollectionQueryV1Schema } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import { SOCKET_RPC_EVENTS, SOCKET_RPC_REQUEST_ID_MAX_LENGTH } from '@happier-dev/protocol/rpc/socket';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -27,6 +31,29 @@ import { isMachineServicesHttpRequest } from './requestPluginDataActionIds';
 export type RequestPluginDataExchange = { sent: readonly RequestPluginDataV1[]; changes: readonly RequestPluginChangesV1[] };
 type NamingAction = Readonly<{ action: PluginContributionIdentityV1; input: Readonly<Record<string, JsonValue>> }>;
 type Person = Readonly<{ accountLifetime: ServerAccountScopeLifetime }>;
+type AnswerCollectionQuery = (operation: unknown, signal?: AbortSignal) => Promise<unknown>;
+
+const continuationEncoder = new TextEncoder();
+// Reserve the entire root-namespace EVENT wrapper and the Action cipher's
+// authenticated outer value on top of the machine reply budget.
+const collectionReplyBudget = MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES - continuationEncoder.encode(
+    `42${JSON.stringify([SOCKET_RPC_EVENTS.CONTINUATION, {
+        requestId: '\u0000'.repeat(SOCKET_RPC_REQUEST_ID_MAX_LENGTH), callId: '0'.repeat(32),
+        params: { ok: true, result: '' }, reply: true,
+    }])}${JSON.stringify({ direction: 'continuation', payload: null })}`,
+).byteLength;
+const collectionUnavailable = () => Object.assign(new Error('Collection query is unavailable'),
+    { code: 'requester_account_material_unavailable' });
+
+async function readCollectionPage<T>(initialLimit: number, read: (limit: number) => Promise<T>): Promise<T> {
+    let limit = initialLimit;
+    for (;;) {
+        const page = await read(limit);
+        if (continuationEncoder.encode(JSON.stringify(page)).byteLength <= collectionReplyBudget) return page;
+        if (limit === 1) throw collectionUnavailable();
+        limit = Math.floor(limit / 2);
+    }
+}
 type Names = Exclude<RequestPluginDataNamesV1, { result: unknown }>;
 type SentRow = NonNullable<RequestPluginDataV1['rows']>[number];
 type SavedSecretValues = ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>;
@@ -171,6 +198,8 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
     request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string }>; caller: ActionExecutorContext; approvedAsk?: boolean; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
         /** `sendable`: `maySendSavedSecretToComputerV1`. */
         confirmedHttpRequestHeaders?: ReadonlyMap<string, number | null>;
+        admitCollectionQuery?(answer: AnswerCollectionQuery): void;
+        nativeAccountData?: boolean;
         readSavedSecrets(refs: readonly string[], revisions?: ReadonlyMap<string, number>): Promise<SavedSecretValues>;
     }>): Promise<RequestPluginDataV1[] | ActionExecuteResult> {
     if (work?.kind === 'actions' && request.confirmedHttpRequestHeaders) {
@@ -198,7 +227,12 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
     for (const { action, input } of naming) {
         const named = await executeCapturedScopeContributedAction({ action, input: { ...input, ...asked }, context, ...(request.signal ? { signal: request.signal } : {}) },
             { execute: Object.assign(host.execute, { prepare: host.prepare }), context }, person.accountLifetime);
-        if (!named.ok) return named;
+        if (!named.ok) {
+            // A declaration can be visible without an App executable. Plain requests
+            // already have their own storage at the computer and can proceed there.
+            if (request.nativeAccountData && named.errorCode === 'plugin_surface_client_action_unavailable') continue;
+            return named;
+        }
         const names = RequestPluginDataNamesV1Schema.parse(named.result);
         if ('result' in names) {
             const finished = await finishHere(person, work, names.result);
@@ -208,6 +242,30 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
         namesByPlugin.set(action.pluginId, [...namesByPlugin.get(action.pluginId) ?? [], names]);
     }
     try {
+        const queryCollections = new Map([...namesByPlugin].flatMap(([pluginId, names]) => {
+            const collections = [...new Set(names.flatMap(name => name.queries ?? []))];
+            return collections.length ? [[pluginId, collections] as const] : [];
+        }));
+        if (queryCollections.size) {
+            request.admitCollectionQuery?.(async (raw, signal) => {
+                const admitted = RequestPluginCollectionQueryV1Schema.safeParse(raw);
+                if (!admitted.success) throw collectionUnavailable();
+                const operation = admitted.data;
+                if (!queryCollections.get(operation.pluginId)?.includes(operation.collectionId)) {
+                    throw collectionUnavailable();
+                }
+                const account = await openAccountData(person, operation.pluginId, signal);
+                const collection = await account.collectionById(operation.collectionId, signal);
+                if (operation.kind === 'query') {
+                    const { query } = operation;
+                    return await readCollectionPage(query.limit, limit => collection.query({ ...query, limit }, { signal }));
+                }
+                const { query: { query, ...selection } } = operation;
+                return await readCollectionPage(query?.limit ?? selection.limit ?? PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1,
+                    limit => collection.sharing.sharedWithMe({ ...selection, limit, ...(query ? { query: { ...query, limit } } : {}) }, { signal }));
+            });
+        }
+        if (request.nativeAccountData) return [...queryCollections].map(([pluginId, queries]) => ({ pluginId, kv: [], queries }));
         return await Promise.all([...namesByPlugin].map(async ([pluginId, names]) => {
             const { kv, rows } = await openAccountData(person, pluginId, request.signal);
             const keys = new Set(names.flatMap(named => named.kv ?? []));
@@ -222,7 +280,8 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
                 })),
                 refs.length ? request.readSavedSecrets(refs) : null,
             ]);
-            return { pluginId, kv: entries, ...(sentRows.length ? { rows: sentRows } : {}), ...(secrets ? { secrets: refs.map(ref => projectSentSecret(ref, secrets)) } : {}) };
+            const queries = queryCollections.get(pluginId);
+            return { pluginId, kv: entries, ...(queries ? { queries } : {}), ...(sentRows.length ? { rows: sentRows } : {}), ...(secrets ? { secrets: refs.map(ref => projectSentSecret(ref, secrets)) } : {}) };
         }));
     } catch (error) {
         if (request.signal?.aborted || !person.accountLifetime.isCurrent()) throw error;

@@ -134,6 +134,7 @@ export type ActivePluginCollectionQueryOutcomeV1<
         status: 'ready';
         rows: readonly ActivePluginCollectionLogicalRowV1<TValue>[];
         nextCursor?: string;
+        writerContractRef?: NonNullable<ReturnType<typeof PluginCollectionQueryResultV1Schema.parse>['writerContractRef']>;
         changeCursor: number;
     }>
     | ActivePluginCollectionUnavailableV1
@@ -166,6 +167,7 @@ export type ActivePluginCollectionQueryInputV1 = Readonly<{
     order: 'asc' | 'desc';
     cursor?: string;
     limit?: number;
+    includeWriterContractRef?: true;
 }>;
 
 export type ActivePluginCollectionMutationInputV1<
@@ -1089,7 +1091,7 @@ export function createActivePluginCollectionClient<
             if (response.status === 'unavailable') return response;
             if (!response.ok) return mapReadError(response.body, response.httpStatus);
             const result = PluginCollectionQueryResultV1Schema.safeParse(response.body);
-            if (!result.success) return unavailable('response-invalid');
+            if (!result.success || (input.includeWriterContractRef && !result.data.writerContractRef)) return unavailable('response-invalid');
             const resourceKeys = await openCollectionResourceKeys(
                 result.data.rows.map((row) => row.encryptedDataKey),
                 prepared.operation,
@@ -1117,6 +1119,7 @@ export function createActivePluginCollectionClient<
                 status: 'ready',
                 rows,
                 ...(result.data.nextCursor ? { nextCursor: result.data.nextCursor } : {}),
+                ...(result.data.writerContractRef ? { writerContractRef: result.data.writerContractRef } : {}),
                 changeCursor: result.data.changeCursor,
             };
         } finally {

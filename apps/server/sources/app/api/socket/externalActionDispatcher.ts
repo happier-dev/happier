@@ -140,6 +140,7 @@ export type ExternalActionDaemonDispatcher = (
     options?: Readonly<{
         signal?: AbortSignal;
         continuation?: Readonly<{
+            action?: true;
             returnTo: SocketRpcContinuationReturnV1;
             cancellation: NonNullable<Parameters<typeof forwardRpcCall>[0]['cancellation']>;
         }>;
@@ -1331,7 +1332,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             io: params.io,
             targetUserId: currentAuthorization.binding.custodianAccountId,
             method: `${machineId}:${apiTokenStop ? RPC_METHODS.STOP_SESSION
-                : options.continuation && !currentAuthorization.binding.handoffAdmission?.recap
+                : options.continuation && !options.continuation.action && !currentAuthorization.binding.handoffAdmission?.recap
                     ? RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW : EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
             timeoutMs: null,
             authorization: apiTokenStop ? { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,

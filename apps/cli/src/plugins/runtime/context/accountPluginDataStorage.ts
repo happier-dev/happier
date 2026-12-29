@@ -1,3 +1,6 @@
+import { RequestPluginCollectionQueryPageV1Schema, RequestPluginSharedCollectionPageV1Schema } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { readRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { RequestPluginCollectionQueryV1Schema } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -539,9 +542,38 @@ function asJsonObject(value: JsonValue): Readonly<Record<string, JsonValue>> | n
 const accountKeyElsewhere = () => dataError(REQUESTER_ACCOUNT_MATERIAL_UNAVAILABLE_CODE,
     "This is saved encrypted in your Account, and your encryption key isn't on this computer.");
 
+function createContinuedCollectionReads<TDefinition extends PluginAccountCollectionDefinition>(
+    collection: BoundCollection, lifecycle: BoundAccountDataLifecycle, send: NonNullable<ReturnType<typeof readRequestPluginCollectionQuery>>,
+) {
+    type Value = PluginAccountCollectionValue<TDefinition>;
+    type Collection = PluginAccountCollectionForDefinition<TDefinition>;
+    const identity = { pluginId: lifecycle.pluginId, collectionId: collection.contract.collectionId };
+    const call = async (operation: unknown, signal?: AbortSignal) => {
+        await assertBoundCurrent(lifecycle, signal);
+        const page = await send(RequestPluginCollectionQueryV1Schema.parse(operation));
+        await assertBoundCurrent(lifecycle, signal);
+        return page;
+    };
+    const open = <T extends { value: unknown }>(row: T) => {
+        const value = parseStoredCollectionValue<Value>(collection, row.value);
+        if (!value) throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection value does not satisfy its admitted schema');
+        return Object.freeze({ ...row, value });
+    };
+    const query: Collection['query'] = async (query, options) => {
+        const page = RequestPluginCollectionQueryPageV1Schema.parse(await call({ ...identity, kind: 'query', query }, options?.signal));
+        return Object.freeze({ ...page, rows: page.rows.map(open) });
+    };
+    const sharedWithMe: Collection['sharing']['sharedWithMe'] = async (query = {}, options) => {
+        const page = RequestPluginSharedCollectionPageV1Schema.parse(await call({ ...identity, kind: 'sharedWithMe', query }, options?.signal));
+        return Object.freeze({ ...page, rows: page.rows.map(open) });
+    };
+    return { query, sharedWithMe };
+}
+
 /** On a computer without the person's key: the rows their own App sent along, and nothing else. The App saves what changed. */
 function createSentAccountCollection<TDefinition extends PluginAccountCollectionDefinition>(
     collection: BoundCollection, sent: RequestPluginDataV1, lifecycle: BoundAccountDataLifecycle, randomBytes: (length: number) => Uint8Array,
+    continued: ReturnType<typeof createContinuedCollectionReads<TDefinition>> | undefined,
 ): PluginAccountCollectionForDefinition<TDefinition> {
     type Value = PluginAccountCollectionValue<TDefinition>;
     const { collectionId } = collection.contract;
@@ -592,7 +624,9 @@ function createSentAccountCollection<TDefinition extends PluginAccountCollection
             return Object.freeze({ rowId, revision: row.revision, value: row.value, ownerAccountId, access: row.access });
         } }),
     };
-    return Object.freeze({ ...closed, ...sentRows }) as PluginAccountCollectionForDefinition<TDefinition>;
+    const sentCollection = { ...closed, ...sentRows } as PluginAccountCollectionForDefinition<TDefinition>;
+    return Object.freeze(continued ? { ...sentCollection, query: continued.query,
+        sharing: Object.freeze({ ...sentCollection.sharing, sharedWithMe: continued.sharedWithMe }) } : sentCollection);
 }
 
 /**
@@ -1685,6 +1719,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     ...(outcome === 'failed' ? { retryable: true } : {}) }),
             });
         };
+        const sent = readRequestPluginData(authorization, context?.requesterSessionBootstrap).find(data => data.pluginId === lifecycle.pluginId);
         return Object.freeze({
             accountBaseUrl,
             accountScopeKey,
@@ -1704,8 +1739,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             createSharingClient,
             post,
             request,
-            sentPluginData: readRequestPluginData(authorization, context?.requesterSessionBootstrap)
-                .find(data => data.pluginId === lifecycle.pluginId),
+            continueRequestPluginCollection: readRequestPluginCollectionQuery(authorization, context?.requesterSessionBootstrap),
+            queryCollections: sent?.queries,
+            sentPluginData: sent?.queries && (authorization?.binding.accountEncryptionMode
+                ?? context?.requesterSessionBootstrap?.accountEncryptionMode) === 'plain' ? undefined : sent,
         });
     };
 
@@ -2489,6 +2526,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 post,
                 request,
                 sentPluginData: sent,
+                continueRequestPluginCollection,
+                queryCollections,
             } = createBoundRequestContext(lifecycle, binding.requester);
             // Binding a service performs no publication. The daemon publishes
             // declarations explicitly; real Collection demand claims here.
@@ -2930,8 +2969,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     return createUnavailableAccountCollection<TDefinition>(COLLECTION_UNDECLARED_CODE);
                 }
 
+                const continued = continueRequestPluginCollection && queryCollections?.includes(collection.contract.collectionId)
+                    ? createContinuedCollectionReads<TDefinition>(collection, lifecycle, continueRequestPluginCollection) : undefined;
                 if (sent) {
-                    const sentCollection = createSentAccountCollection<TDefinition>(collection, sent, lifecycle, randomBytes);
+                    const sentCollection = createSentAccountCollection<TDefinition>(collection, sent, lifecycle, randomBytes, continued);
                     boundCollections.set(definition, sentCollection);
                     return sentCollection;
                 }
@@ -3263,7 +3304,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     async listGrants(rowId, options) { return await (await sharingClient(options?.signal)).listGrants(rowId); },
                     async revokeGrant(rowId, input, options) { return await (await sharingClient(options?.signal, 'mutation')).revokeGrant(rowId, input); },
                     async revokeTeamGrants(rowIds, options) { return await (await sharingClient(options?.signal, 'mutation')).revokeTeamGrants(rowIds); },
-                    async sharedWithMe(input, options) { return await (await sharingClient(options?.signal)).sharedWithMe(input); },
+                    async sharedWithMe(input, options) {
+                        if (continued) return await continued.sharedWithMe(input, options);
+                        return await (await sharingClient(options?.signal)).sharedWithMe(input);
+                    },
                     async get(address, options) { return await (await sharingClient(options?.signal)).get(address); },
                     async put(input, options) { return await (await sharingClient(options?.signal, 'mutation')).put(input); },
                 });
@@ -3387,6 +3431,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         return Object.freeze({ rowId: entry.rowId, revision: entry.revision, deleted: true as const });
                     },
                     async query(requestInput: PluginCollectionQuery, options?: Readonly<{ signal?: AbortSignal }>) {
+                        if (continued) return await continued.query(requestInput, options);
                         const credentials = await currentCredentials(options?.signal);
                         const encryption = await currentEncryption(credentials, options?.signal, 'observed');
                         if (requestInput.index !== PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1

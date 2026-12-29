@@ -1558,14 +1558,16 @@ export class RpcHandlerManager {
                     operationContinuation = handback;
                 }
             }
+            let actionContinuationContent: import('@happier-dev/sync-client').SocketRpcContent = { mode: 'plain' };
             const continuesHandoffRecap = request.continuation === true && privateMethod === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1;
             if (privateMethod === RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW || continuesHandoffRecap) {
                 const returnTo = SocketRpcContinuationReturnV1Schema.safeParse(request.continuationReturn);
                 if (request.continuation !== true || !returnTo.success || !this.socket || !requestId
                     || continuesHandoffRecap && source !== 'authenticated_home_socket') return await deny('machine_admission');
                 operationContinuation = createSocketRpcContinuation({ socket: this.socket, requestId, method: request.method,
-                    content: { mode: 'plain' }, returnTo: returnTo.data, signal: controller.signal,
-                    onRequest: async () => { throw new Error('Host Resource watch only sends updates'); } });
+                    get content() { return actionContinuationContent; },
+                    returnTo: returnTo.data, signal: controller.signal,
+                    onRequest: async () => { throw new Error('This side of the Action continuation sends requests'); } });
             }
             if (request.continuation === true && (privateMethod === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ
                 || (privateMethod === RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS && request.modelInventoryAccessObserved === true))) {
@@ -1646,7 +1648,13 @@ export class RpcHandlerManager {
                 signal: controller.signal,
                 ...(privateMethod === RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW && operationContinuation
                     ? { sendHostResourceWatchFrame: operationContinuation.call } : {}),
-                ...(continuesHandoffRecap && operationContinuation ? { sendHandoffRecapFrame: operationContinuation.call } : {}),
+                ...(continuesHandoffRecap && operationContinuation ? {
+                    sendHandoffRecapFrame: operationContinuation.call,
+                    bindActionContinuation(content: import('@happier-dev/sync-client').SocketRpcContent) {
+                        actionContinuationContent = content;
+                        return operationContinuation!.call;
+                    },
+                } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ && operationContinuation
                     ? { sendAgentInstallJobUpdate: operationContinuation.call } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS && operationContinuation

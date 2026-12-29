@@ -1,4 +1,5 @@
 import type { Socket } from 'socket.io';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { DATABASE_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -38,6 +39,7 @@ export async function forwardHostResourceWatch(input: Readonly<{
     forward: ExternalActionDaemonDispatcher;
     continuation: Continuation;
     handoffRecap?: true;
+    onCollectionSelected?(retainApproval: boolean): void;
     sharedServiceWatchAccess?: ReturnType<typeof createMachineServiceWatchAccess>['open'];
     cancel?: () => void;
 }>) {
@@ -50,6 +52,34 @@ export async function forwardHostResourceWatch(input: Readonly<{
         return refused(RPC_ERROR_CODES.FORBIDDEN);
     }
     const { authority } = credential;
+    if (input.handoffRecap) {
+        const { isPluginCollectionActionContinuation, readPluginCollectionActionRelay } = await import('../routes/actions/registerExternalActionRoutes');
+        const actionId = executionAuthorization.binding.actionId;
+        if (isPluginCollectionActionContinuation(actionId)) {
+            const admitted = await readPluginCollectionActionRelay(credential, actionId, parsed.data);
+            if (admitted.kind === 'refused') return { ...refused(admitted.refusalCode),
+                ...(admitted.failureCause ? { failureCause: admitted.failureCause } : {}),
+                ...(admitted.details === undefined ? {} : { details: admitted.details }) };
+            if (input.continuation.cancellation.signal.aborted) return refused(RPC_ERROR_CODES.FORBIDDEN);
+            const { cancellation } = input.continuation;
+            const result = await input.forward({
+                actionId, envelope, executionAuthorization: admitted.authorization, principal: admitted.principal,
+                admittedMachine: admitted.machineAdmission, admittedAuthenticationEvidence: admitted.authenticationEvidence,
+            }, { signal: cancellation.signal, continuation: {
+                ...input.continuation, action: true, cancellation: {
+                    ...cancellation,
+                    onTargetSelected(target) {
+                        input.onCollectionSelected?.(actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1);
+                        cancellation.onTargetSelected(target);
+                    },
+                },
+            } });
+            if (result.kind === 'response') return { ok: true as const, result: result.prepared.response };
+            if (result.kind === 'placement_error') return { ...refused(result.code),
+                ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
+            return refused(result.kind === 'invalid_request' ? result.errorCode : RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+        }
+    }
     const root = await auth.verifyExternalActionExecutionAuthorization(executionAuthorization.token);
     if (!root || !('authentication' in root) || root.authentication.kind !== 'account'
         || root.authentication.tokenEpoch !== credential.tokenEpoch || root.accountId !== input.actorAccountId

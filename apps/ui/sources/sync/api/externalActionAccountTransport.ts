@@ -88,7 +88,7 @@ import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteW
     type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type InstallationRecipientV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
+import { createExternalActionContinuationCipherV2, openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
     type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartSourceRunIdV1, type WorkflowRunStartRequestV1, WorkflowDefinitionListRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
@@ -1804,6 +1804,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const pluginWork = pluginData && foreignGuest && binding.target.kind === 'machine'
         && (recipientTransport || params.accountMode === 'plain')
         ? readRequestPluginWorkV1({ ...runs, resource: params.resourceContinuation?.params.resource }) : null;
+    let answerCollectionQuery: ((operation: unknown, signal?: AbortSignal) => Promise<unknown>) | undefined;
     const httpHeaderRevisions = readHttpRequestHeaderRevisions(pluginWork);
     if (params.accountMode === 'plain' && pluginWork && !httpHeaderRevisions) {
         const { prepareRequestPluginCollectionWriters } = await import('@/sync/api/plugins/data/requestPluginData');
@@ -1813,7 +1814,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // Captures this person's own Action settings for the receiving Machine to decide by.
     const attachRequesterPolicy = async (settingsWithheld = recipientTransport !== undefined, requireChoices = false): Promise<ActionExecuteResult | null> => {
         const decided = params.invocation?.requesterPolicy;
-        if (!('authentication' in binding) || decided && (!requireChoices || decided.actionChoices)) return null;
+        if (!('authentication' in binding) || decided && (!requireChoices || decided.actionChoices) && !pluginWork) return null;
         try {
             // The receiver takes this decision as sent, so read the Settings from the Home:
             // held Settings can be older, or carry a change the Home has not saved.
@@ -1842,7 +1843,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         externalActionTarget: binding.target, presentUserConfirmation })))
                 ? httpHeaderRevisions : undefined;
             if (pluginData && pluginWork && custody && binding.target.kind === 'machine'
-                && (httpHeaderRevisions ? confirmedHttpRequestHeaders : recipientTransport)) {
+                && (httpHeaderRevisions ? confirmedHttpRequestHeaders : recipientTransport || params.accountMode === 'plain')) {
                 const { readRequestPluginData } = await import('@/sync/api/plugins/data/requestPluginData');
                 const data = await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime }, pluginWork,
                     { computer: { machineId: binding.target.machineId, installationId: custody.installationId }, projectRows, signal: params.signal,
@@ -1850,6 +1851,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         caller: { ...context, ...params.approvedAction?.askedBy, actionsSettings: settings, signal: params.signal,
                             presentUserConfirmation },
                         confirmedHttpRequestHeaders,
+                        admitCollectionQuery(answer) { answerCollectionQuery = answer; },
+                        nativeAccountData: params.accountMode === 'plain',
                         readSavedSecrets: (refs, revisions) => readSavedSecretValuesInContext(account, refs,
                             createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal), params.signal, revisions) });
                 if ('ok' in data) return data;
@@ -1866,7 +1869,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (!invocation) return failure('admission_unavailable');
             if ('ok' in invocation) return invocation;
             params = { ...params, invocation: decided && invocation.requesterPolicy
-                ? { ...invocation, requesterPolicy: { ...decided, actionChoices: invocation.requesterPolicy.actionChoices } } : invocation };
+                ? { ...invocation, requesterPolicy: { ...decided, actionChoices: decided.actionChoices ?? invocation.requesterPolicy.actionChoices,
+                    ...(pluginData?.sent.length ? { pluginData: pluginData.sent } : {}) } } : invocation };
         } catch (error) {
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
             return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
@@ -1876,7 +1880,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // The Agent of a start on somebody else's computer follows this person's Off and Ask choices, so they go along.
     // Choices that can't be read don't stop the start.
     const startBringsChoices = encryptedRestrictedSpawn && foreignGuest;
-    if (!retainedSessionTranscript && !httpHeaderRevisions && (recipientTransport || selectedProviderConnection || encryptedReviewStart || startBringsChoices)) {
+    if (!retainedSessionTranscript && !httpHeaderRevisions && (recipientTransport || selectedProviderConnection || encryptedReviewStart || startBringsChoices || (params.accountMode === 'plain' && pluginWork))) {
         // Also what this device could answer without that computer.
         const settled = await attachRequesterPolicy(recipientTransport !== undefined || startBringsChoices);
         if (settled && (settled.ok || !startBringsChoices || settled.errorCode !== 'requester_account_material_unavailable')) return settled;
@@ -2785,7 +2789,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (params.onHandoffRecapFrame && !recapAuthorization) return failure('admission_unavailable');
     const recapReceiver = recapAuthorization && params.onHandoffRecapFrame
         ? { authorization: recapAuthorization, receive: params.onHandoffRecapFrame } : undefined;
-    if ((params.onHostResourceFrame || recapReceiver) && binding.target.kind === 'machine') {
+    const collectionReceiver = answerCollectionQuery && (envelope.v === 1 || transportMaterial)
+        ? { answer: answerCollectionQuery, content: envelope.v === 2 && transportMaterial
+            ? { mode: 'e2ee' as const, cipher: createExternalActionContinuationCipherV2(envelope, transportMaterial, getRandomBytes) }
+            : { mode: 'plain' as const } } : undefined;
+    if ((params.onHostResourceFrame || recapReceiver || collectionReceiver) && binding.target.kind === 'machine') {
         const receive = params.onHostResourceFrame;
         const machineId = binding.target.machineId;
         return await withActionAccountRequestSignal(account, params.signal, signal =>
@@ -2798,11 +2806,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     account.assertCurrent();
                     const final = await callSocketRpc<unknown>({ origin: uiRequestOrigin(ACTION_REQUEST_ORIGIN, binding.requestId), socket, randomBytes: getRandomBytes,
                         target: { kind: 'machine', id: machineId },
-                        method: recapReceiver ? EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 : RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW,
+                        method: recapReceiver || collectionReceiver ? EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 : RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW,
                         params: request, content: { mode: 'plain' }, timeoutMs: null, signal,
+                        ...(collectionReceiver ? { continuationContent: collectionReceiver.content, onIssued: params.onTransportIssued } : {}),
                         onContinuation: async raw => {
                             account.assertCurrent();
                             signal?.throwIfAborted();
+                            if (collectionReceiver) return await collectionReceiver.answer(raw, signal);
                             const result = readSuccessfulResponse(raw);
                             if (!result.ok) throw new Error(result.errorCode);
                             if (recapReceiver) return await recapReceiver.receive(
@@ -2810,7 +2820,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             receive?.(result.result);
                             return null;
                         } });
-                    return readSuccessfulResponse(final);
+                    return await settleSync(readSuccessfulResponse(final));
                 } catch (error) {
                     signal?.throwIfAborted();
                     return failure(readRpcErrorCode(error) ?? 'target_unavailable');
