@@ -52,11 +52,19 @@ it.each([
         });
         await open(page, sheet);
         const grabber = page.getByTestId(sheet === 'plain-sheet' ? 'sheet.grabber' : 'widgets.sheet.grabber');
-        await expect.poll(() => grabber.evaluate(element => {
-            const box = element.getBoundingClientRect();
-            return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-        })).toBe(true);
-        await grabber.click({ trial: true });
+        if (input === 'touch') {
+            await grabber.tap();
+            expect(await page.getByTestId('closed').count()).toBe(0);
+            // Observe the next real touch from the document so the probe cannot make the grabber a touch target.
+            await grabber.evaluate(element => {
+                document.addEventListener('touchstart', event => {
+                    const hit = event.isTrusted && event.target instanceof Node && element.contains(event.target);
+                    element.setAttribute('data-test-drag-touch-hit', String(hit));
+                }, { capture: true, once: true, passive: true });
+            });
+        } else {
+            await grabber.click({ trial: true });
+        }
         const box = await grabber.boundingBox();
         if (!box) throw new Error('Missing grabber');
         const x = box.x + box.width / 2;
@@ -64,9 +72,7 @@ it.each([
         const cdp = await page.context().newCDPSession(page);
         if (input === 'touch') {
             await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
-            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-            expect(await page.getByTestId('closed').count()).toBe(0);
-            await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+            expect(await grabber.getAttribute('data-test-drag-touch-hit')).toBe('true');
         } else {
             await page.mouse.move(x, y);
             await page.mouse.down();
