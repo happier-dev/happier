@@ -1211,6 +1211,8 @@ export const zhHans = {
     ui_voice_global_continue_conversation: '继续语音对话',
     ui_voice_global_conversations_open: '将语音对话作为会话打开',
     ui_voice_global_watch_start: '完成或变化时告诉我',
+    ui_voice_global_watch_get: '查看语音正在关注什么',
+    ui_voice_global_watch_stop: '停止关注此项',
     ui_voice_global_history_export: '导出语音历史',
     ui_voice_global_history_clear: '清除语音历史',
     ui_voice_global_setup_microphone_permission_request: '允许语音使用麦克风',

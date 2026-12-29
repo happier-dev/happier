@@ -1227,6 +1227,8 @@ const en = {
         ui_voice_global_continue_conversation: 'Continue voice conversation',
         ui_voice_global_conversations_open: 'Open voice conversation as a Session',
         ui_voice_global_watch_start: 'Tell me when it finishes or changes',
+        ui_voice_global_watch_get: 'Show what Voice is watching',
+        ui_voice_global_watch_stop: 'Stop watching this',
         ui_voice_global_history_export: 'Export Voice History',
         ui_voice_global_history_clear: 'Clear Voice History',
         ui_voice_global_setup_microphone_permission_request: 'Allow Voice microphone access',

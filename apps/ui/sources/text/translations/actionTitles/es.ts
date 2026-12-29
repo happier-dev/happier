@@ -1211,6 +1211,8 @@ export const es = {
     ui_voice_global_continue_conversation: 'Continuar conversación de voz',
     ui_voice_global_conversations_open: 'Abrir conversación de voz como sesión',
     ui_voice_global_watch_start: 'Avísame cuando termine o cambie',
+    ui_voice_global_watch_get: 'Mostrar lo que Voice está vigilando',
+    ui_voice_global_watch_stop: 'Dejar de vigilarlo',
     ui_voice_global_history_export: 'Exportar historial de voz',
     ui_voice_global_history_clear: 'Borrar historial de voz',
     ui_voice_global_setup_microphone_permission_request: 'Permitir el micrófono para la voz',

@@ -1211,6 +1211,8 @@ export const zhHant = {
     ui_voice_global_continue_conversation: '繼續語音對話',
     ui_voice_global_conversations_open: '將語音對話作為工作階段開啟',
     ui_voice_global_watch_start: '完成或變化時告訴我',
+    ui_voice_global_watch_get: '查看語音正在關注什麼',
+    ui_voice_global_watch_stop: '停止關注此項',
     ui_voice_global_history_export: '匯出語音歷史記錄',
     ui_voice_global_history_clear: '清除語音歷史記錄',
     ui_voice_global_setup_microphone_permission_request: '允許語音使用麥克風',

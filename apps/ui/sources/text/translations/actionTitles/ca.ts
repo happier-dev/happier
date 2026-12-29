@@ -1211,6 +1211,8 @@ export const ca = {
     ui_voice_global_continue_conversation: 'Continua la conversa de veu',
     ui_voice_global_conversations_open: 'Obre la conversa de veu com a sessió',
     ui_voice_global_watch_start: 'Avisa’m quan acabi o canviï',
+    ui_voice_global_watch_get: 'Mostra què està vigilant Voice',
+    ui_voice_global_watch_stop: 'Deixa de vigilar-ho',
     ui_voice_global_history_export: 'Exporta l’historial de veu',
     ui_voice_global_history_clear: 'Esborra l’historial de veu',
     ui_voice_global_setup_microphone_permission_request: 'Permet que la veu faci servir el micròfon',

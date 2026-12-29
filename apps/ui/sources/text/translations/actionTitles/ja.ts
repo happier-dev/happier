@@ -1211,6 +1211,8 @@ export const ja = {
     ui_voice_global_continue_conversation: '音声会話を続ける',
     ui_voice_global_conversations_open: '音声会話をセッションとして開く',
     ui_voice_global_watch_start: '終わったとき・変わったときに知らせる',
+    ui_voice_global_watch_get: 'Voice が見守っているものを表示',
+    ui_voice_global_watch_stop: 'この見守りをやめる',
     ui_voice_global_history_export: '音声履歴を書き出す',
     ui_voice_global_history_clear: '音声履歴を消去',
     ui_voice_global_setup_microphone_permission_request: '音声用にマイクを許可',
