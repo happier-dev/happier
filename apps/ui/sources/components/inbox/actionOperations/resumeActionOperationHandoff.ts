@@ -7,6 +7,7 @@ import { SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE } from '@happier-de
 
 import { randomUUID } from '@/platform/randomUUID';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { t } from '@/text';
 
 export type ResumeActionOperationHandoffResult =
     | Readonly<{ kind: 'requested' }>
@@ -51,7 +52,7 @@ export async function resumeActionOperationHandoff(params: Readonly<{
     const status = SessionHandoffStatusSchema.safeParse(statusEnvelope?.status);
     if (!status.success || status.data.handoffId !== params.handoffId) return { kind: 'not_available' };
     if (status.data.status === 'failed' && status.data.failure?.code === SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE) {
-        return { kind: 'failed', message: status.data.failure.message };
+        return { kind: 'failed', message: t('sessionHandoff.failure.transferStartedBeforeUpdate') };
     }
     const transitionRevision = statusEnvelope?.transitionRevision;
     if (
