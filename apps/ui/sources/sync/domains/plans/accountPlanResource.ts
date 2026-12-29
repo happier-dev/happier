@@ -35,6 +35,8 @@ export type AccountPlanEntry = Readonly<{
     status: AccountPlanStatus;
     deploymentCredentialCustody?: DeploymentCredentialCustodyV1;
     privateBrokerConfigured?: boolean;
+    /** Availability from the last Home answer, including compatibility with older Homes. */
+    privateBrokerAvailable?: boolean;
     /** Epoch ms of the last successful read, exposed when a refresh fails. */
     readAtMs: number | null;
 }>;
@@ -67,7 +69,8 @@ function publish(serverId: string, next: AccountPlanEntry): void {
     const previous = entries.get(serverId) ?? IDLE_ENTRY;
     if (previous.data === next.data && previous.status === next.status && previous.readAtMs === next.readAtMs
         && previous.deploymentCredentialCustody === next.deploymentCredentialCustody
-        && previous.privateBrokerConfigured === next.privateBrokerConfigured) return;
+        && previous.privateBrokerConfigured === next.privateBrokerConfigured
+        && previous.privateBrokerAvailable === next.privateBrokerAvailable) return;
     entries.set(serverId, next);
     for (const listener of listeners) listener();
 }
@@ -102,10 +105,14 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
             const result = await fetchAccountPlan(controller.signal, request, { includeQuota: quota });
             if (!isCurrent()) return;
             const previous = entries.get(serverId) ?? IDLE_ENTRY;
+            // Older Homes answered without the offer. Only a response confirms that case.
+            const privateBrokerAvailable = (result.kind === 'unavailable'
+                ? result.privateBrokerConfigured : result.plan.offers?.privateBrokerConfigured) ?? true;
             if (result.kind === 'unavailable') {
                 lastSuccessfulReadAt.delete(serverId);
                 publish(serverId, { data: null, status: 'unavailable', readAtMs: null,
-                    deploymentCredentialCustody: result.deploymentCredentialCustody, privateBrokerConfigured: result.privateBrokerConfigured });
+                    deploymentCredentialCustody: result.deploymentCredentialCustody, privateBrokerConfigured: result.privateBrokerConfigured,
+                    privateBrokerAvailable });
                 return;
             }
             // A read without the quota keeps the last quota while a quota reader is still open.
@@ -113,7 +120,7 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
                 ? { ...result.plan, quota: previous.data.quota } : result.plan;
             const data = samePlan(previous.data, read) ? previous.data : read;
             lastSuccessfulReadAt.set(serverId, Date.now());
-            publish(serverId, { data, status: 'ready', readAtMs: null });
+            publish(serverId, { data, status: 'ready', readAtMs: null, privateBrokerAvailable });
         } catch (error) {
             if (!isCurrent()) return;
             const previous = entries.get(serverId) ?? IDLE_ENTRY;
@@ -313,11 +320,7 @@ export function useAccountPlan<T>(select: (entry: AccountPlanEntry) => T, option
 
 const readPrivateBrokerConfigured = (entry: AccountPlanEntry) => entry.data?.offers?.privateBrokerConfigured ?? entry.privateBrokerConfigured;
 
-const selectPrivateBrokerAvailable = (entry: AccountPlanEntry): boolean => {
-    const configured = readPrivateBrokerConfigured(entry);
-    // Older Homes omit this offer. Allow their existing flows after the first plan read settles.
-    return configured ?? (entry.status !== 'idle' && entry.status !== 'loading');
-};
+const selectPrivateBrokerAvailable = (entry: AccountPlanEntry): boolean => entry.privateBrokerAvailable === true;
 
 export function usePrivateBrokerAvailable(serverId: string | undefined, enabled: boolean): boolean {
     return useAccountPlan(selectPrivateBrokerAvailable, { serverId, enabled });
