@@ -58,7 +58,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   requesterOptions?: Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveQualifiedConnectedAccountV4Support'>>
   & { reattachedFromDiskMarker?: true }
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveCurrentMachineExecutionOriginContext' | 'resolveSessionSpawnDirectTargetTransport' | 'processEnv' | 'openTeamCredentialProviderBinding' | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'admissionDrain' | 'isShuttingDown' | 'isWaitingForAccountKey' | 'isAccountKeyReceived' | 'onMachineAccessLossReceiverReady'>>
-    & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'agentIsolation' | 'managedProviderOperationAuthority'
+    & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'activatePurposeBindings' | 'agentIsolation' | 'managedProviderOperationAuthority'
       | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount' | 'pluginChangeService'>>
     & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse' | 'beforeEnvironmentProduction'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
@@ -202,6 +202,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     currentMachineHost: requesterOptions?.currentMachineHost,
     runtimeActionExecute: requesterOptions?.runtimeActionExecute,
     projectProviderModelsForAccount: requesterOptions?.projectProviderModelsForAccount,
+    activatePurposeBindings: requesterOptions?.activatePurposeBindings,
     pluginChangeService: requesterOptions?.pluginChangeService,
     resolveQualifiedConnectedAccountV4Support: requesterOptions?.resolveQualifiedConnectedAccountV4Support,
     externalActionAccountId: requesterOptions?.externalActionAccountId ?? 'custodian', credentials: daemonCredentials,

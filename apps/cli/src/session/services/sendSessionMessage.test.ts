@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import axios from 'axios';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { encryptSessionPayload, openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 
 vi.mock('@/api/session/sockets', () => ({
     createSessionScopedSocketConnection: () => {
@@ -1917,6 +1918,7 @@ describe('sendSessionMessage', () => {
 
     it('uses the layout-v1 owner envelope for inactive permission, model, and resume policy', async () => {
         const machineKey = new Uint8Array(32).fill(1);
+        const ctx = { encryptionKey: new Uint8Array(32).fill(2), encryptionVariant: 'dataKey' as const };
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
             v: 1,
             workspace: {
@@ -1951,7 +1953,7 @@ describe('sendSessionMessage', () => {
             ownerMetadata,
             randomBytes: (length) => new Uint8Array(length).fill(7),
         });
-        const enqueuePendingQueueV2MessageViaHttp = vi.fn(async () => ({
+        const enqueuePendingQueueV2MessageViaHttp = vi.fn<typeof import('@/api/session/pendingQueueV2Transport').enqueuePendingQueueV2MessageViaHttp>(async () => ({
             didWrite: true,
             terminal: false,
             suppressed: false,
@@ -1966,19 +1968,19 @@ describe('sendSessionMessage', () => {
             resolveSessionTransportContext: vi.fn(async () => ({
                 ok: true,
                 sessionId: 'sess-layout1',
-                mode: 'plain',
-                ctx: null,
+                mode: 'e2ee',
+                ctx,
                 accountEncryptionCurrentness: { mode: 'e2ee' },
                 rawSession: {
                     id: 'sess-layout1',
                     active: false,
-                    encryptionMode: 'plain',
+                    encryptionMode: 'e2ee',
                     metadataLayoutVersion: 1,
-                    metadata: JSON.stringify({
+                    metadata: encryptSessionPayload({ ctx, payload: {
                         v: 1,
                         summary: { text: 'Layout 1 session', updatedAt: 12 },
                         agentPresentation: { agentId: 'claude' },
-                    }),
+                    } }),
                     ownerMetadata: ownerMetadataEnvelope,
                     machineId: 'machine-layout1',
                     seq: 41,
@@ -2008,26 +2010,21 @@ describe('sendSessionMessage', () => {
             waited: false,
         });
 
-        expect(enqueuePendingQueueV2MessageViaHttp).toHaveBeenCalledWith(expect.objectContaining({
-            body: expect.objectContaining({
-                content: {
-                    t: 'plain',
-                    v: expect.objectContaining({
-                        meta: expect.objectContaining({
-                            permissionMode: 'safe-yolo',
-                            model: 'owner-model',
-                            modelSelectionV1: expect.objectContaining({
-                                ref: {
-                                    agentTargetKey: 'agent:happier.agent.claude/claude',
-                                    providerConnectionId: null,
-                                    modelId: 'owner-model',
-                                },
-                            }),
-                        }),
-                    }),
+        expect(enqueuePendingQueueV2MessageViaHttp).toHaveBeenCalledTimes(1);
+        const [pending] = enqueuePendingQueueV2MessageViaHttp.mock.calls[0]!;
+        expect(openSessionStoredContent({ mode: 'e2ee', ctx, content: { t: 'encrypted', c: 'ciphertext' in pending.body ? pending.body.ciphertext : undefined } })).toMatchObject({
+            meta: {
+                permissionMode: 'safe-yolo',
+                model: 'owner-model',
+                modelSelectionV1: {
+                    ref: {
+                        agentTargetKey: 'agent:happier.agent.claude/claude',
+                        providerConnectionId: null,
+                        modelId: 'owner-model',
+                    },
                 },
-            }),
-        }));
+            },
+        });
         expect(requestInactiveSessionResume).toHaveBeenCalledWith(expect.objectContaining({
             sessionId: 'sess-layout1',
             metadata: expect.objectContaining({

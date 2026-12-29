@@ -228,10 +228,11 @@ describe('Cross-Machine Connect composed workflow execution (P45 R26)', () => {
     const waitRecord = f.store.list().find(record => record.blockId === 'repositoryUpdate');
     expect(waitRecord).toBeDefined();
     if (!waitRecord) throw new Error('missing_repository_update_wait');
-    f.store.records.set(waitRecord.key, {
-      ...waitRecord,
+    await f.store.commitFact({
+      key: waitRecord.key,
       lifecycle: 'completed',
       result: { decision: 'merged' },
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: waitRecord.contentRevision! } },
     });
     const resumed = await f.run();
     expect(resumed).toMatchObject({ state: 'succeeded' });

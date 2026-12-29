@@ -258,8 +258,10 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 // The same missing evidence still blocks cleanup for an admitted live root.
                 rootPid = holder.pid;
                 const managedReview = await service.itemsCheck(collected.items, { actor });
-                expect(managedReview.items[0]).toMatchObject({ verdict: 'check', reason: { code: 'facts_unavailable' } });
-                expect((await service.deleteNow({ machineId: 'machine', items: managedReview.items.map(item => ({
+                expect(managedReview.items).toEqual([]);
+                expect(managedReview.staying).toMatchObject([{ item: { itemId: item.itemId, path: held },
+                    reason: { code: 'facts_unavailable' } }]);
+                expect((await service.deleteNow({ machineId: 'machine', items: unusedChild.items.map(item => ({
                     ref: item.ref, expect: item.expect,
                 })) }, { actor })).outcomes).toMatchObject([{ status: 'skipped', reason: { code: 'facts_unavailable' } }]);
                 expect(await readFile(join(held, 'bytes'), 'utf8')).toBe(expectedHeldBytes);
@@ -279,17 +281,16 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 if (incompleteEvidence === 'held') expect(observedPaths).toContain(held);
                 else expect(observedPaths).not.toContain(held);
                 const containerReview = await service.itemsCheck(collected.items, { actor });
-                expect(containerReview.items[0]).toMatchObject(incompleteEvidence === 'dirty'
-                    ? { verdict: 'keep', reason: { code: 'changed_files' } }
-                    : incompleteEvidence === 'held' ? { verdict: 'keep', reason: { code: 'in_use' } }
-                    : { verdict: 'check', reason: { code: 'facts_unavailable' } });
+                expect(containerReview.items).toEqual([]);
+                expect(containerReview.staying).toMatchObject([{ item: { itemId: item.itemId, path: held },
+                    reason: { code: 'facts_unavailable' } }]);
                 if (managedContainerActive) {
                     expect(containerUnknown.status === 'ok' && containerUnknown.rows.find(row => row.pid === foreignPid)?.level).toBe('unknown');
                 } else {
                     expect(containerUnknown.status === 'ok' && containerUnknown.snapshot.partial)
                         .toContainEqual({ pid: omittedPid, missing: ['start'] });
                 }
-                expect((await service.deleteNow({ machineId: 'machine', items: containerReview.items.map(item => ({
+                expect((await service.deleteNow({ machineId: 'machine', items: unusedChild.items.map(item => ({
                     ref: item.ref, expect: item.expect,
                 })) }, { actor })).outcomes).toMatchObject([{ status: 'skipped', reason: { code: 'facts_unavailable' } }]);
                 expect(await readFile(join(held, 'bytes'), 'utf8')).toBe(expectedHeldBytes);

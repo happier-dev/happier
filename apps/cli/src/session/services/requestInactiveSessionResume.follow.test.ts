@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
-import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 // The Home and the launch of a runner process are the boundaries; admission, keys and the Agent's own files stay real.
@@ -23,6 +23,8 @@ import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract'
 import { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { requestInactiveSessionResume } from './requestInactiveSessionResume';
 import { sendSessionMessage } from './sendSessionMessage';
+import { resolveSessionTransportContext } from './resolveSessionTransportContext';
+import { sealSessionStoredContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { recoverSessionMessageRepliesForMachine } from './sessionMessageReply';
 
 const sessionId = 'c123456789012345678901234';
@@ -70,12 +72,34 @@ const workerSessionId = 'c223456789012345678901234';
 /** The Home lists an open answer for this Session, and the computer returns it by itself. */
 async function returnAnswer(maker: Maker, active = false) {
   answerAsHome(sessionKeyedBy(maker, sessionId, active).record);
+  const worker = sessionKeyedBy('the Account', workerSessionId, true).record;
   const readSession = http.get.getMockImplementation()!;
-  http.get.mockImplementation(async (url: string) => url.includes('/session-message-replies/pending')
-    ? { status: 200, data: { v: 1, nextAfter: null, entries: [{ requestSessionId: workerSessionId, requestLocalId: 'question', progress: {
-      v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: 'turn', outcome: { kind: 'pass' },
-      sourceSession: { sourceSessionId: sessionId, sourceTurnId: 'asked-in', via: 'action' } } }] } }
+  http.get.mockImplementation(async (url: string) => url.endsWith(`/v2/sessions/${workerSessionId}`)
+    ? { status: 200, data: { session: worker } }
     : await readSession(url));
+  const target = await resolveSessionTransportContext({ credentials, idOrPrefix: workerSessionId, exact: true,
+    reason: 'session-control', usage: 'fresh-read' });
+  if (!target.ok || target.mode !== 'e2ee') throw new Error('Expected the original request Session to open');
+  const sourceSession = { sourceSessionId: sessionId, sourceTurnId: 'asked-in', via: 'action' } as const;
+  const host = buildTrustedHostSessionInputAdmissionV1('agent');
+  const content = sealSessionStoredContent({
+    mode: 'e2ee', ctx: target.ctx,
+    payload: buildProtectedSessionInputTextRecordV1({ text: 'Original request', admission: {
+      ...host, request: { ...host.request, producer: 'sessionAction', replyIntent: { mode: 'return' }, sourceSession },
+    } }),
+  });
+  const readWorker = http.get.getMockImplementation()!;
+  http.get.mockImplementation(async (url: string) => {
+    if (url.endsWith('/session-message-replies/pending')) return {
+      status: 200, data: { v: 1, nextAfter: null, entries: [{ requestSessionId: workerSessionId, requestLocalId: 'question', progress: {
+        v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: 'turn', outcome: { kind: 'pass' }, sourceSession,
+      } }] },
+    };
+    if (url.endsWith(`/v2/sessions/${workerSessionId}/messages/by-local-id/question`)) return {
+      status: 200, data: { message: { id: 'original-message', localId: 'question', seq: 1, content, createdAt: 1, updatedAt: 1 } },
+    };
+    return await readWorker(url);
+  });
   const handedToHome = vi.fn(async (request: { localId: string }) => ({ status: 'accepted' as const, localId: request.localId }));
   const start = vi.fn(async (_method: string, _request: unknown) => ({ type: 'success' as const, sessionId }));
   const markReturned = vi.fn(async (request: { requestSessionId: string; requestLocalId: string; returnedInputLocalId: string }) =>

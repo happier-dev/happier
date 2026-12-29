@@ -117,14 +117,14 @@ describe('GitHub Channel repository credential transport', () => {
                 created_at: '2026-08-10T12:00:01Z', updated_at: '2026-08-10T12:00:01Z', user,
                 issue_url: 'https://api.github.com/repos/acme/widgets/issues/1' });
             const botComment = comment(1, { id: 230, login: 'acme[bot]', type: 'Bot' });
-            if (request.method === 'POST' && pathname === '/repos/acme/widgets/issues/1/comments') {
+            if (request.method === 'POST' && pathname === '/repositories/77/issues/1/comments') {
                 postedComments.push(JSON.parse(new TextDecoder().decode(request.body)));
                 return { status: 201, headers: {}, finalUrl: request.url, body: new TextEncoder().encode(JSON.stringify(botComment)) };
             }
             const value = pathname === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
                 : pathname === '/users/acme%5Bbot%5D' ? { id: 230, login: 'acme[bot]', type: 'Bot' }
-                    : pathname === '/repos/acme/widgets/issues/1' ? { id: 5, number: 1, title: 'Issue' }
-                        : pathname === '/repos/acme/widgets/issues/comments' ? [...(postedComments.length ? [botComment] : []),
+                    : pathname === '/repositories/77/issues/1' ? { id: 5, number: 1, title: 'Issue' }
+                        : pathname === '/repositories/77/issues/comments' ? [...(postedComments.length ? [botComment] : []),
                             ...(includeHuman ? [comment(2, { id: 231, login: 'member', type: 'User' })] : [])] : undefined;
             if (value === undefined) throw new Error(`Unexpected GitHub request ${pathname}`);
             return { status: 200, headers: {}, finalUrl: request.url, body: new TextEncoder().encode(JSON.stringify(value)) };
