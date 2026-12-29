@@ -154,6 +154,19 @@ test('UI uses the public generic webapp image and runtime server URL', async (t)
   assert.equal(parseEnv(update.env).DATABASE_URL, 'must-not-be-logged');
 });
 
+test('the alpha web App names no Home; an address the operator set stays', async (t) => {
+  const ui = `ghcr.io/happier-dev/webapp:0.3.0-alpha-${'a'.repeat(40)}`;
+  const earlier = '\n# Happier image runtime configuration\nHAPPIER_WEBAPP_SERVER_URL="https://earlier.example.test"\n# End Happier image runtime configuration\n';
+  for (const [env, serverUrl] of [[`KEPT=1${earlier}`, undefined], [`HAPPIER_WEBAPP_SERVER_URL=https://operator.example.test${earlier}`, 'https://operator.example.test']]) {
+    for (const DOKPLOY_UI_SERVER_URL of ['', 'https://api.example.test']) {
+      const { calls, code, output } = await scenario(t, { env, images: { ui }, overrides: { DEPLOY_ENVIRONMENT: 'alpha', DOKPLOY_UI_SERVER_URL } });
+      assert.equal(code, 0, output);
+      const update = calls.find((call) => call.route.endsWith('application.update')).body;
+      assert.equal(parseEnv(update.env).HAPPIER_WEBAPP_SERVER_URL, serverUrl);
+    }
+  }
+});
+
 test('an image update failure stops before triggering deployment and redacts response bodies', async (t) => {
   const { calls, code, output } = await scenario(t, { failure: 'application.update' });
   assert.notEqual(code, 0);

@@ -141,11 +141,13 @@ try {
       target.observationIntervalMs = interval / 1_000_000;
       target.previousVersion = service?.Version?.Index;
     }
+    // An alpha build names no hosted Home while the alpha server creates no Accounts.
+    const namesHome = environment !== 'alpha';
     const options = target.service === 'ui'
-      ? { HAPPIER_WEBAPP_SERVER_URL: process.env.DOKPLOY_UI_SERVER_URL }
+      ? (namesHome ? { HAPPIER_WEBAPP_SERVER_URL: process.env.DOKPLOY_UI_SERVER_URL } : {})
       : { HAPPIER_SERVER_FLAVOR: 'full', HAPPIER_DB_PROVIDER: 'postgres', HAPPIER_SERVER_UI_REQUIRED: '0', HAPPIER_SERVER_UI_DIR: '', SERVER_ROLE: target.service, HAPPIER_SOCKET_ADAPTER: 'redis-streams',
         ...(environment === 'alpha' ? ALPHA_SERVER_OPTIONS : {}) };
-    if (target.service === 'ui' && !options.HAPPIER_WEBAPP_SERVER_URL) throw new Error('DOKPLOY_UI_SERVER_URL is required');
+    if (target.service === 'ui' && namesHome && !options.HAPPIER_WEBAPP_SERVER_URL) throw new Error('DOKPLOY_UI_SERVER_URL is required');
     const marker = '\n# Happier image runtime configuration\n';
     // Replace only our block, preserving operator additions before or after it.
     const endMarker = '# End Happier image runtime configuration\n';

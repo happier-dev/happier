@@ -1412,7 +1412,8 @@ selecting the preview API). Keep `CF_WEBHOOK_DEPLOY_CLIENT_ID` /
 `CF_WEBHOOK_DEPLOY_CLIENT_SECRET` when the API is behind Cloudflare Access.
 The first deployment of an application may create its Swarm service: Dokploy's own
 replica and health check settings then stand in for the missing service. The hosted
-alpha server runs with the community catalogue on and Account creation off.
+alpha server runs with the community catalogue on and Account creation off, and the
+hosted alpha web App gets no server URL, so it starts with a Home of one's own.
 Store and desktop app builds take the PostHog key from `EXPO_PUBLIC_POSTHOG_KEY`
 only for the production build identity; a dev or preview identity (`internaldev`,
 `internalpreview`, `publicdev`, `preview`) sends no analytics unless
