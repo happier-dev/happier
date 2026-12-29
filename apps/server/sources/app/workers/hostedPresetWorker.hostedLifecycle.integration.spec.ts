@@ -2102,8 +2102,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 const response = await next();
                 if (nativeEndAt === undefined || !new URL(url).pathname.match(/^\/sandboxes\/sandbox-1$/u)
                     || init?.method && init.method !== 'GET' || !response.ok) return response;
-                const current = await response.json();
-                return Response.json({ ...current, endAt: new Date(nativeEndAt).toISOString() });
+                return Response.json(Object.assign({}, await response.json(), { endAt: new Date(nativeEndAt).toISOString() }));
             } });
             try {
                 // Row 12: E2B's one-hour limit is measured from creation, while the

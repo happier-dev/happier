@@ -1340,10 +1340,10 @@ describe("plugin webhook durable delivery admission", () => {
             await db.account.update({ where: { id: account.id }, data: {
                 encryptionMode: mode,
                 publicKey: Buffer.from(signing.publicKey).toString("hex"),
-                contentPublicKey: contentKey.publicKey,
-                contentPublicKeySig: signAccountContentKeyBindingV1({
+                contentPublicKey: Buffer.from(contentKey.publicKey),
+                contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
                     accountSigningSecretKey: signing.secretKey, contentPublicKey: contentKey.publicKey,
-                }),
+                })),
             } });
         }
         vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://home.example.test");
@@ -1381,7 +1381,7 @@ describe("plugin webhook durable delivery admission", () => {
                 HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
             distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
         });
-        const fetchResend = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+        const fetchResend = vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
             const url = new URL(request instanceof Request ? request.url : request.toString());
             expect(url.origin).toBe("https://api.resend.com");
             expect(new Headers(request instanceof Request ? request.headers : init?.headers).get("authorization")).toBe(`Bearer ${apiKey}`);

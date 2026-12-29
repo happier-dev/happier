@@ -1421,7 +1421,7 @@ export async function readOwnedHomeCloudBrokerCredentialConsentInTx(tx: Tx, inpu
 
 export async function readOwnedHomeCloudCredentialSelectionInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup & Readonly<{
     accountEncryptionMode?: 'plain' | 'e2ee';
-}>): Promise<Omit<NonNullable<Awaited<ReturnType<typeof readOwnedHomeCloudCredentialOptionsInTx>>['selection']>, 'copyRevision'>
+}>): Promise<Omit<NonNullable<Awaited<ReturnType<typeof readOwnedHomeCloudCredentialOptionsInTx>>['selection']>, 'copyRevision' | 'emailEndpoints'>
     | { error: 'broker_operation_unavailable' }
     | null> {
     if (isHappierCloudCredentialDeployment()) return { error: 'broker_operation_unavailable' };
