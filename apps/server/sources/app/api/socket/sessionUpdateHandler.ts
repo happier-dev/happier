@@ -2370,7 +2370,7 @@ export function sessionUpdateHandler(
                 }));
             };
             const refuseClaim = (refusalCause: PendingMaterializationRefusalCause) => {
-                log({ module: 'websocket', event: 'pending-materialization-refused', socketId: socket.id,
+                log({ module: 'websocket', level: 'warn', event: 'pending-materialization-refused', socketId: socket.id,
                     sessionId: trustedSessionPublisher?.binding.sessionId, refusalCause }, 'Pending materialization refused');
                 respond({ ok: false, error: 'forbidden' });
             };
