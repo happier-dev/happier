@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { act } from 'react-test-renderer';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { HomeWhereLine } from './HomeWhereLine';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,11 +33,6 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     getServerProfileById: () => state.profile,
 }));
-// No Home's published presentation is cached (network client).
-vi.mock('@/sync/api/capabilities/serverFeaturesClient', async (importOriginal) => ({
-    ...(await importOriginal<Record<string, unknown>>()),
-    getCachedServerFeaturesSnapshot: () => null,
-}));
 // Whether this computer can host a Personal Home (desktop host kind) and its boot state (runtime).
 vi.mock('@/utils/platform/personalHomeBootstrapHost', () => ({
     isPersonalHomeBootstrapRuntimeHost: () => state.hostsHere,
@@ -45,6 +43,7 @@ vi.mock('@/components/personalHome/bootstrap/PersonalHomeBootstrapGate', () => (
 
 afterEach(() => {
     standardCleanup();
+    resetServerFeaturesClientForTests();
     vi.unstubAllEnvs();
     state.profile = null;
     state.hostsHere = false;
@@ -75,6 +74,23 @@ describe('HomeWhereLine', () => {
         expect(screen.getTextContent()).not.toContain('localhost');
         expect(screen.getTextContent()).not.toContain('server.homeOnHost');
         expect(screen.findByTestId('home-where-line')).toBeNull();
+    });
+
+    it('uses the published rename in the visible and accessible Home link', async () => {
+        state.profile = profile({ name: 'Old Home' });
+        const screen = await renderLine();
+        expect(screen.getTextContent()).toContain('Old Home');
+
+        await act(async () => primeServerFeaturesSnapshot({
+            serverId: 'srv_a',
+            snapshot: {
+                status: 'ready',
+                features: { ...createRootLayoutFeaturesResponse(), homePresentation: { v: 1, displayName: 'New Home' } },
+            },
+        }));
+
+        expect(screen.getTextContent()).toContain('New Home');
+        expect(screen.findByTestId('home-where-line.about')?.props.accessibilityLabel).toContain('New Home');
     });
 
     it('keeps the installed Personal Home location when new installs are off, and its name opens About your Home', async () => {

@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { usePersonalHomeBootReadiness } from '@/components/personalHome/bootstrap/PersonalHomeBootstrapGate';
 import { homeAdministrationOverviewPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
-import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -45,6 +45,7 @@ export const HomeWhereLine = React.memo(function HomeWhereLine(props: Readonly<{
     const boot = usePersonalHomeBootReadiness();
     useServerProfilesGeneration();
     const profile = getServerProfileById(active.serverId);
+    const name = useHomeDisplayName(profile);
     if (!profile) {
         // While this computer is still starting its Personal Home, the Home already has its name.
         if (boot.kind !== 'starting' || !boot.active) return null;
@@ -58,7 +59,6 @@ export const HomeWhereLine = React.memo(function HomeWhereLine(props: Readonly<{
             </View>
         );
     }
-    const name = resolveHomeDisplayName(profile);
     if (!name) return null;
     const hostedHere = isPersonalHomeBootstrapRuntimeHost() && isServerProfilePersonalHomeBootstrapCompleted(profile);
     const serverId = resolveServerProfileScopeId(profile);
