@@ -1,17 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeRawMessage } from '@happier-dev/session-core';
 import type { Message } from '@happier-dev/session-core/messages';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { SESSION_INPUT_AUTHORITY_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { renderHook, flushHookEffects, createDeferred } from '@/dev/testkit';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { renderHook, flushHookEffects, createDeferred, createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
 const { useSelectedSessionMessageReply } = await import('./useSelectedSessionMessageReply');
+const { ReturnedAnswerQuote } = await import('../returnedAnswer/ReturnedAnswerQuote');
 beforeEach(async () => { await homes.reset(); });
 afterEach(standardCleanup);
 
@@ -62,6 +68,31 @@ describe('selected Session request reply', () => {
             '/v2/sessions/receiver/messages/by-local-id/question%2F1',
             '/v2/sessions/receiver/messages/by-local-id/question%2F1/reply',
         ]);
+    });
+
+    it('opens the exact committed question on the transcript Home from a rendered returned answer', async () => {
+        await homes.addHome({ name: 'Current', serverUrl: 'https://current-quote.test', accountId: 'other', currentAccount: true });
+        const serverId = await homes.addHome({ name: 'Original', serverUrl: 'https://selected-reply.test', accountId: 'alice', currentAccount: true });
+        answerOriginal(serverId);
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://selected-reply.test', accountId: 'alice', request: homes.request,
+        });
+        try {
+            const navigate = vi.fn();
+            const message = returnedMessage();
+            const screen = await renderWithSessionTranscriptSource(React.createElement(ReturnedAnswerQuote, {
+                message, sessionId: 'asker', serverId: connection.serverId, children: 'The answer',
+                answer: { requestSessionId: 'receiver', requestLocalId: 'question/1', outcome: 'answer', delivery: 'wake' },
+            }), createTestSessionTranscriptSource({ navigate, serverId: connection.serverId }));
+            await screen.pressByTestIdAsync(`transcript-returned-answer:${message.id}.question`);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Open question'));
+            await act(async () => screen.findByProps({ label: 'Open question' }).props.onPress());
+            expect(navigate).toHaveBeenCalledWith(buildScopedSessionRouteHref({
+                sessionId: 'receiver', serverId: connection.serverId, messageId: 'committed-question',
+            }));
+        } finally {
+            await connection.dispose();
+        }
     });
 
     it('does no work while unselected and reads actual pass state on selection without promoting it to answered', async () => {
