@@ -3,7 +3,6 @@
 export type VoiceLocalCredentialCopy = Readonly<{
   voiceCredential: Readonly<{
     setOnAccount: string;
-    notSetOnAccount: string;
     setOnMachineOverride: (args: { machine: string }) => string;
     notSetWithFallback: (args: { machine: string }) => string;
     deleteAccountBody: string;

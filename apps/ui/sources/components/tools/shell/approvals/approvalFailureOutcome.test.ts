@@ -41,6 +41,23 @@ it('explains why an approved telemetry change could not use the selected Machine
     });
 });
 
+it('explains why an approved Save could not run, keeping its failure code', () => {
+    const code = 'client_surface_unavailable';
+    const request = ApprovalRequestV1Schema.parse({
+        v: 1, status: 'failed', createdAtMs: 1, updatedAtMs: 2,
+        createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent',
+        actionId: 'file.editor.save', actionArgs: {}, summary: 'Save the file',
+        decision: { kind: 'approve', decidedAtMs: 2 },
+        execution: { executedAtMs: 3, ok: false, errorCode: code, error: code },
+    });
+    const failure = readApprovalExecutionFailure(request);
+    if (!failure) throw new Error('Missing Save refusal');
+    const outcome = presentApprovalFailureOutcome(request, failure);
+    expect(outcome).toMatchObject({ code, message: null });
+    expect(outcome.reason).toContain('Happier window');
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ code, reason: outcome.reason });
+});
+
 it('says a Home server failure as one, keeping home_unknown as its code', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'home_unknown', error: 'home_unknown', effectAttempted: false });
     const outcome = presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'));

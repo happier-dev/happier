@@ -8629,6 +8629,7 @@ export const ru: TranslationStructure = {
     sessionHeldByManager: "Управляющий сеанс остановил этот сеанс. Сообщение ждёт, пока тот сеанс его не возобновит.",
     custodianOnly: "Здесь это может сделать только владелец этой машины.",
     actionTargetUnavailable: 'Выбранная цель недоступна.',
+    actionClientSurfaceUnavailable: 'Не было доступного окна Happier для выполнения этого действия.',
     sessionNotSelected: 'Сначала выберите сессию.',
     sessionNotRunning: 'Этот сеанс не запущен. Возобновите его, чтобы продолжить.',
     sessionRunnerUnavailable: 'Этот сеанс сейчас не готов, поэтому ничего не изменено. Повторите попытку чуть позже.',

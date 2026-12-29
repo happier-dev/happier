@@ -7719,6 +7719,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         sessionHeldByManager: "管理此工作階段的工作階段停止了它。訊息會等待，直到該工作階段繼續它。",
         custodianOnly: "只有這台機器的擁有者才能在這裡執行此操作。",
         actionTargetUnavailable: '所選目標無法使用。',
+        actionClientSurfaceUnavailable: '沒有可執行此操作的 Happier 視窗。',
         sessionNotSelected: '請先選擇一個工作階段。',
         sessionNotRunning: '此工作階段未執行。請繼續工作階段後再試。',
         sessionRunnerUnavailable: '此對話目前尚未就緒，因此未做任何變更。請稍後再試。',

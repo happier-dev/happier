@@ -22126,7 +22126,6 @@ const defineVoiceLocalCredential = Shared_voiceLocalCredentialTranslations.defin
 const voiceLocalCredentialTranslations = { ja: defineVoiceLocalCredential({
     voiceCredential: {
       setOnAccount: 'アカウントに保存済み',
-      notSetOnAccount: 'アカウントに未保存',
       setOnMachineOverride: ({ machine }) => `アカウントのキー · ${machine} 上`,
       notSetWithFallback: ({ machine }) => `${machine} には未設定です。利用できる場合はアカウントの認証情報を使用します`,
       deleteAccountBody: 'この Voice の紐付けを解除します。キーは保存済みシークレットに残ります。',

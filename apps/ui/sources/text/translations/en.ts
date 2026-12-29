@@ -9246,6 +9246,7 @@ const enErrors = {
   sessionHeldByManager: "The Session that manages this one stopped it. The message waits until that Session resumes it.",
   custodianOnly: "Only this machine’s owner can do this here.",
   actionTargetUnavailable: 'The selected target is unavailable.',
+  actionClientSurfaceUnavailable: 'No Happier window was available to carry out this action.',
   sessionNotSelected: 'Choose a Session first.',
   sessionNotRunning: 'This Session isn’t running. Resume it to continue.',
   sessionRunnerUnavailable: 'This Session isn’t ready right now, so nothing was changed. Try again in a moment.',
@@ -18519,7 +18520,6 @@ const enSettingsVoice = {
     apiKeyNotSet: 'Not set',
     voiceCredential: {
       setOnAccount: 'Saved to your account',
-      notSetOnAccount: 'Not saved to your account',
       setOnMachineOverride: ({ machine }: { machine: string }) =>
         `Your account key · on ${machine}`,
       notSetWithFallback: ({ machine }: { machine: string }) =>

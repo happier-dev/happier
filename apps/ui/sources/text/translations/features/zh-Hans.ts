@@ -22066,7 +22066,6 @@ const defineVoiceLocalCredential = Shared_voiceLocalCredentialTranslations.defin
 const voiceLocalCredentialTranslations = { 'zh-Hans': defineVoiceLocalCredential({
     voiceCredential: {
       setOnAccount: '已保存到你的账户',
-      notSetOnAccount: '未保存到你的账户',
       setOnMachineOverride: ({ machine }) => `你的账户密钥 · 在 ${machine} 上`,
       notSetWithFallback: ({ machine }) => `未为 ${machine} 设置；可用时将使用账户凭据`,
       deleteAccountBody: '解除此 Voice 绑定。密钥仍保存在「已保存的密钥」中。',

@@ -1950,6 +1950,39 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(result).not.toHaveProperty('messageCounts');
     });
 
+    it('lets Voice read an unopened Session shared with view-only access', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://voice-recipient.example.test', name: 'Recipient Home' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest({ token: tokenForSub('voice-recipient') });
+        const sessionId = 'shared-voice-read';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, accessLevel: 'view',
+            access: { ...createSessionAccessFixture('view'), sources: [{ kind: 'direct', shareId: 'owner-grant' }] },
+        }));
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== `/v1/sessions/${sessionId}/messages`) return undefined;
+            return Response.json({
+                messages: [{
+                    id: 'owners-message', seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'The shared runbook is ready.' } } },
+                }],
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+            });
+        });
+        expect(storage.getState().sessions[sessionId]).toBeUndefined();
+        const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+        const tools = createVoiceToolHandlers({
+            resolveSessionId: explicit => explicit ?? sessionId,
+            currentSessionAddress: { serverId: home.id, sessionId },
+        });
+        const result = await tools.getSessionTranscript({ sessionId, limit: 1 }, { serverId: home.id });
+        expect(JSON.parse(result)).toMatchObject({
+            ok: true, sessionId, items: [{ id: 'owners-message', text: 'The shared runbook is ready.' }],
+        });
+        expect(requestMock.mock.calls.map(([path]) => path.split('?')[0])).toContain(`/v2/sessions/${sessionId}`);
+    });
+
     it.each([true, false])('settles a cold activity recap with delivered worker update %s', async (hasUpdate) => {
         const home = await upsertServerProfile({ serverUrl: 'https://activity-recap.example.test', name: 'Activity recap' });
         await setActiveServerId(home.id, { scope: 'device' });

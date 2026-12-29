@@ -22229,7 +22229,6 @@ const defineVoiceLocalCredential = Shared_voiceLocalCredentialTranslations.defin
 const voiceLocalCredentialTranslations = { ru: defineVoiceLocalCredential({
     voiceCredential: {
       setOnAccount: 'Сохранено в вашем аккаунте',
-      notSetOnAccount: 'Не сохранено в вашем аккаунте',
       setOnMachineOverride: ({ machine }) => `Ключ вашего аккаунта · на ${machine}`,
       notSetWithFallback: ({ machine }) => `Не задано для ${machine}; при наличии будут использованы учётные данные аккаунта`,
       deleteAccountBody: 'Удаляет эту привязку в Voice. Ключ остаётся в сохранённых секретах.',

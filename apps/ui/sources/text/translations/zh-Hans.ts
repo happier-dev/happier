@@ -8611,6 +8611,7 @@ export const zhHans: TranslationStructure = {
     sessionHeldByManager: "管理此会话的会话停止了它。消息会等待，直到该会话恢复它。",
     custodianOnly: "只有这台机器的所有者才能在这里执行此操作。",
     actionTargetUnavailable: '所选目标不可用。',
+    actionClientSurfaceUnavailable: '没有可执行此操作的 Happier 窗口。',
     sessionNotSelected: '请先选择一个会话。',
     sessionNotRunning: '此会话未运行。请恢复会话后继续。',
     sessionRunnerUnavailable: '此会话目前尚未就绪，因此未做任何更改。请稍后重试。',

@@ -797,6 +797,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const teardownPreviewCopy = resolveTeardownPreviewUnavailableMessage(code, record.error, cause);
     if (teardownPreviewCopy) return teardownPreviewCopy;
     if (code === 'workspace_unavailable' || targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
+    if (code === 'client_surface_unavailable') return t('errors.actionClientSurfaceUnavailable');
     if (code === 'target_unavailable') return options?.targetUnavailableMessage ?? t('errors.actionTargetUnavailable');
     if (code === 'activity_entry_unavailable') return t('errors.actionTargetUnavailable');
     // The chosen window closed before the choice was saved: the picker's own sentence asks for another one.
