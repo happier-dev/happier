@@ -432,6 +432,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     restoreDraft?: () => void;
     keepDraftHistory?: () => void;
     deviceSaved?: Promise<boolean>;
+    waitingText?: () => readonly string[];
   };
   type SaveRetry = {
     offline: boolean;
@@ -3498,8 +3499,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     if (patch.projectKey !== undefined) projectKey = nextProjectKey;
     render();
-    const kept = patch.title === undefined ? undefined
-      : waitingEdits.keep({ title: patch.title, ...(titleBasis ? { basis: titleBasis } : {}) }, restored?.id);
+    const waitingTitle = patch.title;
+    const kept = waitingTitle === undefined ? undefined
+      : waitingEdits.keep({ title: waitingTitle, ...(titleBasis ? { basis: titleBasis } : {}) }, restored?.id);
     const send: SaveWrite = async (_snapshot, refuse, retrying) => {
       const projectBeforeWrite = projectKey;
       const basis = mutationBasis();
@@ -3520,7 +3522,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       if (retrying && patch.projectKey !== undefined && projectKey === projectBeforeWrite) projectKey = nextProjectKey;
     };
-    const write = keepWaitingSave(send, kept);
+    const write = keepWaitingSave(send, kept, waitingTitle === undefined ? undefined : () => [waitingTitle]);
     write.restoreDraft = () => {
       if (artifact) draftTitle = undefined;
       else if (patch.title !== undefined && title === patch.title) title = previousTitle;
@@ -3566,16 +3568,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return true;
   }
 
-  function keepWaitingSave(send: SaveWrite, kept: ReturnType<typeof waitingEdits.keep>): SaveWrite {
-    if (!kept) return send;
-    const write: SaveWrite = (...args) => kept.send(() => send(...args), stopped);
-    write.deviceSaved = kept.deviceSaved;
+  function keepWaitingSave(send: SaveWrite, kept: ReturnType<typeof waitingEdits.keep>,
+    waitingText?: SaveWrite['waitingText']): SaveWrite {
+    const write: SaveWrite = kept ? (...args) => kept.send(() => send(...args), stopped) : send;
+    write.waitingText = waitingText;
+    write.deviceSaved = kept?.deviceSaved;
     return write;
+  }
+
+  async function copyWaitingText(text: string): Promise<boolean> {
+    try { await navigator.clipboard.writeText(text); } catch { return false; }
+    return true;
   }
 
   function showSaveRetry(retry: SaveRetry) {
     if (stopped()) return;
-    let message = retry.message;
+    const waitingForEditAccess = !canEdit && retry.writes.some(({ write }) => write.waitingText);
+    let message = waitingForEditAccess
+      ? say('plugins.design.ui.youDoNotHaveEdit', 'You do not have edit access to this Design Work.')
+      : retry.message;
     if (retry.deviceSaved !== undefined) {
       const reason = message.trimEnd();
       const unspaced = /^(ja|zh)(-|$)/i.test(designLocale() ?? '');
@@ -3585,6 +3596,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         + (retry.deviceSaved
           ? say('plugins.design.ui.editsSavedOnThisDevice', 'Edits are saved on this device.')
           : say('plugins.design.ui.keepOpenUntilEditsSave', 'Keep this page open until your edits are saved.'));
+    }
+    if (waitingForEditAccess) {
+      const text = retry.writes.flatMap(({ write }) => write.waitingText?.() ?? []).join('\n\n');
+      input.onStatus(text ? `${message} “${text}”` : message, text ? {
+        label: say('plugins.design.ui.copy', 'Copy'),
+        run: async () => { if (!stopped()) await copyWaitingText(text); },
+      } : undefined);
+      return;
     }
     input.onStatus(message, { label: say('plugins.design.ui.retry', 'Retry'), run: () => retrySave(retry) });
   }
@@ -3598,7 +3617,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     offlineRetry = undefined;
     pending = Promise.resolve(undefined);
     input.onStatus('');
-    const sends = jobs.map(job => enqueue(job.write, job.savesRestoredDraft, undefined, { retrying: !retry.offline }));
+    const sends = jobs.map(job => enqueue(job.write, job.savesRestoredDraft, undefined,
+      { retrying: !retry.offline, retryMessage: retry.message }));
     const replay = pending;
     await Promise.all(sends);
     if (!await replay && replay === pending && !stopped()) showUnplacedText?.();
@@ -3618,7 +3638,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     write?: SaveWrite,
     savesRestoredDraft = false,
     onFailure?: (error: unknown) => Promise<void>,
-    { retrying = false, retainRetry = false } = {},
+    { retrying = false, retainRetry = false, retryMessage }: { retrying?: boolean; retainRetry?: boolean; retryMessage?: string } = {},
   ) {
     const draft = work;
     input.mountedRender?.retire();
@@ -3640,12 +3660,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             prior.retry.deviceSaved = false;
             showSaveRetry(prior.retry);
           }
-        } else write.restoreDraft?.();
+        } else {
+          write.restoreDraft?.();
+          if (!canEdit && write.waitingText) {
+            prior.retry.deviceSaved = prior.retry.deviceSaved === true && await write.deviceSaved === true;
+            showSaveRetry(prior.retry);
+          }
+        }
         failure = prior;
         return;
       }
       if (repo?.failure) { refuse(repo.failure.cause); return; }
       if (!committed) await reopen();
+      if (stopped()) return;
+      if (!canEdit && write?.waitingText) {
+        // A latest read can make this editor view-only. A skipped send must leave its waiting edit on the device.
+        write.restoreDraft?.();
+        const retry: SaveRetry = {
+          offline: false,
+          message: retryMessage ?? say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'),
+          deviceSaved: await write.deviceSaved ?? false,
+          writes: [{ write, savesRestoredDraft }],
+        };
+        failure = { cause: new PluginError({ code: 'access_denied' }), retry };
+        showSaveRetry(retry);
+        return;
+      }
       if (!savesRestoredDraft && restoredCheckoutDraft() && !await saveRestoredCheckoutDraft(draft, refuse)) return;
       if (write && committed) await write(committed, refuse, retrying);
     }).catch(async error => {
@@ -3682,6 +3722,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           if (offline) offlineRetry = retry;
           failure = { cause: error, retry };
           if (offline) retry.deviceSaved = await write.deviceSaved;
+          else if (!canEdit && write.waitingText) retry.deviceSaved = await write.deviceSaved ?? false;
           showSaveRetry(retry);
         } else input.onStatus(message);
         return;
@@ -3960,7 +4001,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (saved) advanceWaitingFrame(frameId, local?.work.frames[frameId]);
         if (entry) repo?.pendingEdits.delete(entry);
       };
-      const write = keepWaitingSave(send, kept);
+      const write = keepWaitingSave(send, kept, local && !repo
+        ? () => operations.flatMap(operation => operation.op === 'set_text' && operation.text.trim() ? [operation.text] : [])
+        : undefined);
       if (entry && artifact) {
         write.keepDraftHistory = () => {
           if (recordedDraftHistory) return;
@@ -4027,7 +4070,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (showUnplacedText !== offerCopy) return;
         // Where the clipboard is blocked the message stays, and the next visit offers the text again.
         const current = pending;
-        try { await navigator.clipboard.writeText(text); } catch { return; }
+        if (!await copyWaitingText(text)) return;
         homelessEdits.forEach(waitingEdits.drop);
         showUnplacedText = undefined;
         if (current === pending && !stopped()) input.onStatus('');
@@ -4448,12 +4491,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     void input.watchRevision(artifact.ref.artifactId, revision => {
       const behind = () => !observationSignal.aborted && revisionAhead(revision, artifact.revision);
       // This editor's own save reports its revision first.
-      void pending.then(() => {
+      void pending.then(failure => {
         if (!behind()) return;
         if (offlineRetry) return retryWhenReachable();
         if (!input.retainSavedRevision) {
-          void enqueue(async () => { if (behind()) await reopen(undefined, undefined, 'revision-watch'); },
-            false, async () => {}, { retainRetry: true });
+          void enqueue(async () => {
+            if (!behind()) return;
+            const wasEditable = canEdit;
+            await reopen(undefined, undefined, 'revision-watch');
+            if (!wasEditable && canEdit && failure?.retry) showSaveRetry(failure.retry);
+          }, false, async () => {}, { retainRetry: true });
           return;
         }
         // Refine keeps its chosen drawing and compares proposals with the Home's current revision.

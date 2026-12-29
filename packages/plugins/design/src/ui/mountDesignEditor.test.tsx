@@ -4774,6 +4774,8 @@ describe('Studio editing commands', () => {
                 expectedFrameRevision: head.work.frames[targetFrameId]!.frameRevision, mutationId: 'other-studio', operations,
             }, { ...artifactBoundary, accountScope: { serverId: 'home', accountId: 'collaborator' } }),
             media: () => head.media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
+            canEdit: (canEdit: boolean) => { head = { ...head, canEdit }; },
+            waitingEditCount: () => Object.keys(stored.get('designWaitingEdits:["home","work"]') ?? {}).length,
             conflict: (error?: Error) => { rejectEdit = error ?? new Error('The Design work changed.'); }, recover: () => { rejectEdit = undefined; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
     }
 
@@ -5133,8 +5135,9 @@ describe('Studio editing commands', () => {
         expect(Object.keys(f.scene().frames)).toEqual(scenario === 'insert' || scenario === 'upload' ? framesAfterInsert : startingFrames);
     });
 
-    it('can Retry a refused edit after another watched revision arrives', async () => {
-        const f = await studio({ observeSaves: 'plain' });
+    it.each(['edit', 'view then reopen', 'view then watch'] as const)(
+    'preserves a refused edit across revisions with access %s', async access => {
+        const f = await studio({ observeSaves: 'plain', device: true });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
         const headline = layerIdByName(f.scene(), f.frameId, 'Headline');
         const peerText = (f.nodes()[headline] as { children: string[] }).children[0]!;
@@ -5153,17 +5156,43 @@ describe('Studio editing commands', () => {
         expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
         const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
 
+        const peerMessage = access === 'view then watch' ? 'Third peer edit' : 'Second peer edit';
         await f.saveObservedText(peerText, 'Second peer edit');
+        if (access !== 'edit') f.canEdit(false);
         await act(async () => f.publishRevision());
         expect(f.reopen).toHaveBeenCalledTimes(2);
         expect(f.writes()).toHaveLength(1);
+        expect(f.waitingEditCount()).toBe(1);
         f.recover();
         await act(async () => retry.run());
 
+        if (access !== 'edit') {
+            expect(f.writes()).toHaveLength(1);
+            expect(f.waitingEditCount()).toBe(1);
+            const writeText = vi.fn(async (_text: string) => {});
+            vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+            expect(f.status).toHaveBeenLastCalledWith(expect.stringContaining('Local edit'), { label: 'Copy', run: expect.any(Function) });
+            await act(async () => (f.status.mock.lastCall![1] as typeof retry).run());
+            expect(writeText).toHaveBeenCalledExactlyOnceWith('Local edit');
+            expect(f.waitingEditCount()).toBe(1);
+
+            f.canEdit(true);
+            if (access === 'view then reopen') await f.reload();
+            else {
+                await f.saveObservedText(peerText, peerMessage);
+                await act(async () => f.publishRevision());
+            }
+            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+            await act(async () => (f.status.mock.lastCall![1] as typeof retry).run());
+        }
+
         expect(f.writes()).toHaveLength(2);
-        expect(f.writes()[1]?.[1]).toMatchObject({ expectedRevision: { bodyVersion: 3 }, expectedFrameRevision: 3 });
+        const latest = access === 'view then watch' ? 4 : 3;
+        expect(f.writes()[1]?.[1]).toMatchObject({ expectedRevision: { bodyVersion: latest }, expectedFrameRevision: latest });
+        expect(f.waitingEditCount()).toBe(0);
         await f.reload();
-        expect(f.nodes()[peerText]).toMatchObject({ text: 'Second peer edit' });
+        expect(f.writes()).toHaveLength(2);
+        expect(f.nodes()[peerText]).toMatchObject({ text: peerMessage });
         expect(f.nodes()[textId]).toMatchObject({ text: 'Local edit' });
         expect(layer().textContent).toBe('Local edit');
     });
