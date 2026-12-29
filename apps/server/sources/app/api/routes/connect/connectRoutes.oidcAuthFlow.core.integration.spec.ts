@@ -313,7 +313,7 @@ describe("connectRoutes (OIDC callback) external auth flow (integration)", () =>
         const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const account = await db.account.create({ data: {
             encryptionMode: "plain",
-            publicKey: privacyKit.encodeHex(keyPair.publicKey),
+            publicKey: privacyKit.encodeHex(new Uint8Array(keyPair.publicKey)),
         } });
         await db.accountIdentity.create({ data: {
             accountId: account.id, provider: "okta", providerUserId: "user_1", profile: {},
