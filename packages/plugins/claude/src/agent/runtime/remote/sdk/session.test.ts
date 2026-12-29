@@ -75,6 +75,12 @@ type SessionParamsWithCredentials =
     }>;
   }>;
 
+function requireSessionStartHook(fixture: ReturnType<typeof createSessionHooksFixture>) {
+  const receive = fixture.service.startServer.mock.calls.at(-1)?.[0].onSessionHook;
+  if (!receive) throw new Error('Claude SessionStart hook server did not start');
+  return receive;
+}
+
 async function acknowledgeSdkFlagSettings(
   exec: ReturnType<typeof createSdkExecFixture>,
   settings: Readonly<{ model?: string; effortLevel?: string }>,
@@ -1242,10 +1248,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     try {
       await operations.sendProviderTurnPrompt('resume');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
-      const hook = exec.emitSessionHook;
+      const hook = requireSessionStartHook(hooks);
       await hook(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId,
         source: 'resume', transcript_path: '/tmp/native-replay-handback.jsonl' });
-      expect(ctx.agentRuntime.transcripts.followSource).toHaveBeenCalled();
+      const baseline = vi.mocked(ctx.agentRuntime.transcripts.followSource).mock.results[0];
+      if (!baseline) throw new Error('Claude ordered source history was not requested');
+      // These cases send the live acknowledgment after the historical terminal row was read.
+      await baseline.value;
       await exec.emit({ type: 'system', subtype: 'init', session_id: providerSessionId });
       await exec.emit({ ...claudeAsyncAgentLaunchAck({ taskId: 'deferred', toolUseId: 'deferred-tool', uuid: 'live-ack' }),
         session_id: providerSessionId, timestamp: '2026-10-03T00:00:00.000Z' });
@@ -3657,8 +3666,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     operations.subscribeRuntimeEvents((event) => identityEvents.push(event));
     try {
       await operations.sendTurnPrompt('native exact prompt');
-      const hookRequest = { onSessionHook: exec.emitSessionHook };
-      await hookRequest.onSessionHook('claude-native-session', {
+      const onSessionStart = requireSessionStartHook(sessionHooks);
+      await onSessionStart('claude-native-session', {
         hook_event_name: 'SessionStart',
         source: 'startup',
         session_id: 'claude-native-session',
@@ -3666,7 +3675,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       });
       expect(operations.readSessionIdentity()).toEqual({ sessionId: 'claude-native-session' });
       expect(identityEvents.filter(event => event.kind === 'session-id-publish')).toEqual([]);
-      await hookRequest.onSessionHook('claude-native-session', {
+      await exec.emitSessionHook('claude-native-session', {
         hook_event_name: 'UserPromptSubmit',
         session_id: 'claude-native-session',
         prompt: 'native exact prompt',
@@ -3753,8 +3762,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     try {
       await operations.sendTurnPrompt('must resume the requested session');
-      const hookRequest = { onSessionHook: exec.emitSessionHook };
-      await hookRequest.onSessionHook('claude-provider-fresh', {
+      const onSessionStart = requireSessionStartHook(sessionHooks);
+      await onSessionStart('claude-provider-fresh', {
         hook_event_name: 'SessionStart',
         source: 'startup',
         session_id: 'claude-provider-fresh',
@@ -4409,13 +4418,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     try {
       await runtime.sendTurnPrompt('prompt before compact');
-      const hookRequest = { onSessionHook: exec.emitSessionHook };
-      await hookRequest.onSessionHook('old-session', {
+      const onSessionStart = requireSessionStartHook(sessionHooks);
+      await onSessionStart('old-session', {
         hook_event_name: 'SessionStart',
         session_id: 'old-session',
         transcript_path: '/tmp/claude-project/old-session.jsonl',
       });
-      await hookRequest.onSessionHook('old-session', {
+      await exec.emitSessionHook('old-session', {
         hook_event_name: 'UserPromptSubmit',
         session_id: 'old-session',
         prompt: 'prompt before compact',
@@ -4436,7 +4445,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       });
       await vi.waitFor(() => expect(follows).toHaveLength(2));
 
-      await hookRequest.onSessionHook('old-session', {
+      await onSessionStart('old-session', {
         hook_event_name: 'SessionStart',
         source: 'compact',
         session_id: 'old-session',
@@ -4510,13 +4519,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     try {
       await runtime.sendTurnPrompt('first prompt');
-      const hookRequest = { onSessionHook: exec.emitSessionHook };
-      await hookRequest.onSessionHook('first-session', {
+      const onSessionStart = requireSessionStartHook(sessionHooks);
+      await onSessionStart('first-session', {
         hook_event_name: 'SessionStart',
         session_id: 'first-session',
         transcript_path: '/tmp/claude-project/first.jsonl',
       });
-      await hookRequest.onSessionHook('first-session', {
+      await exec.emitSessionHook('first-session', {
         hook_event_name: 'UserPromptSubmit',
         session_id: 'first-session',
         prompt: 'first prompt',
@@ -4593,8 +4602,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     try {
       await runtime.sendTurnPrompt('first unproven prompt');
-      const hookRequest = { onSessionHook: exec.emitSessionHook };
-      await hookRequest.onSessionHook('authenticated-but-unproven', {
+      const onSessionStart = requireSessionStartHook(sessionHooks);
+      await onSessionStart('authenticated-but-unproven', {
         hook_event_name: 'SessionStart',
         source: 'startup',
         session_id: 'authenticated-but-unproven',
@@ -6033,8 +6042,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const handle = await exec.spawnClient.mock.results[0]?.value;
       if (!process || !handle) throw new Error('Expected the owned OS boundary handle');
       await process.emit({ type: 'system', subtype: 'init', session_id: 'native-source-release' });
-      const request = { onSessionHook: exec.emitSessionHook };
-      await request.onSessionHook('native-source-release', {
+      const onSessionStart = requireSessionStartHook(hooks);
+      await onSessionStart('native-source-release', {
         hook_event_name: 'SessionStart', session_id: 'native-source-release', source: 'resume',
       });
       let stopped = false;

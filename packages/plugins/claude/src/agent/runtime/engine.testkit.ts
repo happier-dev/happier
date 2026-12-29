@@ -371,15 +371,26 @@ export function createSdkExecFixture(options: Readonly<{
     async emitSessionHook(providerSessionId, payload) {
       const process = processes.at(-1);
       if (!process) throw new Error('Claude SDK process was not started');
-      const requestId = `session-hook-${++hookSequence}`;
+      // This is the initialize message the vendor received for this process.
+      const records = process.written as readonly Readonly<{
+        type?: string;
+        request?: { subtype?: string; hooks?: Record<string, readonly { hookCallbackIds: readonly string[] }[]> };
+      }>[];
+      const initialize = records.find(record => record?.type === 'control_request' && record.request?.subtype === 'initialize');
       const { tool_use_id: toolUseId, ...input } = payload;
-      await process.emit({ type: 'control_request', request_id: requestId, request: {
-        subtype: 'hook_callback', callback_id: 'happier-session-hook', tool_use_id: toolUseId,
-        input: { ...input, session_id: providerSessionId },
-      } });
-      await vi.waitFor(() => expect(process.written).toContainEqual(expect.objectContaining({
-        type: 'control_response', response: expect.objectContaining({ subtype: 'success', request_id: requestId }),
-      })));
+      const eventName = input.hook_event_name;
+      if (typeof eventName !== 'string') throw new Error('Claude hook event name is required');
+      const matchers = initialize?.request?.hooks?.[eventName] ?? [];
+      for (const callbackId of matchers.flatMap(matcher => matcher.hookCallbackIds)) {
+        const requestId = `session-hook-${++hookSequence}`;
+        await process.emit({ type: 'control_request', request_id: requestId, request: {
+          subtype: 'hook_callback', callback_id: callbackId, tool_use_id: toolUseId,
+          input: { ...input, session_id: providerSessionId },
+        } });
+        await vi.waitFor(() => expect(process.written).toContainEqual(expect.objectContaining({
+          type: 'control_response', response: expect.objectContaining({ subtype: 'success', request_id: requestId }),
+        })));
+      }
     },
     async exitWith(result) {
       await settlePendingExits(observedExit(result));
