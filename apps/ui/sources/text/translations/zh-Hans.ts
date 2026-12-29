@@ -8718,6 +8718,7 @@ export const zhHans: TranslationStructure = {
       requesterSessionCustodyUnavailable: "无法恢复此会话请求者的访问权限。请从原来的账户重新打开，或请机器管理员检查访问权限。",
       agentIsolationWorkspaceUnavailable: "请为此会话选择允许的工作区或路径，然后重试。",
       reviewedFormChanged: '未发送任何内容，因为询问之后表单发生了变化。智能体需要重新询问。',
+      browserSelectorAmbiguous: '有多个可见元素符合条件。你指的是哪一个？',
       browserFieldValueRejected: '页面未接受在该字段中输入的内容。',
       personHadControl: '当时由人控制，因此智能体已停止。请交还控制权，然后让它重试。',
       agentMustLookAgain: '智能体需要先重新查看页面，才能继续操作。请让它重试。',

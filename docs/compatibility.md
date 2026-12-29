@@ -14446,6 +14446,12 @@ no wire field or schema changes.
 
 ## Browser recording and diagnostics (unreleased 0.3)
 
+Browser automation V1 adds the bounded refusal reason `selector_ambiguous` for several
+visible locator matches. Matching daemon, collector, App and SDK result and timeline
+readers move together on the unreleased 0.3 line. Existing absence and value refusals
+remain valid. Requests, authority, persistence envelopes and the wire epoch stay the same.
+The released 0.2 frontier has no Browser automation error schema at this path.
+
 Failed Stop results now accept optional canonical `failureCause` and the actual
 invocation's `requestId` through the shared recording result factory, for Browser
 and Computer. The lifecycle owns capture-stop versus media-persistence phase and

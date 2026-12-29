@@ -1841,6 +1841,23 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         ['browser.automation.navigate', { payload: { url: 'https://mail.example.test/drafts' } }],
     ] as const;
 
+    it('refuses an ambiguous shared Browser field and only edits the visible match', async () => {
+        document.querySelector('form')!.insertAdjacentHTML('beforeend', `
+            <label id="production-row">Replicas <input id="production-replicas" value="1"></label>
+            <label>Replicas <input id="staging-replicas" value="3"></label>`);
+        const locator = 'role=textbox[name="Replicas"]';
+        const values = () => [value('#production-replicas'), value('#staging-replicas')];
+        const refused = await draft.fill(locator, '2');
+        expect(refused).toMatchObject({ ok: false, errorCode: 'selector_ambiguous',
+            error: t('errors.browserSelectorAmbiguous'), details: { errorCode: 'selector_ambiguous' } });
+        expect(draft.work.read()?.messages).toEqual([t('errors.browserSelectorAmbiguous')]);
+        expect(values()).toEqual(['1', '3']);
+
+        document.querySelector('#production-row')!.before(document.querySelector('#staging-replicas')!.closest('label')!);
+        expect(await draft.fill('#staging-replicas', '2')).toMatchObject({ ok: true });
+        expect(values()).toEqual(['1', '2']);
+    });
+
     it('says that the page did not accept a field\'s value, on the card and to Voice, without the value', async () => {
         const { heard, tool } = draft;
         const refused = '2026-02-31';

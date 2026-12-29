@@ -48,6 +48,9 @@ beforeEach(() => {
     // jsdom has no canvas/WebGL capability; the collector's platform probe should report that.
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     document.body.innerHTML = '<input id="field" class="field" aria-label="Title" value="before">';
+    // jsdom provides the DOM and style cascade, but the mounted field needs a rendered fragment.
+    vi.spyOn(document.querySelector('#field')!, 'getClientRects')
+        .mockReturnValue(Object.assign([new DOMRect(10, 10, 100, 25)], { item: (i: number) => i === 0 ? new DOMRect(10, 10, 100, 25) : null }));
 });
 afterEach(() => { runtimeWindow.__happierBrowserRuntime?.teardown(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 

@@ -109,18 +109,24 @@ export function readBrowserElementRole(element: BrowserLocatorElement): string {
   return implicit[tag] || tag;
 }
 
-/** The pointer verbs use the one rendered match and its first nonempty fragment. Serialized by both page runtimes. */
+/** Resolve an edit at the point of effect. Serialized by both page runtimes. */
 export function resolveBrowserPointerTarget<E extends Readonly<{
   getClientRects(): ArrayLike<Readonly<{ width: number; height: number }>>;
-}>>(elements: readonly E[], readVisibility: (element: E) => string): Readonly<{ element: E; fragmentIndex: number }> | null {
+}>>(elements: readonly E[], readVisibility: (element: E) => string, allowHidden: boolean):
+    | Readonly<{ element: E; fragmentIndex: number | null }>
+    | Readonly<{ errorCode: 'selector_ambiguous' | 'selector_not_found' }> {
   let target: Readonly<{ element: E; fragmentIndex: number }> | null = null;
   for (const element of elements) {
-    const fragmentIndex = Array.from(element.getClientRects()).findIndex(rect => rect.width > 0 && rect.height > 0);
-    if (fragmentIndex < 0 || readVisibility(element) !== 'visible') continue;
-    if (target) return null;
+    if (readVisibility(element) !== 'visible') continue;
+    const rects = element.getClientRects();
+    const fragmentIndex = Array.prototype.findIndex.call(rects, rect => rect.width > 0 && rect.height > 0);
+    if (fragmentIndex < 0) continue;
+    if (target) return { errorCode: 'selector_ambiguous' };
     target = { element, fragmentIndex };
   }
-  return target;
+  if (target) return target;
+  if (allowHidden && elements.length === 1) return { element: elements[0], fragmentIndex: null };
+  return { errorCode: 'selector_not_found' };
 }
 
 /** Browser-safe resolution shared by CDP expressions and the installed collector; each serializes the name and role readers beside it. */

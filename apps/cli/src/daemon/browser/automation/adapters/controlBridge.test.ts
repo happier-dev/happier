@@ -1909,9 +1909,9 @@ describe('control adapter automation transport bridge', () => {
 
   it.each([
     { targets: ['hidden', 'visible'], expected: { x: 60, y: 30 } },
-    { targets: ['hidden'], expected: null },
-    { targets: ['visible', 'duplicate'], expected: null },
-  ] as const)('taps only a single rendered text match ($targets)', async ({ targets, expected }) => {
+    { targets: ['hidden'], expected: null, errorCode: 'selector_not_found' },
+    { targets: ['visible', 'duplicate'], expected: null, errorCode: 'selector_ambiguous' },
+  ] as const)('taps only a single rendered text match ($targets)', async ({ targets, expected, errorCode }) => {
     const hidden = bridgeElement({ tagName: 'span', textContent: 'Continue', rect: { left: 0, top: 0, width: 0, height: 0 } });
     const visible = bridgeElement({ tagName: 'span', textContent: 'Continue', rect: { left: 50, top: 20, width: 100, height: 40 } });
     const matches = {
@@ -1933,7 +1933,7 @@ describe('control adapter automation transport bridge', () => {
       expect(result).toEqual({ ok: true });
       expect(input.find(call => call.params?.type === 'mousePressed')?.params).toMatchObject(expected);
     } else {
-      expect(result).toEqual({ ok: false, errorCode: 'selector_not_found' });
+      expect(result).toEqual({ ok: false, errorCode });
       expect(input).toEqual([]);
     }
   });

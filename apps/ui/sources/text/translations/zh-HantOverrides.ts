@@ -7830,6 +7830,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         pluginCodeUnreadableOpenSecurity: "你的獨立使用者無法存取外掛程式碼。請開啟此機器的「安全性」頁面，設定獨立使用者，然後重新啟動機器上的 Happier 並重試。",
         requesterSessionCustodyUnavailable: "無法還原此工作階段請求者的存取權限。請從原本的帳戶重新開啟，或請機器管理員檢查存取權限。",
         reviewedFormChanged: '未傳送任何內容，因為詢問之後表單發生了變化。代理需要重新詢問。',
+        browserSelectorAmbiguous: '有多個可見元素符合條件。你指的是哪一個？',
         browserFieldValueRejected: '頁面未接受在該欄位中輸入的內容。',
         personHadControl: '當時由人控制，因此代理已停止。請交還控制權，然後讓它重試。',
         agentMustLookAgain: '代理需要先重新查看頁面，才能繼續操作。請讓它重試。',

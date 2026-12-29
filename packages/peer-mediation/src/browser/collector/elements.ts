@@ -80,6 +80,13 @@ export function buildBrowserElementAtPointExpression(point: Readonly<{ x: number
   })()`;
 }
 
+const renderedTargetHandlers: ReadonlySet<string> = new Set([
+  'handleAutomationClick',
+  'handleAutomationType',
+  'handleAutomationFocus',
+  'handleAutomationPress',
+]);
+
 export const INJECTED_ELEMENTS_RUNTIME = `
   ${ELEMENT_DESCRIPTION_RUNTIME}
 
@@ -322,6 +329,12 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     return queryAutomationElements(payload)[0];
   }
 
+  function automationEditTarget(payload, allowHidden) {
+    return resolveBrowserPointerTarget(queryAutomationElements(payload), function (element) {
+      return window.getComputedStyle(element).visibility;
+    }, allowHidden);
+  }
+
   // Returns whether the event actually reached the page. The construction/dispatch failure used to
   // be swallowed here while the calling verb still posted 'ok: true, matched: true' — an agent told
   // a click succeeded when nothing was dispatched. The page's own reaction stays untrusted (a
@@ -346,22 +359,23 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function setAutomationValue(node, value, append) {
-    var nextText = String(value || '');
+  function setAutomationValue(node, value, append, locateReplacement) {
+    var readValue = function (element) {
+      return String(('value' in element ? element.value : element.textContent) || '');
+    };
+    var nextText = (append ? readValue(node) : '') + value;
     try {
-      if ('value' in node) {
-        var currentValue = append ? String(node.value || '') : '';
-        node.value = currentValue + nextText;
-      } else {
-        node.textContent = append ? String(node.textContent || '') + nextText : nextText;
-      }
-      // The assignment alone is not a successful 'type': a framework-controlled field only learns
-      // about it from these two events, so a refused dispatch is a failed verb, not a partial one.
+      if ('value' in node) node.value = nextText;
+      else node.textContent = nextText;
+      // The DOM may normalize the value. Verify what it accepted after the page handles the events.
+      var expected = readValue(node);
       var notified = dispatchAutomationEvent(node, 'input');
       notified = dispatchAutomationEvent(node, 'change') && notified;
-      return notified;
+      if (!notified) return 'runtime_unavailable';
+      var current = node.isConnected ? node : locateReplacement();
+      return current && readValue(current) === expected ? null : 'field_value_rejected';
     } catch (_error) {
-      return false;
+      return 'runtime_unavailable';
     }
   }
 
@@ -386,10 +400,6 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   }
 
   function handleAutomationClick(command, startedAt, node) {
-    if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
-      return;
-    }
     try {
       if (typeof node.focus === 'function') node.focus();
       var dispatched = dispatchAutomationEvent(node, 'mousedown');
@@ -408,19 +418,22 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function handleAutomationType(command, startedAt) {
-    var node = firstAutomationElement(command.payload || {});
-    if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
-      return;
-    }
+  function handleAutomationType(command, startedAt, node) {
     var payload = command.payload || {};
     var text = typeof payload.text === 'string' ? payload.text : String(payload.value || '');
-    var append = command.commandName !== 'setValue' && payload.append !== false;
+    var directEdit = command.commandName === 'setValue';
+    var append = !directEdit && payload.append !== false;
     try {
+      if (node.matches(':disabled') || node.readOnly) {
+        postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
+        return;
+      }
       if (typeof node.focus === 'function') node.focus();
-      if (!setAutomationValue(node, text, append)) {
-        postAutomationResult(command, startedAt, false, {}, 'runtime_unavailable');
+      var errorCode = setAutomationValue(node, text, append, function () {
+        return automationEditTarget(payload, directEdit).element;
+      });
+      if (errorCode) {
+        postAutomationResult(command, startedAt, false, {}, errorCode);
         return;
       }
       postAutomationResult(command, startedAt, true, {
@@ -590,12 +603,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function handleAutomationFocus(command, startedAt) {
-    var node = firstAutomationElement(command.payload || {});
-    if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
-      return;
-    }
+  function handleAutomationFocus(command, startedAt, node) {
     try {
       if (typeof node.focus !== 'function') {
         postAutomationResult(command, startedAt, false, {}, 'unsupported_action');
@@ -638,7 +646,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function handleAutomationPress(command, startedAt) {
+  function handleAutomationPress(command, startedAt, node) {
     var payload = command.payload || {};
     var key = String(payload.key || '');
     if (!key) {
@@ -647,11 +655,6 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
     // A locator is optional: with none, the key goes to whatever currently holds focus, which is
     // how a caller follows 'type' with Enter.
-    var node = payload.locator || payload.selector ? firstAutomationElement(payload) : null;
-    if ((payload.locator || payload.selector) && !node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
-      return;
-    }
     if (node && typeof node.focus === 'function') {
       try { node.focus(); } catch (_error) { /* page may refuse focus */ }
     }
@@ -747,10 +750,14 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     try {
       if (${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ action }) => isBrowserAutomationMutatingActionKind(action)).map(({ action }) => action))}.indexOf(message.commandName) !== -1) {
         var payload = message.payload || {};
-        var pointer = ${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ handler }) => handler === 'handleAutomationClick').map(({ action }) => action))}.indexOf(message.commandName) !== -1;
-        var node = pointer ? resolveBrowserPointerTarget(queryAutomationElements(payload), function (element) {
-          return window.getComputedStyle(element).visibility;
-        })?.element : firstAutomationElement(payload);
+        var visibleTarget = ${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ handler }) => renderedTargetHandlers.has(handler)).map(({ action }) => action))}.indexOf(message.commandName) !== -1;
+        var target = visibleTarget ? automationEditTarget(payload, message.commandName === 'setValue') : null;
+        if (target && target.errorCode
+            && (target.errorCode === 'selector_ambiguous' || message.commandName !== 'press' || payload.locator || payload.selector)) {
+          postAutomationResult(message, startedAt, false, {}, target.errorCode);
+          return;
+        }
+        var node = target ? target.element : firstAutomationElement(payload);
         var rect = node && rectFor(node);
         var activeTarget = rect && (${normalizeBrowserActiveTargetRect.toString()})(rect, { width: window.innerWidth, height: window.innerHeight });
         var targetLabel = node && (${readBrowserActiveTargetLabel.toString()})(node, 512);
@@ -765,7 +772,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function routeAutomationCommand(message, startedAt, node) {
     switch (message.commandName) {
-      ${INJECTED_PAGE_AUTOMATION_ACTIONS.map(({ action, handler }) => `case '${action}': ${handler}(message, startedAt${handler === 'handleAutomationClick' ? ', node' : ''}); break;`).join('\n      ')}
+      ${INJECTED_PAGE_AUTOMATION_ACTIONS.map(({ action, handler }) => `case '${action}': ${handler}(message, startedAt${renderedTargetHandlers.has(handler) ? ', node' : ''}); break;`).join('\n      ')}
       // Retained guest command alias; public admission uses queryElements.
       case 'locatorQuery':
         handleAutomationQuery(message, startedAt);

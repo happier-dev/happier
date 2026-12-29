@@ -63,7 +63,7 @@ it.skipIf(!executable)('activates buttons and submits forms with native keys whi
         expect(await execute('tap', { selector: 'text=Continue' })).toMatchObject({ status: 'succeeded' });
         expect(await evaluate('[window.hiddenTaps, window.visibleTaps]')).toEqual([0, 1]);
         await evaluate('document.querySelector("button[hidden]").hidden = false');
-        expect(await execute('tap', { selector: 'text=Continue' })).toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+        expect(await execute('tap', { selector: 'text=Continue' })).toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
         await evaluate('Array.from(document.querySelectorAll("button")).filter(node => node.textContent === "Continue").forEach(node => { node.hidden = true; })');
         expect(await execute('tap', { selector: 'text=Continue' })).toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
         expect(await evaluate('[window.hiddenTaps, window.visibleTaps]')).toEqual([0, 1]);

@@ -330,16 +330,16 @@ describe('injected automation command router', () => {
 
     it.each([
         { buttons: '<button hidden>Continue</button><button>Continue</button>', tapped: [1] },
-        { buttons: '<button hidden>Continue</button>', tapped: [] },
-        { buttons: '<button>Continue</button><button>Continue</button>', tapped: [] },
-    ])('taps only a single rendered text match: $buttons', ({ buttons, tapped }) => {
+        { buttons: '<button hidden>Continue</button>', tapped: [], errorCode: 'selector_not_found' },
+        { buttons: '<button>Continue</button><button>Continue</button>', tapped: [], errorCode: 'selector_ambiguous' },
+    ])('taps only a single rendered text match: $buttons', ({ buttons, tapped, errorCode }) => {
         document.body.innerHTML = buttons;
         const clicks: number[] = [];
         document.querySelectorAll('button').forEach((button, index) => {
             button.addEventListener('click', () => clicks.push(index));
         });
         expect(createHarness().run('tap', { locator: { kind: 'text', value: 'Continue' } }))
-            .toMatchObject(tapped.length ? { ok: true } : { ok: false, errorCode: 'selector_not_found' });
+            .toMatchObject(tapped.length ? { ok: true } : { ok: false, errorCode });
         expect(clicks).toEqual(tapped);
     });
 

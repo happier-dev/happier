@@ -791,6 +791,7 @@ describe('Action failure presentation', () => {
             { consumer: 'plugin action', errorCode: 'credential_unavailable', message: 'Sign in to the provider.',
                 remediation: { kind: 'retry' as const }, expected: `Sign in to the provider. ${t('errors.tryAgain')}` },
             { consumer: 'Account erasure', errorCode: 'action_forbidden', expected: t('errors.permissionDenied') },
+            { consumer: 'Browser locator matching multiple visible elements', errorCode: 'selector_ambiguous', expected: t('errors.browserSelectorAmbiguous') },
             { consumer: 'Browser form approval', errorCode: 'reviewed_form_changed', expected: t('errors.reviewedFormChanged') },
             { consumer: 'Review in a non-repository folder', errorCode: 'NOT_REPOSITORY',
                 expected: `${t('files.sourceControlOperations.preflightReasons.notRepository')} ${t('reviewWalkthrough.detail.chooseRepositoryFolder')}` },

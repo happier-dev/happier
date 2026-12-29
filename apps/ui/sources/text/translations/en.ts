@@ -9361,6 +9361,7 @@ const enErrors = {
   pluginCodeUnreadableOpenSecurity: "Plugin code isn’t available to your separate user. Open this Machine’s Security page and run separate-user setup, then restart Happier on the Machine and try again.",
   requesterSessionCustodyUnavailable: "This session’s requester access could not be restored. Reopen it from the original Account or ask a Machine manager to check access.",
   reviewedFormChanged: 'Nothing was sent, because the form changed after you were asked. The Agent has to ask again.',
+  browserSelectorAmbiguous: 'More than one visible element matches. Which one did you mean?',
   browserFieldValueRejected: 'The page didn’t accept what was entered in that field.',
   personHadControl: 'A person had control, so the Agent stopped. Hand control back, then ask it to try again.',
   agentMustLookAgain: 'The Agent has to look at the page again before it can act there. Ask it to try again.',

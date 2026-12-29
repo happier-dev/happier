@@ -668,6 +668,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return resolveReasonCopy({ kind: 'browserFrame', reasonCode: code }).body;
     }
     if (code === 'reviewed_form_changed') return t('errors.reviewedFormChanged');
+    if (code === 'selector_ambiguous') return t('errors.browserSelectorAmbiguous');
     if (code === 'field_value_rejected') return t('errors.browserFieldValueRejected');
     if (code === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) {
         return [t('files.sourceControlOperations.preflightReasons.notRepository'), t('reviewWalkthrough.detail.chooseRepositoryFolder')].join(' ');

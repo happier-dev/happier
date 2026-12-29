@@ -9308,6 +9308,7 @@ localTailscale: {
       requesterSessionCustodyUnavailable: "このセッションの要求者のアクセスを復元できませんでした。元のアカウントから開き直すか、マシンの管理者にアクセスの確認を依頼してください。",
       agentIsolationWorkspaceUnavailable: "このセッションで使用できるワークスペースまたはパスを選んで、再試行してください。",
       reviewedFormChanged: '確認の後にフォームが変わったため、何も送信されませんでした。エージェントがもう一度確認する必要があります。',
+      browserSelectorAmbiguous: '一致する表示中の要素が複数あります。どの要素ですか？',
       browserFieldValueRejected: 'ページは、そのフィールドへの入力を受け付けませんでした。',
       personHadControl: '人が操作していたため、エージェントは停止しました。操作を戻してから、もう一度試すよう依頼してください。',
       agentMustLookAgain: 'エージェントは、操作の前にページをもう一度確認する必要があります。もう一度試すよう依頼してください。',

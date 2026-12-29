@@ -85,7 +85,7 @@ const cancelled = { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancell
 const takenOver = { ok: false, errorCode: 'human_interrupted', error: 'human_interrupted' } as const;
 /** The page was not clicked. Any other failure may have followed a click, so it is never reported as "not sent". */
 const NOT_CLICKED: ReadonlySet<string> = new Set([
-    'policy_denied', 'selector_not_found', 'stale_navigation', 'permission_denied', 'access_denied', 'target_unavailable',
+    'policy_denied', 'selector_ambiguous', 'selector_not_found', 'stale_navigation', 'permission_denied', 'access_denied', 'target_unavailable',
     'invalid_parameters', 'unsupported_action', 'action_disabled', 'view_closed', 'human_interrupted',
 ]);
 /** Voice asked to send with something that sends no form, such as a link. The words are for Voice; the card has no draft to describe. */
@@ -572,8 +572,10 @@ export function createVoiceBrowserWork(host: Readonly<{
                 patch({ steps: state.steps.filter(entry => entry !== shown) });
                 return ask({ proposal: { locator: stopped.locator }, call: input.call, formReviewId: stopped.formReviewId }, stopped.form, false, 'reply');
             }
-            update({ ...running, status: result.ok ? 'done' : 'failed' }, !result.ok && input.isWanted() ? { messages: describeFailure(result) } : {});
-            return result;
+            const messages = !result.ok && input.isWanted() ? describeFailure(result) : [];
+            update({ ...running, status: result.ok ? 'done' : 'failed' }, messages.length ? { messages } : {});
+            return !result.ok && result.errorCode === 'selector_ambiguous' && messages[0]
+                ? { ...result, error: messages[0] } : result;
         },
         async reviewSubmit(input: Readonly<{ selection: VoiceVisualSelection; signal?: AbortSignal }> & Submit): Promise<VoiceBrowserActionResult> {
             if (!await mayProceed(input.signal)) return cancelled;

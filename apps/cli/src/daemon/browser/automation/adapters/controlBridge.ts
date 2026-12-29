@@ -112,41 +112,63 @@ function waitForLocatorExpression(selector: string | ParsedLocator, condition: u
   return `(${synthesizeBrowserWaitMatcher()})(${elementExpression}, ${JSON.stringify(condition)})`;
 }
 
-// Resolves a selector to a rendered fragment's center + focuses it (so keyboard verbs target it).
-// Returns null when the selector is invalid/absent. Read+focus only; never carries field values.
-function elementCenterExpression(selector: string | ParsedLocator, prepareInput: boolean, requireFocus: boolean, pointer: boolean): string {
-  const locator = parseLocator(selector);
+function locatorTargetExpression(locator: ParsedLocator, allowHidden: boolean): string {
+  return `(${resolveBrowserPointerTarget.toString()})(
+    ${synthesizeLocatorElementsExpression(locator)}, el => getComputedStyle(el).visibility, ${allowHidden})`;
+}
+
+function activeTargetExpression(locator: ParsedLocator): string {
   const locatorLabel = locator.strategy === 'role' ? locator.name : locator.strategy === 'text' ? locator.text : undefined;
+  return `
+    const w = typeof innerWidth === 'number' ? innerWidth : 0;
+    const h = typeof innerHeight === 'number' ? innerHeight : 0;
+    const rect = (${normalizeBrowserActiveTargetRect.toString()})({ x: r.left, y: r.top, width: r.width, height: r.height }, { width: w, height: h });
+    const label = (${readBrowserActiveTargetLabel.toString()})(el, 512, ${JSON.stringify(locatorLabel ?? '')});
+    const activeTarget = rect ? { ...rect, ...(label ? { label } : {}) } : undefined;`;
+}
+
+// Resolves a selector to a rendered fragment's center + focuses it (so keyboard verbs target it).
+// Returns a refusal before focus when the edit locator is ambiguous. Never carries field values.
+function elementCenterExpression(selector: string | ParsedLocator, prepareInput: boolean, requireFocus: boolean, visible: boolean): string {
+  const locator = parseLocator(selector);
   return `(() => {
-    ${pointer ? `const target = (${resolveBrowserPointerTarget.toString()})(
-      ${synthesizeLocatorElementsExpression(locator)}, el => getComputedStyle(el).visibility);
-    const el = target?.element;` : `const el = ${synthesizeLocatorElementExpression(locator)};`}
+    ${visible ? `const target = ${locatorTargetExpression(locator, false)};
+    if ('errorCode' in target) return target;
+    const el = target.element;` : `const el = ${synthesizeLocatorElementExpression(locator)};`}
     if (!el) return null;
     ${prepareInput ? "el.scrollIntoView({ block: 'center', inline: 'center' });" : ''}
     const r = el.getBoundingClientRect();
     // An inline element can wrap: its union rectangle's center may hit empty
     // space between lines. Pointer input belongs inside an actual fragment.
-    const pointRect = ${pointer ? 'el.getClientRects()[target.fragmentIndex]' : 'el.getClientRects()[0] ?? r'};
+    const pointRect = ${visible ? 'el.getClientRects()[target.fragmentIndex]' : 'el.getClientRects()[0] ?? r'};
     if (!pointRect) return null;
     ${prepareInput ? "if (typeof el.focus === 'function') { try { el.focus(); } catch {} }" : ''}
     ${requireFocus ? 'if (document.activeElement !== el) return null;' : ''}
-    const w = typeof innerWidth === 'number' ? innerWidth : 0;
-    const h = typeof innerHeight === 'number' ? innerHeight : 0;
-    const activeTarget = (${normalizeBrowserActiveTargetRect.toString()})({ x: r.left, y: r.top, width: r.width, height: r.height }, { width: w, height: h });
-    const label = (${readBrowserActiveTargetLabel.toString()})(el, 512, ${JSON.stringify(locatorLabel ?? '')});
-    return { x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2,
-      ...(activeTarget ? { activeTarget: { ...activeTarget, ...(label ? { label } : {}) } } : {}) };
+    ${activeTargetExpression(locator)}
+    return { x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2, activeTarget };
   })()`;
 }
 
-function setValueExpression(selector: string | ParsedLocator, value: string): string {
+function fieldEditExpression(selector: string | ParsedLocator, value: string, action: 'setValue' | 'select'): string {
+  const locator = parseLocator(selector);
   return `(() => {
-    const locate = () => ${synthesizeLocatorElementExpression(parseLocator(selector))};
-    const isField = el => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
-    const el = locate();
-    if (!el) return 'selector_not_found';
-    if (!isField(el) || el.readOnly || el.matches(':disabled')) return 'field_value_rejected';
+    const locate = () => ${locatorTargetExpression(locator, true)};
+    const target = locate();
+    if ('errorCode' in target) return { result: target.errorCode };
+    const el = target.element;
+    const r = el.getBoundingClientRect();
+    ${activeTargetExpression(locator)}
     const value = ${JSON.stringify(value)};
+    const result = (() => {
+      ${action === 'setValue' ? setValueBody : selectOptionBody}
+    })();
+    return { result, activeTarget };
+  })()`;
+}
+
+const setValueBody = `
+    const isField = el => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+    if (!isField(el) || el.readOnly || el.matches(':disabled')) return 'field_value_rejected';
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
     const copy = el.cloneNode(false);
@@ -163,18 +185,12 @@ function setValueExpression(selector: string | ParsedLocator, value: string): st
     setter.call(el, expected);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    const current = el.isConnected ? el : locate();
+    const current = el.isConnected ? el : locate().element;
     return isField(current) && current.value === expected ? true : 'field_value_rejected';
-  })()`;
-}
+`;
 
-function selectOptionExpression(selector: string | ParsedLocator, value: string): string {
-  return `(() => {
-    const locate = () => ${synthesizeLocatorElementExpression(parseLocator(selector))};
-    const el = locate();
-    if (!el) return 'selector_not_found';
+const selectOptionBody = `
     if (!(el instanceof HTMLSelectElement) || el.matches(':disabled')) return 'field_value_rejected';
-    const value = ${JSON.stringify(value)};
     const matches = option => option.value === value && !option.disabled && !option.closest('optgroup[disabled]');
     // Several options can share a value; one of them that is chosen already stays.
     if (el.selectedOptions.length === 1 && matches(el.selectedOptions[0])) return true;
@@ -184,11 +200,10 @@ function selectOptionExpression(selector: string | ParsedLocator, value: string)
     el.selectedIndex = index;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    const current = el.isConnected ? el : locate();
+    const current = el.isConnected ? el : locate().element;
     return current instanceof HTMLSelectElement && current.selectedOptions.length === 1 && current.value === value
       ? true : 'field_value_rejected';
-  })()`;
-}
+`;
 
 function readPoint(value: unknown): BrowserCdpInputPoint | null {
   const r = record(value);
@@ -857,11 +872,22 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       return result;
     };
 
-    const targetPoint = async (locator: string | ParsedLocator = selector, prepareInput = true, requireFocus = false, pointer = false) => {
-      const value = evaluateValue(await readAndCheck(elementCenterExpression(locator, prepareInput, requireFocus, pointer), prepareInput));
+    const publishActiveTarget = (value: unknown) => {
       const target = BrowserActiveTargetV1Schema.safeParse(record(value)?.activeTarget);
       if (target.success) command.onActiveTarget?.(target.data);
-      return readPoint(value);
+    };
+
+    const resolveTargetPoint = async (locator: string | ParsedLocator, prepareInput: boolean, requireFocus = false, visible = false) => {
+      const value = evaluateValue(await readAndCheck(elementCenterExpression(locator, prepareInput, requireFocus, visible), prepareInput));
+      const point = readPoint(value);
+      if (!point) return { ok: false, errorCode: record(value)?.errorCode === 'selector_ambiguous'
+        ? 'selector_ambiguous' : 'selector_not_found' } as const;
+      publishActiveTarget(value);
+      return { ok: true, point } as const;
+    };
+    const targetPoint = async (locator: string | ParsedLocator = selector, prepareInput = true) => {
+      const target = await resolveTargetPoint(locator, prepareInput);
+      return target.ok ? target.point : null;
     };
 
     const reviewsForms = command.payload.reviewForm === true;
@@ -896,8 +922,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const clickAtSelector = async (): Promise<BrowserAutomationCdpInputResult> => {
       const hasCoordinates = command.payload.x !== undefined || command.payload.y !== undefined;
       if (!selector && !hasCoordinates) return { ok: false, errorCode: 'unsupported_action' };
-      const point = hasCoordinates ? readPoint(command.payload)
-        : await targetPoint(selector, true, false, true);
+      const target = hasCoordinates ? null : await resolveTargetPoint(selector, true, false, true);
+      if (target && !target.ok) return target;
+      const point = target?.point ?? readPoint(command.payload);
       if (!point) return { ok: false, errorCode: 'selector_not_found' };
       const mask = cdpModifiers(command.payload.modifiers);
       if (mask === null) return { ok: false, errorCode: 'unsupported_action' };
@@ -962,27 +989,28 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         }
         case 'focus': {
           if (!selector) return { ok: false, errorCode: 'unsupported_action' };
-          const point = await targetPoint(selector, true, true);
-          if (!point) return { ok: false, errorCode: 'selector_not_found' };
-          return { ok: true };
+          const target = await resolveTargetPoint(selector, true, true, true);
+          return target.ok ? { ok: true } : target;
         }
         case 'type': {
           // Optionally focus a target selector first, then insert text at the focused element.
-          const point = selector ? await targetPoint(selector, true, true) : null;
-          if (selector && !point) return { ok: false, errorCode: 'selector_not_found' };
+          const target = selector ? await resolveTargetPoint(selector, true, true, true) : null;
+          if (target && !target.ok) return target;
           const text = typeof command.payload.text === 'string' ? command.payload.text : '';
-          await send('Input.insertText', { text }, point ?? undefined);
+          await send('Input.insertText', { text }, target?.point);
           return { ok: true };
         }
         case 'setValue':
         case 'select': {
           if (!selector) return { ok: false, errorCode: 'unsupported_action' };
-          await targetPoint(selector, false);
           const value = typeof command.payload.value === 'string' ? command.payload.value : '';
-          const expression = command.actionKind === 'setValue' ? setValueExpression : selectOptionExpression;
-          const result = evaluateValue(await read(expression(selector, value), true));
+          const outcome = record(evaluateValue(await read(fieldEditExpression(selector, value, command.actionKind), true)));
+          publishActiveTarget(outcome);
+          const result = outcome?.result;
           if (result === true) return { ok: true };
-          if (result === 'selector_not_found' || result === 'field_value_rejected') return { ok: false, errorCode: result };
+          if (result === 'selector_ambiguous' || result === 'selector_not_found' || result === 'field_value_rejected') {
+            return { ok: false, errorCode: result };
+          }
           return { ok: false, errorCode: 'runtime_unavailable' };
         }
         case 'upload': {
@@ -1047,7 +1075,10 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           return { ok: true };
         }
         case 'press': {
-          if (selector && !await targetPoint(selector, true, true)) return { ok: false, errorCode: 'selector_not_found' };
+          if (selector) {
+            const target = await resolveTargetPoint(selector, true, true, true);
+            if (!target.ok) return target;
+          }
           const key = typeof command.payload.key === 'string' ? command.payload.key : '';
           if (!key) return { ok: false, errorCode: 'unsupported_action' };
           const mask = cdpModifiers(command.payload.modifiers);

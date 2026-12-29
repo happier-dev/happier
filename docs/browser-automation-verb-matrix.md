@@ -297,12 +297,15 @@ certification.
 In development source, injected and managed engines share the Protocol locator parser and
 page resolver. `selector` and string `locator` inputs accept CSS, `role=`, `text=` and test-id
 locators; retained structured locators normalize at that same boundary. Field contents never
-select the target. Queries return every match. A locator-based click or tap requires one rendered
-match. Managed pointer input uses a nonempty fragment of that match. `setValue` replaces existing
-content, while `type`
-appends by default. Managed keyboard input establishes focus before dispatch and refuses a missing or
-unfocusable target. Injected uploads attach the complete admitted file set or return a typed
-refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.
+select the target. Queries return every match. Locator-based click, tap, type, focus, press,
+`setValue` and managed `select` use the unique visible, rendered match. Several visible matches
+return `selector_ambiguous` before input or focus. Voice asks the person which element they meant.
+If none are visible, direct edits (`setValue` and managed `select`) can use a sole overall match,
+including a native select hidden behind a styled dropdown. Otherwise the result is `selector_not_found`.
+Managed pointer input uses a nonempty fragment of the match. `setValue` replaces existing content,
+while `type` appends by default. Managed keyboard input establishes focus before dispatch and
+refuses an unfocusable target. Uploads can target hidden file inputs. Injected uploads attach the
+complete admitted file set or return a typed refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.
 With a `text_changed` condition, the page compares the selected element's current text revision
 with `since` and returns the new text and revision. Omit `since` to read the baseline. The Action
 redacts the returned text and passes the revision through. Voice reports changes in the redacted text.
