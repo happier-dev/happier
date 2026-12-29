@@ -212,6 +212,8 @@ export function createCompleteWorkflowDefinitionFixture(): WorkflowDefinitionV1 
     return createWorkflowDefinitionFixture({
         purpose: 'test',
         pathPatterns: ['src/**/*.ts', 'tests/**/*.ts'],
+        pullRequests: { status: false, comment: 'off' },
+        automaticLocatorRepair: false,
         inputs: [{ name: 'revision', valueType: 'string', required: false, default: 'next' }],
         defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
         roles: [{ roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Check the change'), runsAs: { kind: 'session' } }],
