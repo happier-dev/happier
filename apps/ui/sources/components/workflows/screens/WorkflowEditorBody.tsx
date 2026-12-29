@@ -570,6 +570,7 @@ export type WorkflowEditorBodyProps = Readonly<{
     /** This workflow's saved reference, which a Run a workflow step cannot call. */
     currentWorkflowRef?: string | null;
     repositoryWorkflowRef?: string;
+    repositoryBranch?: string | null;
     pinWorkflowId?: string;
     testIDPrefix?: string;
 }>;
@@ -1597,9 +1598,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         { ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }), demanded: latestRunDemanded });
     const savedRuns = props.currentWorkflowRef ? latestRunSummary.summaries?.get(props.currentWorkflowRef) : undefined;
     const includeRepositoryRun = React.useCallback(({ summary }: WorkflowRunListRow) => {
-        return summary?.sourceWorkflow === props.repositoryWorkflowRef && summary?.where?.machineId === repositoryMachineId
-            && summary?.where?.workspaceRefId === repositoryWorkspaceId;
-    }, [props.repositoryWorkflowRef, repositoryMachineId, repositoryWorkspaceId]);
+        const source = summary?.sourceWorkflow;
+        const workspace = source?.checkout?.workspace;
+        const machineId = workspace?.kind === 'managed' ? workspace.controller.machineId : workspace?.machineId;
+        return source?.workflow === props.repositoryWorkflowRef && props.repositoryBranch !== undefined
+            && source?.branch === props.repositoryBranch && workspace?.workspaceId === repositoryWorkspaceId
+            && machineId === repositoryMachineId;
+    }, [props.repositoryWorkflowRef, props.repositoryBranch, repositoryMachineId, repositoryWorkspaceId]);
     const repositoryWindow = useWorkflowRunWindow(repositoryMachineId === undefined ? 'all' : `machine-history:${repositoryMachineId}`, {
         ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
         enabled: repositorySource, demanded: latestRunObserved, includeRow: includeRepositoryRun,

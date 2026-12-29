@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { QualifiedProjectKeyV1Schema, WorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 
 export type WorkflowDefinitionRefV1 =
   | Readonly<{ kind: 'artifact'; artifactId: string }>
@@ -19,6 +20,33 @@ const repositoryWorkflowPath = String.raw`\.happier/workflows/[^/\\:\x00-\x1f]+\
 export const WorkflowRepositoryPathV1Schema = lazyZodSchema(() => z.string().check(z.regex(new RegExp(`^${repositoryWorkflowPath}`, 'u'))));
 export const WorkflowRepositoryRefV1Schema = lazyZodSchema(() => z.string().check(z.regex(new RegExp(`^${REPOSITORY_REF_PREFIX}${repositoryWorkflowPath}`, 'u'))));
 export const WorkflowRepositoryDigestV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$(?![\s\S])/u)));
+
+export const WorkflowRepositorySourceLocationV1Schema = lazyZodSchema(() => z.strictObject({
+  // Null records detached HEAD. Absence preserves older or unavailable observations.
+  branch: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+  checkout: z.optional(z.strictObject({
+    projectKey: QualifiedProjectKeyV1Schema.shape.projectKey,
+    workspace: WorkspaceAddressV2Schema,
+  })),
+}));
+
+export const WorkflowAcceptedRepositorySourceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('repo'),
+  workflow: WorkflowRepositoryRefV1Schema,
+  digest: WorkflowRepositoryDigestV1Schema,
+  ...WorkflowRepositorySourceLocationV1Schema.shape,
+}));
+export type WorkflowAcceptedRepositorySourceV1 = z.infer<typeof WorkflowAcceptedRepositorySourceV1Schema>;
+
+export const WorkflowListedRepositorySourceV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.omit(WorkflowAcceptedRepositorySourceV1Schema, { kind: true }).shape,
+  path: WorkflowRepositoryPathV1Schema,
+}));
+
+export function projectWorkflowListedRepositorySourceV1({ kind: _kind, ...source }: WorkflowAcceptedRepositorySourceV1) {
+  const ref = parseWorkflowDefinitionRefV1(source.workflow);
+  if (ref?.kind === 'repo') return { ...source, path: ref.path };
+}
 
 const ArtifactIdSchema = lazyZodSchema(() => z.string().check(z.uuid()));
 const BuiltinIdSchema = lazyZodSchema(() => z.string().check(z.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$(?![\s\S])/u)));

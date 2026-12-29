@@ -74,7 +74,7 @@ import type { WorkflowAcceptedWorkspaceTargetPreparation, WorkflowWorkspaceProgr
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
-import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import { formatWorkflowDefinitionRefV1, projectWorkflowListedRepositorySourceV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1,
@@ -1618,7 +1618,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       definition = resolved.definition;
       definitionValidation = { valid: true, normalizedDefinition: definition, issues: [], targetValidation: 'not_requested' };
       metadata = resolved.metadata;
-      source = { kind: 'repo', workflow: resolved.workflow, digest: resolved.digest };
+      source = resolved.acceptedSource;
     } else {
       const resolved = await resolveWorkflowDefinitionRefV1(inputSource.workflow, {
         readPluginWorkflows: deps.readPluginWorkflows,
@@ -4843,7 +4843,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 if (underSessionIds !== null) matchesUnder ||= targetSessionIds.some(id => underSessionIds.has(id));
                 startedBy = accepted.startedBy;
                 sourceSavedBy = readWorkflowRunSourceSavedByV1(accepted) ?? undefined;
-                if (accepted.source.kind === 'repo') sourceWorkflow = accepted.source.workflow;
+                if (accepted.source.kind === 'repo') sourceWorkflow = projectWorkflowListedRepositorySourceV1(accepted.source);
                 const workspaceTarget = accepted.workspaceTarget;
                 where = workspaceTarget ? { machineId: workspaceTarget.project.machineId, directory: workspaceTarget.project.directory,
                   ...(workspaceTarget.sessionPlacement === undefined ? {} : { sessionPlacement: workspaceTarget.sessionPlacement }),

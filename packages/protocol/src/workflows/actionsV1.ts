@@ -113,7 +113,8 @@ import { WorkflowCaptureActionRequestV1Schema, WorkflowCaptureActionResultV1Sche
 export type { WorkflowDefinitionCaptureRequestV1, WorkflowDefinitionCaptureResultV1,
   WorkflowReviewCaptureRequestV1, WorkflowReviewCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
 import { WorkflowDocumentAuthoredDetailsV1Schema, WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
-import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema, parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
+import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema,
+  WorkflowRepositoryRefV1Schema, WorkflowRepositorySourceLocationV1Schema, parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowPluginSourceV1Schema } from './workflowPluginSourceContractV1.js';
 import { ProjectWorkflowTrustValueV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { DiscussionAddressV1Schema, DiscussionMessageIdSchema } from '../discussions/references.js';
@@ -1004,6 +1005,7 @@ export const WorkflowDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strict
 export const WorkflowDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema, definition: WorkflowDefinitionV1Schema, editability: z.optional(WorkflowDefinitionEditabilityV1Schema), destinations: zMini.optional(WorkflowDestinationsV1Schema), metadata: WorkflowDefinitionMetadataV1Schema, access: ArtifactCallerAccessV1Schema, savedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema), savedAt: z.optional(z.number().check(z.int(), z.nonnegative())) }));
 export const WorkflowRepositoryDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ workflow: WorkflowRepositoryRefV1Schema }));
 export const WorkflowRepositoryDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ ...workflowRepositoryReceiptFields(),
+  ...WorkflowRepositorySourceLocationV1Schema.shape,
   document: WorkflowDocumentV1Schema, yaml: z.string(), editability: z.optional(WorkflowDefinitionEditabilityV1Schema) }));
 export const WorkflowDefinitionGetActionRequestV1Schema = lazyZodSchema(() => z.union([WorkflowDefinitionGetRequestV1Schema, WorkflowRepositoryDefinitionGetRequestV1Schema]));
 export const WorkflowDefinitionGetActionResultV1Schema = lazyZodSchema(() => z.union([WorkflowDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionGetResultV1Schema]));

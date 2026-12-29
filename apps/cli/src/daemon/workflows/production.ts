@@ -3141,7 +3141,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               ? { ...workspace.workspaceTarget, expectedHeadSha }
               : workspace.workspaceTarget,
             authorization: { principal: { kind: 'host' } },
-            source: source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow, digest: source.digest }
+            source: source.kind === 'repo' ? source.acceptedSource
               : source.kind === 'catalog' ? { kind: 'catalog', ref: source.ref, version: source.version }
               : { kind: 'automation', automationId: claim.automationId,
                 ...(source.kind === 'saved' ? { definitionId: source.definitionId, revision: source.revision,

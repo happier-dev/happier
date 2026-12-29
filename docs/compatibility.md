@@ -14652,6 +14652,13 @@ Earlier strict decision readers reject this optional field. Voice requires the
 updated reader for withdrawal on those routes, since retrying with ordinary
 cancel could stop a recorded approval.
 
+In unreleased 0.3, the repository Workflow reader can include the source
+checkout and its branch. Run acceptance keeps these facts with the file
+digest in the existing Account-mode envelope. Full `workflow.run.list` rows
+project `sourceWorkflow` as an object, so the App and Action host update
+together. Older retained Runs still project the file and digest. An omitted
+branch is unknown, while `null` records detached HEAD.
+
 In unreleased 0.3, a Workflow Step result reference may require its complete
 value in the rendered prompt with `preserveInPrompt`. The materializer returns
 the existing `workflow_input_too_large` result when that context cannot fit.

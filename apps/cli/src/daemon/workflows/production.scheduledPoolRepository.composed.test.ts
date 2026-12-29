@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountSettingsSchema, admitAgentStartV1, AutomationRunCauseSchema, AutomationTriggerIdSchema, createActionExecutor,
   DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, deriveAutomationOccurrenceKeyV1, FeaturesResponseSchema,
   WorkspaceRefV1Schema } from '@happier-dev/protocol';
-import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { WorkflowRunAcceptedContentV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import axios from 'axios';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -103,6 +104,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
   const checkout = WorkspaceRefV1Schema.parse({ v: 1, id: 'guest-checkout', serverId: homeId, machineId,
     rootPath: forge.sourceRepositoryPath, createdAtMs: 1 });
   const { projectKey } = projectWorkspaceRefV1(checkout);
+  const sourceCheckout = { projectKey, workspace: workspaceAddressFromRefV2(checkout) };
   const trustProject = { serverId: homeId, projectId: projectKey };
   const trust = createProjectSetupTrustClient({ credentials, serverHttpBaseUrl: home.url });
   if (input.checkoutWorkflow) {
@@ -122,7 +124,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     createRepositoryWorkflowDefinitions({
       context: { surface: author === 'agent' ? 'agent' : 'cli',
         authority: author === 'present_user' ? 'present_user' : 'account_automation' },
-      project: trustProject, rootPath: checkout.rootPath, trust,
+      project: trustProject, rootPath: checkout.rootPath, trust, checkout: sourceCheckout,
       executeFilesystem: ({ actionId, input, context }) => executeConfiguredFilesystemEffect({
         workingDirectory: checkout.rootPath, accessPolicy: { kind: 'restrictedRoots', roots: [checkout.rootPath] },
       }, { actionId, input }, context.signal),
@@ -228,8 +230,8 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
           ] },
         } }) });
       const envelope = storage.acceptedEnvelope();
-      const accepted = envelope ? JSON.parse(envelope) as { v: { content: { workspaceTarget: { project: { directory: string }; projectFiles?: unknown } } } } : undefined;
-      return { outcome, rows: storage.rows(), target: accepted?.v.content.workspaceTarget };
+      const accepted = envelope ? WorkflowRunAcceptedContentV1Schema.parse(JSON.parse(envelope).v.content) : undefined;
+      return { outcome, rows: storage.rows(), target: accepted?.workspaceTarget, source: accepted?.source };
     } finally { await requester.dispose(); }
   } };
 }
@@ -249,6 +251,8 @@ describe.skipIf(process.platform === 'win32')('a schedule that reads the Workflo
     const first = await computer.tick(1_000);
     expect(first.outcome).toMatchObject({ state: 'succeeded' });
     expect(first.target?.project.directory).toBe(computer.checkout.rootPath);
+    expect(first.source).toEqual({ kind: 'repo', workflow, digest: authored.digest, branch,
+      checkout: { projectKey: projectWorkspaceRefV1(computer.checkout).projectKey, workspace: workspaceAddressFromRefV2(computer.checkout) } });
     await expect(readFile(marker, 'utf8')).resolves.toBe('person');
 
     const changed = await computer.edit('agent', authored.digest, 'agent');

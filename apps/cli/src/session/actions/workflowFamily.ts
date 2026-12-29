@@ -11,7 +11,6 @@ import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, r
 import { bindPressedRestrictedStartToCredentials, readPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
@@ -672,7 +671,8 @@ export function createCliWorkflowFamily(
           }) ?? null,
         });
       };
-      const openRepository = async (target: Parameters<typeof admitProject>[0]['projectTarget'], workspaceRef: WorkspaceRefV1 | undefined,
+      const openRepository = async (target: Parameters<typeof admitProject>[0]['projectTarget'],
+        { workspaceRef, workspaceSource }: Extract<Awaited<ReturnType<typeof admitProject>>, { ok: true }>,
         caller: ActionExecutorContext, ingress?: WorkflowIngressContextV1) => {
         if (!workspaceRef || getPathRemainderWithinBase(target.directory, workspaceRef.rootPath) === null) {
           throw Object.assign(new Error('workspace_unavailable'), { code: 'target_unavailable' });
@@ -693,7 +693,8 @@ export function createCliWorkflowFamily(
           effectActionId: args.actionId, signal: caller.signal,
         });
         return createRepositoryWorkflowDefinitions({ context: caller, project: { serverId, projectId: projectKey },
-          rootPath: workspaceRef.rootPath, ...(workspace?.kind === 'managed' ? { workspace } : {}), trust,
+          rootPath: workspaceRef.rootPath, ...(workspace.kind === 'managed' ? { workspace } : {}), trust,
+          checkout: { projectKey, workspace }, workspaceSource,
           executeFilesystem: host.executeFilesystem, ingress });
       };
       const openAddressedRepository = async (caller: ActionExecutorContext, ingress?: WorkflowIngressContextV1) => {
@@ -704,7 +705,7 @@ export function createCliWorkflowFamily(
         }
         const admitted = await admitProject({ projectTarget: target.project, accountId, signal: caller.signal });
         if (!admitted.ok) throw Object.assign(new Error(admitted.code), { code: 'target_unavailable', details: { reason: admitted.code } });
-        return openRepository(target.project, admitted.workspaceRef, caller, ingress);
+        return openRepository(target.project, admitted, caller, ingress);
       };
       // One executor serves one authorized request. All restored descriptors in
       // that request share the exact same admitted Project source.
@@ -1093,7 +1094,7 @@ export function createCliWorkflowFamily(
             const admitted = await admitProject(input);
             if (!admitted.ok) return admitted;
             const openRepositoryForRun = (ingress?: WorkflowIngressContextV1) =>
-              openRepository(input.projectTarget, admitted.workspaceRef, args.context, ingress);
+              openRepository(input.projectTarget, admitted, args.context, ingress);
             return { ok: true, prepareWorkspace: admitted.prepare, openRepository: openRepositoryForRun,
               ...(admitted.workspaceRef ? { checkoutRootPath: admitted.workspaceRef.rootPath } : {}) };
           },

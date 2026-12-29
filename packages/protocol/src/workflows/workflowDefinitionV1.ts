@@ -54,7 +54,7 @@ import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleOverridesV1Schema } from './workflowRoleOverridesV1.js';
 export { WorkflowRoleOverridesV1Schema, type WorkflowRoleOverridesV1 } from './workflowRoleOverridesV1.js';
 import { ResolvedRoleV1Schema, RoleEngineUnavailableDisplayV1Schema } from '../prompts/roles/rolesV1.js';
-import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
+import { WorkflowAcceptedRepositorySourceV1Schema, WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
 import { ARTIFACT_EXCERPT_MAX_CHARS_V1 } from '../artifacts/artifactExcerptV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -510,7 +510,7 @@ export const WorkflowAcceptedInlineSourceV1Schema = lazyZodSchema(() => z.strict
 
 export const WorkflowAcceptedDirectSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   WorkflowAcceptedInlineSourceV1Schema,
-  z.strictObject({ kind: z.literal('repo'), workflow: WorkflowRepositoryRefV1Schema, digest: WorkflowRepositoryDigestV1Schema }),
+  WorkflowAcceptedRepositorySourceV1Schema,
   z.strictObject({
     kind: z.literal('saved'),
     definitionId: WorkflowDefinitionIdV1Schema,

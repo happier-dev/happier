@@ -1,6 +1,6 @@
 import type { WorkflowTriggerEventIdentityV1 } from './workflowReferenceV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
-import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
+import { parseWorkflowDefinitionRefV1, type WorkflowAcceptedRepositorySourceV1 } from './workflowDefinitionRefV1.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
 import type { WorkflowPluginSourceReaderV1, WorkflowPluginSourceV1 } from './workflowPluginSourceContractV1.js';
 import type { WorkflowRepositoryDefinitionGetResultV1 } from './actionsV1.js';
@@ -13,12 +13,14 @@ export type WorkflowResolvedDefinitionRefV1<TArtifact extends DefinitionSourceV1
 
 export type WorkflowResolvedRepositoryDefinitionV1 = Readonly<{
   kind: 'repo'; workflow: string; sourceKey: string; digest: string; definition: WorkflowDefinitionV1;
+  acceptedSource: WorkflowAcceptedRepositorySourceV1;
   metadata: Readonly<{ title: string; description?: string }>;
 }>;
 
 export function projectWorkflowRepositoryDefinitionV1(file: WorkflowRepositoryDefinitionGetResultV1): WorkflowResolvedRepositoryDefinitionV1 {
-  const { workflow, path, digest, document: { title, description, definition } } = file;
+  const { workflow, path, digest, branch, checkout, document: { title, description, definition } } = file;
   return { kind: 'repo', workflow, sourceKey: workflow, digest, definition,
+    acceptedSource: { kind: 'repo', workflow, digest, ...(branch === undefined ? {} : { branch }), ...(checkout === undefined ? {} : { checkout }) },
     metadata: { title: title ?? path.slice(path.lastIndexOf('/') + 1), ...(description === undefined ? {} : { description }) } };
 }
 

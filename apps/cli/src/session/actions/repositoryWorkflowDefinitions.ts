@@ -18,6 +18,8 @@ type ManagedWorkspaceAddressV2 = Extract<WorkspaceAddressV2, { kind: 'managed' }
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
+import { runScmCommand } from '@/scm/runtime';
+import { runWithWorkspaceSourceDemand, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 function refuse(code: string, details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
@@ -47,6 +49,8 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
   rootPath: string;
   workspace?: ManagedWorkspaceAddressV2;
   project: QualifiedProjectTrustProjectV1;
+  checkout?: WorkflowRepositoryDefinitionGetResultV1['checkout'];
+  workspaceSource?: WorkspaceSource;
   trust: ReturnType<typeof createProjectSetupTrustClient>;
   executeFilesystem: NonNullable<ActionExecutorDeps['filesystemActionExecute']>;
   context: ActionExecutorContext;
@@ -89,8 +93,18 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
       ...workflowDocumentRefusalDetails(file.failure), workflow: file.workflow, path: file.path, digest: file.digest,
       ...('yaml' in file ? { yaml: file.yaml } : {}),
     });
-    const trust = await readTrust();
-    return { ...file, consent: resolveWorkflowRepositoryConsentV1(trust.digestsByPath[file.path], file.digest) };
+    const checkout = params.checkout;
+    const readBranch = async () => {
+      const readHead = () => runScmCommand({ bin: 'git', cwd: params.rootPath, args: ['symbolic-ref', '--quiet', 'HEAD'], signal: context.signal });
+      const head = await (params.workspaceSource ? runWithWorkspaceSourceDemand(params.workspaceSource, readHead) : readHead());
+      context.signal?.throwIfAborted();
+      if (head.exitCode === 1) return null;
+      const branchRef = 'refs/heads/';
+      if (head.success && head.stdout.startsWith(branchRef)) return head.stdout.slice(branchRef.length).replace(/\r?\n$/u, '');
+    };
+    const [trust, branch] = await Promise.all([readTrust(), checkout === undefined ? undefined : readBranch()]);
+    return { ...file, consent: resolveWorkflowRepositoryConsentV1(trust.digestsByPath[file.path], file.digest),
+      ...(checkout === undefined ? {} : { checkout }), ...(branch === undefined ? {} : { branch }) };
   };
   return {
     get,

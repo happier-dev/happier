@@ -566,7 +566,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         commandsRef={commands} documentPresentation={{ editable }}
         description={authored.description}
         onChange={onChange} {...(editable ? { history: history.controls, onCommitChange: history.commit } : {})}
-        machineName={props.machineName} projectTarget={props.seed.project} repositoryWorkflowRef={props.seed.workflow} pinWorkflowId={pinWorkflowId}
+        machineName={props.machineName} projectTarget={props.seed.project} repositoryWorkflowRef={props.seed.workflow} repositoryBranch={props.baseline.branch} pinWorkflowId={pinWorkflowId}
         showNameField={false} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
         view={view} onChangeView={setView} headerMeta={[{ key: 'repository', text: props.location }]}
         triggersSentence={<WorkflowManualStartClause />}

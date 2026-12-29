@@ -3843,7 +3843,11 @@ definition:
         keyCensusByRunId: { [runId]: snapshot.keyCensus } };
     } }));
     const full = WorkflowRunListResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} }));
-    expect(full.runs).toMatchObject([{ id: runId, sourceWorkflow: workflow, where: { machineId: 'machine-a', directory: '/repo' } }]);
+    expect(full.runs).toMatchObject([{ id: runId,
+      sourceWorkflow: { workflow, path: '.happier/workflows/release.yaml', digest: 'a'.repeat(64) },
+      where: { machineId: 'machine-a', directory: '/repo' },
+    }]);
+    expect(full.runs[0]?.sourceWorkflow).not.toHaveProperty('branch');
     const contaminated = { projection: 'membership', metadataByRunId: {}, runs: full.runs.map(run => ({ ...run, where: undefined, startedBy: undefined,
       stepProgress: undefined, stepProgressCurrentness: undefined, startWaitReason: undefined, heldStep: undefined })) };
     expect(WorkflowRunListResultV1Schema.safeParse(contaminated).success).toBe(false);
