@@ -1815,6 +1815,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     for (const listener of runtimeEventListeners) listener(evidence);
                     return;
                 }
+                const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
+                for (const listener of runtimeEventListeners) listener(evidence);
                 const settle = () => {
                     const completionNotice = event.kind === 'turn-complete'
                         ? event.lengthStop ?? (refusal?.kind === 'completed' ? refusal.diagnostic : undefined)

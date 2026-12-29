@@ -138,6 +138,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
 }>) {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
+    let endedEpoch = 0;
     const beginTurn = (turnId: string, autonomous = false) => {
         if (activeTurnId === turnId) return;
         controller.initialInputPending = false;
@@ -173,7 +174,13 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
         }
         if (event.kind !== 'turn-complete' && event.kind !== 'turn-failed' && event.kind !== 'turn-cancelled') return;
         const report = controller.detachedReport;
-        if (report?.turn.turnId !== event.turnId) return;
+        if (report?.turn.turnId !== event.turnId) {
+            endedEpoch = controller.turnEpoch;
+            return;
+        }
+        // A dispatched input can still be waiting for the Agent to take it.
+        const completion = controller.directTurnCompletion;
+        const storing = completion && completion.epoch <= endedEpoch ? completion.settled : undefined;
         controller.detachedReport = undefined;
         const rawText = report.output.read();
         const turn = { turnId: event.turnId, inputIds: report.turn.inputIds, rawText, finishedAtMs: event.emittedAtMs };
@@ -193,6 +200,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
             controller.turnCancelEpoch = null;
         }
         const publish = async () => {
+            await storing;
             if ('reportCleanup' in event) await event.reportCleanup;
             if (event.kind === 'turn-complete') await options.onTurnComplete?.(turn);
             else if (event.kind === 'turn-failed') await options.onTurnFailed?.({ ...turn, failure: event });
