@@ -226,11 +226,14 @@ const ROW_ACTIONS_OVERLAY_STYLE = {
   justifyContent: 'center',
   borderRadius: 6,
 } as const;
+/** Takes no room; the menu's own anchor box stands centred on the row's trailing edge, like the … it replaces. */
 const ROW_ACTIONS_HIDDEN_ANCHOR_STYLE = {
   position: 'absolute',
   right: 0,
   width: 0,
   height: 0,
+  alignItems: 'flex-end',
+  justifyContent: 'center',
   overflow: 'visible',
 } as const;
 

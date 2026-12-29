@@ -45,14 +45,14 @@ describe('canonical repository row menu', () => {
         expect(discardAll).not.toHaveBeenCalled();
     });
 
-    it('keeps a managed folder out of the physical Machine Artifact publication flow', async () => {
+    it.each(['file', 'directory'] as const)('keeps a managed %s out of the physical Machine Artifact publication flow', async kind => {
         const scope = { serverId: 'home', machineId: 'controller', rootPath: '/repo' };
         const actionScope = { serverId: scope.serverId, accountId: 'owner' };
         const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, workspaceId: 'checkout',
             managedId: 'guest', controller: { machineId: scope.machineId, installationId: 'installation' }, rootPath: scope.rootPath } as const;
-        const { screen: physical } = await render({ kind: 'directory', downloadActionsEnabled: false,
+        const { screen: physical } = await render({ kind, downloadActionsEnabled: false,
             share: { actionScope, workspaceScope: scope } });
-        const { screen: managed } = await render({ kind: 'directory', downloadActionsEnabled: false,
+        const { screen: managed } = await render({ kind, downloadActionsEnabled: false,
             share: { actionScope, workspaceScope: { ...scope, workspace } } });
         expect(physical.findByTestId('repository-tree-menuitem-saveAsArtifact')).toBeTruthy();
         expect(managed.findByTestId('repository-tree-menuitem-saveAsArtifact')).toBeNull();

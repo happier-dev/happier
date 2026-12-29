@@ -346,6 +346,25 @@ describe('Session shared browser changed-only, header and View menu', () => {
         })));
     });
 
+    it('saves one file of the tree as an Artifact, with its Project, as the open file does', async () => {
+        const { nested, screen, rootPath } = await renderNestedFiles();
+        const { Modal } = await import('@/modal');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit');
+        const { WorkspaceRepositoryTreeList } = await import('@/components/projects/files/WorkspaceRepositoryTreeList');
+        const node = { type: 'file', path: 'package.json', name: 'package.json' };
+        const { workspaceScope } = screen.findAllByType(WorkspaceRepositoryTreeList)[0]!.props.renderRowActions(node, { open: true }).props.share;
+        applyProjectAccountRowsFixture(nested.storage, { workspaceRefs: [{ id: 'checkout-a', serverId: workspaceScope.serverId,
+            machineId: workspaceScope.machineId, rootPath, createdAtMs: 1, lastOpenedAtMs: 1 }] });
+        await openRowMenu(screen, 'package.json');
+        await screen.pressByTestIdAsync('repository-tree-menuitem-saveAsArtifact');
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ source: expect.objectContaining({ sourceSessionId: 's1', filePath: 'package.json',
+                sourceProject: expect.objectContaining({ id: 'checkout-a' }) }) }),
+        })));
+        // One file: nothing asks which page it opens with.
+        expect(vi.mocked(Modal.show).mock.lastCall![0].props).not.toHaveProperty('source.entrypoint');
+    });
+
     it.each([{ sessionFolder: undefined }, { sessionFolder: '/linked-workspace' }])('creates, saves, and uploads from the changed folder with Session alias $sessionFolder', async ({ sessionFolder }) => {
         const { nested, screen, repoRoot, rootPath, uploadInput } = await renderNestedFiles(sessionFolder);
         const source = sessionFolder ? `${repoRoot}/packages/app/src` : 'src';
