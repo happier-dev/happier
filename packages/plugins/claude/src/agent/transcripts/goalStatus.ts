@@ -186,22 +186,6 @@ export function mapClaudeGoalStatusEventToWorkStateItem(
   };
 }
 
-/**
- * Reduce a stream of goal_status events to the latest applicable work-state item
- * (latest-wins). Mirrors remote-dev `reduceClaudeGoalStatusEventsToWorkStateItem`.
- */
-export function reduceClaudeGoalStatusEventsToWorkStateItem(
-  events: Iterable<ClaudeGoalStatusTranscriptEvent>,
-  params: ClaudeGoalStatusMapParams,
-): SessionWorkStateItemV1 | null {
-  let latest: SessionWorkStateItemV1 | null = null;
-  for (const event of events) {
-    const item = mapClaudeGoalStatusEventToWorkStateItem(event, params);
-    if (item) latest = item;
-  }
-  return latest;
-}
-
 function buildSnapshot(params: Readonly<{
   backendId: string;
   agentId?: string;
