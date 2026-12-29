@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
   setApprovalProfileActionPolicyV1,
 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
@@ -37,8 +36,6 @@ export const ACCOUNT_ACTION_SETTINGS_TARGET: ActionSettingsTarget =
   Object.freeze({ kind: 'account' });
 
 export type ApprovalProfileCapabilities = ArtifactAccessCapabilities & Readonly<{
-  isOwner: boolean;
-  canDelete: boolean;
   canCopy: boolean;
 }>;
 
@@ -59,7 +56,7 @@ const FORBIDDEN_PROFILE_WRITE: ActionExecuteFailure = { ok: false, errorCode: 'f
 
 export function readApprovalProfileCapabilities(profile: ReadableApprovalProfileV1 | null): ApprovalProfileCapabilities | null {
   if (profile === null) return null;
-  return { ...readArtifactAccessCapabilities(profile), canDelete: canDeleteArtifactV1(profile), canCopy: true };
+  return { ...readArtifactAccessCapabilities(profile), canCopy: true };
 }
 
 /**

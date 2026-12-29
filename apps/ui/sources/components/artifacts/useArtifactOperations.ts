@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -38,18 +37,15 @@ export type ArtifactOperationCapabilities = Readonly<{
     canShare: boolean;
 }>;
 
-export function isManageableArtifact(artifact: DecryptedArtifact | null): artifact is DecryptedArtifact {
-    return artifact !== null && artifact.isDecrypted !== false && readArtifactAccessCapabilities(artifact).canManage;
-}
-
-/** An item this device can't open: the same role and kind rules as an open one, read from the kind its Home stores. */
-function canDeleteLockedArtifact(artifact: DecryptedArtifact | null): boolean {
-    return artifact?.isDecrypted === false && typeof artifact.kindHint === 'string'
-        && canDeleteArtifactV1(artifact) && getArtifactKindPolicyV1(readArtifactKindFromHintV1(artifact.kindHint)).ownerDeleteAllowed;
-}
-
 export function canRemoveArtifact(artifact: DecryptedArtifact | null): artifact is DecryptedArtifact {
-    return isManageableArtifact(artifact) || canDeleteLockedArtifact(artifact);
+    if (!artifact) return false;
+    const { canDelete } = readArtifactAccessCapabilities(artifact);
+    if (artifact.isDecrypted === false) {
+        return typeof artifact.kindHint === 'string'
+            && canDelete && getArtifactKindPolicyV1(readArtifactKindFromHintV1(artifact.kindHint)).ownerDeleteAllowed;
+    }
+    // Older decrypted inventory omitted access for items owned by the Account.
+    return canDelete || (artifact.owner?.kind !== 'team' && artifact.access === undefined);
 }
 
 /** What sharing reads of an item: a listed row has it, and so does a Prompt Document opened in its editor. */

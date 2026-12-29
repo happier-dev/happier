@@ -17,7 +17,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 }).module);
 
 const { Modal, ModalProvider } = await import('@/modal');
-const { useArtifactOperations } = await import('./useArtifactOperations');
+const { canRemoveArtifact, readArtifactOperationCapabilities, useArtifactOperations } = await import('./useArtifactOperations');
 const { useArtifactAudience } = await import('./useArtifactAudience');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { getStorage } = await import('@/sync/domains/state/storage');
@@ -74,6 +74,20 @@ async function renderOperations(artifact: DecryptedArtifact, onDeleted?: (id: st
 }
 
 describe('Artifact operations on a Home other than the focused Home', () => {
+    it('leaves sharing available to Account Doc admins and only offers deletion to admitted owners', async () => {
+        const { artifact } = await setup();
+        const admin = { ...artifact, access: 'admin' as const };
+        expect(readArtifactOperationCapabilities(admin)).toMatchObject({ canManage: false, canShare: true });
+        expect(canRemoveArtifact(admin)).toBe(false);
+        expect(canRemoveArtifact(artifact)).toBe(true);
+
+        const teamDoc = { ...admin, owner: { kind: 'team' as const, teamId: 'team-a' }, canManageGrants: true };
+        expect(readArtifactOperationCapabilities({ ...teamDoc, canDelete: false })).toMatchObject({
+            canManage: false, canShare: true,
+        });
+        expect(canRemoveArtifact({ ...teamDoc, canDelete: true })).toBe(true);
+    });
+
     it('opens Share against the Artifact Home and its Account', async () => {
         const { home, artifact } = await setup();
         const screen = await renderScreen(<ModalProvider />);
