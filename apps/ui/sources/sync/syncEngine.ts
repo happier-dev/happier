@@ -16967,11 +16967,13 @@ class Sync {
         const sessionId = body.t === 'update-session' ? body.id : body.sid;
         const live = resolveSessionLiveConsumption(sessionId, input.serverId).isFullContentConsumer;
         const hasExactCarrier = () => areServerProfileIdentifiersEquivalent(storage.getState().sessions[sessionId]?.serverId, input.serverId);
+        const hasLifecycleRow = body.t === 'update-session' && !live
+            && Boolean(storage.getState().sessionListRowsByServerId[input.serverId]?.[sessionId]);
         // A retained exact-Home transcript still needs the canonical stale and
         // deferred markers, even when it no longer consumes full content.
         // Opening/ACK owns missing shells. A body arriving without the exact
         // carrier can still update a visible list row through its preview owner.
-        if (!hasExactCarrier() && (live || body.t === 'update-session' || body.delivery === 'hint'
+        if (!hasExactCarrier() && !hasLifecycleRow && (live || body.t === 'update-session' || body.delivery === 'hint'
             || !resolveSessionScmMutationSignal(sessionId, input.serverId))) {
             const preview = prepareSessionListLatestMessageUpdate(input.update, input.serverId,
                 this.readSessionContentReader(input.encryption, input.serverId), input.isCurrent)?.();

@@ -77,7 +77,9 @@ async function prepare(enabled: boolean) {
     return { serverId, hook, scopes, reads, signals };
 }
 
-it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Session after switching the same tab to another Home', async visibility => {
+it.each(['hidden', 'visible', 'still working'] as const)('handles a delayed answer in a %s Session after switching the same tab to another Home', async visibility => {
+    const working = visibility === 'still working';
+    const releaseSnapshot = createDeferred<void>();
     const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
     browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.dev' });
     await homes.reset();
@@ -108,7 +110,7 @@ it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Sessio
 
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'sessions.filteredListing', true)).toBe(true);
-    function wireRow(id: string, serverId: string, ownerAccountId: string, seq: number, lastViewedSessionSeq: number) {
+    function wireRow(id: string, serverId: string, ownerAccountId: string, seq: number, lastViewedSessionSeq: number, turn?: 'in_progress' | 'completed') {
         const unread = lastViewedSessionSeq < seq;
         const viewer = createSessionViewerFixture({
             relevance: { relevant: true, reasons: ['owned_by_me'] },
@@ -116,7 +118,9 @@ it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Sessio
             attention: { needsAttention: unread, reasons: unread ? ['unread'] : [], primary: unread ? 'unread' : null, presentation: 'full' },
         });
         const session = createSessionFixture({ id, serverId, ownerAccountId, seq, updatedAt: seq + 1,
-            encryptionMode: 'plain', access: createSessionAccessFixture('owner'), viewer });
+            encryptionMode: 'plain', access: createSessionAccessFixture('owner'), viewer,
+            ...(turn ? { latestTurnStatus: turn, latestTurnStatusObservedAt: seq + 1, thinking: turn === 'in_progress' } : {}),
+        });
         return { ...createPlainSessionByIdResponseFixture(session).session, ownerAccountId, viewer, lastViewedSessionSeq };
     }
     const existingUpdates = ['inbox-one', 'inbox-two', 'inbox-three'];
@@ -150,6 +154,7 @@ it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Sessio
                     if ((batch?.includeSnapshot && batch.sessionIds.includes(sessionId))
                         || ((init?.method ?? 'GET') === 'GET' && url.pathname === `/v2/sessions/${sessionId}`)) {
                         answerRowReads++;
+                        if (working) await releaseSnapshot.promise;
                     }
                 }
                 return request(input, init);
@@ -160,7 +165,7 @@ it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Sessio
         await vi.waitFor(() => expect(findSourceSocket()).toBeDefined());
         const focusedSocket = findSourceSocket()!;
 
-        sourceRow = wireRow(sessionId, sourceId, 'bob', 2, 2);
+        sourceRow = wireRow(sessionId, sourceId, 'bob', 2, working ? 1 : 2, working ? 'in_progress' : undefined);
         await act(async () => deliverServerSocketUpdate(focusedSocket, {
             id: 'start-on-b', seq: 10, createdAt: 3, body: { ...sourceRow, t: 'new-session' },
         }));
@@ -219,7 +224,7 @@ it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Sessio
         // Release the Agent answer only after A owns the connection and has presented its Inbox.
         await flushHookEffects();
         trackAnswer = true;
-        sourceRow = wireRow(sessionId, sourceId, 'bob', 3, 2);
+        sourceRow = wireRow(sessionId, sourceId, 'bob', 3, working ? 1 : 2, working ? 'completed' : undefined);
         await act(async () => deliverServerSocketUpdate(findSourceSocket()!, {
             id: 'delayed-answer', seq: 20, createdAt: 4, body: {
                 t: 'new-message', sid: sessionId, delivery: stillVisible ? 'full' : 'hint',
@@ -230,6 +235,27 @@ it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Sessio
                             content: [{ type: 'text', text: 'The delayed answer' }] } } } } } } : {}) },
             },
         }));
+        if (working) {
+            const row = () => getStorage().getState().sessionListRowsByServerId[sourceId]?.[sessionId];
+            await vi.waitFor(() => expect(row()).toMatchObject({
+                seq: 3, latestTurnStatus: 'in_progress', viewer: { readState: { unreadSince: 2 } },
+            }));
+            expect(updatesCount).toBe(3);
+            // The browser receives these exact-row facts even while HTTP is waiting.
+            await act(async () => deliverServerSocketUpdate(findSourceSocket()!, {
+                id: 'turn-completed', seq: 21, createdAt: 5, body: {
+                    t: 'update-session', id: sessionId, sid: sessionId, latestTurnId: 'running-turn',
+                    latestTurnStatus: 'completed', latestTurnStatusObservedAt: 5, lastRuntimeIssue: null,
+                },
+            }));
+            await act(async () => deliverServerSocketUpdate(findSourceSocket()!, {
+                id: 'session-ready', seq: 22, createdAt: 6, body: {
+                    t: 'update-session', id: sessionId, sid: sessionId, latestReadyEventSeq: 4, latestReadyEventAt: 6,
+                    latestReadyEventLocalId: 'ready-local',
+                },
+            }));
+            await vi.waitFor(() => expect(row()).toMatchObject({ latestTurnStatus: 'completed', latestReadyEventSeq: 4 }));
+        }
         if (stillVisible) {
             await vi.waitFor(() => {
                 const messages = getStorage().getState().sessionMessages[sessionId]?.messagesById ?? {};
@@ -240,12 +266,13 @@ it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Sessio
             expect([...updates].sort()).toEqual([...existingUpdates, ...(stillVisible ? [] : [sessionId])].sort());
             expect(updatesCount).toBe(stillVisible ? 3 : 4);
         });
-        expect(answerRowReads).toBe(stillVisible ? 0 : 1);
-        if (!stillVisible) {
+        expect(answerRowReads).toBe(stillVisible || working ? 0 : 1);
+        if (!stillVisible && !working) {
             expect(getStorage().getState().sessionListRowsByServerId[sourceId]?.[sessionId]?.viewer?.readState)
                 .toMatchObject({ state: 'tracking', lastViewedSessionSeq: 2, unreadSince: 3 });
         }
     } finally {
+        releaseSnapshot.resolve();
         stopConcurrentSessionCacheSync();
         socketBoundary.dispose();
     }

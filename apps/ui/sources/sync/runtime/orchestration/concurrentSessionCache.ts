@@ -1503,6 +1503,16 @@ function applyConcurrentDurableMessageProjection(
     }]);
 }
 
+function isSelfContainedSessionLifecycleUpdate(body: Extract<ApiUpdateContainer['body'], { t: 'update-session' }>): boolean {
+    const {
+        t, id, sid, metadata, agentState, latestTurnId, latestTurnAuthorityInput, latestTurnStatus, latestTurnStatusObservedAt,
+        lastRuntimeIssue, rollbackEligibleTurnStarts, latestReadyEventSeq, latestReadyEventAt,
+        latestReadyEventLocalId, ...otherFields
+    } = body;
+    return metadata == null && agentState == null
+        && (latestTurnStatus !== undefined || latestReadyEventSeq !== undefined) && Object.keys(otherFields).length === 0;
+}
+
 function observesConcurrentSessionListRows(entry: ManagedConcurrentServer): boolean {
     return entry.snapshotDemanded || entry.queryRowsDemanded;
 }
@@ -1778,11 +1788,13 @@ async function connectManagedServer(
                         if (update.success && update.data.body.t === 'update-session') {
                             const sessionId = update.data.body.id;
                             const session = storage.getState().sessions[sessionId];
-                            if (session && areServerProfileIdentifiersEquivalent(session.serverId, entry.id)
-                                && resolveSessionLiveConsumption(sessionId, entry.id).isFullContentConsumer) {
-                                // The list refresh intentionally never writes full Sessions.
-                                // An open Session consumes metadata and lifecycle pushes
-                                // through the canonical socket owner, including Turn anchors.
+                            const openOnHome = session && areServerProfileIdentifiersEquivalent(session.serverId, entry.id)
+                                && resolveSessionLiveConsumption(sessionId, entry.id).isFullContentConsumer;
+                            const knownLifecycleRow = observesConcurrentSessionListRows(entry)
+                                && storage.getState().sessionListRowsByServerId[entry.id]?.[sessionId]
+                                && isSelfContainedSessionLifecycleUpdate(update.data.body);
+                            if (openOnHome || knownLifecycleRow) {
+                                // The committed turn and ready facts already carry what a known row needs.
                                 fireAndForget(captureSessionRealtimeScope().then(scope => getSyncSingleton().consumeSessionRealtimeUpdateForHome({
                                     ...scope, update: update.data,
                                 })), { tag: 'concurrentSessionCache.sessionUpdate' });
