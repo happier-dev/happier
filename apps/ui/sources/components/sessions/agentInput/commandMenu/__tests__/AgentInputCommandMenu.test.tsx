@@ -19,7 +19,7 @@ vi.mock('react-native', async () => {
 
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // Replace only the portal/window measurement boundary below the real CommandMenu.
-vi.mock('@/components/ui/popover', async (importOriginal) =>
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 function buildProps(overrides: Partial<CommandMenuProps> = {}): CommandMenuProps {

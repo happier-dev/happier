@@ -20,7 +20,7 @@ vi.mock('react-native', async () => {
 // The real popover module, rendered inline at its portal/measurement boundary: this surface test
 // verifies the command menu hands the canonical modal-aware portal and its keyboard-safe overrides
 // to that positioning primitive.
-vi.mock('@/components/ui/popover', async (importOriginal) => {
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => {
     const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
     return createInlinePopoverModuleMock(importOriginal, undefined, {
         onRender: (props) => {
@@ -28,12 +28,6 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
         },
     });
 });
-
-vi.mock('@/components/ui/overlays/FloatingOverlay', () => ({
-    FloatingOverlay: React.memo((props: { children: React.ReactNode }) => {
-        return React.createElement(View, {}, props.children);
-    }),
-}));
 
 const RECT_ANCHOR: CommandMenuAnchor = {
     kind: 'rect',
