@@ -4,16 +4,25 @@ import { createElement } from 'react';
 import { act } from 'react-test-renderer';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { MtlsDirectSignInInputV1Schema } from '@happier-dev/protocol/auth/accountAdmission';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { createMtlsAccountEnrollmentContinuationV1, KeyChallengeV2IssueRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { describeAccountServiceCertificateError, launchAccountServiceCertificateAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
+import { t } from '@/text';
 import type { ExecuteHomeAuthenticationOptions } from './executeHomeAuthentication';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { digest } from '@/platform/digest';
 
+import { beginAccountDirectoryCertificateSignIn, completeAccountDirectoryCertificateReturn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
+import type { VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { initializeMobileOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, clearTabActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -29,6 +38,7 @@ const boundary = vi.hoisted(() => {
         request: vi.fn<RuntimeFetch>(),
         openUrl: vi.fn<(url: string) => Promise<void>>(),
         approvedCertificateOrigin: { current: '' },
+        otherCertificate: new Map<string, string>(),
         trial: {
             enabled: false, chosen: '', saved: 'original', cancelled: [] as string[],
             beforeSave: undefined as (() => Promise<void>) | undefined,
@@ -66,7 +76,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
             } };
         },
         async readBinding(origin: string) {
-            if (origin !== boundary.approvedCertificateOrigin.current) return null;
+            if (origin !== boundary.approvedCertificateOrigin.current && !boundary.otherCertificate.has(origin)) return null;
             return { status: 'available', locked: false, managed: !boundary.trial.enabled, label: 'Original', issuer: null, expiresAt: null };
         },
         async prepareBinding(origin: string, attempt?: string) {
@@ -74,6 +84,8 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
             if (boundary.certificatePreparationFailure.current) {
                 return { status: 'failed', code: boundary.certificatePreparationFailure.current };
             }
+            const other = boundary.otherCertificate.get(origin);
+            if (other) return { status: 'ready', bindingId: other };
             return origin === boundary.approvedCertificateOrigin.current
                 ? { status: 'ready', bindingId: 'approved' }
                 : { status: 'unbound' };
@@ -161,6 +173,7 @@ describe('executeHomeAuthentication native mTLS', () => {
         boundary.openUrl.mockReset();
         boundary.environment.scheme = undefined;
         boundary.approvedCertificateOrigin.current = '';
+        boundary.otherCertificate.clear();
         boundary.certificatePreparationFailure.current = null;
         boundary.startEndpoint.mockClear();
         boundary.trial.enabled = false;
@@ -174,6 +187,328 @@ describe('executeHomeAuthentication native mTLS', () => {
         }), { status: 200 }));
         boundary.openUrl.mockResolvedValue(undefined);
     });
+
+    const serviceOrigin = 'https://accounts.example.test:8443';
+    const serviceEndpoint = serviceOrigin + '/accounts';
+
+    function directoryIntent(serverIdentityId: string) {
+        const capability = {
+            version: 1, homeDirectory: true, homeEnrollment: true,
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+        } as const;
+        const service: VerifiedAccountServiceAuthority = {
+            endpointUrl: serviceEndpoint, canonicalServerUrl: serviceEndpoint, serverIdentityId, capability,
+            snapshot: { status: 'ready', features: buildServerFeaturesResponse() },
+        };
+        return { service, intent: { kind: 'refresh' }, returnTo: '/homes/sign-in' } as const;
+    }
+
+    it.each(['accepted', 'refused', 'cancelled', 'redirected', 'older server'] as const)(
+        'uses the approved service certificate and the directory purpose when %s', async decision => {
+            const serverIdentityId = `srv_directory_cert_${decision.replace(' ', '-')}`;
+            const input = directoryIntent(serverIdentityId);
+            const storageTarget = { endpoint: serviceEndpoint, serverIdentityId };
+            const controller = new AbortController();
+            const claimStarted = createDeferred<void>();
+            const releaseRequest = createDeferred<void>();
+            const grants: Array<string | null> = [];
+            boundary.approvedCertificateOrigin.current = 'https://edge.example.test';
+            boundary.otherCertificate.set(serviceOrigin, 'directory-grant');
+            boundary.request.mockImplementation(async (requestUrl, init) => {
+                const url = new URL(String(requestUrl));
+                if (url.pathname.endsWith('/v1/features')) {
+                    const identity = url.pathname.startsWith('/accounts/') ? serverIdentityId : 'srv_home_team';
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: identity } } });
+                }
+                if (url.pathname.endsWith('/health')) return Response.json({});
+                const certificate = new Headers(init?.headers).get(admissionHeader);
+                grants.push(certificate);
+                if (url.pathname === '/v1/auth/mtls') return Response.json({ error: 'restore-required' }, { status: 409 });
+                expect(url.pathname).toBe('/accounts/v1/auth/mtls');
+                expect(JSON.parse(String(init?.body)).credentialKind).toBe('account_directory');
+                expect(JSON.parse(String(init?.body)).provisionPlain).toBeUndefined();
+                expect(init?.redirect).toBe('manual');
+                claimStarted.resolve();
+                if (decision === 'cancelled') await releaseRequest.promise;
+                if (decision === 'refused') return Response.json({ error: 'not-eligible' }, { status: 403 });
+                if (decision === 'redirected') {
+                    return new Response(null, { status: 302, headers: { location: serviceOrigin + '/other/v1/auth/mtls' } });
+                }
+                if (decision === 'older server') return Response.json({ error: 'invalid-step-up-request' }, { status: 400 });
+                return Response.json({ success: true, token: 'directory-fixture' });
+            });
+            await executeHomeAuthentication({ request, loginWithCredentials: vi.fn(), returnTo: '/' });
+            const answer = beginAccountDirectoryCertificateSignIn({ ...input, signal: controller.signal });
+            if (decision === 'cancelled') {
+                const observed = answer.then(
+                    () => new Error('Sign-in completed before it could be cancelled'),
+                    error => error,
+                );
+                const started = await Promise.race([claimStarted.promise.then(() => true), observed]);
+                if (started !== true) throw started;
+                controller.abort();
+                releaseRequest.resolve();
+                expect(await observed).toMatchObject({ name: 'AbortError' });
+            } else if (decision === 'redirected') {
+                await expect(answer).rejects.toMatchObject({ name: 'CredentialRequestRedirectError' });
+            } else if (decision === 'refused' || decision === 'older server') {
+                await expect(answer).rejects.toMatchObject({ code: decision === 'refused' ? 'not-eligible' : 'method-off' });
+            } else {
+                await expect(answer).resolves.toMatchObject({ kind: 'authenticated',
+                    destination: { pathname: '/homes/sign-in', params: { accountServiceEndpoint: serviceEndpoint, accountServiceIdentity: serverIdentityId } },
+                });
+            }
+            expect(grants).toEqual(['local-certificate-admission', 'directory-grant']);
+            expect(Boolean(await TokenStorage.accountDirectoryAuthCredentials.get(storageTarget))).toBe(decision === 'accepted');
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(storageTarget)).toBeNull();
+            expect(await TokenStorage.getCredentialsForServerUrl(serviceEndpoint, { serverId: serverIdentityId })).toBeNull();
+        },
+    );
+
+    it('redeems a browser return only at the initiating service after changing the active Home', async () => {
+        const serverIdentityId = 'srv_directory_cert_browser';
+        const input = directoryIntent(serverIdentityId);
+        const firstHome = await adoptHomeProfile({
+            descriptor: target.descriptor, source: 'url', descriptorAuthority: 'current_connection_observation',
+        });
+        try {
+            const started = await beginAccountDirectoryCertificateSignIn(input);
+            if (started.kind !== 'browser') throw new Error('Browser certificate sign-in did not start');
+            const startUrl = new URL(started.url);
+            expect(startUrl.origin).toBe(serviceOrigin);
+            expect(startUrl.pathname).toBe('/accounts/v1/auth/mtls/start');
+            expect(startUrl.searchParams.get('purpose')).toBe('account_directory');
+            const returnUrl = new URL(startUrl.searchParams.get('returnTo')!);
+            const params = Object.fromEntries(returnUrl.searchParams);
+            await setActiveServerId(firstHome.id, { scope: 'tab' });
+            boundary.request.mockImplementation(async (requestUrl, init) => {
+                const url = new URL(String(requestUrl));
+                expect(url.origin).toBe(serviceOrigin);
+                if (url.pathname === '/accounts/v1/features') {
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+                }
+                if (url.pathname.endsWith('/health')) return Response.json({});
+                expect(url.pathname).toBe('/accounts/v1/auth/mtls/claim');
+                const body = JSON.parse(String(init?.body));
+                expect(body.purpose).toBe('account_directory');
+                expect(body.code === 'browser-return-code').toBe(true);
+                const hash = encodeHex(await digest('SHA-256', new TextEncoder().encode(body.proof))).toLowerCase();
+                expect(hash === startUrl.searchParams.get('proofHash')).toBe(true);
+                return Response.json({ success: true, token: 'directory-browser-fixture' });
+            });
+            const code = 'browser-return-code';
+            await expect(completeAccountDirectoryCertificateReturn({ ...params, code, accountServiceEndpoint: serviceOrigin + '/other' })).rejects.toThrow();
+            expect(boundary.request).not.toHaveBeenCalled();
+            await expect(completeAccountDirectoryCertificateReturn({ ...params, code })).resolves.toMatchObject({ kind: 'authenticated' });
+            expect(Boolean(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: serviceEndpoint, serverIdentityId }))).toBe(true);
+            expect(await TokenStorage.getCredentialsForServerUrl(target.descriptor.canonicalServerUrl, { serverId: firstHome.id })).toBeNull();
+        } finally {
+            clearTabActiveServerId();
+        }
+    });
+
+    it('suppresses automatic entry after deliberate Directory sign-out at the same mounted address', async () => {
+        const serverIdentityId = 'srv_directory_cert_signed_out';
+        const input = directoryIntent(serverIdentityId);
+        const storageTarget = { endpoint: serviceEndpoint, serverIdentityId };
+        boundary.approvedCertificateOrigin.current = serviceOrigin;
+        expect(await TokenStorage.accountDirectoryAuthCredentials.logout(storageTarget)).toBe(true);
+        await expect(beginAccountDirectoryCertificateSignIn({ ...input, automatic: true })).resolves.toMatchObject({ kind: 'cancelled' });
+        expect(boundary.request).not.toHaveBeenCalled();
+        expect(await TokenStorage.readHomeAutomaticSignInIntent({ endpoint: serviceOrigin + '/other', serverIdentityId })).toBe('eligible');
+        expect(await TokenStorage.readHomeAutomaticSignInIntent({ ...storageTarget, serverIdentityId: 'other-identity' })).toBe('eligible');
+    });
+
+
+    async function certificateRouteSchemas() {
+        type Schema = { safeParse: (input: unknown) => { success: boolean } };
+        type RouteSchema = { body?: Schema; querystring?: Schema };
+        const routes = new Map<string, RouteSchema>();
+        const capture = (method: string) => (path: string, options: { schema: RouteSchema }) => {
+            routes.set(method + ' ' + path, options.schema);
+        };
+        // Capture the route's actual validators without starting an HTTP listener or a database.
+        // Loaded by name: the App's type check can't resolve the server's own '@/' imports.
+        const { registerMtlsAuthRoutes } = await vi.importActual<{ registerMtlsAuthRoutes(app: unknown): void }>(
+            '../../../../server/sources/app/auth/providers/mtls/registerMtlsAuthRoutes',
+        );
+        registerMtlsAuthRoutes({ get: capture('GET'), post: capture('POST') });
+        return {
+            start: routes.get('GET /v1/auth/mtls/start')!.querystring!,
+            claim: routes.get('POST /v1/auth/mtls/claim')!.body!,
+        };
+    }
+
+    it.each(['direct', 'browser'] as const)('uses the server enrollment schemas for encrypted Directory sign-up by %s', async entry => {
+        const serverIdentityId = 'srv_directory_cert_encrypted_' + entry;
+        const input = directoryIntent(serverIdentityId);
+        const schemas = await certificateRouteSchemas();
+        const code = 'encrypted-enrollment';
+        const requests: string[] = [];
+        if (entry === 'direct') boundary.approvedCertificateOrigin.current = serviceOrigin;
+        boundary.request.mockImplementation(async (requestUrl, init) => {
+            const url = new URL(String(requestUrl));
+            if (url.pathname === '/accounts/v1/features') {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+            }
+            if (url.pathname.endsWith('/health')) return Response.json({});
+            const body = JSON.parse(String(init?.body));
+            if (url.pathname === '/accounts/v1/auth/mtls') {
+                expect(MtlsDirectSignInInputV1Schema.safeParse(body).success).toBe(true);
+                expect(body.provisionE2ee).toBe(true);
+                requests.push('direct start');
+                return Response.json({ success: true, pending: code });
+            }
+            if (url.pathname === '/accounts/v1/auth/challenge') {
+                expect(requests).toEqual([entry === 'direct' ? 'direct start' : 'browser claim']);
+                expect(KeyChallengeV2IssueRequestSchema.safeParse(body).success).toBe(true);
+                expect(body.continuation).toEqual(createMtlsAccountEnrollmentContinuationV1(code));
+                requests.push('challenge');
+                return Response.json({
+                    challengeId: 'directory-challenge', nonce: 'directory-nonce',
+                    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: serviceOrigin, serverIdentityId },
+                });
+            }
+            expect(url.pathname).toBe('/accounts/v1/auth/mtls/claim');
+            expect(schemas.claim.safeParse(body).success).toBe(true);
+            expect(body.purpose).toBe('account_directory');
+            expect(body.provisionE2ee).toBe(true);
+            expect(body.code === code).toBe(true);
+            if (!body.challengeId) {
+                requests.push('browser claim');
+                return Response.json({ success: true, pending: code });
+            }
+            expect(requests.at(-1)).toBe('challenge');
+            expect(body.challengeId).toBe('directory-challenge');
+            requests.push('final claim');
+            return Response.json({ success: true, token: 'directory-enrollment-fixture' });
+        });
+        const started = await beginAccountDirectoryCertificateSignIn({ ...input, provisioningMode: 'e2ee' });
+        if (entry === 'browser') {
+            if (started.kind !== 'browser') throw new Error('Expected browser handoff');
+            const startQuery = Object.fromEntries(new URL(started.url).searchParams);
+            expect(schemas.start.safeParse(startQuery).success).toBe(true);
+            expect(startQuery).not.toHaveProperty('credentialKind');
+            expect(startQuery.purpose).toBe('account_directory');
+            const callback = Object.fromEntries(new URL(startQuery.returnTo).searchParams);
+            await expect(completeAccountDirectoryCertificateReturn({ ...callback, code })).resolves.toMatchObject({ kind: 'authenticated' });
+        } else {
+            expect(started.kind).toBe('authenticated');
+        }
+        expect(requests).toEqual([entry === 'direct' ? 'direct start' : 'browser claim', 'challenge', 'final claim']);
+        expect(Boolean(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: serviceEndpoint, serverIdentityId }))).toBe(true);
+    });
+
+    it.each(['direct', 'browser'] as const)('uses explicit Cloud terms acceptance for plain Directory sign-up by %s', async entry => {
+        const serverIdentityId = 'srv_directory_cert_cloud_' + entry;
+        const input = directoryIntent(serverIdentityId);
+        const { claim } = await certificateRouteSchemas();
+        let signupRequests = 0;
+        if (entry === 'direct') boundary.approvedCertificateOrigin.current = serviceOrigin;
+        boundary.request.mockImplementation(async (requestUrl, init) => {
+            const url = new URL(String(requestUrl));
+            if (url.pathname.endsWith('/v1/features')) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+            }
+            if (url.pathname.endsWith('/health')) return Response.json({});
+            const body = JSON.parse(String(init?.body));
+            expect((entry === 'direct' ? MtlsDirectSignInInputV1Schema : claim).safeParse(body).success).toBe(true);
+            expect(body.termsAcceptance).toEqual({ version: HAPPIER_CLOUD_TERMS_VERSION });
+            signupRequests++;
+            return Response.json({ success: true, token: 'directory-plain-fixture' });
+        });
+        const controller = new AbortController();
+        const start = () => beginAccountDirectoryCertificateSignIn({
+            ...input, service: { ...input.service, canonicalServerUrl: HAPPIER_CLOUD_ORIGIN },
+            provisioningMode: 'plain', signal: controller.signal,
+        });
+        const screen = await renderScreen(createElement(ModalProvider));
+        const complete = entry === 'direct' ? start : async () => {
+            const browser = await start();
+            if (browser.kind !== 'browser') throw new Error('Expected browser handoff');
+            const query = new URL(browser.url).searchParams;
+            const callback = Object.fromEntries(new URL(query.get('returnTo')!).searchParams);
+            return completeAccountDirectoryCertificateReturn({ ...callback, code: 'plain-enrollment' }, controller.signal);
+        };
+        try {
+            let result!: ReturnType<typeof complete>;
+            await act(async () => {
+                result = complete();
+                void result.catch(() => {});
+            });
+            await Promise.race([
+                result.then(() => { throw new Error('Cloud sign-up completed without asking for consent'); }),
+                vi.waitFor(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy()),
+            ]);
+            expect(signupRequests).toBe(0);
+            await screen.pressByTestIdAsync('hosted-terms-accept');
+            await screen.pressByTestIdAsync('hosted-terms-continue');
+            await expect(result).resolves.toMatchObject({ kind: 'authenticated' });
+            expect(signupRequests).toBe(1);
+        } finally {
+            controller.abort();
+            await screen.unmount();
+        }
+    });
+
+    it('replaces an abandoned certificate browser return when approved automatic direct sign-in is available', async () => {
+        const serverIdentityId = 'srv_abandoned_directory_certificate';
+        const input = directoryIntent(serverIdentityId);
+        const started = await beginAccountDirectoryCertificateSignIn(input);
+        if (started.kind !== 'browser') throw new Error('Expected browser handoff');
+        const query = new URL(started.url).searchParams;
+        const callback = Object.fromEntries(new URL(query.get('returnTo')!).searchParams);
+        boundary.approvedCertificateOrigin.current = serviceOrigin;
+        boundary.request.mockImplementation(async (requestUrl) => {
+            const url = new URL(String(requestUrl));
+            if (url.pathname.endsWith('/v1/features')) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+            }
+            if (url.pathname.endsWith('/health')) return Response.json({});
+            expect(url.pathname).toBe('/accounts/v1/auth/mtls');
+            return Response.json({ success: true, token: 'directory-after-browser-fixture' });
+        });
+        await expect(beginAccountDirectoryCertificateSignIn({ ...input, automatic: true }))
+            .resolves.toMatchObject({ kind: 'authenticated' });
+        await expect(completeAccountDirectoryCertificateReturn({ ...callback, code: 'retired-return' }))
+            .rejects.toMatchObject({ code: 'invalid-code' });
+    });
+
+    it.each([
+        ['keyed', 'welcome.chooseEncryptionEncrypted'],
+        ['keyless', 'welcome.chooseEncryptionPlain'],
+    ] as const)('names the encryption choice before creating a %s Directory Account', async (mode, choice) => {
+        const input = directoryIntent('srv_directory_certificate_confirm');
+        vi.mocked(Modal.confirm).mockClear();
+        await expect(launchAccountServiceCertificateAuthentication({
+            authority: input.service, intent: input.intent, returnTo: input.returnTo,
+            execution: { kind: 'mtls', action: 'provision', mode },
+        })).resolves.toEqual({ kind: 'cancelled' });
+        expect(Modal.confirm).toHaveBeenCalledWith(
+            t('welcome.createAccount'), t(choice), expect.any(Object),
+        );
+        expect(boundary.request).not.toHaveBeenCalled();
+    });
+
+    it.each(['keyed-authentication-required', 'signup-provider-disabled'] as const)(
+        'preserves and presents the server Directory refusal %s', async code => {
+            const serverIdentityId = 'srv_directory_cert_refusal';
+            boundary.approvedCertificateOrigin.current = serviceOrigin;
+            boundary.request.mockImplementation(async (requestUrl) => {
+                const url = new URL(String(requestUrl));
+                if (url.pathname.endsWith('/v1/features')) {
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+                }
+                if (url.pathname.endsWith('/health')) return Response.json({});
+                return Response.json({ error: code }, { status: 403 });
+            });
+            const refusal = await beginAccountDirectoryCertificateSignIn(directoryIntent(serverIdentityId)).catch(error => error);
+            expect(refusal).toMatchObject({ code, status: 403 });
+            expect(describeAccountServiceCertificateError(refusal).body)
+                .toBe(t(code === 'signup-provider-disabled' ? 'errors.signupDisabled' : 'welcome.chooseEncryptionEncrypted'));
+        },
+    );
 
     it('explains why certificate sign-in cannot use an Iroh-only Home', async () => {
         const irohTarget = {

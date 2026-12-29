@@ -18,7 +18,9 @@ import { AccountServiceContinuation } from '@/components/account/auth/AccountSer
 import { AccountServiceHomeAuthenticationAdapter } from '@/components/account/auth/AccountServiceHomeAuthenticationAdapter';
 import { describeAccountDirectoryMutationFailure, describeAccountHomeUnlinkFailure, describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
 import {
+    launchAccountServiceCertificateAuthentication,
     launchAccountServiceOAuthAuthentication,
+    type AccountServiceBrowserHandoff,
     describeAccountServiceAuthenticationAction,
 } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
@@ -473,27 +475,28 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             setPasswordForm({ serviceKey, view: execution.action === 'provision' ? 'create' : 'sign_in' });
             return;
         }
-        if (execution.kind !== 'oauth') {
+        if (execution.kind !== 'oauth' && execution.kind !== 'mtls') {
             await startAccountJourney();
             return;
         }
         const slug = describeAccountServiceAuthenticationAction(method, serviceName).slug;
         setPendingMethod(slug);
         try {
-            const outcome = await launchAccountServiceOAuthAuthentication({
+            const launchInput = {
                 authority: createVerifiedAccountServiceAuthority(discovery),
-                execution,
-                presentation: method.method.presentation,
                 intent: { kind: 'refresh' },
                 returnTo: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
                 accountEntryReturnTo: '/settings/account',
                 transport: entry.transport,
                 isCurrent: () => serviceKeyRef.current === serviceKey,
-                onBrowserHandoff: (handoff) => setBrowserWait({ serviceKey, wait: {
+                onBrowserHandoff: (handoff: AccountServiceBrowserHandoff) => setBrowserWait({ serviceKey, wait: {
                     ...handoff,
                     destination: { kind: 'find_homes' },
                 } }),
-            });
+            };
+            const outcome = execution.kind === 'mtls'
+                ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution })
+                : await launchAccountServiceOAuthAuthentication({ ...launchInput, execution, presentation: method.method.presentation });
             if (outcome.kind === 'failed') {
                 await Modal.alertAsync(outcome.presentation.title, outcome.presentation.body);
             }

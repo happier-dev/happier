@@ -8,7 +8,7 @@ import {
 } from '@/auth/context/AuthContext';
 import { accountDirectoryAuthClient } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AccountDirectoryKeyLoginOutcome } from '@/components/account/auth/AccountDirectoryKeyLoginForm';
-import { launchAccountServiceOAuthAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
+import { launchAccountServiceCertificateAuthentication, launchAccountServiceOAuthAuthentication, type AccountServiceBrowserHandoff } from '@/components/account/auth/accountServiceAuthenticationActions';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import { useWelcomeAuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
@@ -119,26 +119,28 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
      * ordinary Home OAuth custody namespace is never written, and no Home runtime is constructed.
      */
     const continueWithAccountServiceProvider = React.useCallback(async (request: WelcomeAuthenticationMethod, context: WelcomeAuthenticationActionContext) => {
-        if (request.authority.purpose !== 'account_service' || request.execution.kind !== 'oauth') return;
+        if (request.authority.purpose !== 'account_service' || (request.execution.kind !== 'oauth' && request.execution.kind !== 'mtls')) return;
         const service = request.authority.service;
         const currentDiscovery = accountServiceEntry.discovery;
         if (accountServiceEntry.status !== 'ready' || !currentDiscovery
             || currentDiscovery.endpointUrl !== service.endpointUrl
             || currentDiscovery.serverIdentityId !== service.serverIdentityId) return;
-        const outcome = await launchAccountServiceOAuthAuthentication({
+        const launchInput = {
             authority: service,
-            execution: request.execution,
-            presentation: request.method.presentation,
             intent: accountContinuationIntent,
             returnTo: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
             accountEntryReturnTo: resolveWizardAuthReturnToRoute(signInEntryReturn?.returnTo),
             transport: accountServiceEntry.transport,
             signal: context.signal,
-            onBrowserHandoff: (handoff) => context.presentOAuthBrowserWait?.({
+            automatic: context.automatic,
+            onBrowserHandoff: (handoff: AccountServiceBrowserHandoff) => context.presentOAuthBrowserWait?.({
                 ...handoff,
                 destination: { kind: 'find_homes' },
             }),
-        });
+        };
+        const outcome = request.execution.kind === 'mtls'
+            ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution: request.execution })
+            : await launchAccountServiceOAuthAuthentication({ ...launchInput, execution: request.execution, presentation: request.method.presentation });
         if (outcome.kind === 'failed') context.presentAuthenticationProblem?.({ kind: 'sign_in_failed', ...outcome.presentation });
     }, [accountContinuationIntent, accountServiceEntry, signInEntryReturn]);
 

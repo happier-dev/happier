@@ -24,6 +24,8 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
+import { completeAccountDirectoryCertificateReturn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
+import { describeAccountServiceCertificateError } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
@@ -118,7 +120,36 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
 export default function MtlsCallbackScreen() {
     const params = useLocalSearchParams();
     if (params[MTLS_IDENTITY_BROWSER_RETURN_PARAM] !== undefined) return <MtlsIdentityBrowserReturn />;
+    if (params.credentialKind !== undefined || params.accountServiceEndpoint !== undefined || params.accountServiceIdentity !== undefined) {
+        return <AccountServiceCertificateCallback params={params} />;
+    }
     return <MtlsSignInCallback params={params} />;
+}
+
+function AccountServiceCertificateCallback({ params }: Readonly<{ params: ReturnType<typeof useLocalSearchParams> }>) {
+    const { credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error } = params;
+    const [problem, setProblem] = React.useState<{ title: string; subtitle: string } | null>(null);
+    React.useEffect(() => {
+        const controller = new AbortController();
+        const signal = controller.signal;
+        void completeAccountDirectoryCertificateReturn({
+            credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error,
+        }, signal).then(result => {
+            if (signal.aborted) return;
+            if (result.kind === 'authenticated') router.replace(admitInternalRouteHref(result.destination));
+            else setProblem(signInNotFinished());
+        }).catch((failure: unknown) => {
+            if (!signal.aborted) {
+                const { title, body } = describeAccountServiceCertificateError(failure);
+                setProblem({ title, subtitle: body });
+            }
+        });
+        return () => controller.abort();
+    }, [credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error]);
+    if (problem) return <ConnectFamilyFrame testID="mtls-account-service-problem" end="key" phase="problem" problem
+        {...problem} primary={{ testID: 'mtls-account-service-back', label: t('common.back'), iconName: null,
+            onPress: () => router.replace(admitInternalRouteHref('/')) }} />;
+    return <ConnectFamilyFrame testID="mtls-account-service-pending" end="key" phase="checking" title={t('welcome.signingInWithCertificate')} />;
 }
 
 function MtlsIdentityBrowserReturn() {

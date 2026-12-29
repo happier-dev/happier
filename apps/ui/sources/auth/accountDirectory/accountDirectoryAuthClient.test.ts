@@ -400,6 +400,32 @@ describe('accountDirectoryAuthClient', () => {
             )));
     });
 
+    it('offers the Account Service certificate action and its automatic entry at the admitted mount', async () => {
+        network.routes.set('/directory/v1/features', () => json(accountServiceFeatures()));
+        network.routes.set('/directory/v1/auth/entry', () => json({
+            v: 1, state: 'ready', scope: { kind: 'home' },
+            actions: [{
+                kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home',
+                presentation: { displayName: 'Certificate' },
+            }],
+            autoRedirect: { methodId: 'mtls', action: 'login', mode: 'keyless' },
+        }));
+
+        const endpointUrl = 'https://accounts.example.test/directory';
+        const certificate = expect.objectContaining({
+            method: expect.objectContaining({ id: 'mtls' }),
+            execution: { kind: 'mtls' },
+        });
+        await expect(accountDirectoryAuthClient.discoverAuthenticationMethods({ endpointUrl })).resolves.toMatchObject({
+            kind: 'supported_account_service',
+            endpointUrl,
+            authenticationActions: [certificate],
+            automaticAuthenticationAction: certificate,
+        });
+        expect(network.calls.some(({ endpoint, path }) =>
+            endpoint + path.split('?')[0] === endpointUrl + '/v1/auth/entry')).toBe(true);
+    });
+
     it('offers email and password sign-in and creation on an account service, never attaching it to an existing Account', async () => {
         serveAuthEntry({
             v: 1,
@@ -556,7 +582,7 @@ describe('accountDirectoryAuthClient', () => {
         });
     });
 
-    it('projects structured OAuth methods over legacy configured flags and drops methods without a Directory execution', async () => {
+    it('projects structured OAuth and certificate methods over legacy configured flags', async () => {
         const features = accountServiceFeatures();
         serveFeatures(withCapabilities(features, {
             auth: {
@@ -588,7 +614,10 @@ describe('accountDirectoryAuthClient', () => {
             preferredProvisionProviderId: 'github',
         });
         if (discovered.kind !== 'supported_account_service') return;
-        expect(discovered.authenticationActions.map(({ method }) => method.id)).not.toContain('mtls');
+        expect(discovered.authenticationActions).toContainEqual(expect.objectContaining({
+            method: expect.objectContaining({ id: 'mtls' }),
+            execution: { kind: 'mtls' },
+        }));
     });
 
     it('uses the provenance-bounded legacy adapter when structured methods are absent', async () => {

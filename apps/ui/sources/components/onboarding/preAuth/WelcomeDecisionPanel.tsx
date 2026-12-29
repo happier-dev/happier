@@ -151,7 +151,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const serviceAuthority = discovery ? createVerifiedAccountServiceAuthority(discovery) : null;
     const serviceMethods: WelcomeAuthenticationMethod[] = discovery && serviceAuthority
         ? discovery.authenticationActions.filter(({ execution }) => (
-            execution.kind === 'oauth'
+            execution.kind === 'oauth' || execution.kind === 'mtls'
                 ? props.onContinueWithAccountServiceProvider != null
                 : props.onContinueWithAccountServiceKey != null
         )).map(({ method, action, execution }) => ({ method, action, execution, authority: { purpose: 'account_service' as const, service: serviceAuthority }, intendedHome: requestedHomeTarget ?? null }))
@@ -312,7 +312,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
                 if (request.authority.purpose === 'home') return 'emailProvision' in action && action.emailProvision
                     ? props.onContinueWithHomeAuthentication?.(request, action.emailProvision)
                     : props.onContinueWithHomeAuthentication?.(request);
-                return request.execution.kind === 'oauth'
+                return request.execution.kind === 'oauth' || request.execution.kind === 'mtls'
                     ? props.onContinueWithAccountServiceProvider?.(request)
                     : props.onContinueWithAccountServiceKey?.(request);
             }

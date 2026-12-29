@@ -169,6 +169,7 @@ export type ApprovedHomeCertificateDispatchInput = Readonly<{
     expectedHome?: Readonly<{ serverIdentityId: string; verification: IrohHomeTunnelVerification }>;
     credentials: AuthCredentials | null;
     certificateAttempt?: HomeCertificateAttempt | null;
+    certificateScope?: 'home' | 'accountService';
     signal?: AbortSignal;
 }>;
 
@@ -180,7 +181,10 @@ type ApprovedHomeCertificateRequest = <T>(path: string, init: RequestInit, consu
  */
 export async function withApprovedHomeCertificateDispatch<T>(
     input: ApprovedHomeCertificateDispatchInput,
-    operation: (request: ApprovedHomeCertificateRequest) => Promise<T>,
+    operation: (
+        request: ApprovedHomeCertificateRequest,
+        transport: Readonly<{ runtimeOrigin: string; certificateEndpoint?: PreparedHomeCertificateEndpoint }>,
+    ) => Promise<T>,
 ): Promise<T> {
     throwIfAborted(input.signal);
     const target = new URL(input.target.applicationUrl);
@@ -188,7 +192,7 @@ export async function withApprovedHomeCertificateDispatch<T>(
         throw new TypeError('Invalid approved Home certificate address');
     }
     const runtimeOrigin = target.href.replace(/\/+$/, '');
-    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, input.certificateAttempt, input.signal);
+    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, input.certificateAttempt, input.signal, input.certificateScope);
     let active = true;
     try {
         if (input.expectedHome) {
@@ -218,7 +222,7 @@ export async function withApprovedHomeCertificateDispatch<T>(
                 throw new TypeError('Certificate request must stay within its approved Home address');
             }
             return await request(url.href, { ...init, redirect: 'error' }, { retry: 'none', recoveryRead: false }, consumeResponse);
-        });
+        }, { runtimeOrigin, ...(certificateEndpoint ? { certificateEndpoint } : {}) });
     } finally {
         active = false;
         await certificateEndpoint?.endpoint.release();

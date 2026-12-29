@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { log } from '@/log';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from './tokenStorage.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -990,6 +991,22 @@ describe('TokenStorage Account Directory namespaces', () => {
             value: { provider: 'github', proof: 'home-proof' },
             serverMismatch: true,
         });
+    });
+
+    it('removes the Directory credential and reports a failed deliberate sign-out note', async () => {
+        const directory = TokenStorage.accountDirectoryAuthCredentials;
+        const target = { endpoint: 'https://directory.example.test', serverIdentityId: 'directory-a' };
+        expect(await directory.set(target, { token: 'directory-token' })).toBe(true);
+        const localStorage = localStorageHandle!;
+        localStorage.setItemMock.mockImplementation((key, value) => {
+            if (key.includes('home_deliberate_sign_out-directory-')) throw new Error('Storage write refused');
+            localStorage.store.set(key, value);
+        });
+        const report = vi.spyOn(log, 'log').mockImplementation(() => {});
+        await expect(directory.logout(target)).resolves.toBe(true);
+        await expect(directory.get(target)).resolves.toBeNull();
+        expect(report).toHaveBeenCalledWith('Could not remember the deliberate Account Service sign-out');
+        expect(await TokenStorage.readHomeAutomaticSignInIntent(target)).toBe('unavailable');
     });
 
     it('removes every Home credential without clearing dedicated Account Service state', async () => {

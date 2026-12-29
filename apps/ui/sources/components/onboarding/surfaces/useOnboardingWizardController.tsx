@@ -8,6 +8,7 @@ import { useRouter as useHomeRouter } from '@/components/appShell/workspace/dest
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
+import { createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
 import type { AccountServiceSelectionFormProps } from '@/components/account/auth/AccountServiceSelectionForm';
 import type { AccountDirectoryKeyLoginOutcome } from '@/components/account/auth/AccountDirectoryKeyLoginForm';
@@ -450,12 +451,34 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             }
         }
     }, [stepId]);
+    const accountServiceEntry = props.accountServiceEntry;
+    const automaticService = accountServiceEntry?.status === 'ready'
+        && (accountServiceEntry.selectedInWelcome || accountServiceEntry.effectiveSignInService.kind !== 'self')
+        ? accountServiceEntry.discovery : null;
+    const automaticServiceAction = automaticService?.automaticAuthenticationAction;
+    const automaticAvailable = props.presented !== false && props.isHomeAuthenticated === false
+        && !props.returnedFromPasswordRecovery && !hasPendingDestination;
+    const attemptedServices = React.useRef(new Set<string>());
+    React.useEffect(() => {
+        if (!automaticAvailable || !automaticService || automaticServiceAction?.execution.kind !== 'mtls'
+            || welcomeAuthenticationRef.current || (stepId !== 'welcome' && stepId !== 'auth')
+            || !props.onContinueWithAccountServiceProvider) return;
+        const serviceKey = JSON.stringify([automaticService.endpointUrl, automaticService.serverIdentityId]);
+        if (attemptedServices.current.has(serviceKey)) return;
+        attemptedServices.current.add(serviceKey);
+        void runWelcomeAuthenticationAction({
+            ...automaticServiceAction,
+            authority: { purpose: 'account_service', service: createVerifiedAccountServiceAuthority(automaticService) },
+            intendedHome: props.authEntryOptions.requestedHomeTarget ?? null,
+        }, props.onContinueWithAccountServiceProvider, undefined, true);
+    }, [automaticAvailable, automaticService, automaticServiceAction, props.authEntryOptions.requestedHomeTarget,
+        props.onContinueWithAccountServiceProvider, runWelcomeAuthenticationAction, stepId]);
     const automaticEntry = props.authEntryOptions.automaticAuthenticationAction;
     const automaticTarget = props.authEntryOptions.requestedHomeTarget;
     const authoritativeEntry = props.authEntryOptions.serverAvailability === 'ready' && !props.authEntryOptions.authEntryUnavailable;
     const automaticSelectedHome = props.authEntryOptions.observedHomeServerIdentityId;
-    const automaticEntryAvailable = props.presented !== false && props.isHomeAuthenticated === false && authoritativeEntry
-        && !props.returnedFromPasswordRecovery && !props.accountServiceEntry?.selectedInWelcome && !hasPendingDestination;
+    const automaticEntryAvailable = automaticAvailable && authoritativeEntry && !automaticServiceAction
+        && !accountServiceEntry?.selectedInWelcome;
     React.useEffect(() => {
         if (stepId !== 'auth_oauth_browser_wait') setOAuthBrowserWait(null);
         if (stepId !== 'auth_problem') setAuthenticationProblem(null);

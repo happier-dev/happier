@@ -8,7 +8,7 @@ import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeAction
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AccountDirectoryKeyLoginForm, type AccountDirectoryKeyLoginOutcome } from './AccountDirectoryKeyLoginForm';
 import { t } from '@/text';
-import { describeAccountServiceAuthenticationAction, launchAccountServiceOAuthAuthentication } from './accountServiceAuthenticationActions';
+import { describeAccountServiceAuthenticationAction, launchAccountServiceCertificateAuthentication, launchAccountServiceOAuthAuthentication, type AccountServiceBrowserHandoff } from './accountServiceAuthenticationActions';
 import type { AccountServiceFailurePresentation } from './accountServiceFailurePresentation';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from './OAuthBrowserWaitStep';
 import type { AccountPostAuthInput, AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
@@ -128,21 +128,22 @@ export function AccountServiceAuthenticationFlow(props: AccountServiceAuthentica
                         setKeySelection(execution.kind === 'generated_key' ? 'provision' : 'login');
                         return;
                     }
-                    const outcome = await launchAccountServiceOAuthAuthentication({
+                    const launchInput = {
                         authority: props.service.authority,
-                        execution,
-                        presentation: entry.method.presentation,
                         intent: props.intent,
                         returnTo: props.returnTo,
                         accountEntryReturnTo: props.accountEntryReturnTo,
                         transport: props.service.transport,
                         signal: props.signal,
                         isCurrent: props.isCurrent,
-                        onBrowserHandoff: (handoff) => setBrowserWait({
+                        onBrowserHandoff: (handoff: AccountServiceBrowserHandoff) => setBrowserWait({
                             ...handoff,
                             destination: { kind: 'find_homes' },
                         }),
-                    });
+                    };
+                    const outcome = execution.kind === 'mtls'
+                        ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution })
+                        : await launchAccountServiceOAuthAuthentication({ ...launchInput, execution, presentation: entry.method.presentation });
                     if (outcome.kind === 'opened') await props.onExternalAuthStarted();
                     else if (outcome.kind === 'failed') setLaunchFailure(outcome.presentation);
                 }} />;

@@ -46,7 +46,6 @@ import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/acc
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
-import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { t } from '@/text';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
@@ -60,7 +59,7 @@ import {
 } from './resolveHomeAuthenticationTarget';
 import { createAuthenticationFailure } from './authenticationFailure';
 import { authenticationErrorMessage } from './authenticationErrorMessage';
-import { resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
+import { prepareCertificateBrowserProof, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
 import { moveAccountCredentialJourneyToMain } from './accountCredentialJourney';
 import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from './openExternalAuthenticationUrl';
 import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
@@ -786,19 +785,11 @@ async function runExecutableHomeAuthentication(
                     ? resolvedTarget.addressAnchorUrl.replace(/\/+$/, '')
                     : callbackTarget.serverUrl,
             };
-            const callbackUrl = webOrigin
-                ? new URL('/mtls', webOrigin)
-                : new URL(`${resolveAppUrlScheme()}:///mtls`);
             let mtlsPending: PendingExternalAuth | null = null;
             try {
                 if (options.signal?.aborted) return;
-                const proof = encodeBase64(await getRandomBytesAsync(32), 'base64url');
-                const proofHash = encodeHex(await digest('SHA-256', new TextEncoder().encode(proof))).toLowerCase();
-                const desktopAttemptId = desktopHomeCertificate
-                    ? encodeHex(await getRandomBytesAsync(16))
-                    : undefined;
+                const { callbackUrl, proof, proofHash, desktopAttemptId } = await prepareCertificateBrowserProof(webOrigin, desktopHomeCertificate);
                 if (options.signal?.aborted) return;
-                if (desktopAttemptId) callbackUrl.searchParams.set('desktopAttemptId', desktopAttemptId);
                 const openBrowserHandoff = async (pending: PendingExternalAuth, startUrl: string) => {
                     if (!await TokenStorage.setPendingExternalAuth(pending, pendingTarget)) {
                         throw new Error('Failed to persist pending mTLS authentication');
