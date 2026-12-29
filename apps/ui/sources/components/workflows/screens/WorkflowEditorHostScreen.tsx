@@ -780,8 +780,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [description, setDescription] = React.useState<string>(reviewedRunSeed?.description ?? definitionDraftSeed?.description ?? newSessionSeed?.description
         ?? (catalogSeed === undefined ? '' : tLoose(catalogSeed.descriptionKey)));
     const savedDescriptionRef = React.useRef<string>(description);
-    /** When this editor last saved (for "Saved just now"); `null` after opening a revision. */
-    const [savedAtMs, setSavedAtMs] = React.useState<number | null>(null);
+    /** Trigger acknowledgment or fallback time for a Workflow revision with no recorded timestamp. */
+    const [saveTime, setSaveTime] = React.useState<Readonly<{ kind: 'workflow' | 'trigger'; atMs: number }> | null>(null);
     /** The last explicit Save's failure, stated in the save status until the next Save. */
     const [saveFailure, setSaveFailure] = React.useState<string | WorkflowTriggerSaveFailure | null | undefined>(undefined);
     // Every host-carried intent goes through the page's own command gate, so
@@ -905,7 +905,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setTestRun(null);
         setDefinitionAccess(null);
         setSaveConflict(null);
-        setSavedAtMs(null);
+        setSaveTime(null);
         setSavedByAgent(false);
         setHighlightedBlockIds(NO_HIGHLIGHTED_BLOCKS);
         observedAgentRevisionRef.current = null;
@@ -1008,11 +1008,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [authoringSourceKey, catalogEventSeed, definitionDraftSeed?.eventSeed, definitionDraftSeed?.eventEditSeed, definitionDraftSeed?.nativeEvent, definitionDraftSeed?.deploymentEvent,
         definitionDraftSeed?.deploymentEnvironmentName, definitionDraftSeed?.incompleteTriggers]);
     const readInputsForTriggers = React.useCallback(() => readTriggerInputs(draftStore.get()), [draftStore]);
+    const onTriggerSaved = React.useCallback((atMs: number) => setSaveTime({ kind: 'trigger', atMs }), []);
     const triggers = useWorkflowTriggerEditing({ definitionId: editableDefinitionId, sourceKey: authoringSourceKey, projectTarget, readInputs: readInputsForTriggers,
         ...(definitionDraftSeed?.lifetimeSession === undefined ? {} : { lifetimeSession: definitionDraftSeed.lifetimeSession }),
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
         accountLifetime, initialIncomplete, initialIncompleteEdited: definitionDraftSeed?.draft !== undefined, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment,
-        shareDeployTrigger: definitionDraftSeed?.shareDeployTrigger });
+        shareDeployTrigger: definitionDraftSeed?.shareDeployTrigger, onSaved: onTriggerSaved });
     React.useEffect(() => {
         // A remembered computer that is gone gives way to the place its triggers were moved to, never to a guess.
         const removedMachineId = projectMachineRemoved && !authoredProjectTargetRef.current ? projectTarget?.machineId : undefined;
@@ -1875,7 +1876,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             persisted = next;
                             setSaved(next);
                             setDefinitionAccess(result.access);
-                            setSavedAtMs(Date.now());
+                            setSaveTime({ kind: 'workflow', atMs: result.savedAt ?? Date.now() });
                             setSavedByAgent(false);
                             setSaveConflict(null);
                             // A later Project or trigger write can fail after this definition commits.
@@ -1937,7 +1938,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         if (!sourceIsCurrent()) return { status: 'refused', reason: 'draft_retired' };
                         if (!lifetime.isCurrent()) throw new Error('Workflow Account retired while saving its project target');
                         savedProjectTargetRef.current = project;
-                        setSavedAtMs(Date.now());
+                        setSaveTime({ kind: 'workflow', atMs: Date.now() });
                     }
                     // Copy saves the portable definition and personal placement;
                     // it does not duplicate or retarget the original trigger set.
@@ -1957,7 +1958,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 if (memoryResult.status === 'fulfilled' && shouldRememberProject) {
                     if (!lifetime.isCurrent()) throw new Error('Workflow Account retired while saving its project target');
                     savedProjectTargetRef.current = project;
-                    setSavedAtMs(Date.now());
+                    // Placement memory can finish after the trigger write in the same Save.
+                    const atMs = Date.now();
+                    setSaveTime((previous) => previous?.kind === 'trigger' ? previous : { kind: 'workflow', atMs });
                 }
                 if (!isCurrent()) return { status: 'refused', reason: 'draft_retired' };
                 if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };
@@ -2321,7 +2324,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             setSaveConflict(null);
             setSaveFailure(undefined);
         }
-        if (accepted || changedBlockIds !== null) setSavedAtMs(Date.now());
+        const adoptedAtMs = revision.savedAt ?? (accepted || changedBlockIds !== null ? Date.now() : null);
+        setSaveTime(adoptedAtMs === null ? null : { kind: 'workflow', atMs: adoptedAtMs });
         setSavedByAgent(changedBlockIds !== null);
         setHighlightedBlockIds(changedBlockIds ?? NO_HIGHLIGHTED_BLOCKS);
         setContentScopeKey(accountScopeKey);
@@ -2599,6 +2603,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // Discard asks no confirmation; while its history entry is the one Undo would reverse, the
         // status says the edits went (DESIGN-9 N44) so the Undo beside it is plainly the way back.
         const discarded = discardUndoLabel !== null && discardUndoLabel === t('common.discardChanges');
+        if (saveTime?.kind === 'trigger') {
+            return { kind: 'saved', savedAtMs: saveTime.atMs, ...(discarded ? { discarded: true } : {}) };
+        }
         // The Home push and Agent receipt can arrive in either order. The exact
         // adopted draft identifies their edit in the existing Undo history.
         const change = savedByAgent ? readLatestChange() : undefined;
@@ -2608,11 +2615,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 currentDraft: change.after.draft, currentDescription: change.after.description, currentRevision: saved.revision,
                 savedBy: agentRevision.savedBy, savedAt: agentRevision.savedAt }
             : undefined;
-        return { kind: 'saved', savedAtMs: saved.savedAt ?? savedAtMs,
+        return { kind: 'saved', savedAtMs: saved.savedAt ?? saveTime?.atMs ?? null,
             ...(saved.savedBy === undefined ? {} : { savedBy: saved.savedBy }), ...(savedByAgent ? { byAgent: true } : {}), ...(discarded ? { discarded: true } : {}),
             ...(comparison === undefined ? {} : { agentComparison: comparison }) };
     }, [agentRevision, cancelAutomationCheck, discardUndoLabel, draftIsEmpty, readLatestChange, routeDraftDirty, saveFailure, savePending,
-        saved, savedAtMs, savedByAgent, onChangeTriggerDraft]);
+        saved, saveTime, savedByAgent, onChangeTriggerDraft]);
 
     /**
      * Re-run the edited draft from the debugged occurrence, reusing eligible results through Run admission.

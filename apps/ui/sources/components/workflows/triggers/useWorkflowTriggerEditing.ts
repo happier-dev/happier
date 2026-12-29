@@ -163,6 +163,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     initialIncomplete?: WorkflowTriggerIncomplete;
     readInputs?: () => readonly WorkflowInputDefinition[];
+    onSaved?: (savedAtMs: number) => void;
     /** `initialIncomplete` was typed on the page before this one, so it already counts as an edit. */
     initialIncompleteEdited?: boolean;
 }>): WorkflowTriggerEditing {
@@ -402,6 +403,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             onAcknowledged: (edit, triggerId, acknowledgedSet, postWriteFailure) => {
                 if (!current()) return;
                 if (acknowledgedSet !== null) acknowledge(acknowledgedSet);
+                params.onSaved?.(Date.now());
                 const beforeSet = previousSet;
                 previousSet = acknowledgedSet;
                 // This is the existing Action receipt, not a separate source of trigger facts.
@@ -482,7 +484,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                     : t('workflows.triggers.editor.partialSaveBecause', { cause }) };
         }
         return outcome.kind;
-    }, [params.accountLifetime, params.scheduleEnvironment, params.shareDeployTrigger, acknowledge, adoptSavedAdditions, hasInvalidInputText]);
+    }, [params.accountLifetime, params.onSaved, params.scheduleEnvironment, params.shareDeployTrigger, acknowledge, adoptSavedAdditions, hasInvalidInputText]);
 
     const summary = React.useMemo(
         () => {

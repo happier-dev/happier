@@ -3332,10 +3332,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' });
     });
 
-    it('shows the remote saver and save time after Home adoption and a cold reopen', async () => {
-        const boundary = await serveMountedDraftActionHome();
-        const renderEditor = () => renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-        const screen = await renderEditor();
+    async function adoptAnotherPersonSave(boundary: Awaited<ReturnType<typeof serveMountedDraftActionHome>>) {
         const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const original = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
@@ -3350,6 +3347,14 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID })).toMatchObject({ savedBy, savedAt: 123_456 });
         await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));
         await vi.waitFor(() => expect(readBodyProps()!.draftStore.get()!.name).toBe('Saved by another person'));
+        return savedBy;
+    }
+
+    it('shows the remote saver and save time after Home adoption and a cold reopen', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        const renderEditor = () => renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        const screen = await renderEditor();
+        const savedBy = await adoptAnotherPersonSave(boundary);
         const status = { kind: 'saved', savedBy, savedAtMs: 123_456 };
         expect.soft(readBodyProps()!.saveStatus).toMatchObject(status);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('R26 Second Saver'));
@@ -3359,6 +3364,31 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.saveStatus).toMatchObject(status);
         await vi.waitFor(() => expect(reopened.getTextContent()).toContain('R26 Second Saver'));
         await reopened.unmount();
+    });
+
+    it('shows the local trigger-only save without attributing it to the remote definition saver', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        const project = { machineId: 'machine-a', directory: '/repo/attention' };
+        setEditorMachines([createMachineFixture({ id: project.machineId, activeAt: Date.now() })]);
+        getStorage().getState().applyAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [SAVED_TRIGGER_WORKFLOW_ID]: project } });
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await adoptAnotherPersonSave(boundary);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('R26 Second Saver'));
+
+        await act(async () => { await readBodyProps()!.onAddTriggerWhen!({ kind: 'needsYou' }); });
+        const beforeSave = Date.now();
+        const memoryRequestsBeforeSave = personalMemoryRequests.length;
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        expect(boundary.automationCreates).toHaveLength(1);
+        expect(boundary.updates).toHaveLength(1);
+        expect(personalMemoryRequests).toHaveLength(memoryRequestsBeforeSave);
+        const status = readBodyProps()!.saveStatus;
+        if (status.kind !== 'saved') throw new Error('Expected the acknowledged trigger save');
+        expect.soft(status.savedAtMs).toBeGreaterThanOrEqual(beforeSave);
+        expect.soft(status.savedBy).toBeUndefined();
+        expect(screen.getTextContent()).not.toContain('R26 Second Saver');
+        await screen.unmount();
     });
 
     it('keeps Saving visible when Home pushes that Save before the receipt', async () => {
@@ -9543,9 +9573,15 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
         expect((await readSaved()).filter).toEqual({ v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] });
         await reopen();
         expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(true);
+        const savedAt = () => {
+            const status = readBodyProps()?.saveStatus;
+            return status?.kind === 'saved' ? status.savedAtMs : null;
+        };
+        const beforeTriggerSave = savedAt();
         await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
         await save();
         expect((await readSaved()).filter).toBeUndefined();
+        expect(savedAt()).toBeGreaterThan(beforeTriggerSave ?? 0);
         await reopen();
         expect(screen.findHostByTestId('session-lifecycle-attention-kind-any')?.props['aria-pressed']).toBe(true);
         expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(false);
