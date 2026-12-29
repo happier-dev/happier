@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import type { BaseModalConfig } from '@/modal/types';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -595,12 +596,16 @@ export function createCurrentUiContextVoiceToolPort(
                     }
                     admittedInput = { ...authoredInput, ...request.input };
                 }
+                // Admission resolves the exposed command. Its exact mounted
+                // lifetime still governs the review while it covers the page.
+                const isStillMounted = () => readHostActivelyViewed() && !resolved.retirementSignal.aborted
+                    && !mergedSignal.signal.aborted;
                 const outcome = await invokeProjectedAction({
                     action,
                     ...(request.spokenActionRequest ? { spokenActionRequest: request.spokenActionRequest } : {}),
                     ...(admittedInput === undefined ? {} : { input: admittedInput }),
                     signal: mergedSignal.signal,
-                }, isCurrent, true, undefined, releaseRetirement);
+                }, isStillMounted, true, undefined, releaseRetirement);
                 const deliver = resolved.onActionResult;
                 if (deliver && outcome.ok && admittedInput !== undefined && outcome.result !== undefined) {
                     const caller = (request.context ?? input.hostAction?.context)?.actionCaller;

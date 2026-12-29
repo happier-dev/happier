@@ -129,7 +129,7 @@ import {
 import {
     readCurrentUiContextMountLifecycleActive,
     useCurrentUiContextMountLifecycleActive,
-    useCurrentUiContextMountEligibility,
+    useCurrentUiContextMountPresentation,
     useCurrentUiContextMountPublisher,
     useOptionalCurrentUiContextReader,
 } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -2808,11 +2808,11 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Read the surrounding route/tab eligibility exactly once at the generalized
     // physical mount, then lend the fact to every renderer interaction boundary.
     const presentationFocusEligible = usePluginSurfaceFocusEligibility();
-    const inheritedCurrentUiContextFocusEligible = useCurrentUiContextMountEligibility();
+    const inheritedCurrentUiContextPresentation = useCurrentUiContextMountPresentation();
     // A targeted B is a physical presentation child of its parent A. It may
     // inherit ordinary focus, but that inherited root fact must not make it a
     // second semantic-current publisher alongside the selected page mount.
-    const currentUiContextFocusEligible = inheritedCurrentUiContextFocusEligible && targetedBinding === null;
+    const currentUiContextPresentation = targetedBinding === null && inheritedCurrentUiContextPresentation;
     const currentUiContextMountLifecycleActive = useCurrentUiContextMountLifecycleActive();
     const currentUiContextMountPublisher = useCurrentUiContextMountPublisher();
     const currentUiContextReader = useOptionalCurrentUiContextReader();
@@ -3439,10 +3439,10 @@ function PluginSurfaceHostMount(props: Readonly<(
             return mountPublication;
         };
         let activated = false;
-        let eligible = false;
+        let presentation: boolean | 'covered' = false;
         let hasRetainedEnrichment = false;
         let retainedEnrichment: CurrentUiContextMountedEnrichment | null = null;
-        const canPublish = (): boolean => input.isCurrent() && activated && eligible;
+        const canPublish = (): boolean => input.isCurrent() && activated && presentation === true;
         const suspendCurrentUiContext = (): void => mountPublication?.clear();
         const currentUiContext = currentUiContextMountPublisher
             ? Object.freeze({
@@ -3466,6 +3466,10 @@ function PluginSurfaceHostMount(props: Readonly<(
                     // before this host's layout effect has delivered focus.
                     // Retain only the exact mount's latest bounded data and
                     // expose it once that incumbent presentation fact arrives.
+                    if (activated && presentation === 'covered') {
+                        mountPublication?.publish(scopedEnrichment, true);
+                        return true;
+                    }
                     return !canPublish() || getMountPublication()?.publish(scopedEnrichment) === true;
                 },
                 clear: (): void => {
@@ -3495,16 +3499,13 @@ function PluginSurfaceHostMount(props: Readonly<(
             }
             : undefined;
         const setCurrentUiContextEligibility = mountedBundle?.setCurrentUiContextEligibility || currentUiContext || entityBinding
-            ? (nextEligible: boolean): void => {
-                mountedBundle?.setCurrentUiContextEligibility?.(nextEligible);
-                eligible = nextEligible;
+            ? (nextPresentation: boolean | 'covered'): void => {
+                mountedBundle?.setCurrentUiContextEligibility?.(nextPresentation === true);
+                presentation = nextPresentation;
                 entityBinding?.refresh();
                 if (!activated) return;
-                if (eligible) {
-                    currentUiContext?.restore();
-                } else {
-                    suspendCurrentUiContext();
-                }
+                if (presentation === true) currentUiContext?.restore();
+                else if (presentation === false) suspendCurrentUiContext();
             }
             : undefined;
         return Object.freeze({
@@ -3675,13 +3676,17 @@ function PluginSurfaceHostMount(props: Readonly<(
         // an accompanying focus loss. Foreground applies the latest focus fact
         // once through this controller's existing retained publication path.
         if (!currentUiContextMountLifecycleActive) return;
-        controller.setCurrentUiContextEligibility?.(currentUiContextFocusEligible);
+        controller.setCurrentUiContextEligibility?.(currentUiContextPresentation);
+    }, [controller, currentUiContextPresentation, currentUiContextMountLifecycleActive]);
+    const currentUiContextLayoutEligible = currentUiContextPresentation !== false;
+    React.useLayoutEffect(() => {
+        if (!currentUiContextLayoutEligible || !currentUiContextMountLifecycleActive) return;
         return () => {
-            // Withdraw the previous foreground before the next mount's layout
-            // publication. Native background retirement stays with its owner.
+            // Withdraw on layout loss before another mount publishes. A modal
+            // cover leaves the exact mounted declaration in the same slot.
             if (readCurrentUiContextMountLifecycleActive()) controller.setCurrentUiContextEligibility?.(false);
         };
-    }, [controller, currentUiContextFocusEligible, currentUiContextMountLifecycleActive]);
+    }, [controller, currentUiContextLayoutEligible, currentUiContextMountLifecycleActive]);
     React.useLayoutEffect(() => () => {
         // Controller replacement and physical unmount remain their existing
         // publication-owner retirement paths, independent of app visibility.

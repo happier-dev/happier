@@ -411,7 +411,7 @@ export type BoundPluginSurfaceMountedHostApiHandlersFactory = (input: Readonly<{
      * Host-private current-UI focus fact for this exact mounted bundle. It is
      * data pushed after commit, never an author callback or store predicate.
      */
-    setCurrentUiContextEligibility?: (eligible: boolean) => void;
+    setCurrentUiContextEligibility?: (eligible: boolean | 'covered') => void;
     dispose?: () => void;
 }>;
 
@@ -590,7 +590,7 @@ export type BoundPluginSurfaceController = Readonly<{
      * Host-private current-UI focus update for this exact controller. A
      * retired controller ignores it; no plugin payload crosses this seam.
      */
-    setCurrentUiContextEligibility?: (eligible: boolean) => void;
+    setCurrentUiContextEligibility?: (eligible: boolean | 'covered') => void;
     /** Hides only this exact current mount's enrichment; retirement disposes it. */
     clearCurrentUiContext: () => void;
 }>;
@@ -1073,7 +1073,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         ? undefined
         : mountedHandlerFactory?.({ isCurrent: isInteractionCurrent });
     let currentUiContextEnrichment: CurrentUiContextMountedEnrichment | null = null;
-    let currentUiContextEligible = false;
+    let currentUiContextPresentation: boolean | 'covered' = false;
     const mountLifetime = new AbortController();
     let mountedHandlersActivated = false;
     let currentUiActionSubscription: PluginSurfaceHostApiRequestOptions['currentUiActionSubscription'];
@@ -1189,7 +1189,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             sideChat: input.sideChat, accountLifetime, pluginId: surfaceContext.pluginId,
             contributionLocalId: input.facts.contributionId, lifetimeSignal: mountLifetime.signal,
             isCurrent: isInteractionCurrent,
-            readRecordRef: () => currentUiContextEligible ? currentUiContextEnrichment?.recordRef : undefined,
+            readRecordRef: () => currentUiContextPresentation === true ? currentUiContextEnrichment?.recordRef : undefined,
         }) : undefined;
     const readMountedHostApiHandlers = (): PluginSurfaceHostApiHandlers => ({
         ...bindingMountedHostApiHandlers,
@@ -1218,8 +1218,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         mountedHandlersActivated = true;
         mountedHandlerBundle?.activate?.();
     };
-    const setCurrentUiContextEligibility = (eligible: boolean) => {
-        currentUiContextEligible = eligible;
+    const setCurrentUiContextEligibility = (eligible: boolean | 'covered') => {
+        currentUiContextPresentation = eligible;
         if (isInteractionCurrent()) mountedHandlerBundle?.setCurrentUiContextEligibility?.(eligible);
     };
     const clearCurrentUiContext = (): void => {
@@ -2257,7 +2257,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             mountedHandlerFactory = next.createMountedHostApiHandlers;
             mountedHandlerBundle = mountedHandlerFactory?.({ isCurrent: isInteractionCurrent });
             if (mountedHandlersActivated) mountedHandlerBundle?.activate?.();
-            mountedHandlerBundle?.setCurrentUiContextEligibility?.(currentUiContextEligible);
+            mountedHandlerBundle?.setCurrentUiContextEligibility?.(currentUiContextPresentation);
             if (currentUiContextEnrichment) mountedHandlerBundle?.currentUiContext?.publish(currentUiContextEnrichment);
             return true;
         },

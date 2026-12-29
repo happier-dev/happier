@@ -139,7 +139,7 @@ type CurrentUiContextLocation = Readonly<{
 }>;
 
 export type CurrentUiContextMountPublication = Readonly<{
-    publish: (enrichment: CurrentUiContextMountedEnrichment | null) => boolean;
+    publish: (enrichment: CurrentUiContextMountedEnrichment | null, covered?: boolean) => boolean;
     /** Explicit user focus, unlike non-preemptive background publication. */
     activateCurrent: (enrichment: CurrentUiContextMountedEnrichment, signal?: AbortSignal) => Promise<boolean>;
     /** Temporarily removes this mount; the presentation owner republishes on restoration. */
@@ -901,14 +901,20 @@ function CurrentUiContextProviderContent(props: Readonly<{
         };
 
         return Object.freeze({
-            publish(enrichment): boolean {
+            publish(enrichment, covered = false): boolean {
                 if (!canUseProvider()) return false;
                 if (enrichment === null) {
                     clearCurrent();
                     return true;
                 }
                 if (!readCurrentUiContextMountLifecycleActive()) return false;
-                if (!acquire()) return false;
+                if (covered) {
+                    // A cover can preserve a declaration only in the slot it already owns.
+                    if (currentMountRecordRef.current?.owner !== owner) return false;
+                } else if (!acquire()) {
+                    // A foreground modal author can take the slot from a covered owner.
+                    if (owner.modalId === undefined || currentMountRecordRef.current?.owner.modalId === owner.modalId) return false;
+                }
                 replaceCurrent(enrichment);
                 return true;
             },
@@ -1000,12 +1006,16 @@ export function useCurrentUiContextMountPublisher(): CurrentUiContextMountPublis
     }) : publisher, [modalId, publisher]);
 }
 
-/** The existing modal host names the foreground; pages withdraw and restore through their ordinary publication. */
-export function useCurrentUiContextMountEligibility(): boolean {
+/** Layout withdrawal retires a mount. A modal may only cover the same editor. */
+export function useCurrentUiContextMountPresentation(): boolean | 'covered' {
     const layoutEligible = usePluginSurfaceCurrentUiContextEligibility();
     const visibleModalId = useVisibleModalId();
     const modalId = useModalContentId();
-    return layoutEligible && modalId === visibleModalId;
+    return layoutEligible && (modalId === visibleModalId || 'covered');
+}
+
+export function useCurrentUiContextMountEligibility(): boolean {
+    return useCurrentUiContextMountPresentation() === true;
 }
 
 /**
