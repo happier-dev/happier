@@ -20,6 +20,7 @@ import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParam
 import { DesignExploreAttachmentValueSchema, designExploreDispatchContext, DesignPanelKeepSchema, DesignPinnedFrameSchema as pinnedFrame } from '../artifacts/designExplore.js';
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { DESIGN_EXPLORE_RENDERER } from '../ui/designPage.js';
+import { designFrameViewports } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision,
     designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save, saveDesignPackageContent } from './designActions.js';
@@ -373,8 +374,11 @@ const implementFields = [
 /** What a Session gets to build a design: the request and the pinned design, with its content when that fits a message. */
 export function designImplementMessage(references: MixReferences, composed: Readonly<{ work: DesignWorkV1; frame: DesignFrameV1 }>,
     words: Readonly<{ version: string; selection?: z.infer<typeof displayedSelection>; instructions?: string }>, draftFrame?: DesignFrameV1) {
+    const frame = draftFrame ?? composed.frame;
+    const work = draftFrame ? { ...composed.work, frames: { ...composed.work.frames, [frame.frameId]: frame } } : composed.work;
+    const viewports = designFrameViewports(work, frame.frameId).map(({ id, width, height }) => ({ id, width, height }));
     const attachment = {
-        value: { ...references, bundle: { destination: buildDesignHandoffBundle(composed.work, draftFrame ?? composed.frame) } },
+        value: { ...references, bundle: { destination: { ...buildDesignHandoffBundle(composed.work, frame), viewports } } },
         key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [
             JSON.stringify(references), ...(draftFrame ? [JSON.stringify(draftFrame)] : []),
         ]),

@@ -59,21 +59,37 @@ it('shows everything Implement sends to the Session: the instruction, the parts 
     } finally { await f.dispose(); }
 });
 
-it.each([['drawn', 'As drawn'], ['refined', 'Your refinement']] as const)(
-    'shows the displayed Design selection %s in the confirmation and the receiving Session',
-    async (displayedSelection, label) => {
+it.each([['drawn', 'As drawn', 'First selected section', 1], ['refined', 'Your refinement', 'Refined section', 2]] as const)(
+    'sends the displayed %s frame and its views to the receiving Session',
+    async (displayedSelection, label, expectedText, bodyVersion) => {
         const fixture = await createDesignMixFixture();
         try {
+            const mobile = { id: 'mobile', name: 'Mobile', width: 390, height: 844 };
+            const desktop = { id: 'desktop', name: 'Desktop', width: 1440, height: 900 };
+            const unrelated = { id: 'one-frame', name: 'Presentation', width: 1366, height: 768, frameOnly: true as const };
+            fixture.rows.get('first')!.viewports = [mobile, desktop, unrelated];
+            const refined = work('Refined section');
+            refined.viewports = [mobile, desktop, unrelated];
+            fixture.advance('first', refined, { packagePrevious: true });
+            const destination = bodyVersion === 1 ? pinned('first') : { ...pinned('first'), revision: fixture.revisions.get('first')! };
             const input = {
-                destination: pinned('first'), variants: [], displayedSelection,
+                destination, variants: [], displayedSelection,
                 sessionId: session.sessionId, idempotencyKey: 'implement-panel-selection',
             };
             expect(asks(designMixActions[ids.mixHandoff], input).rows).toContainEqual(
                 expect.objectContaining({ title: 'Design selection', value: label }),
             );
             await expect(fixture.invoke(ids.mixHandoff, input)).resolves.toMatchObject({ kind: 'sendResult' });
-            expect(sentInput(fixture.sends).text).toContain(label);
-            expect(sentInput(fixture.sends).text).toContain('revision 1');
+            const sent = sentInput(fixture.sends);
+            expect(sent.text).toContain(label);
+            expect(sent.text).toContain(`revision ${bodyVersion}`);
+            const delivered = await fixture.resolveAttachment(sent.attachments![0]!);
+            expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
+                { destination, bundle: { destination: {
+                    frame: { layerTree: { nodes: { copy: { text: expectedText } } } },
+                    viewports: [mobile, desktop].map(({ id, width, height }) => ({ id, width, height })),
+                } } },
+            ]);
         } finally { await fixture.dispose(); }
     },
 );
@@ -493,6 +509,21 @@ it('sends the composed frame that Apply writes, with its pinned recipe and autho
         const request = f.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
         expect(request.input.text).toContain('Keep its typography');
         const delivered = await f.resolveAttachment(request.input.attachments![0]!);
+        const secondMix = { ...selection, variants: [selection.variants[1]!] };
+        await expect(f.invoke(ids.mixHandoff, { ...secondMix, sessionId: session.sessionId, idempotencyKey: 'implement-second-mix' }))
+            .resolves.toMatchObject({ kind: 'sendResult', session });
+        const secondAttachment = sentInput(f.sends.slice(1)).attachments![0]!;
+        expect(secondAttachment.value.key).not.toBe(request.input.attachments![0]!.value.key);
+        const secondDelivered = await f.resolveAttachment(secondAttachment);
+        const secondResult = secondDelivered.attachments[0];
+        if (secondResult?.status !== 'ready') throw new Error('Missing second Mix context');
+        const secondContext = JSON.parse(secondResult.context!) as {
+            destination: unknown;
+            bundle: { destination: { frame: DesignFrameV1 } };
+        };
+        expect(secondContext.destination).toEqual(selection.destination);
+        expect(Object.values(secondContext.bundle.destination.frame.layerTree.nodes).filter(layer => layer.kind === 'text'))
+            .toEqual([{ kind: 'text', text: 'Second selected text' }]);
         expect(f.rows.get('destination')).toEqual(work('Existing design'));
         await expect(f.invoke(ids.mixApply, selection)).resolves.toMatchObject({ kind: 'applied' });
         const applied = f.rows.get('destination')!.frames[frameId]!;

@@ -860,7 +860,10 @@ it('hands a frame opened in Studio to a new Session from Export / Code', async (
     // The design itself travels with the request, pinned to the revision on screen.
     expect(request.attachments?.[0]?.value.value).toMatchObject({
         destination: { ref: { artifactId: 'work' }, revision: artifact.revision, frameId: frame.frameId, frameRevision: frame.frameRevision },
-        bundle: { destination: expect.anything() },
+        bundle: { destination: {
+            frame: { layerTree: frame.layerTree },
+            viewports: work.viewports.map(({ id, width, height }) => ({ id, width, height })),
+        } },
     });
 });
 
