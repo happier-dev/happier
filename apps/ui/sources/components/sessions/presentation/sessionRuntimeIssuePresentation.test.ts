@@ -436,6 +436,7 @@ it.each([
     ['execution_run_contribution_snapshot_unavailable', /stop the session.*send a message/],
     ['execution_run_host_lost', /service stopped or was updated.*output may be partial\.$/i],
     ['provider_inactivity_timeout', /agent stopped responding.*try again/i],
+    ['claude_sdk_stream_error', /agent stopped with an error/i],
     ['execution_run_budget_exceeded', /used.*budget.*start a new run/i],
     ['execution_run_output_limit_exceeded', /output limit.*shorter answer/i],
     ['execution_run_provider_state_missing', /saved conversation.*start a new run/i],

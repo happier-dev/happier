@@ -594,7 +594,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (unreadableAnswer) return { message: unreadableAnswer, reset: null, recovery: null };
     return {
         message: presentSessionStartupFailureRecovery([error.code])?.message ?? presentSessionStartupFailureCause(error.code)
-            ?? (error.code === 'execution_run_failed' ? t('runs.runDetails.failedWithoutCause')
+            ?? (error.code === 'claude_sdk_stream_error' ? t('errors.agentStoppedWithError')
+                : error.code === 'execution_run_failed' ? t('runs.runDetails.failedWithoutCause')
                 : t('errors.errorWithCode', { message: t('runs.runDetails.failedWithoutCause'), code: error.code })),
         reset: null,
         recovery: null,
