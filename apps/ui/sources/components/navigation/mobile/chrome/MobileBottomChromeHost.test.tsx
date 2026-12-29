@@ -545,6 +545,16 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         expect(route.navigate).not.toHaveBeenCalled();
         expect(route.replace).not.toHaveBeenCalled();
     });
+    it('keeps phone navigation mounted after a malformed Session link', async () => {
+        route.pathname = '/session/%E0%A4%A';
+        enableCockpit();
+        const screen = await renderScreen(<Harness />);
+        expect(screen.findHostByTestId('chrome-height')).toBeTruthy();
+        expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(0);
+        await navigateTo('/session/session-1');
+        await screen.update(<Harness mounted />);
+        expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(1);
+    });
     it('reserves a cold mounted Session before the web bar has any measurable node', async () => {
         route.pathname = '/session/session-1'; enableCockpit();
         // Registration can precede the shell's first commit: there is no detailPending frame,

@@ -4,6 +4,7 @@ import { usePresentedDetailNavigationChrome, type PresentedDetailNavigationModel
 import { Animated, Platform, View, type LayoutChangeEvent } from 'react-native';
 import { useGlobalSearchParams, useOpenAppSection, usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { useWorkspaceSectionPathname } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { createWorkspaceRouteMatcher } from '@/components/appShell/workspace/workspaceRouteMatch';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { HOME_ARRIVAL_PAGE_DISSOLVE, readHomeArrival } from '@/components/hub/homeArrival';
@@ -65,10 +66,7 @@ function normalizeRouteParam(value: string | string[] | undefined): string | nul
     return null;
 }
 
-function resolveRouteSessionId(pathname: string | null | undefined): string | null {
-    const match = /^\/session\/([^/?#]+?)(?:\/|$)/.exec(typeof pathname === 'string' ? pathname : '');
-    return match?.[1] ? decodeURIComponent(match[1]) : null;
-}
+const matchSessionRoute = createWorkspaceRouteMatcher(['session/[id]/[[...rest]]']);
 
 /** The Workflows tab is its route (owner Q4); the other tabs share the home route. */
 function resolveRouteOwnedMainTab(pathname: string | null | undefined): TabType | null {
@@ -136,7 +134,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     const reduceMotion = useReducedMotionPreference();
     const { activeTab, setActiveTab } = useMainAppTabState();
     const mobileWorkspaceExperience = useSetting('mobileWorkspaceExperienceV1');
-    const routeSessionId = resolveRouteSessionId(pathname);
+    const routeSessionId = pathname ? matchSessionRoute(pathname)?.params.id ?? null : null;
     const routeServerId = normalizeRouteParam(params.serverId);
     const detailNavigation = usePresentedDetailNavigationChrome();
     const executeDetailNavigation = useMountedScopeActionCommand(detailNavigation?.scope ?? null);
