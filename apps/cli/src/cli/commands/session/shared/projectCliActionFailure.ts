@@ -52,7 +52,12 @@ export type CliActionFailure = Readonly<{
   automationNotices?: ActionExecuteResult['automationNotices'];
 }>;
 
-export type CliActionFailurePresentationOptions = Readonly<{ actionId?: string; reviewStart?: boolean; modelId?: string }>;
+export type CliActionFailurePresentationOptions = Readonly<{
+  actionId?: string;
+  reviewStart?: boolean;
+  modelId?: string;
+  serverApiUrl?: string;
+}>;
 
 /** The Agent itself refused the model once it had started; name the one that was asked for. */
 function describeUnofferedModel(details: unknown, modelId: string | undefined): string | undefined {
@@ -118,7 +123,7 @@ export function resolveActionFailureMessage(
   const certificate = describeHomeCertificateActionFailure(failureCause, configuration.activeServerId);
   if (certificate) return certificate;
   if (errorCode === 'server_unreachable' && (!message || message === errorCode
-    || /^Home identity probe failed: (?:network|timeout)$/u.test(message))) return describeUnreachableHome(resolveServerHttpBaseUrl());
+    || /^Home identity probe failed: (?:network|timeout)$/u.test(message))) return describeUnreachableHome(options?.serverApiUrl ?? resolveServerHttpBaseUrl());
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
   if (settings) return settings.message;
   const unregisteredComputer = describeUnregisteredComputerRefusal(details);

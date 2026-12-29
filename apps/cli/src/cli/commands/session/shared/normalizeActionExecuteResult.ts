@@ -94,7 +94,7 @@ export function normalizeActionExecuteResult(result: ActionExecuteResult, option
 export function formatCliActionFailureText(
   message: string | undefined,
   failure: CliActionFailure,
-  options?: Readonly<{ actionId?: string; requestId?: string; suffix?: string | null }>,
+  options?: Pick<CliActionFailurePresentationOptions, 'actionId' | 'serverApiUrl'> & Readonly<{ requestId?: string; suffix?: string | null }>,
 ): string {
   const projected = projectCliActionFailure(failure, options?.requestId, options);
   const heading = projected.code === 'invalid_request' && projected.message === 'session_is_not_external'
@@ -152,9 +152,12 @@ export function formatCliActionFailureText(
 }
 
 /** Every thrown Action failure consumes the Protocol owner's typed carrier. */
-export function normalizeCliActionThrownError(error: unknown): Readonly<{ failure: CliActionFailure; unexpected: boolean }> {
+export function normalizeCliActionThrownError(
+  error: unknown,
+  options?: Pick<CliActionFailurePresentationOptions, 'serverApiUrl'>,
+): Readonly<{ failure: CliActionFailure; unexpected: boolean }> {
   if (error instanceof CliActionFailureError) {
-    const normalized = normalizeActionExecuteResult(error.actionFailure);
+    const normalized = normalizeActionExecuteResult(error.actionFailure, options);
     if (!normalized.ok) return { failure: normalized, unexpected: false };
   }
   const failure = normalizeActionExecutorThrownError(error);
@@ -174,7 +177,7 @@ export function normalizeCliActionThrownError(error: unknown): Readonly<{ failur
     logger.fatal(error);
   }
   return { failure: { errorCode: failure.errorCode,
-    errorMessage: resolveActionFailureMessage(unclassified ? undefined : failure.error, failure.failureCause, failure.errorCode, failure.details),
+    errorMessage: resolveActionFailureMessage(unclassified ? undefined : failure.error, failure.failureCause, failure.errorCode, failure.details, options),
     failureCause: failure.failureCause,
     ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
     ...(failure.details === undefined ? {} : { details: failure.details }),

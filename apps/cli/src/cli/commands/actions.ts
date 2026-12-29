@@ -336,7 +336,13 @@ function unwrapOuterActionResult(result: ActionExecuteResult): unknown {
   return result.result;
 }
 
-async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, requestId?: string): Promise<void> {
+async function execute(
+  args: string[],
+  deps: ActionsDeps,
+  onHomeResolved: (serverApiUrl: string | undefined) => void,
+  signal?: AbortSignal,
+  requestId?: string,
+): Promise<void> {
   const subcommand = args[0];
   const sessionMcp = hasSessionMcpContext();
   if (
@@ -357,6 +363,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     const { credentials, fixedServer, serverIdentityId, canonicalServerUrl } = await resolveActionCliCredentialTarget({
       requestedServerId, requireServerIdentityId: true, signal, deps,
     });
+    onHomeResolved(fixedServer?.serverApiUrl);
     if (!fixedServer || !serverIdentityId || !canonicalServerUrl) throw Object.assign(new Error('The selected Home identity is unavailable.'), {
       code: 'server_identity_unavailable',
     });
@@ -475,6 +482,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     signal,
     deps,
   });
+  onHomeResolved(fixedServer?.serverApiUrl);
   if ((isUpload || isDownload) && !fixedServer) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);
   if (!sessionMcp && !credentials) throw Object.assign(new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`), { code: 'not_authenticated' });
   if (
@@ -897,8 +905,9 @@ export async function handleActionsCommand(
   // This producer supplies the same identity to dispatch and every failure,
   // including argument/authentication failures before an executor exists.
   const requestId = args[0] === 'invoke' ? readRawFlagValue(args, ACTION_CLI_REQUEST_ID_FLAG) ?? randomUUID() : undefined;
+  let serverApiUrl: string | undefined;
   try {
-    const run = () => execute(args, { ...DEFAULT_DEPS, ...deps }, signal, requestId);
+    const run = () => execute(args, { ...DEFAULT_DEPS, ...deps }, url => { serverApiUrl = url; }, signal, requestId);
     if (requestId && parseQualifiedPluginActionId(args[1] ?? '')) {
       const { runWithCliPluginActionDiscovery } = await import('@/session/actions/cliPluginActionDiscoveryScope');
       await runWithCliPluginActionDiscovery(requestId, run);
@@ -915,15 +924,16 @@ export async function handleActionsCommand(
       ? { failure: { ...error.failure, errorMessage: error.message }, unexpected: false }
       : candidate?.expectedFailure ? { failure: { errorCode: String(candidate.code ?? 'action_failed'), errorMessage: candidate.message,
         ...(Array.isArray(candidate.candidates) ? { candidates: candidate.candidates.filter((value): value is string => typeof value === 'string') } : {}) }, unexpected: false }
-      : normalizeCliActionThrownError(error);
+      : normalizeCliActionThrownError(error, { serverApiUrl });
     const exitCode = hasInvokeOption(args, INVOKE_WAIT_FLAG) && supportsFiniteActionOutcome(await loadSignedRootActionSpecAsync(args[1] ?? ''))
       ? finiteActionExitCode(mapped.failure.errorCode, mapped.unexpected) : mapped.unexpected ? 2 : 1;
     const actionId = subcommand === 'invoke' ? args[1] : undefined;
-    if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId, { actionId }),
+    const failureCause = 'failureCause' in mapped.failure ? mapped.failure.failureCause : undefined;
+    if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId, { actionId, serverApiUrl }),
       ...('automationNotices' in mapped.failure && mapped.failure.automationNotices
         ? { automationNotices: mapped.failure.automationNotices } : {}) }, { exitCode });
     else {
-      console.error(fail(formatCliActionFailureText(undefined, mapped.failure, { requestId, actionId })));
+      console.error(fail(formatCliActionFailureText(undefined, mapped.failure, { requestId, actionId, serverApiUrl })));
       if (mapped.failure.candidates?.length) {
         console.error(`Candidates: ${mapped.failure.candidates.join(', ')}`);
       }

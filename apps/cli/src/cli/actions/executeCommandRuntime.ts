@@ -212,6 +212,7 @@ function requestTimedOut(signal: AbortSignal | undefined): boolean {
 
 async function reportFailure(params: Readonly<{
   actionId?: string;
+  serverApiUrl?: string;
   json: boolean;
   kind: string;
   failure: ActionCliFailure;
@@ -230,7 +231,7 @@ async function reportFailure(params: Readonly<{
         ...(params.failure.automationNotices ? { automationNotices: params.failure.automationNotices } : {}),
         error: {
           ...(params.extraFields ?? {}),
-          ...projectCliActionFailure(params.failure, undefined, { actionId: params.actionId }),
+          ...projectCliActionFailure(params.failure, undefined, { actionId: params.actionId, serverApiUrl: params.serverApiUrl }),
         },
       },
       { exitCode: params.unexpected ? 2 : 1 },
@@ -238,7 +239,9 @@ async function reportFailure(params: Readonly<{
     return;
   }
   const { formatCliActionFailureText } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
-  console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, params.failure, { actionId: params.actionId, suffix: params.humanSuffix }));
+  console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, params.failure, {
+    actionId: params.actionId, serverApiUrl: params.serverApiUrl, suffix: params.humanSuffix,
+  }));
   if (params.failure.candidates?.length) {
     console.error(`Candidates: ${params.failure.candidates.join(', ')}`);
   }
@@ -337,6 +340,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
   let context: ActionCliPresentationContext = { command, json, input, callerInput };
 
   let result: ActionExecuteResult;
+  let serverApiUrl: string | undefined;
   let bridgeSessionId = params.agentBridgeSessionId;
   type FollowUpExecuteFn = (actionId: ActionId, actionInput: unknown, signal?: AbortSignal) => Promise<ActionExecuteResult>;
   let followUpExecute: FollowUpExecuteFn | null = null;
@@ -410,6 +414,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       signal: params.signal,
       deps,
     }));
+    serverApiUrl = fixedServer?.serverApiUrl;
   } catch (error) {
     const { normalizeCliActionThrownError } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
     const mapped = normalizeCliActionThrownError(error);
@@ -559,6 +564,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         await reportFailure({
           json,
           kind,
+          serverApiUrl,
           failure: { errorCode: resolvedWorkspace.errorCode, errorMessage: resolvedWorkspace.errorMessage },
           extraFields: null,
           humanSuffix: null,
@@ -727,7 +733,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     const { normalizeCliActionThrownError } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
     const mapped = requestTimedOut(requestSignal)
       ? { failure: { errorCode: REQUEST_TIMEOUT_FAILURE.errorCode, errorMessage: REQUEST_TIMEOUT_FAILURE.error }, unexpected: false }
-      : normalizeCliActionThrownError(error);
+      : normalizeCliActionThrownError(error, { serverApiUrl });
     const local = await tryLocalSessionControl(mapped.failure.errorCode, mapped.failure.effectAttempted);
     if (!local) {
       await reportFailure({
@@ -775,6 +781,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         json,
         kind,
         actionId: command.actionId,
+        serverApiUrl,
         failure: { ...classified, ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) },
         extraFields: presentation?.failureFields?.(classified, context) ?? null,
         data: json ? presentation?.failureData?.(classified, context) : null,
@@ -786,7 +793,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     }
   }
 
-  const normalized = normalizeActionExecuteResult(result, { actionId: command.actionId });
+  const normalized = normalizeActionExecuteResult(result, { actionId: command.actionId, serverApiUrl });
   if (!normalized.ok) {
     const failure: ActionCliFailure = normalized;
     await reportFailure({
@@ -995,7 +1002,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
           await drainAndPropagate();
         }
       } catch (error) {
-        const mapped = normalizeCliActionThrownError(error);
+        const mapped = normalizeCliActionThrownError(error, { serverApiUrl });
         await reportFailure({
           json: false,
           kind,
@@ -1016,7 +1023,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     try {
       if (await params.consumeSuccess(payload)) return;
     } catch (error) {
-      const mapped = normalizeCliActionThrownError(error);
+      const mapped = normalizeCliActionThrownError(error, { serverApiUrl });
       await reportFailure({ json, kind,
         failure: mapped.failure,
         extraFields: null, humanSuffix: null, unexpected: mapped.unexpected, help: null });
