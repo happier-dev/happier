@@ -873,8 +873,10 @@ describe("workflowRunService (integration)", () => {
             const first = await claim(firstSignature);
             expect(first).toMatchObject({ id: occurrence.run.id });
             await inTx(tx => removeMachineAccessGrantInTx(tx, grant));
-            expect(await admitOccurrence(Date.now(), 2)).toEqual({ kind: 'ineligible', reason: 'noEnabledAssignment' });
-            expect(await db.automationRun.count({ where: { automationId: scheduled.id } })).toBe(1);
+            // A due time after access ended starts nothing. It stays in the history with its reason.
+            expect(await admitOccurrence(Date.now(), 2)).toMatchObject({ kind: 'admitted',
+                run: { state: 'failed', errorCode: 'permission_denied', claimedByMachineId: null } });
+            expect(await db.automationRun.count({ where: { automationId: scheduled.id } })).toBe(2);
             const replay = await claim(firstSignature);
             const direct = await claim();
             expect(direct).toMatchObject({ id: runId });
