@@ -18038,7 +18038,7 @@ const sessionCollaborationPaneTranslations: Pick<Record<'en' | 'ca' | 'de' | 'es
         linkNetworkCount: ({ count, total }) => `含まれる ${total} 個のビジュアルのうち ${count} 個が外部サイトに接続できます`,
         linkNetworkOpen: 'すべてのサイト',
         linkNetworkUnknown: 'ネットワークアクセスを確認できませんでした。再試行するか、ネットワークアクセスを無効にして共有してください。',
-        linkNetworkConsequence: 'ネットワークに接続できるビジュアルは、内容を外部サイトに送信し、閲覧者の IP アドレスを公開する場合があります。外部のコードや素材は変更される可能性があります。無効にしても、同梱されたコンテンツは外部通信なしで操作できます。',
+        linkNetworkConsequence: 'ネットワークに接続できるビジュアルは、内容を外部サイトに送信し、閲覧者の IP アドレスを公開する場合があります。外部のコードや素材は変更される可能性があります。ネットワークアクセスがなくても、同梱されたコンテンツは外部通信なしで操作できます。',
         linkUnavailable: "このHomeでは公開リンクを利用できません。",
         linkUnavailableSetup: "Homeの所有者に、独立した共有ドメインの設定か、このホスト名でのリンクの許可を依頼してください。公開リンクのリクエスト制限も設定する必要があります。",
         configurePublicLinks: "公開リンクを設定",

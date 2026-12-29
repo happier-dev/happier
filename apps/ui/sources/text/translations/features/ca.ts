@@ -18089,7 +18089,7 @@ const sessionCollaborationPaneTranslations: Pick<Record<'en' | 'ca' | 'de' | 'es
         linkNetworkCount: ({ count, total }) => `${count} dels ${total} visuals inclosos poden contactar amb altres llocs`,
         linkNetworkOpen: 'Qualsevol lloc',
         linkNetworkUnknown: 'No s’ha pogut comprovar l’accés de xarxa. Torna-ho a provar o comparteix sense accés de xarxa.',
-        linkNetworkConsequence: 'Els visuals amb accés de xarxa poden enviar el seu contingut a altres llocs i revelar l’adreça IP de qui els veu. El codi i els recursos remots poden canviar. Desactivar-lo manté interactiu el contingut inclòs sense peticions externes.',
+        linkNetworkConsequence: 'Els visuals amb accés de xarxa poden enviar el seu contingut a altres llocs i revelar l’adreça IP de qui els veu. El codi i els recursos remots poden canviar. Sense accés de xarxa, el contingut inclòs continua sent interactiu i no fa peticions externes.',
         linkUnavailable: "Els enllaços públics no estan disponibles en aquest Home.",
         linkUnavailableSetup: "Demana al propietari que configuri un domini de compartició aïllat o permeti enllaços en aquest nom d’amfitrió. També cal configurar la limitació de peticions dels enllaços públics.",
         configurePublicLinks: "Configura els enllaços públics",

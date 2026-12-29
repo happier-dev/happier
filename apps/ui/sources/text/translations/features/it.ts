@@ -18097,7 +18097,7 @@ const sessionCollaborationPaneTranslations: Pick<Record<'en' | 'ca' | 'de' | 'es
         linkNetworkCount: ({ count, total }) => `${count} dei ${total} contenuti visivi inclusi possono contattare altri siti`,
         linkNetworkOpen: 'Qualsiasi sito',
         linkNetworkUnknown: 'Impossibile verificare l’accesso alla rete. Riprova o condividi senza accesso alla rete.',
-        linkNetworkConsequence: 'I contenuti visivi con accesso alla rete possono inviare il loro contenuto ad altri siti e rivelare l’indirizzo IP di chi li visualizza. Codice e risorse remoti possono cambiare. Disattivarlo mantiene interattivo il contenuto incluso senza richieste esterne.',
+        linkNetworkConsequence: 'I contenuti visivi con accesso alla rete possono inviare il loro contenuto ad altri siti e rivelare l’indirizzo IP di chi li visualizza. Codice e risorse remoti possono cambiare. Senza accesso alla rete, il contenuto incluso resta interattivo e non invia richieste esterne.',
         linkUnavailable: "I link pubblici non sono disponibili su questa Home.",
         linkUnavailableSetup: "Chiedi al proprietario di configurare un dominio isolato o consentire i link su questo nome host. Deve essere configurato anche il limite di richieste dei link pubblici.",
         configurePublicLinks: "Configura link pubblici",

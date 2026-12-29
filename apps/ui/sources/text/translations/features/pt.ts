@@ -18083,7 +18083,7 @@ const sessionCollaborationPaneTranslations: Pick<Record<'en' | 'ca' | 'de' | 'es
         linkNetworkCount: ({ count, total }) => `${count} de ${total} visuais incluídos podem contactar outros sites`,
         linkNetworkOpen: 'Qualquer site',
         linkNetworkUnknown: 'Não foi possível verificar o acesso à rede. Tente novamente ou compartilhe sem acesso à rede.',
-        linkNetworkConsequence: 'Visuais com acesso à rede podem enviar seu conteúdo a outros sites e revelar o endereço IP de quem os vê. Código e recursos remotos podem mudar. Desativar mantém o conteúdo incluído interativo sem solicitações externas.',
+        linkNetworkConsequence: 'Visuais com acesso à rede podem enviar seu conteúdo a outros sites e revelar o endereço IP de quem os vê. Código e recursos remotos podem mudar. Sem acesso à rede, o conteúdo incluído continua interativo e não faz solicitações externas.',
         linkUnavailable: "As ligações públicas não estão disponíveis neste Home.",
         linkUnavailableSetup: "Pede ao proprietário que configure um domínio de partilha isolado ou permita ligações neste nome de anfitrião. Também é necessário configurar a limitação de pedidos das ligações públicas.",
         configurePublicLinks: "Configurar ligações públicas",
