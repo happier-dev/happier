@@ -35,6 +35,8 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { ServerCredentialAccountScopeBindingProvider } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { t } = await import('@/text');
+const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 // Warm the lazy defaultActionExecutor graph before test timers run.
 await import('@/sync/ops/actions/defaultActionExecutor');
@@ -195,6 +197,8 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
   });
 
   it('routes ProjectShellHeaderHost Publish to the existing New app flow with zero deployment reads when the Project has no source', async () => {
+    primeServerFeaturesSnapshot({ serverId: 'home-1', snapshot: { status: 'ready',
+      features: FeaturesResponseSchema.parse({ features: { deployments: { enabled: true } }, capabilities: {} }) } });
     const screen = await renderScreen(
       <AppPaneProvider>
         <ProjectShellHeaderHost

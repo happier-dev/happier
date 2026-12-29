@@ -663,7 +663,7 @@ describe('Companion glance consumed owners', () => {
         await act(async () => { screen.pressByTestId('session_summary.surface-fact-changes'); screen.pressByTestId('changes.surface.open'); });
         expect(navigationWrites.mock.calls.map(([, , href]) => href)).toEqual([
             `/session/session-b?serverId=${runtime.serverId}&right=git`,
-            `/session/session-b/details?serverId=${runtime.serverId}&details=scmReview`,
+            `/session/session-b/details?serverId=${runtime.serverId}&details=scmReview&comparison=workingTree`,
         ]);
         expect(parseSessionPaneUrlState({ right: 'git' })).toEqual({ rightTabId: 'git' });
     });
