@@ -56,10 +56,12 @@ export function isAdmittedDeploymentServiceCopiesUpdate(context: ActionExecutorC
     const native = binding?.deploymentNativeAdmission;
     if (binding?.actionId !== DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || !native || !('kind' in native) || native.kind !== 'serviceCopies') return false;
     const update = DeploymentActionInputSchemasV1['deployments.environments.update'].safeParse(input);
-    return update.success && isDeepStrictEqual(update.data, {
-        serverId: update.data.serverId, environmentId: native.environmentId, expectedRevision: native.expectedRevision,
+    if (!update.success) return false;
+    const { contentArtifactId: _artifact, contentHeaderVersion: _header, contentBodyVersion: _body, ...edit } = update.data;
+    return isDeepStrictEqual(edit, {
+        serverId: edit.serverId, environmentId: native.environmentId, expectedRevision: native.expectedRevision,
         patch: { serviceEdit: { service: native.service, change: { kind: 'copiesPerComputer', copies: native.copies } } },
-    }) && normalizeAdmittedHomeServerIdV1(update.data.serverId, context) === binding.serverIdentityId;
+    }) && normalizeAdmittedHomeServerIdV1(edit.serverId, context) === binding.serverIdentityId;
 }
 
 /** Consume Home's effective grant, never the role selected by an operation projection. */

@@ -634,6 +634,17 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                 if (!saved.ok) throw new Error(`Saved Secret creation refused (${saved.reason})`);
                 return { kind: 'secret' as const, ref: saved.resourceRef, resourceRevision: saved.revision };
             },
+            async readDeploymentEnvironment(environmentId: string) {
+                const [{ captureLazyActionAccountContext }, { createDeploymentReadTransport }] = await Promise.all([
+                    import('@/sync/ops/actions/actionAccountContext'),
+                    import('@/components/projects/deployments/deploymentReadTransport'),
+                ]);
+                const account = await captureLazyActionAccountContext(serverId);
+                try {
+                    return await createDeploymentReadTransport(account.accountLifetime).readEnvironment(
+                        account.accountLifetime.scope, environmentId, { signal: new AbortController().signal });
+                } finally { account.dispose(); }
+            },
             async readDeploymentReceipt(environmentId: string, deploymentId: string) {
                 const [{ captureLazyActionAccountContext }, { createDeploymentReadTransport }] = await Promise.all([
                     import('@/sync/ops/actions/actionAccountContext'),

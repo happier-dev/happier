@@ -305,6 +305,8 @@ export function connectUiActionClient(params: Readonly<{
         ask(method: string, input: Readonly<Record<string, unknown>>): Promise<unknown> }>>;
     createPrivateSavedSecret(input: Readonly<{ name: string; kind: 'password' | 'token'; value: string }>): Promise<
         Readonly<{ kind: 'secret'; ref: string; resourceRevision: number }>>;
+    readDeploymentEnvironment(environmentId: string): Promise<
+        import('@happier-dev/deployments').DeploymentReadResultV1<import('@happier-dev/deployments/contracts/v1').DeploymentEnvironmentDetailV1>>;
     readDeploymentReceipt(environmentId: string, deploymentId: string): Promise<
         import('@happier-dev/deployments').DeploymentReadResultV1<import('@happier-dev/deployments/contracts/v1').DeploymentReceiptDetailV1>>;
     executeVoiceSpawn(input: unknown, effectId: string): Promise<string>;

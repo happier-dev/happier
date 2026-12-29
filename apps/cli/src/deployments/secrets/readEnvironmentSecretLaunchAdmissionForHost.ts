@@ -168,8 +168,9 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
             ? child.actionId : undefined;
         // A child signs only its own effect; an app template or a new Environment keeps its root Action beside it.
         const reviewEffect = preparedChild?.actionId ?? requester?.binding.actionId;
+        const deploymentEffect = preparedChild?.kind === 'serviceCopies' ? preparedChild.actionId : effectActionId;
         const requesterEffect = 'materialization' in body && (body.materialization.kind === 'review' || body.materialization.kind === 'deployment')
-            ? recoveryEffect ?? (body.materialization.kind === 'review' ? reviewEffect : projection ? effectActionId : undefined)
+            ? recoveryEffect ?? (body.materialization.kind === 'review' ? reviewEffect : projection ? deploymentEffect : undefined)
             : projection ? effectActionId : undefined;
         const data = 'kind' in body ? body : { ...body, proof: signMachineInstallationProof({ payload: { version: 1, machineId: input.machineId,
             installationId: identity.installationId, accountId: (requesterEffect ? requester?.binding.accountId : undefined) ?? accountId,

@@ -230,7 +230,7 @@ import { createOwnServerDomainActions, createOwnServerDomainContentWriter,
 import { createOwnServerDomainNative, createOwnServerStartFirstRoutesForHost } from './targets/ownServer/ownServerDomainNative';
 import { createContributedDomainActionsForHost, createDeploymentProviderDomainSettlementForHost } from './targets/contributedDomainActionsForHost';
 import { resolveDeploymentDefinitionRoleForHost, admitUseDeploymentDefinition, assertDeploymentHttpAuthorityForHost,
-    assertDeploymentContentAuthorityForHost, isAdmittedTelemetryFunnelUpdate, isAdmittedDeploymentServiceCopiesUpdate } from './deploymentDefinitionAdmission';
+    assertDeploymentContentAuthorityForHost, isAdmittedTelemetryFunnelUpdate } from './deploymentDefinitionAdmission';
 import { createDeploymentRestartActionForHost } from './actions/restart';
 import { createDeploymentDataSizeActionForHost } from './actions/dataSize';
 import { isDeploymentDataSizeActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -701,7 +701,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const identity = readInstallationIdentityIfExistsSync();
         const originalActionEnvelope = context.originalActionEnvelope;
         const target = context.externalActionTarget;
-        const isCoLocatedNativeEffect = job.kind === 'serviceCopies' || job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
+        const isCoLocatedNativeEffect = job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
             && (job.kind === 'build' || job.kind === 'member' && job.phase === 'activate');
         const isRetainedCiChild = authorization && !readRequesterAccountActionTransportContext(authorization)
             && readRetainedVerifiedExternalActionRequester(authorization)?.openedCiDeploymentRoot !== undefined
@@ -3223,20 +3223,18 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const acceptance = context.operationAcceptance;
                 if (acceptance?.actionId !== actionId || request.serverId !== host.serverId) return failure('target_mismatch');
                 try {
-                    const binding = context.externalActionExecutionAuthorization?.binding;
-                    const settings = { serverId: request.serverId, environmentId: request.environmentId,
-                        expectedRevision: request.expectedRevision,
-                        patch: { serviceEdit: { service: request.service, change: { kind: 'copiesPerComputer' as const, copies: request.copies } } } };
-                    if (binding) {
-                        if (!isAdmittedDeploymentServiceCopiesUpdate(context, settings)) {
-                            return refuseDeploymentAuthorization('service_copies_settings_admission');
-                        }
-                    } else await requireDefinitionManage(context);
-                    const detail = await readEnvironmentMetadata({ environmentId: request.environmentId, context });
-                    const link = detail.targetLinks.find(row => row.id === detail.environment.runtimeTargetLinkId);
+                    if (!context.externalActionExecutionAuthorization) await requireDefinitionManage(context);
+                    const { environment, targetLinks } = await readEnvironmentMetadata({ environmentId: request.environmentId, context });
+                    const link = targetLinks.find(row => row.id === environment.runtimeTargetLinkId);
                     if (link?.targetKind !== 'ownServer' || !link.activeDeploymentId) return failure('deployment_generation_required');
+                    if (environment.contentArtifactId === null) return failure('deployment_content_unavailable');
                     const servingId = link.activeDeploymentId;
-                    const saved = await storage('deployments.environments.update', settings, context);
+                    const saved = await storage('deployments.environments.update', {
+                        serverId: request.serverId, environmentId: request.environmentId, expectedRevision: request.expectedRevision,
+                        contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
+                        contentBodyVersion: environment.contentBodyVersion,
+                        patch: { serviceEdit: { service: request.service, change: { kind: 'copiesPerComputer', copies: request.copies } } },
+                    }, context);
                     if ('ok' in saved && !saved.ok) return saved;
                     const update = DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(saved);
                     if (!update.ok) return update;

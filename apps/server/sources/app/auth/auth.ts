@@ -38,7 +38,7 @@ import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparati
     isDeploymentBackupEvidenceActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1,
-    isDeploymentReceiptObservationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    isDeploymentReceiptObservationActionIdV1, deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { EmbedConfigV1Schema, StoredEmbedConfigV1Schema, type EmbedConfigV1 } from '@happier-dev/protocol/embed';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
@@ -1453,14 +1453,15 @@ class AuthModule {
             ...(environmentId ? { environmentId } : {}),
             ...(deploymentObservationReceiptId ? { deploymentObservationReceiptId } : {}),
             ...(deploymentStopReceipt ? { deploymentStopReceipt } : {}),
-            ...((nativeAdmission && 'kind' in nativeAdmission && nativeAdmission.kind === 'promote' || ingressUpdateRoot || configureRoot || telemetryRoot || domainRoot && (isDeploymentDomainNativeAdmissionV1(nativeAdmission) || isDeploymentDomainDnsNativeAdmissionV1(nativeAdmission))
+            ...((nativeAdmission && 'kind' in nativeAdmission && (nativeAdmission.kind === 'promote' || nativeAdmission.kind === 'serviceCopies')
+                || ingressUpdateRoot || configureRoot || telemetryRoot || domainRoot && (isDeploymentDomainNativeAdmissionV1(nativeAdmission) || isDeploymentDomainDnsNativeAdmissionV1(nativeAdmission))
                 || nativeMemberRoot && nativeAdmission && 'kind' in nativeAdmission
                     && (nativeAdmission.kind === 'restart' || nativeAdmission.kind === 'restore' || nativeAdmission.kind === 'backup'))
                 ? { deploymentNativeAdmission: nativeAdmission } : {}),
             ...(deploymentEnvironmentOwnerAccountId ? { deploymentEnvironmentOwnerAccountId } : {}),
             ...(deploymentBackupHistoryAudience ? { deploymentBackupHistoryAudience } : {}),
             ...(reviewedPublication ? { deploymentCandidatePublication: reviewedPublication }
-                : nativeAdmission && nativeSource && !domainRoot && !nativeMemberRoot && !ingressUpdateRoot && !configureRoot && !telemetryRoot ? { deploymentCandidatePublication: createDeploymentCandidatePublicationV1({
+                : nativeAdmission && nativeSource && deploymentOperationForRootActionV1(input.actionId) !== undefined ? { deploymentCandidatePublication: createDeploymentCandidatePublicationV1({
                 ...input, environmentId: nativeAdmission.environmentId, source: nativeSource,
             }) } : {}),
         });
