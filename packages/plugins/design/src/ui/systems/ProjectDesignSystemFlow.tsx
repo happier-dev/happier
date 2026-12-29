@@ -14,6 +14,7 @@ import {
 import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import type { DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { designHandoffDefaults } from '../designWorkIntents.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
@@ -51,6 +52,7 @@ export type ProjectDesignSystemFlowProps = Readonly<{
   executeAction: ExecuteDesignAction;
   presentFailure?: PresentDesignFailure;
   registryHost?: DesignRegistryHost;
+  folderHost?: DesignArtifactFolderHost;
   ownership?: DesignSystemOwnerChoice;
   signal: AbortSignal;
   serverId: string;
@@ -61,7 +63,7 @@ export type ProjectDesignSystemFlowProps = Readonly<{
   phone: boolean;
   mode: 'light' | 'dark';
   /** The saved system's Artifact, once it is saved (and attached to the Project when it has a Project Source). */
-  onSaved(artifactId: string): void;
+  onSaved(artifactId: string, folderId?: string): void | Promise<void>;
   /** Returns the admitted Project attachment to the open library save form. */
   onAttached?(attachment: Readonly<{ artifactId: string; title: string; source: ProjectSourceV1 }>): void;
   /** The person closed the flow without saving. */
@@ -104,14 +106,17 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const savedCopy = useRef<Readonly<{ outcome: DesignBlendOutcome; teamId: string | undefined; created: Awaited<ReturnType<typeof createDesignSystemArtifact>> }> | null>(null);
   /** The page says that it will belong to the Team; only then is Save the person's yes to that. */
   const [saysTeam, setSaysTeam] = useState(project?.team === true);
-  const save = async (outcome: DesignBlendOutcome, owner?: DesignTeamOwner) => {
+  const save = async (outcome: DesignBlendOutcome, owner?: DesignTeamOwner, folderId?: string) => {
+    const onSaved = (artifactId: string) => folderId === undefined
+      ? props.onSaved(artifactId)
+      : props.onSaved(artifactId, folderId);
     const publication = view.kind === 'preview' ? view.publication : undefined;
     const create = (destination?: DesignTeamOwner) => publication
       ? adoptPublishedDesignSystem(executeAction, publication, signal, destination)
       : createDesignSystemArtifact(executeAction, title, outcome.result.system, signal, destination);
     if (!project) {
       const created = await create(owner);
-      props.onSaved(created.artifactId);
+      await onSaved(created.artifactId);
       return;
     }
     let targetSource: ProjectSourceV1 | undefined;
@@ -166,7 +171,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
       if (signal.aborted) return;
       props.onAttached?.({ artifactId: created.artifactId, title: (publication && outcome.references[0]?.name) || title, source });
     }
-    props.onSaved(created.artifactId);
+    await onSaved(created.artifactId);
   };
   const blendOne = useCallback(
     async (reference: DesignReference, evidence: DesignEvidenceV1) => {
@@ -238,6 +243,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           </p> } : {})}
           onBack={() => setView(start)}
           ownership={project ? undefined : props.ownership}
+          folderHost={props.folderHost}
           onSave={save}
           onRefine={async (request) => {
             const settings = await executeAction(DESIGN_ACTION_IDS.settings, {}, options);

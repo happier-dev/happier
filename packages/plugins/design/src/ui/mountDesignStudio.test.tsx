@@ -2924,10 +2924,16 @@ it('M-N1 opens a design system saved as a Design package through the hosted byte
   ).toBe(true);
 });
 
-it('imports a DESIGN.md through the Soul preview, saves it, and shows the saved system on its own location', async () => {
+it('imports a DESIGN.md through the Soul preview, saves it in a folder, and opens it', async () => {
   const { root, executeAction, replacePageLocation } = await mountStudio({
     subPath: 'import',
     width: 390,
+    selectActionInput: async () => ({ kind: 'artifactFolder', folderId: 'brand' }),
+    async workAction(id) {
+      if (id === 'artifact.folders.list') return { status: 'ok', revision: 3, items: [{ id: 'brand', name: 'Brand', parentId: null }] };
+      if (id === 'artifact.folder.set') return { status: 'ok' };
+      throw new Error(id);
+    },
   });
   const picker = root.querySelector<HTMLInputElement>('input[type=file]')!;
   const markdown = '# Imported Soul\n\n## Voice\nShort and clear.';
@@ -2939,6 +2945,8 @@ it('imports a DESIGN.md through the Soul preview, saves it, and shows the saved 
     picker.dispatchEvent(new Event('change', { bubbles: true })),
   );
   expect(root.querySelector('h1')?.textContent).toBe('Imported Soul');
+  await act(async () => button(root, 'Folder').click());
+  expect(button(root, 'Brand')).toBeDefined();
   await act(async () => button(root, 'Soul').click());
   await act(async () => button(root, 'Save').click());
   expect(executeAction).toHaveBeenCalledWith(
@@ -2953,7 +2961,44 @@ it('imports a DESIGN.md through the Soul preview, saves it, and shows the saved 
     'system/imported',
     expect.anything(),
   );
+  expect(executeAction).toHaveBeenCalledWith(
+    'artifact.folder.set', { artifactId: 'imported', folderId: 'brand', expectedRevision: 3 }, expect.anything(),
+  );
   expect(root.querySelectorAll('.dss-pv')).toHaveLength(1);
+});
+
+it('retries opening the created System after a navigation failure without saving again', async () => {
+  const folderFailure = 'The selected folder could not be reached.';
+  const { root, executeAction, replacePageLocation } = await mountStudio({
+    subPath: 'import',
+    width: 390,
+    selectActionInput: async () => ({ kind: 'artifactFolder', folderId: 'brand' }),
+    async workAction(id) {
+      if (id === 'artifact.folders.list') return { status: 'ok', revision: 3, items: [{ id: 'brand', name: 'Brand', parentId: null }] };
+      if (id === 'artifact.folder.set') return { status: 'unavailable', reason: folderFailure };
+      throw new Error(id);
+    },
+  });
+  const picker = root.querySelector<HTMLInputElement>('input[type=file]')!;
+  const markdown = '# Imported Soul\n\n## Voice\nShort and clear.';
+  const file = Object.assign(new File([markdown], 'DESIGN.md'), { text: async () => markdown });
+  Object.defineProperty(picker, 'files', { value: [file] });
+  await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  await act(async () => button(root, 'Folder').click());
+  replacePageLocation.mockRejectedValueOnce(new Error('The saved System could not be opened.'));
+  await act(async () => button(root, 'Save').click());
+
+  const retry = button(root, 'Retry');
+  expect(retry.hidden, 'opening failure gives the person a Retry action').toBe(false);
+  expect([...root.querySelectorAll('button')].map(item => item.getAttribute('aria-label') ?? item.textContent?.trim())).not.toContain('Save');
+  await act(async () => retry.click());
+
+  expect(replacePageLocation.mock.calls.map(([path]) => path)).toEqual(['system/imported', 'system/imported']);
+  expect(executeAction).toHaveBeenCalledWith('artifact.get', expect.objectContaining({ artifactId: 'imported' }), expect.anything());
+  expect(root.querySelector('h1')?.textContent).toBe('Imported Soul');
+  expect(root.querySelector('#status')?.textContent).toContain(folderFailure);
+  expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.create')).toHaveLength(1);
+  expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.folder.set')).toHaveLength(1);
 });
 
 it('imports the selected Project checkout’s DESIGN.md through the Home starter and saves only from its preview', async () => {
@@ -3624,11 +3669,13 @@ it('retains the selected Unsplash photo and credit after repo reopen, offline vi
   expect(svg).not.toContain('images.unsplash.com');
 });
 
-it.each(['keep Team', 'switch to Yours'] as const)(
+it.each(['keep Team', 'switch to Yours', 'file in a folder'] as const)(
   'extracts evidence from the selected checkout and saves a Team-launched standalone system (%s)', async (destination) => {
   const owner = { kind: 'team', teamId: 'team-1' } as const;
   const selectActionInput = vi.fn<PluginUiHostApi['selectActionInput']>()
-    .mockResolvedValue({ kind: 'artifactOwner', label: 'Yours', owner: null });
+    .mockImplementation(async input => 'folderId' in input
+      ? { kind: 'artifactFolder', folderId: 'brand' }
+      : { kind: 'artifactOwner', label: 'Yours', owner: null });
   const checkout = { serverId: 'home', workspaceId: 'landing-alternate', machineId: 'remote', rootPath: '/work/alternate' };
   const makeProject = (workspaceAddress: typeof checkout, label: string) => ({
     serverId: 'home', rootPath: workspaceAddress.rootPath, label, machineId: workspaceAddress.machineId,
@@ -3645,6 +3692,8 @@ it.each(['keep Team', 'switch to Yours'] as const)(
       makeProject(checkout, 'Landing alternate'),
     ],
     workAction: async id => {
+      if (id === 'artifact.folders.list') return { status: 'ok', revision: 3, items: [{ id: 'brand', name: 'Brand', parentId: null }] };
+      if (id === 'artifact.folder.set') return { status: 'ok' };
       if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: extractDesignEvidence({
         source: 'repo', locator: checkout.rootPath, revision: 'r1', designMarkdown: '# Alternate Soul',
       }) };
@@ -3675,18 +3724,47 @@ it.each(['keep Team', 'switch to Yours'] as const)(
     }, expect.anything());
     expect(ownerRow?.textContent).toContain('Yours');
   }
+  if (destination === 'file in a folder') await act(async () => button(root, 'Folder').click());
   await act(async () => button(root, 'Save design system').click());
   expect(selectActionInput).toHaveBeenCalledTimes(destination === 'keep Team' ? 0 : 1);
+  if (destination === 'file in a folder') {
+    expect(executeAction).toHaveBeenCalledWith(
+      'artifact.folder.set', { artifactId: 'imported', folderId: 'brand', expectedRevision: 3 }, expect.anything(),
+    );
+  }
   expect(initialLabel).toContain('Platform');
   expect(executeAction).toHaveBeenCalledWith(
     'artifact.create',
     {
-      ...(destination === 'keep Team' ? { owner } : {}),
+      ...(destination === 'switch to Yours' ? {} : { owner }),
       header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'New design system' },
       body: expect.stringContaining('Alternate Soul'),
     },
     expect.anything(),
   );
+});
+
+it('files a new Design System after attaching it to its Project', async () => {
+  const checkout = { serverId: 'home', workspaceId: 'landing', machineId: 'machine', rootPath: '/work/landing' };
+  const studio = await mountStudio({
+    subPath: 'project/create-repo',
+    launchInput: { project: { ...LANDING.project!, checkout },
+      repoEvidence: extractDesignEvidence({ source: 'repo', locator: checkout.rootPath, revision: 'r1', designMarkdown: '# Landing' }) },
+    selectActionInput: async () => ({ kind: 'artifactFolder', folderId: 'brand' }),
+    workAction: async id => {
+      if (id === 'artifact.folders.list') return { status: 'ok', revision: 3, items: [{ id: 'brand', name: 'Brand', parentId: null }] };
+      if (id === 'artifact.folder.set') return { status: 'ok' };
+      throw new Error(id);
+    },
+  });
+  await act(async () => button(studio.root, 'Folder').click());
+  await act(async () => button(studio.root, 'Save to Landing').click());
+  expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.attach || id === 'artifact.folder.set')
+    .map(([id, input]) => [id, input])).toEqual([
+      [DESIGN_ACTION_IDS.attach, expect.objectContaining({ sourceId: 'landing-source', artifactId: 'imported' })],
+      ['artifact.folder.set', { artifactId: 'imported', folderId: 'brand', expectedRevision: 3 }],
+    ]);
+  expect(studio.replacePageLocation).toHaveBeenCalledWith('system/imported', expect.anything());
 });
 
 it('keeps Home website extraction from starting without a source Session', async () => {

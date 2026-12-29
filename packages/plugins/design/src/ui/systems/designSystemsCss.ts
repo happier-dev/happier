@@ -343,6 +343,10 @@ display:block;overflow:auto;height:100%;user-select:auto;scrollbar-width:thin}
 .dss-pvnote{margin:0;padding:8px 12px;font-size:var(--dce-meta-size);color:var(--dce-text2);flex:none}
 .dss-wt{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--dss-heading-size);line-height:var(--dss-heading-line);font-weight:var(--dce-semi);white-space:nowrap}
 .dss-owner{min-width:0}
+.dss-save-folder{min-width:0;max-width:28%}
+.dss-save-options{display:flex;align-items:center;gap:8px;flex:none;padding:4px 12px;box-shadow:0 1px 0 var(--dce-divider)}
+.dss-save-options .dss-save-folder{flex:none;max-width:50%;margin-inline-start:auto}
+.dss-save-folder span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dss-pvbar .dss-badge{margin-left:4px}
 .dss-pvbar .dce-seg{width:auto}
 .dss-pvbar .dce-seg button svg{width:14px;height:14px}

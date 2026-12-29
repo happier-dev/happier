@@ -1524,7 +1524,7 @@ it.each([
         },
     }));
     await chooseFile(root, 'DESIGN.md', async () => '# Harbor\n\n## Voice\nCalm.');
-    const ownerRow = [...root.querySelectorAll<HTMLElement>('.dss-pvbar button, .dss-pvbar [role="button"]')]
+    const ownerRow = [...root.querySelectorAll<HTMLElement>('.dss-owner button, .dss-owner [role="button"]')]
         .find(row => row.textContent?.startsWith('Owner'));
     const initialLabel = ownerRow?.textContent;
     expect(selectActionInput).not.toHaveBeenCalled();

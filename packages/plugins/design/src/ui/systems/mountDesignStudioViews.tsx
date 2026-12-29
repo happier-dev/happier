@@ -52,9 +52,11 @@ import {
 } from './designSystemsModel.js';
 import { ProjectDesignSystemFlow, type ProjectDesignSystemFlowProps } from './ProjectDesignSystemFlow.js';
 import { say } from '../designText.js';
+import type { DesignArtifactFolderHost } from '../designArtifactFolder.js';
 
 type StudioViewBase = Readonly<{
   executeAction: ExecuteDesignAction;
+  folderHost?: DesignArtifactFolderHost;
   signal: AbortSignal;
   appearance: DesignAppearanceSource;
   presentFailure?: PresentDesignFailure;
@@ -197,10 +199,11 @@ function ImportDesign({
   presentFailure,
   appearance,
   ownership,
+  folderHost,
   serverId,
   onBack,
   onSaved,
-}: StudioViewBase & Readonly<{ serverId: string; ownership?: DesignSystemOwnerChoice; onSaved(artifactId: string): void }>) {
+}: StudioViewBase & Readonly<{ serverId: string; ownership?: DesignSystemOwnerChoice; onSaved(artifactId: string, folderId?: string): void | Promise<void> }>) {
   const { phone, mode } = useDesignAppearance(appearance);
   const file = useRef<HTMLInputElement>(null);
   const [choosingCheckout, setChoosingCheckout] = useState(false);
@@ -257,9 +260,10 @@ function ImportDesign({
           saveLabel={say('plugins.design.ui.saveDesignSystem', 'Save design system')}
           onBack={() => setImported(undefined)}
           ownership={ownership}
-          onSave={async (outcome, owner) => {
+          folderHost={folderHost}
+          onSave={async (outcome, owner, folderId) => {
             const created = await createDesignSystemArtifact(executeAction, imported.title, outcome.result.system, signal, owner);
-            onSaved(created.artifactId);
+            await onSaved(created.artifactId, folderId);
           }}
         />
       </Shell>
@@ -448,7 +452,7 @@ function ProjectFlow({
     registryHost?: DesignRegistryHost;
     initialRepoEvidence?: DesignEvidenceV1;
     ownership?: DesignSystemOwnerChoice;
-    onSaved(artifactId: string): void;
+    onSaved(artifactId: string, folderId?: string): void | Promise<void>;
     onLeave(): void;
   }> & Pick<ProjectDesignSystemFlowProps, 'onAttached'>) {
   const { phone, mode } = useDesignAppearance(appearance);
@@ -469,7 +473,7 @@ export type DesignStudioView =
       serverId: string;
       ownership?: DesignSystemOwnerChoice;
       onBack(): void;
-      onSaved(artifactId: string): void;
+      onSaved(artifactId: string, folderId?: string): void | Promise<void>;
     }>
   | Readonly<{
       kind: 'import-figma';
@@ -494,7 +498,7 @@ export type DesignStudioView =
       flow: DesignProjectSystemFlow;
       initialRepoEvidence?: DesignEvidenceV1;
       ownership?: DesignSystemOwnerChoice;
-      onSaved(artifactId: string): void;
+      onSaved(artifactId: string, folderId?: string): void | Promise<void>;
       onLeave(): void;
     }> & Pick<ProjectDesignSystemFlowProps, 'onAttached'>;
 
@@ -506,6 +510,7 @@ export function mountDesignStudioView(
     appearance: DesignAppearanceSource;
     presentFailure?: PresentDesignFailure;
     registryHost?: DesignRegistryHost;
+    folderHost?: DesignArtifactFolderHost;
     view: DesignStudioView;
   }>,
 ): () => void {

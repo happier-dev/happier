@@ -436,7 +436,7 @@ export async function mountDesignPage(context: RenderContext) {
         }
         selected.before(page);
         modal?.showModal();
-        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, presentFailure: failureWords, registryHost: hostApi, view });
+        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, presentFailure: failureWords, registryHost: hostApi, folderHost: hostApi, view });
         function close() {
             if (detachView !== close) return;
             detachView = undefined;
@@ -472,15 +472,21 @@ export async function mountDesignPage(context: RenderContext) {
             onShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options) });
     }
 
-    function finishSystemSave(artifactId: string) {
-        void openSavedSystem(artifactId).catch(unavailable);
+    async function finishSystemSave(artifactId: string, folderId?: string) {
+        const warning = await fileDesignArtifact(hostApi, folderId ?? null, artifactId, signal);
+        const openSaved = () => openSavedSystem(artifactId, warning).catch(error => {
+            detachView?.();
+            unavailable(error, () => { void openSaved(); });
+        });
+        await openSaved();
     }
 
-    async function openSavedSystem(artifactId: string) {
+    async function openSavedSystem(artifactId: string, warning?: string) {
         const path = designStudioSystemPath(artifactId);
         const location = await hostApi.replacePageLocation(path, { signal });
         if (signal.aborted || location.subPath !== path) return;
         showSavedSystem(artifactId);
+        if (warning) showOutcome(warning);
     }
 
     const checkoutUnavailable = say('plugins.design.ui.thisRepositoryCannotBeReached', 'This design’s repository can’t be reached. Its computer may be off, or the folder has moved.');
