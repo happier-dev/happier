@@ -10,6 +10,7 @@ export const SessionRunnerRestartAdmissionIdentitySchema = z.strictObject({
 export const SessionRunnerRestartAdmissionReadSchema = z.strictObject({
   ...SessionRunnerRestartAdmissionIdentitySchema.shape,
   retirement: z.optional(z.literal('connected_service_switch')),
+  reason: z.optional(z.literal('usage_limit')),
 });
 export type SessionRunnerRestartAdmissionRead = z.infer<typeof SessionRunnerRestartAdmissionReadSchema>;
 

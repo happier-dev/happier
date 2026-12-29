@@ -63,7 +63,7 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
   const readHoldCurrent = options.readHoldCurrent ?? ((request, signal) =>
     readSessionRunnerRestartAdmissionCurrent(request, { signal }));
   let held: { requestId: string; attached: boolean; ready: Promise<void>; resolve: () => void; reject: (error: unknown) => void;
-    revalidate?: (signal: AbortSignal) => Promise<void> } | null = null;
+    revalidate?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal } | null = null;
   const handle = async (raw: unknown, signal?: AbortSignal) => {
     const request = restartAdmissionRequestSchema.parse(raw);
     if (request.expectedPid !== process.pid || !signal || signal.aborted) return { status: 'unavailable' as const };
@@ -92,6 +92,7 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
     preparing.attached = true;
     const retirement = new AbortController();
     const holdSignal = AbortSignal.any([signal, retirement.signal]);
+    preparing.signal = holdSignal;
     let resolveReleased!: () => void;
     const released = new Promise<void>(resolve => { resolveReleased = resolve; });
     let release = () => {};
@@ -132,6 +133,7 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
       await untilAborted(holdSignal);
       return { status: 'released' as const };
     } finally {
+      retirement.abort();
       preparing.reject(holdSignal.reason ?? new Error('Restart preparation retired'));
       release();
       if (held === preparing) held = null;
@@ -139,13 +141,15 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
     }
   };
   return Object.assign(handle, {
-    async readConnectedServiceReplacement(signal: AbortSignal): Promise<boolean> {
+    async readConnectedServiceReplacement(callerSignal?: AbortSignal, reason?: SessionRunnerRestartAdmissionRead['reason']): Promise<boolean> {
       const current = held;
-      if (!current?.attached) return false;
+      if (!current?.signal) return false;
+      const signal = callerSignal ? AbortSignal.any([callerSignal, current.signal]) : current.signal;
+      if (signal.aborted) return false;
       const admitted = await readHoldCurrent({
-        requestId: current.requestId, expectedPid: process.pid, retirement: 'connected_service_switch',
+        requestId: current.requestId, expectedPid: process.pid, retirement: 'connected_service_switch', ...(reason ? { reason } : {}),
       }, signal).catch(() => null);
-      return admitted === true && held === current;
+      return admitted === true && held === current && !signal.aborted;
     },
   });
 }

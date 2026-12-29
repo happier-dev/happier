@@ -2250,13 +2250,16 @@ export function createDaemonControlApp({
       response: { 200: SessionRunnerRestartAdmissionCurrentSchema, 401: authSchema401 } },
     preHandler: requireAuth,
   }, async request => {
-    const { expectedPid, requestId, retirement } = request.body;
+    const { expectedPid, requestId, retirement, reason } = request.body;
     return { current: getChildren().some(tracked => {
       const attempt = tracked.plannedRestartAdmission;
-      return (tracked.sessionRunnerPid ?? tracked.pid) === expectedPid
-        && attempt?.requestId === requestId && !attempt.signal.aborted
-        && (retirement === undefined || (typeof tracked.plannedRestartReason === 'object'
-          && tracked.plannedRestartReason.kind === retirement));
+      if ((tracked.sessionRunnerPid ?? tracked.pid) !== expectedPid
+        || attempt?.requestId !== requestId || attempt.signal.aborted) return false;
+      if (retirement === undefined && reason === undefined) return true;
+      const planned = tracked.plannedRestartReason;
+      return typeof planned === 'object'
+        && (retirement === undefined || planned.kind === retirement)
+        && (reason === undefined || planned.reason === reason);
     }) };
   });
 

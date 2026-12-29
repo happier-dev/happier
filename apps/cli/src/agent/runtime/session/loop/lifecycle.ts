@@ -33,6 +33,8 @@ import { HOLDER_REPLAY_METADATA_KEY, type CommittedHolderReplayRow } from '@/api
 import { isTerminalSessionTurnMutationAction } from '@/api/session/sessionTurnStatusSnapshot';
 import type { Metadata, PermissionMode } from '@/api/types';
 import { cleanupBackendRunResources, runCleanupSteps } from '@/agent/runtime/cleanupBackendRunResources';
+import { getAgentTerminalSessionManager } from '@/terminal/pty/agentTerminals';
+import type { SessionRunnerRestartAdmissionRead } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
 import {
   createRuntimeOverrideSynchronizers,
   createRuntimeOverrideTarget,
@@ -226,7 +228,7 @@ export type SessionLoopLifecycleParams = Readonly<{
   hookRuntime: HostSessionRuntimeHookRuntime;
   capabilitySelection?: Pick<CapabilitySelectionSynchronizerInput, 'agent' | 'skillsRunner' | 'admittedSkillSelection' | 'readSkillRules' | 'initialSkillRules' | 'readMcpRules' | 'initialMcpRules' | 'subscribeAccountSettings' | 'ownerMetadata'>;
   registerProviderAcceptedEffect: RegisterProviderAcceptedEffect;
-  readConnectedServiceReplacement?: (signal: AbortSignal) => Promise<boolean>;
+  readConnectedServiceReplacement?: (signal?: AbortSignal, reason?: SessionRunnerRestartAdmissionRead['reason']) => Promise<boolean>;
   prepareAcceptedTitleInput?: (input: PermissionModeQueuedPrompt) => (() => void) | undefined;
   terminalRemoteModeLoop?: HostSessionTerminalRemoteModeLoop | null;
   prepareStartupPresentation?: () => Promise<Readonly<{
@@ -1777,6 +1779,17 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             retireUndispatchedInput: () => params.session.retireUndispatchedProviderInput(readReplacement
               ? async signal => (await stopIntent) === false && await readReplacement(signal)
               : undefined),
+            beforeDisposal: readReplacement ? async () => {
+              if ((await stopIntent) !== false || !await readReplacement(undefined, 'usage_limit')) return;
+              // Keep the Agent transcript reader and Home settlement alive
+              // until the terminal owner confirms exit. Unconfirmed exit keeps
+              // the existing custody question during disposal.
+              try {
+                await getAgentTerminalSessionManager().exitHeldAgentForReplacement(params.session.sessionId);
+              } catch {
+                logger.warn('[session] Could not confirm the held Agent exited before Session retirement');
+              }
+            } : undefined,
             // Physical retirement keeps durable questions for the replacement
             // runner. Only explicit Stop withdraws them at the foreground owner.
             abortActiveTurn: async () => {

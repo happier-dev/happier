@@ -258,6 +258,8 @@ export type TerminalPtySessionManager = Readonly<{
     launch: HostAuthorizedPluginExecLaunch; signal?: AbortSignal }>): Promise<ReturnType<typeof createTerminalServiceProcess> & Readonly<{ terminalId: string; cwd: string; windowsJobName?: string }>>;
   waitForExit: (input: Readonly<{ terminalId: string; signal?: AbortSignal; onOutcomeUncertain?: () => void }>) => Promise<TerminalProcessExitObservation>;
   requestStop: (input: Readonly<{ terminalId: string }>) => Promise<TerminalProcessStopObservation>;
+  /** Stop only the Session's held primary Agent, keeping readers attached until its own exit. */
+  exitHeldAgentForReplacement(sessionId: string): Promise<boolean>;
   /** Observe a bounded presentation of the existing retained output, never another log. */
   observeOutput: (input: Readonly<{ terminalId: string; maxLength: number; onOutput(line: string): void }>) => () => void;
   readBytes: (input: Readonly<{ terminalId: string; byteOffset: number; maxBytes: number; maxChunks: number }>) => TerminalByteReadResult;
@@ -1637,6 +1639,14 @@ export function createTerminalPtySessionManager(params: Readonly<{
     }
   };
 
+  const exitHeldAgentForReplacement = async (sessionId: string): Promise<boolean> => {
+    const held = [...sessionsById.values()].filter(session => session.sessionId === sessionId && session.agent?.startHeld);
+    if (held.length !== 1) return false;
+    // The held PTY's stop already waits for its process exit. A closed
+    // carrier or a competing stop can return without that positive observation.
+    return (await requestStop({ terminalId: held[0]!.terminalId })).kind === 'exited';
+  };
+
   const dispose: TerminalPtySessionManager['dispose'] = async (options) => {
     disposed = true;
     await Promise.all(allSessions().map(async (session) => {
@@ -1802,6 +1812,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     isServiceOwned: (terminalId) => getSession(terminalId)?.serviceOwned === true,
     waitForExit,
     requestStop,
+    exitHeldAgentForReplacement,
     observeOutput: ({ terminalId, maxLength, onOutput }) => {
       const session = getSession(terminalId);
       if (!session) return () => {};
