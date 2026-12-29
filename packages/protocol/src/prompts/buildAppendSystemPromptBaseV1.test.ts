@@ -11,10 +11,11 @@ describe('buildAppendSystemPromptBaseV1', () => {
     expect(text).toMatch(/persona name/i);
     expect(text).not.toContain('task changes significantly');
   });
-  it('returns the base prompt when execution runs guidance is disabled', () => {
+  it('returns just the base prompt when Happier tools are off', () => {
     expect(buildAppendSystemPromptBaseV1({
       settings: {},
       base: 'BASE',
+      sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } },
     })).toBe('BASE');
   });
 
@@ -25,7 +26,7 @@ describe('buildAppendSystemPromptBaseV1', () => {
         executionRunsGuidanceEntries: [{ id: 'rule', description: 'Use a Happier review run' }],
       },
       base: 'BASE',
-    })).toBe('BASE');
+    })).toMatch(/^BASE\n\n## Working with helpers\n/);
   });
 
   it('does not mention custom rules when no valid enabled rules exist', () => {
@@ -39,7 +40,7 @@ describe('buildAppendSystemPromptBaseV1', () => {
       base: 'BASE',
     });
 
-    expect(out).toBe('BASE');
+    expect(out).toMatch(/^BASE\n\n## Working with helpers\n/);
     expect(out.toLowerCase()).not.toContain('custom rule');
     expect(out).not.toContain('Disabled custom rule');
   });
@@ -60,7 +61,8 @@ describe('buildAppendSystemPromptBaseV1', () => {
       base: 'BASE',
     });
 
-    expect(out).toBe('BASE');
+    expect(out).toMatch(/^BASE\n\n## Working with helpers\n/);
+    expect(out).not.toContain('Always use execution runs for code reviews.');
   });
 
   it('appends memory recall guidance only when explicitly enabled', () => {
@@ -82,7 +84,7 @@ describe('buildAppendSystemPromptBaseV1', () => {
       expect(withMemory).toContain(`\`${getActionSpec(actionId).id}\``);
     }
     expect(withMemory).not.toMatch(/memory_(read|search|get_window)/);
-    expect(withoutMemory).toBe('BASE');
+    expect(withoutMemory).not.toContain('If the user asks you to remember or find something from past conversations');
   });
 
   it('omits session title instructions when coding prompt title updates are disabled', () => {

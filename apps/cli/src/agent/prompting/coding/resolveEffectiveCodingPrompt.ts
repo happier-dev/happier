@@ -328,6 +328,7 @@ export async function resolveEffectiveCodingPromptPlan(
   const basePlan = buildCodingSessionPromptPlanBaseV1({
     settings: basePromptSettings,
     base: args.baseOverride === null ? '' : args.baseOverride,
+    happierToolsAvailable: toolDelivery !== 'unsupported',
     memoryRecallGuidanceEnabled,
     sessionTitleToolAvailable,
     sessionCompactionToolAvailable: codingPromptBehavior.sessionCompactionNudge && (toolDelivery === 'native_mcp' || toolDelivery === 'native_extension')

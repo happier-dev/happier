@@ -1,4 +1,3 @@
-import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it } from 'vitest';
 
 import { accountSettingsParse, BUILT_IN_ROLES_V1, deriveBoxPublicKeyFromSeed, MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS, renderSessionRoleBlockV1,
@@ -14,6 +13,7 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
@@ -88,6 +88,58 @@ function createCredentials(): DataKeyCredentials {
 }
 
 describe('resolveEffectiveCodingPromptText', () => {
+  it('delivers one Session helper block after the shared base on the shell bridge', async () => {
+    const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      toolDelivery: 'shell_bridge', toolDeliverySessionId: 'session', toolDeliveryDirectory: '/repo',
+      memoryRecallGuidanceEnabled: false });
+    expect(result.plan.blocks.slice(0, 2)).toMatchObject([
+      { id: 'coding.base' }, { id: 'coding.working_with_helpers', scope: 'session' },
+    ]);
+    expect(result.plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
+  });
+
+  it('gives a selected Crew the same helper block while keeping its callable assignments', async () => {
+    const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      toolDelivery: 'native_mcp', memoryRecallGuidanceEnabled: false,
+      roleContext: { role: { ...BUILT_IN_ROLES_V1.orchestrator, roleId: 'orchestrator' },
+        crewRows: [{ rowId: 'implementation', as: 'session', label: 'Implementer', job: 'Implement the fix' }] } });
+    expect(result.plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
+    const role = result.plan.blocks.find(block => block.id === 'session.role_instructions')?.text;
+    expect(role).toMatch(/Implement the fix.+session\.spawn_new/u);
+    expect(role).not.toMatch(/native subagent|end your turn|choose a session for ongoing work/i);
+  });
+
+  it('updates unchanged built-in instructions on reopen and preserves edited Role instructions', () => {
+    const role = { ...BUILT_IN_ROLES_V1.orchestrator, roleId: 'orchestrator' };
+    const oldTitle = `Choose a session for ongoing work, a background run for bounded work, or a workflow for many similar items, a fan-out with a join, repeat-until work, or when a person decides.
+Title children by the work. End your turn after delegating; don't poll. You are woken when a worker needs you.`;
+    const oldSections = /(?:Choose a session for ongoing work[^\n]*\n)?Title children by the work\.[^\n]*/;
+    const oldText = readRoleInlineInstructionsV1(role.instructions).replace(oldSections, oldTitle);
+    const reopen = (text: string) => renderSessionRoleBlockV1({ role: { ...role, instructions: roleInstructionsFromTextV1(text) } });
+    expect(reopen(oldText)).not.toContain('Choose a session for ongoing work');
+    const edited = reopen(`${oldText}\nCustom reporting instruction.`);
+    expect(edited).toContain(oldTitle);
+    expect(edited).toContain('Custom reporting instruction.');
+  });
+
+  it('inserts one Session helper block after the personal base', async () => {
+    const { plan } = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      toolDelivery: 'native_mcp', baseOverride: 'BASE', memoryRecallGuidanceEnabled: false });
+    expect(plan.blocks.slice(0, 2)).toMatchObject([
+      { id: 'coding.base', text: 'BASE' }, { id: 'coding.working_with_helpers', scope: 'session' },
+    ]);
+    expect(plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
+  });
+
+  it.each([
+    { toolDelivery: 'unsupported', baseOverride: 'BASE' },
+    { toolDelivery: 'native_mcp', baseOverride: null },
+  ] as const)('omits helper guidance for $toolDelivery with base $baseOverride', async args => {
+    const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      memoryRecallGuidanceEnabled: false, ...args });
+    expect(result.plan.blocks.some(block => block.id === 'coding.working_with_helpers')).toBe(false);
+  });
+
   it.each([undefined, 'Custom instructions', null])('retains the reaction guidance in a Session prompt with base %s', async baseOverride => {
     const args = { profileId: null, settings: {}, toolDelivery: 'unsupported' as const,
       memoryRecallGuidanceEnabled: false, baseOverride };
@@ -105,6 +157,7 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(result.text).not.toContain('memory_search');
     expect(result.text).not.toContain('session.board.item.upsert');
     expect(result.text).not.toContain('action_execute');
+    expect(result.plan.blocks.some(block => block.id === 'coding.working_with_helpers')).toBe(false);
     expect(result.text).toContain('Linked workspace files');
   });
 
@@ -477,8 +530,8 @@ describe('resolveEffectiveCodingPromptText', () => {
       },
     });
 
-    expect(first).toContain('BASE\n\nHello from coding\n\nHello from profile');
-    expect(second).toContain('BASE\n\nCurrent coding text\n\nHello from profile');
+    expect(first).toContain('Hello from coding\n\nHello from profile');
+    expect(second).toContain('Current coding text\n\nHello from profile');
     expect(second).not.toContain('Hello from coding');
   });
 

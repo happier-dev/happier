@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { buildHappierBaseSystemPromptV1, buildHappierSessionTitleGuidanceV1, HAPPIER_BASE_SYSTEM_PROMPT_V1, isHappierSessionTitleInstructionEchoV1, readSessionInputPromptUserTextV1 } from './systemPromptBaseV1.js';
+import { buildHappierBaseSystemPromptV1, buildHappierSessionTitleGuidanceV1, HAPPIER_BASE_SYSTEM_PROMPT_V1, isHappierSessionTitleInstructionEchoV1, readSentSessionInputUserTextV1, readSessionInputPromptUserTextV1 } from './systemPromptBaseV1.js';
 import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from './promptPlanV1.js';
 import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult } from '../execution/runs/resultContract.js';
 import { buildCodingSessionPromptPlanBaseV1 } from './buildAppendSystemPromptBaseV1.js';
@@ -120,6 +120,16 @@ Call the title tool again if the task changes significantly.`;
   it('shows only what the person typed when the current prompt carries the memory guidance', () => {
     const plan = buildCodingSessionPromptPlanBaseV1({ settings: {}, memoryRecallGuidanceEnabled: true });
     expect(readSessionInputPromptUserTextV1(`${renderSessionInputPromptPlanV1(plan)}\n\nReview the release branch`)).toBe('Review the release branch');
+  });
+
+  it('removes delivered helper guidance from both prompt echo readers', () => {
+    const plan = buildCodingSessionPromptPlanBaseV1({ settings: {} });
+    const helper = plan.blocks.find(block => block.id === 'coding.working_with_helpers');
+    expect(helper).toBeDefined();
+    const framed = `${renderSessionInputPromptPlanV1(plan)}\n\nReview the release branch`;
+    expect(readSessionInputPromptUserTextV1(framed)).toBe('Review the release branch');
+    expect(readSentSessionInputUserTextV1(framed)).toBe('Review the release branch');
+    expect(readSessionInputPromptUserTextV1(`${helper?.text}\n\nReview the release branch`)).toBe('Review the release branch');
   });
 
   it('reads the options prefix emitted by the 0.2 predecessor', () => {

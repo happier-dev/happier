@@ -3,6 +3,7 @@ import { readRetainedCrewRowStartV1 } from '../../sessions/crews/crewRowStartAva
 import { readSessionCrewRowTitleV1, resolveSessionCrewRowStartKindV1, type SessionCrewRowV1, type StartedCrewRowV1 } from './sessionRolesSnapshot.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { readRoleInlineInstructionsV1 } from './roleInstructionsV1.js';
+import { resolveBuiltInRolePromptTextV1 } from './builtInRolesV1.js';
 
 export type SessionRolePromptContextV1 = Readonly<{
   modality?: 'coding' | 'voice';
@@ -53,7 +54,7 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
   const lines = ['<happier_role v="1">'];
   if (role) {
     if (!voice) lines.push(`role_id=${data(role.roleId)}`);
-    lines.push(`name=${data(role.name)}`, escape(readRoleInlineInstructionsV1(role.instructions)));
+    lines.push(`name=${data(role.name)}`, escape(resolveBuiltInRolePromptTextV1(role.roleId, readRoleInlineInstructionsV1(role.instructions))));
     if (role.secondOpinion === 'encouraged') lines.push(voice
       ? 'Consider a second opinion when useful.'
       : 'Consider a second opinion (Second opinion role) before a PR or before declaring done.');
@@ -66,8 +67,7 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
         lines.push(`${actionId} ${data({ roleId: candidate.roleId })} — ${escape(candidate.name)}`);
       }
     }
-    if (!voice) lines.push('Use the current Agent\'s native subagent facility by default for generic delegation. Use Happier-managed work only when explicitly requested or when the requested Agent, model, account, or service cannot be served by native subagents. Do not silently substitute execution topology after a native failure.',
-      'Discover Actions through action.spec.search and action.spec.get before invoking them. Omit sessionId for current-session work. Use event-driven waits; a wait timeout does not imply the work stopped.');
+    if (!voice) lines.push('Discover Actions through action.spec.search and action.spec.get before invoking them. Omit sessionId for current-session work. Use event-driven waits; a wait timeout does not imply the work stopped.');
   }
   if (context.startedCrewRow) {
     const started = context.startedCrewRow;
@@ -78,7 +78,6 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
   if (!voice && context.crewRows?.length) {
     const availableRows: string[] = [];
     const unavailableRows: string[] = [];
-    let hasSessionRows = false;
     for (const row of context.crewRows) {
       const title = escape(readSessionCrewRowTitleV1(row));
       const availability = context.retainedCrewRowRoles && readRetainedCrewRowStartV1(row, { roles: context.retainedCrewRowRoles });
@@ -89,14 +88,12 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
         continue;
       }
       const startKind = resolveSessionCrewRowStartKindV1(row, context.retainedSessionCrewRowsAsRuns);
-      if (startKind === 'session') hasSessionRows = true;
       const actionId = startKind === 'session' ? SESSION_SPAWN_NEW_ACTION_ID_V1 : SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
       availableRows.push(`${escape(row.job)} → ${title} on ${escape(describeRowSetup(row))} (${startKind}) → ${actionId} ${data({ crewRowId: row.rowId })}`);
     }
     if (availableRows.length) {
       lines.push('Available crew rows (discover the Action schema before calling):', ...availableRows);
-      lines.push('Give work that fits a row to that row, not to a native subagent.');
-      if (hasSessionRows) lines.push('After starting a session row, end your turn. Its report or question wakes you; a message to you waits until your turn ends, so do not sleep or poll.');
+      lines.push('Give work that fits a row to that row.');
     }
     lines.push(...unavailableRows);
   }
