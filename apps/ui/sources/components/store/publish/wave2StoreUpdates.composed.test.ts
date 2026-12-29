@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { buildWorkBoardItemKeyV1, WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
@@ -9,6 +11,8 @@ import { RegistryCopyLineageV1Schema, CommunityIndexPublishInputV1Schema,
     COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
     communityIndexListingUrlV1, evaluateStoreCopyUpdateV1,
     type CommunityIndexPublishInputV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { hashWave2StoreCopyContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { standardCleanup } from '@/dev/testkit';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -27,6 +31,7 @@ const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { publishCommunityListingToDestination } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
 const { adoptStoreWave2Artifact, updateStoreCopy } = await import('../community/adoptStoreItem');
 const { Modal } = await import('@/modal');
+const { t } = await import('@/text');
 const { freezeArtifactForStore } = await import('./freezeArtifactForStore');
 const { buildStorePublishInput } = await import('./storePublication');
 
@@ -190,6 +195,153 @@ it('leaves an edited copy alone until the person discards their changes', async 
     expect(await round.replaceCopy(next, true)).toMatchObject({ ok: true });
     expect(JSON.parse(String((await round.reopen()).copy.body))).toMatchObject({ markdown: 'Review the release and its notes.' });
 });
+
+it('lets the recipient compare the exact Prompt texts before cancelling an edited-copy update', async () => {
+    const round = await roundTrip('prompt', releasePrompt('Release review', 'Review the release.'));
+    const { copy } = await round.reopen();
+    expect(await round.execute.confirmed('prompt_doc.update', { artifactId: round.copyId, title: 'Release review',
+        markdown: 'My own checklist.', expectedRevision: { headerVersion: copy.headerVersion, bodyVersion: copy.bodyVersion } },
+    { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const next = round.publishNext(releasePrompt('Release review', 'Review the release and its notes.'));
+    const opened = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        expect(config.props).toMatchObject({ oldText: 'My own checklist.', newText: 'Review the release and its notes.' });
+        config.onRequestClose?.();
+        return 'comparison';
+    });
+    const buttons = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, choices) => {
+        if (opened.mock.calls.length > 0) return;
+        const compare = choices?.find(choice => choice.text === t('workflows.save.compare'));
+        expect(compare).toBeDefined();
+        compare?.onPress?.();
+    });
+    await expect(updateStoreCopy('prompt', next, round.copyId, round.recipientLifetime)).resolves.toBeNull();
+    expect(opened).toHaveBeenCalledOnce();
+    expect((await round.reopen()).lineage.source).toEqual(round.source);
+    expect(JSON.parse(String((await round.reopen()).copy.body))).toMatchObject({ markdown: 'My own checklist.' });
+    expect(round.recipientArtifactIds()).toEqual([round.copyId]);
+    opened.mockRestore();
+    buttons.mockRestore();
+});
+
+it('shows newly added binary files and different digests for changed binary files in a Skill copy', async () => {
+    const title = 'Release review';
+    const skillMarkdown = '---\nname: release-review\ndescription: Review a release.\n---\n\nReview the release.';
+    const instructions = (text: string) => ({ path: 'SKILL.md', contentKind: 'utf8' as const,
+        contentBase64: encodeBase64(new TextEncoder().encode(text)) });
+    const binary = (path: string, value: number) => ({ path, contentKind: 'binary' as const,
+        contentBase64: encodeBase64(Uint8Array.of(0xff, value)) });
+    const first = binary('assets/checklist.bin', 1);
+    const changed = binary(first.path, 2);
+    const added = binary('assets/new.bin', 3);
+    const bundle = (entries: readonly unknown[]) => ({ title,
+        header: { v: 1, kind: 'prompt_bundle.v2', bundleSchemaId: 'skills.skill_md_v1', title },
+        body: JSON.stringify({ v: 1, entries, createdAtMs: 1, updatedAtMs: 1 }) });
+    const round = await roundTrip('promptBundle', bundle([instructions(skillMarkdown), first]));
+    const { copy } = await round.reopen();
+    const context = { surface: 'ui', authority: 'present_user' } as const;
+    expect(await round.execute.confirmed('prompt_bundle.update', { artifactId: round.copyId, title,
+        entries: [instructions(`${skillMarkdown}\nUse my checklist.`), first],
+        expectedRevision: { headerVersion: copy.headerVersion, bodyVersion: copy.bodyVersion },
+    }, context)).toMatchObject({ ok: true });
+    const next = round.publishNext(bundle([instructions(skillMarkdown), changed, added]));
+    const digest = (value: number) => computeSha256HexDigest(Uint8Array.of(0xff, value)).slice(0, 12);
+    const opened = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        expect(config.props).toMatchObject({
+            oldText: expect.stringMatching(new RegExp(`${first.path}[^\\n]*${digest(1)}`)),
+            newText: expect.stringMatching(new RegExp(`${changed.path}[^\\n]*${digest(2)}[\\s\\S]*${added.path}[^\\n]*${digest(3)}`)),
+        });
+        config.onRequestClose?.();
+        return 'comparison';
+    });
+    const buttons = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, choices) => {
+        if (opened.mock.calls.length === 0) choices?.find(choice => choice.text === t('workflows.save.compare'))?.onPress?.();
+    });
+    try {
+        await expect(updateStoreCopy('promptBundle', next, round.copyId, round.recipientLifetime)).resolves.toBeNull();
+        expect(opened).toHaveBeenCalledOnce();
+        expect(JSON.parse(String((await round.reopen()).copy.body)).entries).toContainEqual(first);
+    } finally {
+        opened.mockRestore();
+        buttons.mockRestore();
+    }
+});
+
+it('uses the Role detail labels when comparing changed instructions and execution settings', async () => {
+    const role: RoleArtifactV1 = { name: 'Release reviewer', instructions: roleInstructionsFromTextV1('Review the release.'),
+        runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+    const document = (value: RoleArtifactV1) => ({ title: value.name, header: buildRoleArtifactHeaderV1(value), body: JSON.stringify(value) });
+    const round = await roundTrip('role', document(role));
+    const { copy } = await round.reopen();
+    expect(await round.execute.confirmed('roles.update', { roleId: round.copyId,
+        expectedRevision: { headerVersion: copy.headerVersion, bodyVersion: copy.bodyVersion },
+        role: { ...role, instructions: roleInstructionsFromTextV1('Read my release checklist.'), workspaceWrites: 'deny' },
+    }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const next = round.publishNext(document({ ...role, secondOpinion: 'encouraged', automations: [{
+        target: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'wait', id: 'notice', document: { text: 'Review daily release changes', references: [], attachments: [] },
+        }] } },
+        trigger: { kind: 'schedule', enabled: false,
+            schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } },
+    }] }));
+    const opened = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        expect(config.props).toMatchObject({
+            oldText: expect.stringContaining(t('roles.settings.handsOffTitle')),
+            newText: expect.stringContaining(t('roles.settings.secondOpinionEncouraged')),
+        });
+        expect(config.props).toMatchObject({ oldText: expect.stringContaining('Read my release checklist.'),
+            newText: expect.stringMatching(/Review daily release changes[\s\S]*0 9 \* \* \*/),
+        });
+        config.onRequestClose?.();
+        return 'comparison';
+    });
+    const buttons = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, choices) => {
+        if (opened.mock.calls.length === 0) choices?.find(choice => choice.text === t('workflows.save.compare'))?.onPress?.();
+    });
+    try {
+        await expect(updateStoreCopy('role', next, round.copyId, round.recipientLifetime)).resolves.toBeNull();
+        expect(opened).toHaveBeenCalledOnce();
+    } finally {
+        opened.mockRestore();
+        buttons.mockRestore();
+    }
+});
+
+it.each(['before comparison opens', 'while comparison is open'] as const)(
+    'explains a newer edit %s and preserves it', async timing => {
+        const round = await roundTrip('prompt', releasePrompt('Release review', 'Review the release.'));
+        const edit = async (markdown: string) => {
+            const { copy } = await round.reopen();
+            expect(await round.execute.confirmed('prompt_doc.update', { artifactId: round.copyId, title: 'Release review', markdown,
+                expectedRevision: { headerVersion: copy.headerVersion, bodyVersion: copy.bodyVersion } },
+            { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+        };
+        await edit('My checklist.');
+        const next = round.publishNext(releasePrompt('Release review', 'Upstream changes.'));
+        let localEdit: Promise<void> | undefined;
+        const opened = vi.spyOn(Modal, 'show').mockImplementation(config => {
+            localEdit = edit('My newest checklist.').finally(() => config.onRequestClose?.());
+            return 'comparison';
+        });
+        const buttons = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, choices) => {
+            if (opened.mock.calls.length > 0) {
+                await localEdit;
+                choices?.find(choice => choice.style === 'destructive')?.onPress?.();
+            } else {
+                if (timing === 'before comparison opens') await edit('My newest checklist.');
+                choices?.find(choice => choice.text === t('workflows.save.compare'))?.onPress?.();
+            }
+        });
+        try {
+            await expect(updateStoreCopy('prompt', next, round.copyId, round.recipientLifetime)).rejects.toMatchObject({
+                code: 'version_mismatch', message: t('artifacts.browser.conflict.body'),
+            });
+            expect(opened).toHaveBeenCalledTimes(timing === 'before comparison opens' ? 0 : 1);
+            expect(JSON.parse(String((await round.reopen()).copy.body)).markdown).toBe('My newest checklist.');
+        } finally {
+            opened.mockRestore();
+            buttons.mockRestore();
+        }
+    });
 
 it('preserves a copy edited while the Store replacement dialog is open', async () => {
     const round = await roundTrip('prompt', releasePrompt('Release review', 'Review the release.'));

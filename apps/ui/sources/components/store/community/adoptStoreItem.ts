@@ -79,13 +79,22 @@ export async function updateStoreCopy(
     expectedRevision = revision.data;
   }
   let replace: Parameters<typeof adoptStoreItem>[3] | null = null;
-  await Modal.alertAsync(t('workflows.save.storeUpdateAvailableEdited', { version: source.version }), t('workflows.save.storeUpdateReplaceEdits'), [
-    { text: t('common.cancel'), style: 'cancel' },
-    { text: t('capabilities.store.community.listing.addSeparateCopy'), onPress: () => { replace = {}; } },
-    { text: t('common.update'), style: 'destructive', onPress: () => {
-      replace = { replaceArtifactId: artifactId, discardChanges: true, expectedRevision };
-    } },
-  ]);
+  let compare: boolean;
+  do {
+    compare = false;
+    await Modal.alertAsync(t('workflows.save.storeUpdateAvailableEdited', { version: source.version }), t('workflows.save.storeUpdateReplaceEdits'), [
+      { text: t('common.cancel'), style: 'cancel' },
+      { text: t('workflows.save.compare'), onPress: () => { compare = true; } },
+      { text: t('capabilities.store.community.listing.addSeparateCopy'), onPress: () => { replace = {}; } },
+      { text: t('common.update'), style: 'destructive', onPress: () => {
+        replace = { replaceArtifactId: artifactId, discardChanges: true, expectedRevision };
+      } },
+    ]);
+    if (compare && recipient.isCurrent()) {
+      const { compareStoreCopy } = await import('./compareStoreCopy');
+      await compareStoreCopy(kind, source, artifactId, expectedRevision, recipient);
+    }
+  } while (compare && recipient.isCurrent());
   return replace && recipient.isCurrent() ? adoptStoreItem(kind, source, recipient, replace) : null;
 }
 
@@ -95,8 +104,11 @@ async function adoptStoreItem(
   recipient: ServerAccountScopeLifetime,
   replace: Readonly<{ replaceArtifactId?: string; discardChanges?: true; expectedRevision?: ArtifactRevisionV1 }> = {},
 ): Promise<string> {
-  const result = await scopedHomeActionExecutor(recipient.scope)(STORE_ADOPT_ACTION_ID_V1, { kind, source, ...replace },
+  const response = await scopedHomeActionExecutor(recipient.scope)(STORE_ADOPT_ACTION_ID_V1, { kind, source, ...replace },
     { surface: 'ui', authority: 'present_user' });
+  const result = !response.ok && response.errorCode === 'version_mismatch'
+    ? { ...response, error: t('artifacts.browser.conflict.body') }
+    : response;
   requireActionSuccess(result, STORE_ADOPT_ACTION_ID_V1);
   return StoreAdoptResultV1Schema.parse(result.result).artifactId;
 }

@@ -65,6 +65,17 @@ function previewArtifact(
 
 const bundleTextDecoder = new TextDecoder();
 
+export function readStoreBundleText(document: Readonly<{ header: unknown; body: string }>) {
+  const skill = readSkillBundleContentV1(document);
+  const { entries, ...metadata } = skill?.body ?? PromptBundleBodyV1Schema.parse(JSON.parse(document.body));
+  const files = entries.flatMap(({ path, contentKind, contentBase64 }) => {
+    if (contentKind !== 'utf8') return [];
+    const text = path === 'SKILL.md' && skill ? skill.skillMd : bundleTextDecoder.decode(decodeBase64(contentBase64));
+    return [`${path}\n\n${text}`];
+  });
+  return { files, metadata, entries };
+}
+
 /**
  * One reading of a frozen Store payload for review: the Publish sheet before the copy leaves, and the listing detail
  * after. It opens only the bytes in hand (no network) through each kind's own viewer input owner.
@@ -74,20 +85,12 @@ export async function openStorePayloadPreview(
   title: string,
 ): Promise<StorePayloadPreview | null> {
   if (payload.kind === 'promptBundle') {
-    const skill = readSkillBundleContentV1(payload);
     const { body, ...publication } = payload;
     // Publication also accepts generic bundles and text without Skill frontmatter.
-    const { entries, ...bundle } = skill?.body ?? PromptBundleBodyV1Schema.parse(JSON.parse(body));
-    const readableFiles = entries.flatMap(({ path, contentKind, contentBase64 }) => {
-      if (contentKind !== 'utf8') return [];
-      const text = path === 'SKILL.md' && skill
-        ? skill.skillMd
-        : bundleTextDecoder.decode(decodeBase64(contentBase64));
-      return [`${path}\n\n${text}`];
-    });
+    const { files, metadata: bundle, entries } = readStoreBundleText(payload);
     const inventory = entries.map(({ contentBase64: _bytes, ...entry }) => entry);
     const metadata = JSON.stringify({ ...publication, body: { ...bundle, entries: inventory } }, null, 2);
-    return { artifact: null, exactText: [...readableFiles, metadata].join('\n\n') };
+    return { artifact: null, exactText: [...files, metadata].join('\n\n') };
   }
   if (isStoreExactDocumentPayload(payload)) return { artifact: null, exactText: JSON.stringify(payload, null, 2) };
   const id = `store-preview:${payload.kind}:${payload.version}`;
