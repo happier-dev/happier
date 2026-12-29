@@ -353,6 +353,24 @@ it.each(['index', 'rail'] as const)('refreshes a retained offline %s roster row 
   expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOnline');
 });
 
+it('announces that an offline Machine needs pairing again in the fleet row', async () => {
+  const { t } = await import('@/text');
+  const box = machine('studio', 'Studio', 'studio.local');
+  await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle',
+    machines: [{ ...box, active: false, pairingRequired: true }] }]);
+  const tree = await renderPage();
+  const row = () => tree.findAll(node => node.props.testID === 'machines.index.row.machine:srv_a:studio'
+    && typeof node.props.onPress === 'function')[0]!;
+
+  expect(row().props.accessibilityLabel).toContain(t('machineDetailPage.pairAgain.signedOut'));
+
+  await act(async () => {
+    storage.getState().applyMachines([{ ...box, active: false }], false, { sourceServerId: 'srv_a' });
+  });
+  expect(row().props.accessibilityLabel).toContain(t('settingsOverview.machineOffline'));
+  expect(row().props.accessibilityLabel).not.toContain(t('machineDetailPage.pairAgain.signedOut'));
+});
+
 it('gives a phone index row the popover\'s aligned CPU, Memory and Disk columns, named on the group heading; offline rows keep their status line alone (INVENTORY Q4)', async () => {
   const ReactNative = await import('react-native');
   const dimensions = vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
