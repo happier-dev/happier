@@ -3,6 +3,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPlugi
 import { buildMachineAgentsDetectRequest, buildMachineAgentInventoryDescriptors, MachineAgentInventoryUnavailableError, projectMachineAgentsDetectResponse } from '../../capabilities/machineAgentInventory.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { listAgentExecutionTargetsV1 } from '../../agents/executionTargetV1.js';
+import { supportsAgentWorkspaceWriteDenial } from '../../plugins/contributions/agentSessionCapabilities.js';
 import type { AcpCatalogSnapshotV1 } from '../../acp/catalog/catalogRowsV1.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import type { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
@@ -332,7 +333,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           throwIfAborted(target.signal);
           return authorized ? { address: { serverId: address.data.serverId, sessionId: authorized.target.sessionId }, machineId: authorized.machineId } : null;
         },
-        resolveTargetAvailability: async (leaf, { sessionIds }) => {
+        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted }) => {
           const unavailable = (reason: WorkflowTargetUnavailableDetailsV1['reason'],
             facts: Pick<WorkflowTargetUnavailableDetailsV1, 'agentId' | 'errorCode' | 'platformReason'> = {}): WorkflowTargetUnavailableDetailsV1 => (
             { code: 'target_unavailable', reason, ...facts }
@@ -384,6 +385,12 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
             && listAgentExecutionTargetsV1(agent.identity, definitionIds).some((executionTarget) => buildBackendTargetKeyV2(executionTarget) === key));
           if (!entry) return unavailable('selection_unavailable');
           const [agentId, agent] = entry;
+          if (!selectionAlreadyAdmitted && leaf.kind === 'step' && leaf.executionTarget.kind === 'detached_run'
+            && selection.permissionMode === 'read-only') {
+            // Detached Runs use the Session bridge when the Agent declares a Session runtime.
+            const capabilities = agent.capabilities?.sessions ?? agent.capabilities?.executionRuns;
+            if (capabilities && !supportsAgentWorkspaceWriteDenial(capabilities)) return { code: 'role_policy_unenforceable' };
+          }
           if (leaf.executionTarget.kind === 'session' && agent.capabilities?.sessions?.open.includes('create') !== true) {
             return unavailable('session_creation_unavailable', { agentId });
           }

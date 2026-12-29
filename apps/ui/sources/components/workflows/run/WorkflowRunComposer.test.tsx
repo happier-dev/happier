@@ -1047,6 +1047,21 @@ describe('workflow composer admission', () => {
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
     });
 
+    it('names the refused participant field beside the Start refusal', async () => {
+        const { resolveWorkflowProblemPresentation } = await import('../presentation/workflowProblemPresentation');
+        const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+        const problem = resolveWorkflowProblemPresentation(new WorkflowActionError({
+            rawCode: 'role_policy_unenforceable', message: 'refused',
+            rawDetails: { code: 'role_policy_unenforceable', blockId: 'check', field: 'checker' },
+        }), 'start');
+        const screen = await renderScreen(<WorkflowRunComposer inputs={[{
+            name: 'checker', valueType: 'json', required: false, inputType: { hostType: 'agentParticipant' },
+            presentation: { title: 'Who checks the fixes' },
+        }]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} startProblem={problem} />);
+        const refusal = screen.findByTestId('workflow-run-inputs-reason-text');
+        expect(refusal?.props.children).toEqual(['Who checks the fixes', ' · ', 'errors.rolePolicyUnenforceable']);
+    });
+
     it('leads from a refused Start to the computer it names, closing the panel first', async () => {
         const onCancel = vi.fn();
         routerPush.mockClear();

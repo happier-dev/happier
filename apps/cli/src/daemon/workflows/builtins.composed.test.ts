@@ -102,6 +102,8 @@ import { openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerD
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { readWorkflowTriggerActorConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -197,6 +199,7 @@ async function accepted(definition: WorkflowDefinitionV1, evidence: Record<strin
 
 type NativeRun = { localInputId: string; value: JsonValue; intent: string; failed?: boolean };
 type Fixtures = {
+  machineMaterialization?: ReturnType<typeof createWorkflowMaterializationHostV1>;
   onInvocationCommitted?: (row: ReturnType<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['list']>[number]) => void;
   workSessionId?: string;
   readRunControl?: () => Promise<'running' | 'cancel_requested'>;
@@ -308,10 +311,11 @@ function harness(fixtures: Fixtures = {}) {
     definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
     resolveRunReportPolicy: async () => ({ preset: 'important' }),
     readPluginWorkflows: fixtures.readPluginWorkflows,
-    resolveMaterializationContext: async () => ({
+    resolveMaterializationContext: async (_args, target) => ({
       roleSelection: { defaultEngine: { agentTargetKey: engine }, availableAgentTargetKeys: [engine, otherEngine] },
       effects: {
-        resolveTargetAvailability: async () => true,
+        resolveTargetAvailability: fixtures.machineMaterialization
+          ? (await fixtures.machineMaterialization(target)).effects.resolveTargetAvailability : async () => true,
         resolveSessionTarget: async value => value && typeof value === 'object' && !Array.isArray(value)
           && value.serverId === 'home' && typeof value.sessionId === 'string'
           ? { address: { serverId: value.serverId, sessionId: value.sessionId }, machineId: workspace.machineId } : null,
@@ -2599,6 +2603,95 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(afterDecision.filter(comment => comment.reviewTriageStatus === 'accept').map(comment => comment.id)).toEqual(['finding']);
       expect(await readFile(workspaceFile, 'utf8')).toBe('const reviewed = true;');
     }));
+  it.each([
+    { checker: 'configured ACP', builtIn: true, declaresDenial: false },
+    { checker: 'Codex', builtIn: true, declaresDenial: true },
+    { checker: 'configured ACP', builtIn: false, declaresDenial: false },
+    { checker: 'Codex', builtIn: false, declaresDenial: true },
+    { checker: 'unknown capability', builtIn: false, declaresDenial: undefined },
+  ])('checks $checker at Start for a detached read-only step (built-in: $builtIn)', async ({ builtIn, declaresDenial }) => {
+    const acpIdentity = { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' };
+    const customAgent = { kind: 'agent' as const, identity: acpIdentity, definitionId: 'custom-checker' };
+    const selected = declaresDenial === false ? customAgent : agentTarget;
+    let codexDeclaresDenial = declaresDenial;
+    const project = { machineId: workspace.machineId, directory: workspace.directory };
+    const host = createWorkflowMaterializationHostV1({
+      serverId: 'home',
+      readAuthorizedSession: async () => null,
+      isHomeEquivalent: () => false,
+      readRoleSelection: async () => ({}),
+      readLaunchProfile: async () => null,
+      readWorkflowDefinition: async () => null,
+      readHostActionContract: async (id) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      acpCatalogSnapshot: { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+        id: customAgent.definitionId, name: customAgent.definitionId, title: 'Custom checker',
+        launch: { kind: 'command', command: 'custom-checker' }, createdAt: 0, updatedAt: 0,
+      }] }) },
+      callMachineAction: async ({ method, machineId }) => {
+        expect(machineId).toBe(project.machineId);
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          const sessionCapabilities = { open: ['create'], delivery: ['newTurn'], cancel: true, executionRunContext: { versions: [1] } };
+          const codexId = 'happier.agent.codex/codex';
+          const acpId = 'happier.agent.custom-acp/custom-acp';
+          return { protocolVersion: 1, projection: { v: 2, generation: 1, actionsById: {}, familiesById: {}, agentsById: {
+            [codexId]: { id: codexId, title: 'Codex', identity: agentTarget.identity, catalogAgentId: 'codex',
+              ...(codexDeclaresDenial === undefined ? {} : { capabilities: { sessions: { ...sessionCapabilities,
+                ...(codexDeclaresDenial ? { workspaceWrites: 'deny' } : {}) } } }) },
+            [acpId]: { id: acpId, title: 'Custom ACP', identity: acpIdentity, capabilities: { sessions: sessionCapabilities } },
+          } } };
+        }
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+          return { protocolVersion: 1, results: {
+            'cli.happier.agent.codex/codex': { ok: true, data: { installed: true, version: null, latestVersion: null,
+              update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+              platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null },
+              dependencies: [] } },
+            'tool.executionRuns': { ok: true, data: { available: true, features: { detachedScope: true },
+              backends: { codex: { available: true } } } },
+          } };
+        }
+        throw new Error(`Unexpected Machine request: ${method}`);
+      },
+    });
+    const h = harness({ machineMaterialization: host });
+    const participant = (target: typeof selected) => ({ kind: 'model', launch: { agentTarget: target,
+      executionTarget: { serverId: 'home', machineId: project.machineId }, directory: { kind: 'path', path: project.directory } } });
+    const definition = builtIn
+      ? buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['finding']], checkFix: true })
+      : WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { agentTarget: selected }, blocks: [{
+        kind: 'step', id: 'check', document: { text: 'Read the files', references: [], attachments: [] },
+        execution: { executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' }, result: { kind: 'text' },
+      }] });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: project.machineId, project } } as const;
+    const runId = '00000000-0000-4000-8000-000000000a12';
+    const start = await h.executeAction('workflow.run.start', { runId, source: { kind: 'inline', definition },
+      inputs: builtIn ? { implementer: participant(agentTarget), checker: participant(selected) } : {} }, context);
+    if (declaresDenial === false) {
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: false, effectAttempted: false,
+        errorCode: 'role_policy_unenforceable', error: 'This Agent can’t be limited to reading files. Choose another Agent.',
+        details: { blockId: 'check', ...(builtIn ? { field: 'checker' } : {}) } });
+      expect(() => h.openRetainedSnapshot(runId)).toThrow('Missing admitted Workflow');
+      expect(h.sessionInputs).toEqual([]);
+      expect(h.launches).toEqual([]);
+      expect(h.events).toEqual([]);
+      return;
+    }
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    const snapshot = h.openRetainedSnapshot(runId);
+    expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === 'check')?.selection).toMatchObject({
+      agentTarget: selected, permissionMode: 'read-only',
+    });
+    if (!builtIn && declaresDenial === true) {
+      codexDeclaresDenial = false;
+      const nextRunId = '00000000-0000-4000-8000-000000000a13';
+      const repeat = await h.executeAction('workflow.run.start', { runId: nextRunId,
+        source: { kind: 'inline', definition, replay: { runId } } }, context);
+      expect(repeat, JSON.stringify(repeat)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      expect(h.openRetainedSnapshot(nextRunId).materializedLeaves).toEqual(snapshot.materializedLeaves);
+    }
+  });
+
   it.each([
     { name: 'Machine custodian', custodianAccountId: 'account' },
     { name: 'guest requester', custodianAccountId: 'installed-account' },

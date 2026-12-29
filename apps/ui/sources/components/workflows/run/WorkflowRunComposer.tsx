@@ -280,7 +280,7 @@ export type WorkflowRunComposerProps = Readonly<{
   /**
    * Why the last Start was refused, from the canonical Workflow problem owner.
    */
-  startProblem?: (Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails' | 'startRecovery' | 'machineLink'>
+  startProblem?: (Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails' | 'startRecovery' | 'machineLink' | 'inputField'>
     & Partial<Pick<WorkflowProblemPresentation, 'accessibilitySemantics' | 'declinedByAccountId' | 'approval'>>) | null;
   startDisabled?: boolean;
   /** Why this start can't work whatever else is filled in: said first, before any press. */
@@ -622,6 +622,7 @@ export function WorkflowRunComposer(
     () => fields.filter((field) => isWorkflowPersonInput(field.definition)),
     [fields],
   );
+  const refusedInput = personFields.find((field) => field.definition.name === props.startProblem?.inputField);
   const mainName = findWorkflowMainInput(props.inputs)?.name;
   const main =
     personFields.find((field) => field.definition.name === mainName && field.definition.name !== directoryInput) ?? null;
@@ -1361,7 +1362,9 @@ export function WorkflowRunComposer(
                       decidingAccountId={props.startProblem.declinedByAccountId}
                       fallback={reason}
                     />
-                  ) : reason}
+                  ) : reason === props.startProblem?.message && refusedInput
+                    ? [resolveWorkflowInputTitle(refusedInput.definition), ' · ', reason]
+                    : reason}
                 </Text>
               </View>
             )}

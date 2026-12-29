@@ -83,6 +83,7 @@ export type WorkflowProblemPresentation = Readonly<{
     message: string;
     repair: WorkflowProblemRepair;
     startRecovery?: 'choose_own_machine';
+    inputField?: string;
     declinedByAccountId?: string;
     approval?: Readonly<{ artifactId: string; serverId: string }>;
     /** The Agent the Run's computer didn't have; the Run's page names it with that computer. */
@@ -381,7 +382,11 @@ export function resolveWorkflowProblemPresentation(
     const scheduleSharing = failure?.errorCode === 'invalid_input' && failure.details?.code === 'workflow_schedule_sharing_conflict'
         ? failure.details.scheduleSharing : undefined;
     const roleLeftOut = readRoleLeftOutV1(details);
+    const rawDetails = error instanceof WorkflowActionError ? error.rawDetails : null;
     return { ...problem,
+        ...(scope === 'start' && problem.code === 'role_policy_unenforceable' && rawDetails
+            && typeof rawDetails === 'object' && 'field' in rawDetails && typeof rawDetails.field === 'string'
+            ? { inputField: rawDetails.field } : {}),
         ...(roleLeftOut ? { message: t(`workflows.problem.roleLeftOut.${roleLeftOut.reason}`, { role: roleLeftOut.name }) } : {}),
         ...(scheduleSharing === undefined ? {} : { message: t(`workflows.triggers.editor.scheduleSharing.${scheduleSharing}`) }),
         ...(authorizationPhase ? { message: t('session.startFailure.cause.permission_denied'),

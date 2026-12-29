@@ -90,6 +90,10 @@ export function resolveWorkflowRunStartedByForActionCallerV1(caller: ActionCalle
       : caller.startedBy ?? 'trigger';
   }
 }
+type WorkflowRolePolicyRefusalV1 = Readonly<{
+  code: 'role_policy_unenforceable'; blockId?: string; field?: string;
+}>;
+
 export type WorkflowMaterializationEffectsV1 = Readonly<{
   resolveSessionTarget?: ResolveWorkflowSessionTargetV1;
   /** Admission against the original caller's canonical Session corpus, not Account access. */
@@ -110,7 +114,8 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
     blockId: string; selection: WorkflowResolvedStepSelectionV1;
     executionTarget: WorkflowRunExecutionTargetV1; actionId?: string; kind?: WorkflowMaterializedLeafV1['kind'];
     participant?: WorkflowMaterializedLeafV1['participant'];
-  }>, context: Readonly<{ sessionIds: readonly string[] }>) => Promise<boolean | WorkflowTargetUnavailableDetailsV1>;
+  }>, context: Readonly<{ sessionIds: readonly string[]; selectionAlreadyAdmitted?: true }>)
+    => Promise<boolean | WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1>;
   readActionContract?: (actionId: string) => Promise<WorkflowActionAdmissionContractV1 | null>;
 }>;
 type WorkflowStartAdmissionV1 = AgentStartAdmissionV1
@@ -142,7 +147,7 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   admission: WorkflowMaterializationAdmissionV1; effects: WorkflowMaterializationEffectsV1;
 }>;
 
-export type WorkflowMaterializationErrorV1 = AgentStartRefusalV1 | WorkflowTargetUnavailableDetailsV1
+export type WorkflowMaterializationErrorV1 = AgentStartRefusalV1 | WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1
   | WorkflowSessionContentPlacementRefusalV1 | (WorkflowStepSelectionRefusalV1 & Readonly<{ blockId: string }>)
   | (SessionStartConnectedServiceRefusalV1 & Readonly<{ blockId: string }>)
   | Readonly<{
@@ -184,7 +189,11 @@ function collectConditionalStepIds(definition: WorkflowDefinitionV1): ReadonlySe
   return conditional;
 }
 
-function unavailable(blockId: string, details?: WorkflowTargetUnavailableDetailsV1): WorkflowMaterializationFailure {
+function unavailable(blockId: string, details?: WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1,
+  field?: string): WorkflowMaterializationFailure {
+  if (details?.code === 'role_policy_unenforceable') {
+    return { ok: false, error: { ...details, blockId, ...(field === undefined ? {} : { field }) } };
+  }
   return { ok: false, error: { code: 'target_unavailable', reason: 'selection_unavailable', ...details, blockId } };
 }
 function mayAdmitSessionWithoutDedicatedAuthority(input: MaterializeWorkflowAcceptedSnapshotV1Input): boolean {
@@ -1905,7 +1914,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     && cause.evidence.sourceSessionId === originSessionId ? undefined : originSessionId;
   const leafAvailabilityChecks: Array<Readonly<{
     blockId: string;
-    selected: Parameters<WorkflowMaterializationEffectsV1['resolveTargetAvailability']>[0];
+    selected: WorkflowMaterializedLeafV1;
     sessionIds: readonly string[];
   }>> = [];
   for (const leaf of materializedLeaves) {
@@ -1918,12 +1927,18 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     }
   }
   if (leafAvailabilityChecks.length > 0) {
-    const leafAvailabilities = await Promise.all(
-      leafAvailabilityChecks.map((check) => input.effects.resolveTargetAvailability(check.selected, { sessionIds: check.sessionIds })),
-    );
+    const leafAvailabilities = await Promise.all(leafAvailabilityChecks.map(({ selected, sessionIds }) => {
+      const override = replay?.agentOverride;
+      const selectionAlreadyAdmitted = replay && !(override?.sourceKey === selected.sourceKey && override.blockId === selected.blockId);
+      return input.effects.resolveTargetAvailability(selected, { sessionIds, ...(selectionAlreadyAdmitted ? { selectionAlreadyAdmitted: true } : {}) });
+    }));
     for (let index = 0; index < leafAvailabilityChecks.length; index += 1) {
       const availability = leafAvailabilities[index]!;
-      if (availability !== true) return unavailable(leafAvailabilityChecks[index]!.blockId, availability === false ? undefined : availability);
+      if (availability === true) continue;
+      const { blockId, selected } = leafAvailabilityChecks[index]!;
+      const binding = selected.participantBindings?.reference ?? selected.engineBindings?.reference;
+      return unavailable(blockId, availability === false ? undefined : availability,
+        selected.sourceKey === '$root' && binding?.kind === 'input' ? binding.name : undefined);
     }
   }
   const actionStartAvailabilityChecks: Array<Readonly<{

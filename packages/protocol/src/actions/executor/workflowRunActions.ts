@@ -2390,7 +2390,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (materialized.error.code === 'target_unavailable' && 'reason' in materialized.error)
           args.context.recordActionStartDiagnostic?.({ phase: 'workflow_materialization', refusalReason: materialized.error.reason });
         throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
-          errorCode: materialized.error.code, error: materialized.error.code, details: materialized.error });
+          errorCode: materialized.error.code,
+          error: materialized.error.code === 'role_policy_unenforceable'
+            ? readWorkflowOperationProblemCopyV1(materialized.error.code).text : materialized.error.code,
+          details: materialized.error });
       }
       // A step that would be refused refuses the start, before the steps ahead of it do half the work. An Action whose
       // answer depends on its input is asked only when that input is already known; the step itself asks it otherwise.
