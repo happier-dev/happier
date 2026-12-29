@@ -190,10 +190,12 @@ it.each([2, 20, 1001])("measures certificate mapping review and Save across %i h
         };
 
         const first = await measure(change);
-        if (first.result.status !== "mtls_mapping_review" || !first.result.review.confirmation) throw new Error("Expected a confirmable proposal");
+        if (first.result.status !== "mtls_mapping_review") throw new Error("Expected a mapping review");
         const { review } = first.result;
+        const { confirmation } = review;
+        if (!confirmation) throw new Error("Expected a confirmable proposal");
         const second = review.impact.nextCursor ? await measure({ ...change, mtlsMappingCursor: review.impact.nextCursor }) : null;
-        const save = await measure({ ...change, mtlsMappingConfirmation: review.confirmation });
+        const save = await measure({ ...change, mtlsMappingConfirmation: confirmation });
         process.stderr.write(`Certificate hosted review cost ${JSON.stringify({
             provider, people, first: first.cost, second: second?.cost ?? { statements: 0, identityRows: 0, accountRows: 0 }, save: save.cost,
         })}\n`);
