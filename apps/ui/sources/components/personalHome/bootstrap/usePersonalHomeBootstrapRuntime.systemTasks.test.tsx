@@ -1393,31 +1393,46 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
         harness.markBootstrapStarted();
         await runHookOperation(() => hook.getCurrent().operations['ensure-home-ready']!(initialFacts));
 
-        // The answer is recorded and this Home's service switched, but another service did not follow.
-        const convergenceFailure = {
+        // This Home's service starts, but the setup task still fails to switch another service.
+        harness.setSetupFailureAfterApproval({
             code: 'cli_choice_service_convergence_failed',
-            message: "This computer's background services could not all be moved to the chosen Happier CLI: happier-daemon.default (systemctl failed)",
-        };
-        harness.setSetupFailureAfterApproval(convergenceFailure);
-        const facts = await runHookOperation(() => hook.getCurrent().readFacts());
-        let failure: unknown = null;
-        try {
-            await runHookOperation(() => hook.getCurrent().operations['prepare-computer']!(facts, { trigger: 'automatic' }));
-        } catch (error) {
-            failure = error;
+            message: 'A background service could not be moved to the chosen CLI.',
+        });
+        const setup = await renderHook(() => {
+            const runtime = usePersonalHomeBootstrapRuntime();
+            return usePersonalHomeBootstrapController({
+                readFacts: runtime.readFacts,
+                operations: { 'prepare-computer': runtime.operations['prepare-computer'] },
+            });
+        });
+        for (let cycle = 0; cycle < 80 && !setup.getCurrent().error; cycle += 1) {
+            await act(async () => { await vi.dynamicImportSettled(); vi.runOnlyPendingTimers(); });
+            await flushHookEffects();
         }
-        // The typed task error survives into recovery, not just its text.
-        expect(failure).toMatchObject({ code: 'cli_choice_service_convergence_failed' });
 
-        // Retry: this Home's daemon now reads ready, yet the retry reruns the convergence with the
-        // recorded choice instead of taking the readiness fast path.
+        const blocked = setup.getCurrent().snapshot;
+        expect(blocked).toMatchObject({
+            phase: 'blocked',
+            daemonReady: true,
+            action: 'retry',
+            detail: { code: 'cli_choice_service_convergence_failed' },
+        });
+        expect(derivePersonalHomeSetupProgress(blocked).steps.at(-1)).toEqual({
+            milestone: 'daemon-ready',
+            state: 'failed',
+        });
+
         harness.setSetupFailureAfterApproval(null);
-        const retryFacts = await runHookOperation(() => hook.getCurrent().readFacts());
         const setupCountBefore = harness.recordedSpecs().filter((spec) => spec.kind === 'setup.thisComputer.v1').length;
-        await runHookOperation(() => hook.getCurrent().operations['prepare-computer']!(retryFacts, {
-            trigger: 'retry',
-            previousErrorCode: 'cli_choice_service_convergence_failed',
-        }));
+        await act(async () => setup.getCurrent().retry());
+        for (let cycle = 0; cycle < 80 && setup.getCurrent().snapshot.phase !== 'ready'; cycle += 1) {
+            await act(async () => { await vi.dynamicImportSettled(); vi.runOnlyPendingTimers(); });
+            await flushHookEffects();
+        }
+        expect(setup.getCurrent().snapshot.phase).toBe('ready');
+        expect(derivePersonalHomeSetupProgress(setup.getCurrent().snapshot).steps.at(-1)?.state).toBe('done');
+        await setup.unmount();
+        const retryFacts = await runHookOperation(() => hook.getCurrent().readFacts());
         const setupSpecs = harness.recordedSpecs().filter((spec) => spec.kind === 'setup.thisComputer.v1');
         expect(setupSpecs).toHaveLength(setupCountBefore + 1);
         expect(setupSpecs.at(-1)?.params).toMatchObject({ convergeCliChoice: true });

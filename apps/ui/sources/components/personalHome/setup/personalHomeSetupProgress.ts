@@ -48,7 +48,7 @@ export function derivePersonalHomeSetupProgress(
         milestones?.identityVerified ?? snapshot.homeReady,
         milestones?.authenticated ?? snapshot.homeReady,
         milestones?.signupClosed ?? snapshot.homeReady,
-        snapshot.daemonReady,
+        snapshot.phase === 'ready' && snapshot.daemonReady,
     ];
 
     let completedMilestones = 0;
