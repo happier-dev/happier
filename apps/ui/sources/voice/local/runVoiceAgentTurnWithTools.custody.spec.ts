@@ -592,9 +592,10 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
   });
 
   it.each([
-    { scenario: 'asks for the recipient', firstAccepted: false },
-    { scenario: 'reports the accepted send before asking for the other recipient', firstAccepted: true },
-  ])('$scenario instead of speaking a false native send confirmation', async ({ firstAccepted }) => {
+    { scenario: 'asks for the recipient', firstAccepted: false, asksRecipient: true },
+    { scenario: 'reports the accepted send before asking for the other recipient', firstAccepted: true, asksRecipient: true },
+    { scenario: 'reports a queued native-only send', firstAccepted: true, asksRecipient: false },
+  ])('$scenario instead of speaking a false native send confirmation', async ({ firstAccepted, asksRecipient }) => {
     await prepareSession();
     const storage = await getStorage();
     const state = storage.getState();
@@ -627,10 +628,12 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
           const sent = await receive('native-send-accepted', { sessionTitle: null, message: 'Check the build.' });
           expect(sent.execution).toMatchObject({ ok: true, result: { status: 'accepted' } });
         }
-        const first = await receive('native-send-unmatched', { sessionTitle: 'marigoldridge', message: 'The orange card is ready' });
-        expect(first.execution).toMatchObject({ ok: false, errorCode: 'session_not_found' });
-        const retry = await receive('native-send-retry', { sessionTitle: null, sessionId: 's1', message: 'The orange card is ready' });
-        expect(retry.execution).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+        if (asksRecipient) {
+          const first = await receive('native-send-unmatched', { sessionTitle: 'marigoldridge', message: 'The orange card is ready' });
+          expect(first.execution).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+          const retry = await receive('native-send-retry', { sessionTitle: null, sessionId: 's1', message: 'The orange card is ready' });
+          expect(retry.execution).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+        }
       }
       return incumbent(request);
     });
@@ -640,9 +643,11 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
           segmentId: 'native-send-speech', text: falseConfirmation } },
         finalEvent(streamId, 1, falseConfirmation),
       ]);
-      const result = await run(firstAccepted
-        ? 'Tell this Session to check the build. Tell Marigold Ridge the orange card is ready.'
-        : 'Tell Marigold Ridge the orange card is ready.', {
+      const words = [
+        ...(firstAccepted ? ['Tell this Session to check the build.'] : []),
+        ...(asksRecipient ? ['Tell Marigold Ridge the orange card is ready.'] : []),
+      ].join(' ');
+      const result = await run(words, {
         onAssistantTurn: presented,
         onOutputEvent: ({ effects }) => {
           for (const effect of effects) {
@@ -653,7 +658,10 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       expect(targetPendingRequests()).toHaveLength(firstAccepted ? 1 : 0);
       expect(nativeSpeech).toEqual([]);
       const question = `${t('session.askRecord.notSent')}. ${t('errors.sessionNotSelected')}`;
-      const readout = firstAccepted ? `${t('voiceSurface.sessionSendQueued', { title: 'Cedar' })}. ${question}` : question;
+      const readout = [
+        ...(firstAccepted ? [t('voiceSurface.sessionSendQueued', { title: 'Cedar' })] : []),
+        ...(asksRecipient ? [question] : []),
+      ].join('. ');
       expect(result.assistantTurns).toEqual([readout]);
       expect(presented).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ assistantText: readout }));
 

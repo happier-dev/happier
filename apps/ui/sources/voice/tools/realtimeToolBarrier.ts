@@ -499,6 +499,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     turnOrigin?: SpokenActionTurnOrigin;
     personTurnSeq?: number;
     stopSignal?: AbortSignal;
+    deferredReplyStopSignal?: AbortSignal;
   }>): Promise<RealtimeToolBarrierResult> => {
     if (disposed) throw new RealtimeToolBarrierError('disposed');
     const responseId = input.responseId;
@@ -528,9 +529,9 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       if (result.status === 'submitted' && record.deferredSessionReply && deps.queueSessionReply) {
         const queueReply = deps.queueSessionReply;
         fireAndForget(record.deferredSessionReply.then(settled => {
-          if (controller.signal.aborted || record.stopSignal?.aborted) return;
+          if (controller.signal.aborted || input.deferredReplyStopSignal?.aborted) return;
           queueReply(() => {
-            if (disposed || controller.signal.aborted || record.stopSignal?.aborted) return null;
+            if (disposed || controller.signal.aborted || input.deferredReplyStopSignal?.aborted) return null;
             return redactCompletedResults([settled], calls)[0]!.result;
           });
         }).finally(releaseResponse), { tag: 'voice.deferredSessionReply', logError: false });

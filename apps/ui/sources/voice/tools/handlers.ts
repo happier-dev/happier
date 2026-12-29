@@ -65,7 +65,7 @@ import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoice
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import { resolveVoiceActionSessionReferenceFromAdmittedCorpus } from './actionImpl/resolveVoiceActionSessionReference';
 import { normalizeVoiceSessionLookupTitle } from './actionImpl/sessionReference';
-import { describeVoiceCurrentUi, type VoiceCurrentUiToolPort } from './currentUiContextToolPort';
+import { describeVoiceCurrentUi, type VoiceCurrentUiContext, type VoiceCurrentUiToolPort } from './currentUiContextToolPort';
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
@@ -1067,12 +1067,13 @@ export function createVoiceToolHandlers(
       res = res.ok ? { ...res, result: { ...asPlainObject(res.result), ...pageHome } }
         : { ...res, details: { ...asPlainObject(res.details), ...pageHome } };
     }
-    // Where Voice looks for "this", it also hears which Session is open. It is only named, never acted on.
-    const screen = (res.ok ? listsSessions : res.errorCode === 'session_not_selected')
-      && isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID) ? readInvocationUiContext(ctx) : undefined;
-    const openSession = screen && describeVoiceCurrentUi(screen, screen.readCurrentUiContext())?.session;
-    if (openSession) res = res.ok ? { ...res, result: { ...asPlainObject(res.result), openSession } }
-      : { ...res, details: { ...asPlainObject(res.details), openSession } };
+    // The hint describes the caller's screen, even when the list targets another Home.
+    if (actionId !== CURRENT_UI_CONTEXT_READ_ACTION_ID && (res.ok ? listsSessions : res.errorCode === 'session_not_selected')) {
+      const screen = await readAdmittedCurrentUiContext(false, { ...ctx, approvalStaysWithCaller: true });
+      const openSession = screen.ok ? screen.result?.session : undefined;
+      if (openSession) res = res.ok ? { ...res, result: { ...asPlainObject(res.result), openSession } }
+        : { ...res, details: { ...asPlainObject(res.details), openSession } };
+    }
     const spawnFailure = actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(res) : null;
     const alternativeAgent = spawnFailure?.code === 'spawn_failed' && spawnSelection
       ? await readVoiceSpawnAlternative(spawnSelection, actionExecute, ctx?.signal) : undefined;
@@ -1260,27 +1261,35 @@ export function createVoiceToolHandlers(
     return readCurrentUiContextActionReader(actionContext, { execute: actionExecute, context: actionContext }) ?? undefined;
   };
 
+  const readAdmittedCurrentUiContext = async (
+    includeRevealTargets: boolean,
+    context?: VoiceToolInvocationContext,
+  ): Promise<{ ok: true; result: VoiceCurrentUiContext | null } | { ok: false; response: string }> => {
+    const unavailable = () => ({ ok: false as const, response: jsonError('current_ui_context_unavailable') });
+    const cancelled = () => ({ ok: false as const, response: jsonError('tool_cancelled') });
+    if (context?.signal?.aborted) return cancelled();
+    const currentUiContext = readInvocationUiContext(context);
+    if (!currentUiContext || !isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID)) {
+      return unavailable();
+    }
+    // The local App owns both this tool and the current renderer that can reveal the target.
+    const response = await execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, { includeRevealTargets }, context, true);
+    const admitted = JSON.parse(response) as ActionExecuteResult;
+    if (!admitted.ok) return { ok: false, response };
+    if (!admitted.result) return unavailable();
+    if (context?.signal?.aborted) return cancelled();
+    // The provider owns the descriptor. Its private semantic command payload stays there.
+    return { ok: true, result: describeVoiceCurrentUi(currentUiContext, admitted.result as CurrentUiContextReadResultV1) };
+  };
+
   const readCurrentUiContext = async (
     parameters: unknown,
     context?: VoiceToolInvocationContext,
   ): Promise<string> => {
     const parsed = CurrentUiContextReadInputSchema.safeParse(parameters ?? {});
     if (!parsed.success) return jsonError('invalid_parameters', 'invalid_parameters');
-    if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
-    const currentUiContext = readInvocationUiContext(context);
-    if (!currentUiContext || !isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID)) {
-      return jsonError('current_ui_context_unavailable', 'current_ui_context_unavailable');
-    }
-    // The local App owns both this tool and the current renderer that can reveal the target.
-    const input = { includeRevealTargets: parsed.data.includeRevealTargets ?? true };
-    const admitted = JSON.parse(await execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, input, context, true)) as ActionExecuteResult;
-    if (admitted.ok !== true) return JSON.stringify(admitted);
-    const snapshot = admitted.result;
-    if (!snapshot) return jsonError('current_ui_context_unavailable', 'current_ui_context_unavailable');
-    if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
-    // The provider owns this descriptor-only DTO. In particular, do not
-    // resolve or serialize its private semantic command payload here.
-    return JSON.stringify(describeVoiceCurrentUi(currentUiContext, snapshot as CurrentUiContextReadResultV1));
+    const admitted = await readAdmittedCurrentUiContext(parsed.data.includeRevealTargets ?? true, context);
+    return admitted.ok ? JSON.stringify(admitted.result) : admitted.response;
   };
 
   const invokeCurrentUiCommand = async (

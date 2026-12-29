@@ -67,6 +67,7 @@ export type VoiceConversationToolBarrier = Readonly<{
     personTurnSeq?: number;
     /** Aborts when the person stops this reply. */
     stopSignal?: AbortSignal;
+    deferredReplyStopSignal?: AbortSignal;
   }>): Promise<Readonly<{ status: 'submitted' | 'cancelled' | 'failed' }>>;
   answerSpokenApproval?(text: string, personTurnSeq: number, signal: AbortSignal): Promise<void>;
   /** Terminal response/attempt cancellation. */
@@ -307,6 +308,8 @@ type Attempt = {
   activeToolResponseIds: Set<string>;
   /** The person's Stop of each reply; an aborted one is a stopped reply. */
   responseStops: Map<string, AbortController>;
+  /** Full Stop also withdraws answers still waiting across a provider reconnect. */
+  deferredReplyStop: AbortController;
   toolTasks: Set<Promise<void>>;
   inputCommitRequired: boolean;
   heldInputControls: Extract<VoiceRealtimePreparation, Readonly<{ kind: 'prepared' }>>['session']['heldInput'];
@@ -1149,6 +1152,7 @@ export function createVoiceConversationController(
               turnOrigin,
               personTurnSeq,
               stopSignal: readResponseStop(attempt, responseId).signal,
+              deferredReplyStopSignal: attempt.deferredReplyStop.signal,
             });
             const task = runBarrier().then(async (result) => {
               if (!owns(attempt) || result.status === 'cancelled' || result.status === 'submitted') return;
@@ -1253,6 +1257,7 @@ export function createVoiceConversationController(
       toolBarrier: null,
       activeToolResponseIds: new Set(),
       responseStops: new Map(),
+      deferredReplyStop: new AbortController(),
       outputResponseId: null,
       outputStoppedByPerson: false,
       toolTasks: new Set(),
@@ -1662,6 +1667,8 @@ export function createVoiceConversationController(
     if (!replyOnly) {
       attempt.untoldResults.clear();
       for (const stop of attempt.responseStops.values()) stop.abort();
+      attempt.deferredReplyStop.abort();
+      attempt.deferredReplyStop = new AbortController();
     }
     const stopReply = (id: string) => {
       if (replyOnly && attempt.activeToolResponseIds.has(id)) return;

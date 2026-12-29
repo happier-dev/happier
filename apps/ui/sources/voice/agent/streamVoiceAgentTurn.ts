@@ -25,7 +25,7 @@ import {
 type VoiceAgentTurnHandle = Pick<VoiceAgentHandle, 'client' | 'voiceAgentId' | 'rpcSessionId'>;
 
 /** The turn whose cancel did not reach the computer. It refuses the next turn until that cancel arrives. */
-const uncancelledStreamIdByHandle = new WeakMap<VoiceAgentTurnHandle, string>();
+const uncancelledStreams = new WeakMap<VoiceAgentTurnHandle['client'], Map<string, string>>();
 
 async function cancelUnfinishedTurn(handle: VoiceAgentTurnHandle, streamId: string): Promise<void> {
     const turn = { sessionId: handle.rpcSessionId, voiceAgentId: handle.voiceAgentId, streamId };
@@ -58,14 +58,19 @@ export async function streamVoiceAgentTurn(params: Readonly<{
     const streamCfg = resolveVoiceTurnStreamReadConfig(voiceCfg);
     const speechSegmentTargetChars = voiceCfg.streaming.ttsChunkChars;
 
+    const { client, rpcSessionId, voiceAgentId } = params.handle;
+    const runKey = JSON.stringify([rpcSessionId, voiceAgentId]);
     let started: { streamId: string } | null = null;
     let terminalCancellationObserved = false;
     try {
         abort.throwIfAborted();
-        const uncancelledStreamId = uncancelledStreamIdByHandle.get(params.handle);
+        const clientStreams = uncancelledStreams.get(client);
+        const uncancelledStreamId = clientStreams?.get(runKey);
         if (uncancelledStreamId) {
             await abort.race(cancelUnfinishedTurn(params.handle, uncancelledStreamId).then(
-                () => { uncancelledStreamIdByHandle.delete(params.handle); },
+                () => {
+                    if (clientStreams?.get(runKey) === uncancelledStreamId) clientStreams.delete(runKey);
+                },
                 () => {}, // The start below says why the computer can't take the words.
             ));
         }
@@ -187,7 +192,11 @@ export async function streamVoiceAgentTurn(params: Readonly<{
         if (started && !terminalCancellationObserved) {
             const { streamId } = started;
             await abort.race(cancelUnfinishedTurn(params.handle, streamId)
-                .catch(() => { uncancelledStreamIdByHandle.set(params.handle, streamId); })).catch(() => {});
+                .catch(() => {
+                    let clientStreams = uncancelledStreams.get(client);
+                    if (!clientStreams) uncancelledStreams.set(client, clientStreams = new Map());
+                    clientStreams.set(runKey, streamId);
+                })).catch(() => {});
         }
         throw error;
     } finally {

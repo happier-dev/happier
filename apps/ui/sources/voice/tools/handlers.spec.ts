@@ -972,6 +972,18 @@ describe('voice tool handlers', () => {
       await waitForTestEvent(storage.subscribe, () => isSessionListQueryHomeOnline(homeB), Boolean);
       expect(isSessionListQueryHomeOnline(homeB)).toBe(true);
 
+      const mounted = await mountCurrentUiContext();
+      const { createVoiceToolHandlers } = await import('./handlers');
+      const screenTools = createVoiceToolHandlers({
+        resolveSessionId: () => null,
+        currentUiContext: { ...mounted.port, readCurrentSessionId: () => 's2' },
+      });
+      const invokingHome = { serverId: homeB };
+      expect(JSON.parse(await screenTools.readCurrentUiContext!({}, invokingHome))).toMatchObject({ ok: false });
+      const otherList = JSON.parse(await screenTools.listSessions!({ limit: 1 }, invokingHome));
+      expect(otherList).toMatchObject({ serverId: homeB, sessions: expect.any(Array) });
+      expect(otherList).not.toHaveProperty('openSession');
+
       const harness = await createElevenLabsToolHarness({ spokenDecisions: true });
       harness.beginPersonTurn();
       await harness.deliverTool('cross-home-miss', 'sendSessionMessage', {
@@ -1898,6 +1910,20 @@ describe('voice tool handlers', () => {
     const commit = () => tools.action_execute!({ actionId: 'scm.commit.create', input: { message: 'Commit changes', scope: { kind: 'all-pending' } } })
       .then(result => JSON.parse(result));
     expect(await commit()).toMatchObject({ ok: false, errorCode: 'session_not_selected', details: { openSession: { sessionId: 's2' } } });
+    const { CURRENT_UI_CONTEXT_READ_ACTION_ID } = await import('@happier-dev/protocol/actions/actionIds');
+    storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({
+      v: 1, actions: { [CURRENT_UI_CONTEXT_READ_ACTION_ID]: { enabled: false } },
+    }) });
+    expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    for (const list of await lists()) {
+      expect(list).toMatchObject({ sessions: expect.any(Array) });
+      expect(list).not.toHaveProperty('openSession');
+    }
+    const missingSession = await commit();
+    expect(missingSession).toMatchObject({ ok: false, errorCode: 'session_not_selected' });
+    expect(missingSession).not.toHaveProperty('details.openSession');
+
+    storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }) });
     account.replaceVoice({ ...storage.getState().settings.voice,
       privacy: { ...storage.getState().settings.voice.privacy, currentUiContextMode: 'off' } });
     expect(JSON.stringify(await commit())).not.toContain('s2');

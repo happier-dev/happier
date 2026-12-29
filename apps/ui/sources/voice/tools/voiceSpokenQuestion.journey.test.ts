@@ -1467,11 +1467,29 @@ describe('What Voice asks aloud before it does something', () => {
                 expect(call.requests()).toMatchObject([{ status: 'rejected' }]);
                 expect(stashes()).toBe(1);
 
-                await asks('scm.stash.drop', { stashRef: 'stash@{0}' });
+                const repeated = await asks('scm.stash.drop', { stashRef: 'stash@{0}' });
+                expect(repeated, JSON.stringify({ repeated, requests: call.requests() })).toMatchObject({
+                    output: { result: { kind: 'approval_request_created', artifactId: idOf(asked) } },
+                });
+                expect(call.requests()).toMatchObject([{ id: idOf(asked), status: 'rejected' }]);
+                expect(stashes()).toBe(1);
+
+                await call.reads();
+                call.personSpeaks();
+                const askedAgain = await asks('scm.stash.drop', { stashRef: 'stash@{0}' });
+                expect(askedAgain, JSON.stringify(askedAgain)).toMatchObject({
+                    status: 'success',
+                    output: { result: { kind: 'approval_request_created', voiceApprovalGuidance: 'spoken_decision' } },
+                });
+                expect(idOf(askedAgain)).not.toBe(idOf(asked));
                 await call.reads({ over: true, cutOff: true });
-                const open = call.requests().find(request => request.status === 'open')!;
-                expect(await call.tap(open.id)).toMatchObject({ ok: true });
+                expect(await call.tap(idOf(askedAgain))).toMatchObject({ ok: true });
                 expect(stashes()).toBe(0);
+                expect(call.requests()).toHaveLength(2);
+                expect(call.requests()).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: idOf(asked), status: 'rejected' }),
+                    expect.objectContaining({ id: idOf(askedAgain), status: 'executed' }),
+                ]));
             });
         });
 

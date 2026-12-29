@@ -3199,6 +3199,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     'with a reply after uncertainty was spoken', 'with a Local reply during lost receipt recovery',
     'while waiting on two Sessions with one uncertain', 'then a new question',
     'with an interruption', 'with spoken Stop', 'with the Stop control', 'when the call ends', 'with Ready first',
+    'after reconnect', 'with Stop after reconnect', 'with audio interruption after reconnect',
   ] as const)('admits Session sends from one request %s', async order => {
     const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -3463,11 +3464,24 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         const ready = () => voiceHooks.onReady(address, [{ kind: 'agent-text', id: 'cedar-plan-answer', localId: null,
           text: 'Tests passed', createdAt: Date.now() }]);
         const lifecycle = getVoiceSessionLifecycleController()!;
-        const stopped = order === 'with spoken Stop' || order === 'with the Stop control';
-        if (order === 'with spoken Stop') {
+        const reconnects = order === 'after reconnect' || order === 'with Stop after reconnect' || order === 'with audio interruption after reconnect';
+        if (reconnects) await call.reconnect();
+        const stopped = order === 'with spoken Stop' || order === 'with the Stop control' || order === 'with Stop after reconnect';
+        if (order === 'with audio interruption after reconnect') {
+          const firstSource = call.speaker.sources.length;
+          // An independent answer is already playing on the replacement connection.
+          call.beginReply('new_connection_speech');
+          call.playReply('new_connection_speech');
+          await vi.waitFor(() => expect(call.speaker.sources[firstSource]?.start).toHaveBeenCalled());
+          await getVoiceAdapterRegistry().get(HAPPIER_HOSTED_VOICE_PROVIDER_ID)!.interrupt({
+            sessionId: lifecycle.getSnapshot().sessionId!, replyOnly: true,
+          });
+          expect(call.speaker.sources[firstSource]!.stop).toHaveBeenCalled();
+          call.emit({ type: 'response.done', response: { id: 'new_connection_speech', status: 'cancelled', output: [] } });
+        } else if (order === 'with spoken Stop') {
           nextUtterance('spoken_stop', 'Stop.');
           await vi.waitFor(() => expect(call.sent().some(event => event.type === 'response.cancel')).toBe(true));
-        } else if (order === 'with the Stop control') {
+        } else if (order === 'with the Stop control' || order === 'with Stop after reconnect') {
           await lifecycle.interrupt(lifecycle.getSnapshot().sessionId!);
         } else if (order === 'when the call ends') {
           await lifecycle.stop(lifecycle.getSnapshot().sessionId!);
@@ -3484,6 +3498,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           await settleHostedVoiceEvents();
           expect(call.spokenTexts().filter(text => text.includes('Tests passed'))).toHaveLength(0);
           expect(call.replyRequests()).toBe(beforeSettlement);
+          expect(requests).toHaveLength(1);
           return;
         }
         if (lateReply || settlesWithoutAnswer) {

@@ -46,12 +46,12 @@ export async function openHostedVoiceCall(
     if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
     await act(async () => { await lifecycle.toggle(null); });
     expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
-    const socket = XaiVoiceWebSocket.instances.at(-1)!;
+    let socket = XaiVoiceWebSocket.instances.at(-1)!;
     let eventId = 0;
     const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', {
         data: JSON.stringify({ event_id: `event_${eventId += 1}`, ...event }),
     });
-    const sent = (): Array<Record<string, any>> => socket.sent.map(frame => JSON.parse(frame));
+    const sent = (): Array<Record<string, any>> => XaiVoiceWebSocket.instances.flatMap(connection => connection.sent.map(frame => JSON.parse(frame)));
     const replyRequests = () => sent().filter(event => event.type === 'response.create').length;
     const personSays = (words: string) => {
         const id = `asked_${eventId}`;
@@ -63,6 +63,15 @@ export async function openHostedVoiceCall(
     };
     return {
         speaker, emit, sent, personSays,
+        async reconnect() {
+            const previous = socket;
+            previous.emit('close', { code: 1006, reason: '' });
+            await vi.waitFor(() => {
+                expect(XaiVoiceWebSocket.instances.at(-1)).not.toBe(previous);
+                expect(getVoiceSessionSnapshot().status).toBe('connected');
+            });
+            socket = XaiVoiceWebSocket.instances.at(-1)!;
+        },
         spokenTexts: () => sent().filter(event => event.type === 'conversation.item.create' && event.item?.role === 'user')
             .flatMap(event => event.item.content.map((part: { text?: string }) => part.text)),
         replyRequests,

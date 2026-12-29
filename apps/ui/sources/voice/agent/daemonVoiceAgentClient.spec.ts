@@ -990,6 +990,59 @@ describe('DaemonVoiceAgentClient', () => {
     expect(cancelCalled).toBe(true);
   });
 
+  it('cancels the old daemon stream before the next non-streaming turn after a failed Stop', async () => {
+    const readEntered = createDeferred<void>();
+    const cancelRejected = createDeferred<void>();
+    const streamClosed = createDeferred<void>();
+    const operations: string[] = [];
+    let cancelled = false;
+    daemonRpc.mockImplementation(async ({ method, payload }) => {
+      if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START) {
+        operations.push(String(payload.message));
+        if (payload.message === 'first') return { streamId: 'stopped-stream' };
+        if (!cancelled) return { error: 'execution_run_busy', errorCode: 'execution_run_busy' };
+        return { streamId: 'next-stream' };
+      }
+      if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL) {
+        expect(payload).toMatchObject({ runId: 'm1', streamId: 'stopped-stream' });
+        operations.push('cancel');
+        if (operations.filter(operation => operation === 'cancel').length === 1) {
+          cancelRejected.resolve();
+          return { error: 'unavailable', errorCode: 'unavailable' };
+        }
+        cancelled = true;
+        streamClosed.resolve();
+        return { ok: true };
+      }
+      if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+        if (payload.streamId === 'stopped-stream') {
+          readEntered.resolve();
+          await streamClosed.promise;
+        }
+        return { streamId: payload.streamId, events: [], nextCursor: 0, done: true };
+      }
+      throw new Error(`unexpected rpc method: ${method}`);
+    });
+
+    const { DaemonVoiceAgentClient } = await import('./daemonVoiceAgentClient');
+    const client = new DaemonVoiceAgentClient(voiceScope);
+    const turn = { sessionId: 'session-1', voiceAgentId: 'm1' };
+    const stop = new AbortController();
+    const first = client.sendTurn({ ...turn, userText: 'first', signal: stop.signal });
+    try {
+      await Promise.race([readEntered.promise, first.then(() => { throw new Error('Expected the first turn to be reading its stream'); })]);
+      stop.abort();
+      await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+      await cancelRejected.promise;
+      await new Promise(resolve => setImmediate(resolve));
+
+      await expect(client.sendTurn({ ...turn, userText: 'next' })).resolves.toMatchObject({ assistantText: '' });
+      expect(operations).toEqual(['first', 'cancel', 'cancel', 'next']);
+    } finally {
+      streamClosed.resolve();
+    }
+  });
+
   it('sendTurn does not fall back to networkTimeoutMs when turnStreamTimeoutMs is null', async () => {
     settingsState.current = {
       voice: {

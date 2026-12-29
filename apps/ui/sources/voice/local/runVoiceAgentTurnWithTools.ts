@@ -335,9 +335,17 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       throwIfAborted(params.signal);
       unsubmittedToolResults = [];
 
-      // If the App has to ask for a recipient, it also reads the earlier sends in this provider turn.
-      const nativeSendResults: LocalVoiceAgentToolResultEntry[] = [];
-      let nativeSendAskedRecipient = false;
+      const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
+      const summarizeOutcome = (entry: LocalVoiceAgentToolResultEntry) => ({
+        result: entry.result,
+        sendsMessage: resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        outcome: resolveVoiceToolResultHumanSummary({
+          toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
+          shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
+          outcomeOnly: true,
+        }),
+      });
+      const nativeOutcomes: ReturnType<typeof summarizeOutcome>[] = [];
       if (turnIndex === 0 && spokenApproval) await noteUserTranscriptAccepted();
       const response = turnIndex === 0 && spokenApproval ? { assistantText: '', actions: [spokenApproval] } : await params.voiceAgentSessions.sendTurn(
         params.sessionId,
@@ -352,13 +360,10 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
             if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1) return;
             const t = VOICE_ACTION_EXECUTE_TOOL_NAME;
             const args = { actionId, input };
-            if (isVoiceSendRecipientQuestion(result)) {
-              nativeSendAskedRecipient = true;
-              ownerPresentsOutcome = true;
-            } else if (readSpokenActionOutcomeOwner(t, args) !== actionId || readActionReadoutDisposition(result) !== 'told') {
-              return;
-            }
-            nativeSendResults.push({ t, args, result });
+            const settled = summarizeOutcome({ t, args, result });
+            if (typeof settled.outcome !== 'string') return;
+            ownerPresentsOutcome = true;
+            nativeOutcomes.push(settled);
           },
           onOutputEvent: async output => {
             if (output.effects.some(effect => effect.kind === 'execute_side_effect'
@@ -405,23 +410,12 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         }
         return { disposition: 'completed' as const, assistantTurns, toolResultBatches, totalActions };
       };
-      if (actions.length === 0 && !nativeSendAskedRecipient) return await finishTurn();
+      if (actions.length === 0 && nativeOutcomes.length === 0) return await finishTurn();
 
       // Tool-result rounds continue the initiating turn, including its approval authority.
       const actionRun = actions.length > 0 ? await runActionsOnce(actions, effectiveTurnOrigin) : null;
       const toolResults = actionRun?.results ?? [];
-      const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
-      const summarizeOutcome = (entry: LocalVoiceAgentToolResultEntry) => ({
-        result: entry.result,
-        sendsMessage: resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1,
-        outcome: resolveVoiceToolResultHumanSummary({
-          toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
-          shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
-          outcomeOnly: true,
-        }),
-      });
       const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(summarizeOutcome);
-      const nativeOutcomes = nativeSendAskedRecipient ? nativeSendResults.map(summarizeOutcome) : [];
       const spokenOutcomes = [...nativeOutcomes, ...outcomes].flatMap(({ result, outcome, sendsMessage }) => {
         if (typeof outcome !== 'string') return [];
         if (sendsMessage && isVoiceSendRecipientQuestion(result)) {
