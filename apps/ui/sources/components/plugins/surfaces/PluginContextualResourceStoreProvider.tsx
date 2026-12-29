@@ -639,7 +639,9 @@ export function createPluginDeclaredResourceStore(input: Omit<PluginContextualRe
             const reference = readPluginSurfaceResourceReference(input.pluginId, resource);
             if (!reference || reference.pluginId !== input.pluginId) return fail('plugin_resource_not_found');
             const declaredNamespace = hasDeclaredNamespace || namespaceIsComplete();
-            const declaration = declaredNamespace ? readDeclarations().find(row => row.id === reference.localId) : undefined;
+            // An Account Resource needs no Machine census; every other one waits for it.
+            const declaration = readDeclarations().find(row => row.id === reference.localId
+                && (declaredNamespace || row.execution?.target === 'account'));
             if (declaredNamespace && !declaration) return fail('plugin_resource_not_found');
             const contract = declaration ? contractKey(declaration) : null;
             const key = stableJsonStringify([pluginUiResourceReferenceKey(reference, input.pluginId), contract,

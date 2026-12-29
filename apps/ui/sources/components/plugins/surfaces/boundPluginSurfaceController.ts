@@ -1348,7 +1348,15 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             .filter(([, resource]) => resource.execution?.target !== 'account')) : declarations;
         return resourceBinding.declarations;
     };
-    const hasAccountResources = () => Object.values(readCompleteResourceDeclarations() ?? {})
+    /** Without the Machine's census, the Account Resources the Account itself declares are known. */
+    const readResourceDeclarations = () => {
+        const complete = readCompleteResourceDeclarations();
+        if (complete || !accountLifetime || readForeignPage()) return complete;
+        const resources = readPluginAccountAvailability(accountLifetime.scope).readAccountUiProjection()?.resourcesById;
+        return resources && Object.fromEntries(Object.entries(resources).filter(([, resource]) =>
+            resource.pluginId === input.facts.pluginId && resource.execution?.target === 'account'));
+    };
+    const hasAccountResources = () => Object.values(readResourceDeclarations() ?? {})
         .some(resource => resource.pluginId === input.facts.pluginId && resource.execution?.target === 'account');
     let canReadResource = machineBindingFacts.resourceCapability?.readable === true || hasAccountResources();
     // A dynamic capability without a readable snapshot is not a usable
@@ -1423,7 +1431,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             createFallbackStore: createOrdinaryResourceStore,
             get resourceDeclarationsComplete() { return readCompleteResourceDeclarations() !== undefined; },
             get resourcesById() {
-                return readCompleteResourceDeclarations() ?? EMPTY_PLUGIN_UI_PROJECTION.resourcesById;
+                return readResourceDeclarations() ?? EMPTY_PLUGIN_UI_PROJECTION.resourcesById;
             },
             ...readResourceMountContext() })
         : null;
