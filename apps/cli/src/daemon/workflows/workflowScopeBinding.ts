@@ -34,6 +34,18 @@ export async function resolveWorkflowInvocationStructure(params: WorkflowInvocat
     rootConversationOwnerRecordId: resolved.rootConversationOwnerRecordId, inputs: resolved.inputs } : undefined;
 }
 
+/** Read the authored member at its exact slot in this frame. */
+export async function readWorkflowProducerAtOrdinal<T extends ProducerInvocation>(params: Readonly<{
+  runId: string;
+  store: ProducerStore<T>;
+  frame: WorkflowScopeFrame;
+  ordinal: number;
+}>): Promise<T | undefined> {
+  const { runId, store, frame, ordinal } = params;
+  return await store.readCurrent({ runId, blockId: frame.blocks[ordinal]!.id, scope: frame.scope,
+    ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}), memberOrdinal: String(ordinal) });
+}
+
 /** Read one named structural slot, including a branch's exported body frame. */
 export async function resolveWorkflowProducerInFrame<T extends ProducerInvocation>(params: Readonly<{
   runId: string;
@@ -44,16 +56,14 @@ export async function resolveWorkflowProducerInFrame<T extends ProducerInvocatio
   const { frame, store, runId, blockId } = params;
   const ordinal = frame.blocks.findIndex((block) => block.id === blockId);
   if (ordinal >= 0) {
-    return await store.readCurrent({ runId, blockId, scope: frame.scope,
-      ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}), memberOrdinal: String(ordinal) });
+    return await readWorkflowProducerAtOrdinal({ runId, store, frame, ordinal });
   }
   for (let index = 0; index < frame.blocks.length; index += 1) {
     const block = frame.blocks[index]!;
     if (block.kind !== 'parallel') continue;
     const branchOrdinal = block.branches.findIndex((branch) => branch.id === blockId);
     if (branchOrdinal < 0) continue;
-    const owner = await store.readCurrent({ runId, blockId: block.id, scope: frame.scope,
-      ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}), memberOrdinal: String(index) });
+    const owner = await readWorkflowProducerAtOrdinal({ runId, store, frame, ordinal: index });
     if (!owner) return undefined;
     return await store.readCurrent({ runId, blockId: block.id, scope: frame.scope,
       parentKey: owner.key, memberOrdinal: String(branchOrdinal) });

@@ -2083,8 +2083,9 @@ definition:
     expect(retained.has(requestedRunId)).toBe(state === 'running');
   });
 
-  it.each(['owner', 'action', 'action-retired-field', 'action-e2ee-retired-field', 'approve-interrupted', 'stop-before-approval'] as const)(
-    'retries stored original input with frozen renderedText through %s', async entry => {
+  it.each(['owner', 'action', 'action-retired-field', 'action-e2ee-retired-field', 'approve-interrupted', 'stop-before-approval', 'code-runtime-probe'] as const)(
+    'retries without changing stored original input through %s', async entry => {
+      const probeRefused = entry === 'code-runtime-probe';
       const stopped = entry === 'stop-before-approval';
       const usesApproval = stopped || entry === 'approve-interrupted';
       const expectedRevision = usesApproval ? 6 : 2;
@@ -2104,6 +2105,20 @@ definition:
           acceptedSnapshot: acceptedSnapshotResult.snapshot,
         }));
       }
+      if (probeRefused) {
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+          definition: { ...definition, blocks: [{ kind: 'code', id: 'work', input: [], code: 'return {};' }] },
+          context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+          admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+        });
+        if (!accepted.ok) throw new Error('Code snapshot was not admitted');
+        base.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          ...crypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+          acceptedSnapshot: accepted.snapshot,
+        }));
+      }
       const root = storedRootInvocation(base);
       root.contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         ...crypto, binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
@@ -2121,9 +2136,11 @@ definition:
       const original = { document: { text: 'Authored work', references: [], attachments: [] },
         input: [{ body: 'Admitted origin' }], renderedText: 'Frozen admitted input' };
       const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
-        blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: recordId,
-        execution: { kind: 'session', sessionId: 'stopped-session', localInputId: 'original-input' },
-        input: { ...original, ...(entry.includes('retired-field') ? { retiredProjection: true } : {}) } });
+        invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: recordId,
+        ...(probeRefused ? { blockKind: 'code', reason: { code: 'provider_unavailable', failureCause: {
+          phase: 'workflow.code.runtime_probe', errorClass: 'Error', errorCode: 'provider_unavailable', httpStatus: null,
+        } } } : { blockKind: 'step', execution: { kind: 'session', sessionId: 'stopped-session', localInputId: 'original-input' },
+          input: { ...original, ...(entry.includes('retired-field') ? { retiredProjection: true } : {}) } }) });
       const rows = new Map([[root.index.id, { index: root.index, contentEnvelope: root.contentEnvelope }],
         [recordId, { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
           ...crypto, binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
@@ -2167,7 +2184,7 @@ definition:
         } }),
         resolveEncryption: async () => encryption,
         randomBytes,
-        observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: false }),
+        ...(probeRefused ? {} : { observeRecovery: async () => ({ activity: 'not_active' as const, canReattach: false, canContinueConversation: false }) }),
       });
       const input = { runId, invocation: { recordId }, expectedRevision, causalInvocationIds: [recordId],
         conversation: 'fresh_agent' as const, input: { kind: 'original' as const } };
@@ -2180,6 +2197,12 @@ definition:
         const definitions = createWorkflowDefinitionActions({ encodeListCursor: unexpected, assertDefinitionWriteAllowed: unexpected,
           artifactStore: { read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected } });
         const workflowAction = createWorkflowActionExecutor({ definitions, runs: owner, isWorkflowFeatureEnabled: () => true });
+        if (probeRefused) {
+          await expect(createActionExecutor({ workflowAction }).execute('workflow.run.invocations.get', { runId, invocationId: recordId }, context))
+            .resolves.toMatchObject({ ok: true, result: { invocation: {
+              recoveryAvailability: { retry: { kind: 'available', causalInvocationIds: [recordId] } },
+            } } });
+        }
         if (usesApproval) {
           const cliContext = { ...context, surface: 'cli' as const, callerPermissionMode: 'default' as const,
             serverId: 'home', serverIdentityId: 'home-identity', actionCaller: { kind: 'host' as const },
@@ -2232,11 +2255,15 @@ definition:
       const opened = openWorkflowProgressStoredEnvelopeV1({ ...crypto, envelope,
         binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: replacement.index.id,
           sequence: '2', parentRecordId: root.index.id, memberOrdinal: '0', attempt: '1' } });
-      expect(opened).toMatchObject({ kind: 'available', content: { attempt: '1', previousAttemptRecordId: recordId,
-        input: original, recovery: { conversation: 'fresh_agent', input: { kind: 'replacement', value: original } } } });
+      expect(opened).toMatchObject({ kind: 'available', content: { attempt: '1', previousAttemptRecordId: recordId } });
       if (opened.kind !== 'available') throw new Error('replacement_not_readable');
-      expect(opened.content.input).toEqual(original);
-      expect(opened.content.recovery?.input).toEqual({ kind: 'replacement', value: original });
+      if (probeRefused) {
+        expect(opened.content).toMatchObject({ blockKind: 'code' });
+        expect(opened.content).not.toHaveProperty('reason');
+      } else {
+        expect(opened.content.input).toEqual(original);
+        expect(opened.content.recovery).toMatchObject({ conversation: 'fresh_agent', input: { kind: 'replacement', value: original } });
+      }
       expect(opened.content.execution).toBeUndefined();
       expect(rows.size).toBe(3);
       expect(rows.get(recordId)?.index.lifecycle).toBe('superseded');

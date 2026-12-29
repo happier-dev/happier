@@ -331,9 +331,14 @@ it('states a missed one-time schedule once, then the one instruction, with no ou
   expect(text).not.toContain(t('workflows.readState.historyTitle'));
 });
 
-it.each(['provider_unavailable', 'resource_absent_under_current_key', 'credential_unavailable'])('keeps why a started one-time Run failed on its row (%s), because the heading says only that it ran', async (errorCode) => {
+it.each([
+  { state: 'interrupted', errorCode: 'provider_unavailable' },
+  { state: 'failed', errorCode: 'provider_unavailable' },
+  { state: 'failed', errorCode: 'resource_absent_under_current_key' },
+  { state: 'failed', errorCode: 'credential_unavailable' },
+] as const)('keeps why a started one-time Run ended on its row ($state, $errorCode)', async ({ state, errorCode }) => {
   const run = createWorkflowRunSummaryFixture({
-    id: 'run-once', ownerAccountId: 'account-a', state: 'failed', errorCode,
+    id: 'run-once', ownerAccountId: 'account-a', state, errorCode,
     revision: 2, origin: { kind: 'automation', automationId: 'once' },
   });
   // The list is readable; the Run's exact content can't be opened.
@@ -342,7 +347,7 @@ it.each(['provider_unavailable', 'resource_absent_under_current_key', 'credentia
     : { body: { runs: [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } } });
   const { formatOnceScheduleInstant } = await import('./triggerSchedule');
   const { resolveWorkflowRunProblemPresentation } = await import('../presentation/workflowProblemPresentation');
-  const started = { ...spentOnce, spentOnceRun: { runState: 'failed' as const, startedAt: onceAt } };
+  const started = { ...spentOnce, spentOnceRun: { runState: state, startedAt: onceAt } };
   const screen = await renderScreen(
     <WorkflowTriggerRunHistory automationId="once" triggerId={triggerId} nextRunAt={null} trigger={started} />,
   );
@@ -726,6 +731,17 @@ it('renders compact trigger disposition rows when present and omits them when em
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d1')).toBeNull();
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).not.toBeNull();
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d3')).not.toBeNull();
+
+  answerDispositions([{
+    v: 1, id: 'd1', triggerId, automationId: 'hourly',
+    disposition: 'admitted_ran', observedAt: 10_000, contentLocked: true,
+  }]);
+  await act(async () => publishHomeAccountChange(serverId, [buildAutomationTriggerDispositionChangeEntityIdV1(triggerId)], { changeKinds: ['automation'] }));
+  await waitForHomeGovernance(() => expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).toBeNull());
+  const selectedChip = screen.findByTestId('session-work-trigger-history:hourly-disposition-filter:skipped');
+  expect(selectedChip?.props.accessibilityState).toMatchObject({ selected: true });
+  await screen.pressByTestIdAsync('session-work-trigger-history:hourly-disposition-filter:all');
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d1')).not.toBeNull();
 });
 
 it.each(['available', 'retry'] as const)('reads exact Run outcomes only when a History row is opened (%s)', async mode => {

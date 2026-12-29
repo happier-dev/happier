@@ -762,7 +762,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                         const count = matchingDispositions.filter((entry) =>
                             matchesDispositionFilter(entry, filter.key),
                         ).length;
-                        if (filter.key !== 'all' && count === 0) return null;
+                        if (filter.key !== 'all' && count === 0 && dispositionFilter !== filter.key) return null;
                         const active = dispositionFilter === filter.key;
                         return (
                             <Pressable

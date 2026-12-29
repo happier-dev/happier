@@ -375,6 +375,26 @@ describe('runWorkflowCodeStep', () => {
     ]);
   });
 
+  it('does not report a runtime probe failure from an already running Code worker', async () => {
+    const result = await runWorkflowCodeStep({
+      code: `
+        throw Object.assign(new Error('worker started'), {
+          code: 'provider_unavailable',
+          failureCause: {
+            phase: 'workflow.code.runtime_probe', errorClass: 'Error',
+            errorCode: 'provider_unavailable', httpStatus: null,
+          },
+        });
+      `,
+      placement: 'machine',
+      connection: { execute: vi.fn(), close: vi.fn() },
+      timeoutMs: 10_000,
+    });
+
+    expect(result).toMatchObject({ ok: false, error: 'worker started' });
+    expect(result).not.toHaveProperty('failureCause.phase', 'workflow.code.runtime_probe');
+  });
+
   it('D1-R7: launches the shipped SEA-compatible absolute .cjs worker script instead of inline -e', async () => {
     const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
     const result = await runWorkflowCodeStep({

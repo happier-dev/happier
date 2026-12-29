@@ -1,4 +1,6 @@
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { Duplex, PassThrough, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -15,6 +17,8 @@ import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1, type WorkflowRes
 import { projectWorkflowBlockResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { openSessionHolderWorkspaceChannel } from '@/subprocess/supervision/sessionHolder';
+import { createHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { createDeferred } from '@/testkit/async/deferred';
 import { buildCheckFirstSugar } from '../../../../ui/sources/components/workflows/editor/checkFirstSugar';
@@ -400,6 +404,57 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(run).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
     if (observed) expect(run).toHaveProperty('observedAgentTurns', 1);
     else expect(run).not.toHaveProperty('observedAgentTurns');
+  });
+
+  it('gives nested Code only earlier sibling results and does not read later slots', async () => {
+    const persisted = createInMemoryWorkflowCoordinatorStore();
+    const readBlocks: string[] = [];
+    let nestedOutput: unknown;
+    const coordinator = createTestWorkflowCoordinator({
+      store: { ...persisted, readCurrent: (address) => {
+        readBlocks.push(address.blockId);
+        return persisted.readCurrent(address);
+      } },
+      onInvocationSettled: async ({ invocation }) => {
+        if (invocation.blockId !== 'inspect') return;
+        nestedOutput = invocation.result;
+        expect(readBlocks).not.toContain('outer-later');
+        expect(readBlocks).not.toContain('middle-later');
+        expect(readBlocks).not.toContain('inner-later');
+      },
+      resolveWorkspace: async () => ({
+        ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+    });
+    const value = (id: string) => ({
+      kind: 'code' as const, id, code: 'return { value: ' + JSON.stringify(id) + ' };', input: [],
+    });
+    const definition = {
+      version: 1, inputs: [], defaults: { agentTarget },
+      blocks: [
+        value('outer-earlier'),
+        { kind: 'group', id: 'outer-group', body: [
+          value('middle-earlier'),
+          { kind: 'group', id: 'inner-group', body: [
+            value('inner-earlier'),
+            { kind: 'code', id: 'inspect', code: 'return { visible: steps };', input: [] },
+            value('inner-later'),
+          ] },
+          value('middle-later'),
+        ] },
+        value('outer-later'),
+      ],
+    } satisfies WorkflowDefinitionV1;
+    await expect(coordinator.run({
+      runId: 'nested-code-slots', definition, inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(nestedOutput).toEqual({ visible: {
+      'outer-earlier': { value: 'outer-earlier' },
+      'middle-earlier': { value: 'middle-earlier' },
+      'inner-earlier': { value: 'inner-earlier' },
+    } });
   });
 
   it('D1-03: persists finish(no_work) disposition and summary so a worker restart replays no_work instead of running subsequent steps', async () => {
@@ -1022,6 +1077,70 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       { source: 'linear', tool: 'search_issues', args: { query: 'tools.call' } },
       { source: 'linear', tool: 'delete_issue', args: { id: 'LIN-1' } },
     ]);
+  });
+
+  it('settles a Code invocation when its placed workspace disconnects during the runtime probe', async () => {
+    const incoming = new PassThrough();
+    const probe = Promise.withResolvers<string[]>();
+    const outgoing = new Writable({
+      write(frame: Buffer, _encoding, done) {
+        const request = JSON.parse(frame.subarray(5).toString());
+        probe.resolve(request.argv);
+        done();
+      },
+    });
+    const channel = Duplex.from({ readable: incoming, writable: outgoing });
+    const source = createHolderWorkspaceSource({
+      id: 'target:code', rootPath: process.cwd(),
+      holder: openSessionHolderWorkspaceChannel(channel), helperPath: '/holder/helper',
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const createCoordinator = (workspaceSource: NonNullable<Parameters<typeof createTestWorkflowCoordinator>[0]['codeModeWorkspaceSource']>) =>
+      createTestWorkflowCoordinator({
+        store, codeModePlacement: 'sandbox', codeModeWorkspaceSource: workspaceSource,
+        resolveWorkspace: async () => ({
+          ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        }),
+        executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+      });
+    const input = {
+      runId: 'sandbox-code-probe', inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+      definition: {
+        version: 1, inputs: [], defaults: { agentTarget },
+        blocks: [{ kind: 'code', id: 'check', input: [], code: 'return { checked: true };' }],
+      },
+    } satisfies Parameters<ReturnType<typeof createCoordinator>['run']>[0];
+    const running = createCoordinator(source).run(input);
+    try {
+      expect(await Promise.race([probe.promise, running])).toEqual(['/bin/sh', '-c', expect.any(String)]);
+      expect(store.list().find(row => row.blockId === 'check')?.lifecycle).toBe('running');
+      channel.destroy(Object.assign(new Error('connection lost'), { rpcErrorCode: 'provider_unavailable' }));
+
+      await expect(running).resolves.toMatchObject({ state: 'interrupted', reason: 'provider_unavailable' });
+      const failed = store.readCurrent({ runId: input.runId, blockId: 'check', scope: [], memberOrdinal: '0' });
+      expect(failed).toMatchObject({
+        lifecycle: 'failed', reason: 'provider_unavailable', reasonMessage: 'The server this folder is on can’t be reached',
+        failureCause: { phase: 'workflow.code.runtime_probe', errorCode: 'provider_unavailable' },
+      });
+      if (!failed) throw new Error('Expected the failed Code invocation');
+      const retry = await store.admitReplacement({ kind: 'retry', prior: failed, recordId: 'check-retry' });
+      const restored = createCoordinator({
+        kind: 'target',
+        resolveJavaScriptRuntime: async () => process.execPath,
+        spawn: request => {
+          const child = spawn(request.command, [...request.args], { cwd: request.cwd, env: request.env, stdio: 'pipe' });
+          return Object.assign(child, { terminateTree: async () => { child.kill(); } });
+        },
+      });
+      await expect(restored.run(input)).resolves.toMatchObject({ state: 'succeeded' });
+      expect(store.read(retry.key)).toMatchObject({
+        lifecycle: 'completed', previousAttemptRecordId: failed.recordId, result: { checked: true },
+      });
+    } finally {
+      channel.destroy();
+      await running.catch(() => undefined);
+    }
   });
 
   it('P1-6: honors executionSeed (Test step / Pin output) and reports onInvocationSettled for code and finish blocks', async () => {

@@ -1,7 +1,9 @@
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
@@ -10,6 +12,7 @@ import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolve
 import { taskkillWindowsProcessTree } from '@/subprocess/supervision/taskkillWindowsProcessTree';
 import { logger } from '@/ui/logger';
 import { isBun } from '@/utils/runtime';
+import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import type { WorkspaceChildProcess, WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import {
   createCodeModeBroker,
@@ -282,15 +285,27 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
         ? params.workerScriptPath
         : resolveCliRuntimeAssetPath('scripts', WORKFLOW_CODE_STEP_WORKER_SCRIPT);
 
-    runtimeExecutable = params.runtimeExecutable ?? (
-      useManagedWorkspaceProcess && params.workspaceSource
-        ? await awaitPreparation(params.workspaceSource.resolveJavaScriptRuntime?.(cwd, params.signal) ?? Promise.resolve(null))
-        : resolveJavaScriptRuntimeExecutable({
-            isBunRuntime: isBun(),
-            processEnv: env,
-            cwd,
-          })
-    );
+    if (params.runtimeExecutable != null) {
+      runtimeExecutable = params.runtimeExecutable;
+    } else if (useManagedWorkspaceProcess && params.workspaceSource) {
+      try {
+        runtimeExecutable = await awaitPreparation(params.workspaceSource.resolveJavaScriptRuntime?.(cwd, params.signal) ?? Promise.resolve(null));
+      } catch (error) {
+        if (preparationAborted || params.signal?.aborted) return buildCancelledResult();
+        const errorCode = readManagedWorkspaceFailureCode(error) ?? 'action_failed';
+        const { errorClass, httpStatus } = readUnexpectedActionErrorDiagnosticV1(error);
+        return {
+          ok: false,
+          errorCode,
+          error: error instanceof Error ? redactBugReportSensitiveText(error.message) : errorCode,
+          failureCause: { phase: WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, errorClass, errorCode, httpStatus },
+          calls: [],
+          logs: '',
+        };
+      }
+    } else {
+      runtimeExecutable = resolveJavaScriptRuntimeExecutable({ isBunRuntime: isBun(), processEnv: env, cwd });
+    }
 
     if (preparationAborted || params.signal?.aborted) {
       return buildCancelledResult();
@@ -594,7 +609,8 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
           ok: false,
           errorCode: message.code,
           error: message.message,
-          ...(message.failureCause ? { failureCause: message.failureCause } : {}),
+          // Only the preparation owner can attest that no worker started.
+          ...(message.failureCause && message.failureCause.phase !== WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 ? { failureCause: message.failureCause } : {}),
           ...(message.details === undefined ? {} : { details: message.details }),
           calls: broker.calls,
           logs: getLogs(),

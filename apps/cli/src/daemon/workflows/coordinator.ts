@@ -47,7 +47,7 @@ import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/action
 import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { readWorkflowInvocationActionApprovalV1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowInvocationActionApprovalV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -111,6 +111,7 @@ import {
 import {
   createWorkflowProducerBinding,
   readWorkflowLoopBodyFrame,
+  readWorkflowProducerAtOrdinal,
   resolveWorkflowProducerInFrame,
   resolveWorkflowInvocationStructure,
   type WorkflowInvocationBindingRow,
@@ -462,20 +463,19 @@ export type WorkflowCoordinatorResult = Readonly<{
   observationFingerprint?: WorkflowJsonValue;
 }>;
 
-type Frame = WorkflowScopeFrame & {
+type Frame = Omit<WorkflowScopeFrame, 'parent'> & {
   scopeRunId: string;
   conversationOwnerKey: string;
   resultContext: Readonly<{ definition: WorkflowDefinitionV1; frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
     /** What the whole Run was started with. A Workflow inside it gets values of its own. */
     runInputs: Readonly<Record<string, WorkflowJsonValue>>;
     triggerEventValues?: readonly WorkflowTriggerEventValueV1[]; seed?: Awaited<ReturnType<typeof prepareWorkflowExecutionSeed>> }>;
-  parent?: Frame;
   collectedFailures: boolean;
   readsPriorOutcomes?: boolean;
   stepFailure?: WorkflowValueResolutionRuntime['stepFailure'];
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{ index: number; position: number; count: number; stopReason: WorkflowJsonValue | null }>;
-};
+} & ({ parent: Frame; enclosingOrdinal: number } | { parent?: undefined; enclosingOrdinal?: undefined });
 
 export class WorkflowControlBoundary extends Error {
   constructor(readonly state: 'paused' | 'cancelled' | 'waiting_for_review', readonly code?: string) {
@@ -578,9 +578,10 @@ export function workflowInvocationKey(params: Readonly<{
 }
 
 
-function childFrame(parent: Frame, overrides: Partial<Pick<Frame, 'item' | 'iteration'>> = {}): Frame {
+function childFrame(parent: Frame, enclosingOrdinal: number, overrides: Partial<Pick<Frame, 'item' | 'iteration'>> = {}): Frame {
   return {
     parent,
+    enclosingOrdinal,
     scopeRunId: parent.scopeRunId,
     conversationOwnerKey: parent.conversationOwnerKey,
     resultContext: parent.resultContext,
@@ -2112,7 +2113,7 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
       if (!row || row.lifecycle === 'skipped' || row.lifecycle === 'completed') continue;
       if (row.lifecycle === 'failed') originalFailure ??= row.reason ?? 'failed';
 
-      const nested = { ...childFrame(frame), structuralKey: row.key };
+      const nested = { ...childFrame(frame, index), structuralKey: row.key };
       if (block.kind === 'group') {
         nested.blocks = workflowGroupInvocationBlocksV1(block);
         await visit(nested.blocks, 0, block.body.length, nested, context);
@@ -2130,7 +2131,7 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
           const body = await context.deps.store.readByLogicalInvocation(member.id);
           if (!body?.frame || body.container?.kind !== 'body') continue;
           const ordinal = Number(member.memberOrdinal);
-          const bodyFrame = childFrame(frame);
+          const bodyFrame = childFrame(frame, index);
           bodyFrame.scope = body.path.scope;
           bodyFrame.structuralKey = body.key;
           if (workflowBodyOwnsConversation(block)) bodyFrame.conversationOwnerKey = body.recordId;
@@ -2168,7 +2169,7 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
       }
       if ('onFailure' in block && block.onFailure?.steps?.length) {
         const handlers = block.onFailure.steps;
-        await visit(handlers, 0, handlers.length, { ...stepFailureHandlerFrame(frame, row, handlers), readsPriorOutcomes: true }, context);
+        await visit(handlers, 0, handlers.length, { ...stepFailureHandlerFrame(frame, index, row, handlers), readsPriorOutcomes: true }, context);
       }
     }
   };
@@ -2185,9 +2186,9 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
 }
 
 function stepFailureHandlerFrame(
-  parent: Frame, failed: WorkflowCoordinatorInvocation, blocks: readonly WorkflowBlock[], fallbackCode?: string,
+  parent: Frame, enclosingOrdinal: number, failed: WorkflowCoordinatorInvocation, blocks: readonly WorkflowBlock[], fallbackCode?: string,
 ): Frame {
-  return { ...childFrame(parent), scope: failed.path.scope, blocks, structuralKey: failed.key,
+  return { ...childFrame(parent, enclosingOrdinal), scope: failed.path.scope, blocks, structuralKey: failed.key,
     stepFailure: { reason: failed.reason ?? fallbackCode, failureCause: failed.failureCause } };
 }
 
@@ -2236,7 +2237,7 @@ async function executeBlockWithFailureHandler(
       const failed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope,
         memberOrdinal, ...(parentKey ? { parentKey } : {}) });
       if (!failed) throw new WorkflowRuntimeInterruption();
-      const handlerFrame = stepFailureHandlerFrame(frame, failed, handler.steps, failure.code);
+      const handlerFrame = stepFailureHandlerFrame(frame, Number(memberOrdinal), failed, handler.steps, failure.code);
       await executeWorkflowHandlerBlocks(handler.steps, 0, handler.steps.length, handlerFrame, context, failed.key);
     },
   });
@@ -2551,7 +2552,7 @@ async function executeBlockBody(
   }
   if (block.kind === 'group') {
     await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (key) => {
-      const groupFrame: Frame = { ...childFrame(frame), structuralKey: key, scope, blocks: workflowGroupInvocationBlocksV1(block) };
+      const groupFrame: Frame = { ...childFrame(frame, Number(memberOrdinal)), structuralKey: key, scope, blocks: workflowGroupInvocationBlocksV1(block) };
       await executeWorkflowHandlers({ context, body: async () => {
         for (let index = 0; index < block.body.length; index++) {
           await executeSequenceBlock(block.body, index, scope, groupFrame, context, key);
@@ -2577,7 +2578,7 @@ async function executeBlockBody(
     }
     await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (key) => {
       const selectedBlocks = selected === 'then' ? block.then : block.otherwise;
-      const branchFrame = childFrame(frame);
+      const branchFrame = childFrame(frame, Number(memberOrdinal));
       branchFrame.structuralKey = key;
       branchFrame.blocks = selectedBlocks;
       const row = await context.deps.store.read(key);
@@ -2627,7 +2628,7 @@ async function executeBlockBody(
             parentKey: containerKey, memberOrdinal: String(block.branches.indexOf(branch)), reason: failStopReason });
           throw failStop.signal.reason;
         }
-        const branchFrame = childFrame(frame);
+        const branchFrame = childFrame(frame, Number(memberOrdinal));
         const [leaf] = branch.blocks;
         const branchContext = concurrent && branch.blocks.length === 1 && leaf?.kind === 'action'
           && leaf.actionId === REVIEW_START_ACTION_ID_V1 && !leaf.retry
@@ -3197,20 +3198,18 @@ async function executeCodeBlock(
     blockId: string;
     result: ReturnType<WorkflowProducerBinding['resolve']>;
   }> = [];
-  let cursorFrame: Frame | undefined = frame;
-  while (cursorFrame) {
-    const frameProducerBinding = createWorkflowProducerBinding({
-      runId: context.runId,
-      store: context.seed?.results ?? context.deps.store,
-      frame: cursorFrame,
-    });
-    for (const candidate of cursorFrame.blocks) {
-      if (candidate.id === block.id) break;
-      const result = frameProducerBinding.resolve({ blockId: candidate.id, scope: { kind: 'current' } });
+  const producerStore = context.seed?.results ?? context.deps.store;
+  let cursorFrame = frame;
+  let precedingOrdinal = Number(memberOrdinal);
+  for (;;) {
+    for (let ordinal = 0; ordinal < precedingOrdinal; ordinal++) {
+      const result = readWorkflowProducerAtOrdinal({ runId: context.runId, store: producerStore, frame: cursorFrame, ordinal });
       // Attach a handler now so a later read may reject before its turn below.
       void result.catch(() => undefined);
-      priorReads.push({ blockId: candidate.id, result });
+      priorReads.push({ blockId: cursorFrame.blocks[ordinal]!.id, result });
     }
+    if (!cursorFrame.parent) break;
+    precedingOrdinal = cursorFrame.enclosingOrdinal;
     cursorFrame = cursorFrame.parent;
   }
   const stepsContext: Record<string, unknown> = {};
@@ -3328,13 +3327,14 @@ async function executeCodeBlock(
           break;
       }
     }
-    await context.deps.store.commitFact({
+    const failed = await context.deps.store.commitFact({
       key: admitted.key,
       lifecycle: 'failed',
       reason: codeResult.errorCode,
       reasonMessage: codeResult.error,
       ...(codeResult.failureCause ? { failureCause: codeResult.failureCause } : {}),
     });
+    if (codeResult.failureCause?.phase === WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1) throw persistedFailure(failed, context.automationCause)!;
     throw new WorkflowLeafFailure('failed', codeResult.errorCode, true);
   }
 
@@ -5270,7 +5270,7 @@ async function executeLoop(
           count: selectedItems.length,
           stopReason: null,
         };
-        const itemFrame = childFrame(frame, { item, iteration });
+        const itemFrame = childFrame(frame, Number(memberOrdinal), { item, iteration });
         itemFrame.loop = { blockId: block.id, kind: 'items', execution: repetition.execution, ownerKey: activeLoopKey, index };
         try {
           await executeBodyFrame({
@@ -5353,7 +5353,7 @@ async function executeLoop(
       if (seedPosition === 'after' && context.seed?.kind === 'test_step') break;
       const loopResults = context.seed?.results ?? context.deps.store;
       const iteration = { index, position: index + 1, count, stopReason: null };
-      const iterationFrame = childFrame(frame, { iteration });
+      const iterationFrame = childFrame(frame, Number(memberOrdinal), { iteration });
       iterationFrame.loop = { blockId: block.id, kind: repetition.kind, ownerKey: activeLoopKey, index };
       iterationFrame.blocks = repetition.kind === 'evaluate' ? [...block.body, repetition.evaluator] : block.body;
       if (repetition.kind === 'evaluate' && repetition.history !== 'none' && evaluatorOutcomes.length === 0 && index > 0) {
