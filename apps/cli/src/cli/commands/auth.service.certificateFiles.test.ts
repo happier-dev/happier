@@ -60,7 +60,7 @@ async function withCertificateGateway(
   let savedKeyPath = '';
   const otherRequests: boolean[] = [];
   const homeLinks: unknown[] = [];
-  const other = createServer({ cert, key, ca: clientCA, requestCert: true, rejectUnauthorized: false }, async (request, response): Promise<unknown> => {
+  const other = createServer({ cert, key, ca: clientCA, requestCert: true, rejectUnauthorized: false }, async (request, response) => {
     otherRequests.push(Object.keys((request.socket as TLSSocket).getPeerCertificate()).length > 0);
     const json = (payload: unknown) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
     if (request.url === '/to-service') return response.writeHead(302, { location: `${origin}/probe` }).end();
@@ -80,7 +80,7 @@ async function withCertificateGateway(
       if (options.removeAfter === homeLinkPath) await unlink(savedKeyPath);
       return json(link);
     }
-    response.writeHead(204).end();
+    return response.writeHead(204).end();
   });
   const gateway = createServer({ cert, key, ca: clientCA, requestCert: true, rejectUnauthorized: true }, async (request, response) => {
     const path = request.url ?? '';
