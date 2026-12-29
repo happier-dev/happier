@@ -748,11 +748,11 @@ const SplitCanvasRetainedBranch = React.memo(<TLeafPayload,>(props: Readonly<{
     }
 
     return (
-        <RetainedPanelSurface isActive={props.isActive} mode={props.mode} suspendWhenHidden>
-            <View testID={props.testID} style={props.containerStyle}>
+        <View testID={props.testID} style={props.isActive ? props.containerStyle : [props.containerStyle, { display: 'none' }]}>
+            <RetainedPanelSurface isActive={props.isActive} mode={props.mode} suspendWhenHidden>
                 {renderedSubtreeRef.current}
-            </View>
-        </RetainedPanelSurface>
+            </RetainedPanelSurface>
+        </View>
     );
 }) as <TLeafPayload>(props: Readonly<{
     node: SplitCanvasNode<TLeafPayload>;
