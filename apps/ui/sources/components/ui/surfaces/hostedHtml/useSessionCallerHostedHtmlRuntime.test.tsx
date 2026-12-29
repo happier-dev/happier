@@ -355,7 +355,7 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
 
     it('returns typed read and watch refusals to the same guest after its Resource is removed', async () => {
         const resource = { pluginId: 'acme.preview', localId: 'status' };
-        const digest = `sha256:${'a'.repeat(64)}`;
+        const digest = `sha256:${'a'.repeat(64)}` as const;
         const projection = {
             ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
             installedPackagesById: { 'acme.preview': {
