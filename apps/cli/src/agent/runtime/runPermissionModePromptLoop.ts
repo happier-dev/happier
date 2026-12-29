@@ -1455,7 +1455,8 @@ export async function runPermissionModePromptLoop(opts: {
         }
         pendingFreshSessionSystemPrompt ||= runtimeStart.startedFreshSessionForTurn;
       }
-      const providerNativeCommand = special.type === null
+      const providerNativeCommand = (special.type === null
+        || (special.type === 'compact' && typeof opts.runtime.compactContext !== 'function'))
         && opts.runtime.isProviderNativeCommand?.(message.message.text) === true;
       const runProviderInputDispatch = async (
         dispatch: () => Promise<void>,
@@ -1567,7 +1568,7 @@ export async function runPermissionModePromptLoop(opts: {
         }
         return dispatchStatus;
       };
-      if (special.type === 'compact') {
+      if (special.type === 'compact' && !providerNativeCommand) {
         const dispatchCompactContext = async (): Promise<void> => {
           try {
             if (typeof opts.runtime.compactContext === 'function') {

@@ -1570,16 +1570,32 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
 
   it('settles a successful local compact command as accepted with its exact opaque local id', async () => {
     const localId = '  local-compact-accepted-opaque  ';
+    const runtime = createRuntime();
+    runtime.isProviderNativeCommand.mockReturnValue(true);
 
-    const result = await runSingleSpecialCommand({ text: '/compact retain context', localId });
+    const result = await runSingleSpecialCommand({ text: '/compact retain context', localId, runtime });
 
     expect(result.runtime.compactContext).toHaveBeenCalledWith('/compact retain context');
+    expect(result.runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(result.observeProviderInputSettlement).toHaveBeenCalledWith({
       kind: 'accepted',
       localId,
       userMessageSeq: null,
     });
     expect(result.confirmUserMessageLocallyConsumed).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispatches the advertised compact command when the runtime has no local compact operation', async () => {
+    const text = '/compact retain context';
+    const localId = 'local-native-compact';
+    const runtime = createRuntime();
+    delete (runtime as Partial<ReturnType<typeof createRuntime>>).compactContext;
+    runtime.isProviderNativeCommand.mockImplementation((prompt) => prompt === text);
+
+    const result = await runSingleSpecialCommand({ text, localId, runtime });
+
+    expect(runtime.sendTurnPrompt).toHaveBeenCalledWith(text, { localId, localIds: [localId] });
+    expect(result.enqueueAgentMessageCommitted).not.toHaveBeenCalled();
   });
 
   it('says why a compact command was refused, and holds nothing back behind it', async () => {
