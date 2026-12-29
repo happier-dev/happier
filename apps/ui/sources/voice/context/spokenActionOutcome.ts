@@ -79,8 +79,9 @@ function readOwnerOutput(envelope: Record<string, unknown>) {
 }
 
 function readSendPresentation(body: Record<string, unknown>) {
-  const { title, ...delivery } = body;
-  return { title: typeof title === 'string' ? title : undefined, delivery };
+  const { title, waitingBehindBlockedMessage, ...delivery } = body;
+  return { title: typeof title === 'string' ? title : undefined,
+    waitingBehindBlockedMessage: waitingBehindBlockedMessage === true, delivery };
 }
 
 export function readDeliveredAnswerSessionId(result: unknown): string | undefined {
@@ -248,7 +249,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     return null;
   }
   if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    const { title, delivery } = readSendPresentation(body);
+    const { title, waitingBehindBlockedMessage, delivery } = readSendPresentation(body);
     const parsed = SessionMessageSendActionResultV1Schema.safeParse(delivery);
     if (!parsed.success) return unknown;
     if ('kind' in parsed.data) {
@@ -259,6 +260,9 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     switch (parsed.data.status) {
       case 'accepted':
       case 'alreadyAccepted':
+        if (parsed.data.status === 'accepted' && waitingBehindBlockedMessage) {
+          return t('voiceSurface.sessionSendBehindBlockedMessage');
+        }
         return title ? `${t('session.askRecord.sentTo')} ${title}` : t('session.askRecord.sent');
       case 'rejected': return describeUnsentMessage(parsed.data.code);
       case 'failed':

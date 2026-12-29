@@ -3507,6 +3507,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       sessionStartUnsure: '尚未確認是否已啟動。再次啟動前，請先查看你的工作階段。',
       approvalTapRequired: '尚未執行任何操作。此請求需要在 Happier 中點選確認。開啟請求以批准或拒絕。',
       sessionReplyAwaited: ({ title }: { title?: string }) => `我正在轉告工作階段${title ? `“${title}”` : ''}。它回覆後我會告訴你。`,
+      sessionSendBehindBlockedMessage: '這則訊息在等前一則需要你處理的訊息。',
       followAfterCallFinished: '結束後我會通知你。',
       followAfterCallNeedsYou: '需要你處理時，我會通知你。',
       followAfterCallAlreadyFinished: '已經結束了。',

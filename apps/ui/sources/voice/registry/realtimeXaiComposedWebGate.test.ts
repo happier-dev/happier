@@ -723,10 +723,10 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
   });
 
   it.each([
-    { ends: 'answered', saying: true }, { ends: 'answered', saying: false },
-    { ends: 'refused', saying: true }, { ends: 'refused', saying: false },
-    { ends: 'never sent', saying: false },
-  ] as const)('says once that a Session’s answer is awaited, then lets Voice tell how it ended ($ends, sentence still open: $saying)', async ({ ends, saying }) => {
+    { ends: 'answered', saying: true, blocked: false }, { ends: 'answered', saying: false, blocked: false },
+    { ends: 'refused', saying: true, blocked: false }, { ends: 'refused', saying: false, blocked: false },
+    { ends: 'never sent', saying: false, blocked: false }, { ends: 'answered', saying: true, blocked: true },
+  ] as const)('says once why a Session’s answer is awaited and then how it ended ($ends, sentence still open: $saying, blocked: $blocked)', async ({ ends, saying, blocked }) => {
     await environment.installSettings(true);
     const { serverId, serverUrl } = getActiveServerSnapshot();
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -744,11 +744,15 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
           received.push(input);
           return settled.promise;
         } })));
+    let pendingBlockedCount = blocked ? 1 : 0;
     const session = createSessionFixture({ id: 'working-session', serverId, active: true, presence: 'online', encryptionMode: 'plain',
-      metadata: { path: '/repo', host: 'host', machineId: 'm1' } });
+      pendingBlockedCount, metadata: { path: '/repo', host: 'host', machineId: 'm1' } });
     storage.getState().applySessions([...Object.values(storage.getState().sessions), session]);
     answerHome = async (path, init) => {
-      if (path === `/v2/sessions/${session.id}`) return Response.json(createPlainSessionByIdResponseFixture(session));
+      if (path === `/v2/sessions/${session.id}`) {
+        const detail = createPlainSessionByIdResponseFixture(session);
+        return Response.json({ ...detail, session: { ...detail.session, pendingBlockedCount } });
+      }
       for (const boundary of boundaries) {
         const machine = { ...boundary.machine, operationProtocolCapabilitiesRevision: 1,
           operationProtocolCapabilities: ends === 'never sent' ? {} : { sessionMessageReply: { protocolVersions: [1] } } };
@@ -785,13 +789,19 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         expect([received, sentences()]).toEqual([[], []]);
         return;
       }
-      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(sentences()).toEqual([t('voiceSurface.sessionReplyAwaited', {})]));
+      const waiting = blocked ? t('voiceSurface.sessionSendBehindBlockedMessage') : t('voiceSurface.sessionReplyAwaited', {});
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(sentences()).toHaveLength(1));
+      expect(sentences()).toEqual([waiting]);
       await waitForTestEvent(environment.subscribeNetwork, () => expect(received).toHaveLength(1));
       expect(output('first')).toBeUndefined();
       const asked = requests();
       emit('app-begins', { type: 'response.created', response: { id: 'app-sentence', status: 'in_progress' } });
       const endSentence = () => emit('app-ends', { type: 'response.done', response: { id: 'app-sentence', status: 'completed' } });
       if (!saying) endSentence();
+      if (blocked) {
+        pendingBlockedCount = 0;
+        storage.getState().applySessions([{ ...session, pendingBlockedCount }]);
+      }
       settled.resolve(ends === 'refused' ? { status: 'rejected', code: 'session_input_unauthorized' }
         : { status: 'replied', localId: 'first', outcome: { kind: 'answer', text: 'All green',
           messageRef: { kind: 'session', session: { serverId, sessionId: session.id }, messageId: 'answer' } } });
@@ -810,7 +820,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(output('second')).not.toContain('voice_tool_requires_user_input');
       expect(received).toHaveLength(2);
       // Nothing is awaited here, so the promise is not made again.
-      expect(sentences().filter(text => text === t('voiceSurface.sessionReplyAwaited', {}))).toHaveLength(1);
+      expect(sentences()).toEqual([waiting]);
     } finally {
       settled.resolve({ status: 'rejected', code: 'session_input_unauthorized' });
       await composed.dispose();

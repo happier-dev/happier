@@ -452,10 +452,11 @@ function sessionHttpRecord(sessionId: string, serverId: string,
   const metadata = typeof summaryText === 'string'
     ? { ...createSessionFixture().metadata, ...ownerMetadata, summary: { text: summaryText, updatedAt: fixture.updatedAt } }
     : { ...createSessionFixture().metadata, ...ownerMetadata };
-  return createPlainSessionByIdResponseFixture(createSessionFixture({
+  const source = createSessionFixture({
     ...(serverId === homeA ? state.sessions[sessionId] : undefined), ...fixture,
     id: sessionId, serverId, metadata, activeAt: fixture.presence === 'online' ? Date.now() : fixture.activeAt,
-  })).session;
+  });
+  return { ...createPlainSessionByIdResponseFixture(source).session, pendingBlockedCount: source.pendingBlockedCount };
 }
 
 async function encryptSessionHttpRecord(record: ReturnType<typeof sessionHttpRecord>, dataKey = getRandomBytes(32)) {
@@ -3105,22 +3106,32 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
   });
 
-  it('opens and sends by title with the Home supplied in the Voice tool arguments', async () => {
+  it.each([0, 1])('opens and sends by title with the Home supplied and %i blocked messages', async pendingBlockedCount => {
     const reference = { sessionTitle: 'S2 summary', serverId: homeA };
+    const session = createSessionFixture({ ...storage.getState().sessions.s2, pendingVersion: 1, pendingBlockedCount });
+    sessionDetailReplies.set(session.id, session);
+    storage.getState().applySessions([session]);
     storage.getState().applyServerScopedSessionListRows(homeA, [createSessionListRenderableSessionFixture({
-      id: 's2', metadata: { summaryText: reference.sessionTitle, path: '/tmp/s2' },
+      id: session.id, metadata: { summaryText: reference.sessionTitle, path: '/tmp/s2' }, pendingVersion: 1, pendingBlockedCount,
     })], { source: 'ordinary', mode: 'append' });
-    retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: 's2' }], complete: true });
+    retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: session.id }], complete: true });
 
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
     const open = JSON.parse(await tools.openSession(reference));
-    const send = JSON.parse(await tools.sendSessionMessage({ ...reference, message: 'Send the notes.', reply: 'none' },
-      { effectId: 'qualified-title-send' }));
+    const input = { ...reference, message: 'Send the notes.', reply: 'none' };
+    const send = JSON.parse(await tools.sendSessionMessage(input, { effectId: 'qualified-title-send' }));
 
     expect(open).toMatchObject({ ok: true, sessionId: 's2' });
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s2?serverId=${homeA}`, expect.any(Object));
-    expect(send, JSON.stringify(send)).toMatchObject({ ok: true });
+    expect(send, JSON.stringify(send)).toMatchObject({ ok: true, status: 'accepted' });
     expectVoicePendingInput('s2', 'Send the notes.');
+    const { resolveSpokenActionOutcome } = await import('@/voice/context/spokenActionOutcome');
+    const { t } = await import('@/text');
+    expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: input, result: send }), JSON.stringify({
+      send, storedBlockedCount: storage.getState().sessions[session.id]?.pendingBlockedCount,
+    })).toBe(pendingBlockedCount > 0
+      ? t('voiceSurface.sessionSendBehindBlockedMessage')
+      : `${t('session.askRecord.sentTo')} ${reference.sessionTitle}`);
   });
 
   it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not while the rest of the list can’t be read', async () => {

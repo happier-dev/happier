@@ -11792,6 +11792,7 @@ localTailscale: {
     sessionStartUnsure: '開始はまだ確認できていません。別のセッションを開始する前に、セッション一覧を確認してください。',
     approvalTapRequired: 'まだ何も実行されていません。このリクエストは Happier でのタップが必要です。開いて承認または拒否してください。',
     sessionReplyAwaited: ({ title }: { title?: string }) => `セッション${title ? `「${title}」` : ''}に伝えます。返事が来たらお知らせします。`,
+    sessionSendBehindBlockedMessage: 'このメッセージは、確認が必要な先のメッセージを待っています。',
     followAfterCallFinished: '完了したら通知します。',
     followAfterCallNeedsYou: 'あなたの対応が必要になったら通知します。',
     followAfterCallAlreadyFinished: 'すでに完了しています。',

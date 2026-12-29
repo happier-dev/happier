@@ -11163,6 +11163,7 @@ export const zhHans: TranslationStructure = {
     sessionStartUnsure: '尚未确认是否已启动。再次启动前，请先查看你的会话。',
     approvalTapRequired: '尚未执行任何操作。此请求需要在 Happier 中点击确认。打开请求以批准或拒绝。',
     sessionReplyAwaited: ({ title }: { title?: string }) => `我正在转告会话${title ? `“${title}”` : ''}。它回复后我会告诉你。`,
+    sessionSendBehindBlockedMessage: '这条消息在等前一条需要你处理的消息。',
     followAfterCallFinished: '结束后我会通知你。',
     followAfterCallNeedsYou: '需要你处理时，我会通知你。',
     followAfterCallAlreadyFinished: '已经结束了。',

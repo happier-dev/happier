@@ -12303,6 +12303,7 @@ const enVoiceSurface = {
   sessionStartUnsure: 'The start isn’t confirmed yet. Check your sessions before you start another.',
   approvalTapRequired: 'Nothing has happened yet. This request needs a tap in Happier. Open it to approve or reject.',
   sessionReplyAwaited: ({ title }: { title?: string }) => `I’m passing that to the session${title ? ` “${title}”` : ''}. I’ll tell you when it answers.`,
+  sessionSendBehindBlockedMessage: 'This message is waiting behind one that needs your attention.',
   followAfterCallFinished: 'I’ll notify you when it finishes.',
   followAfterCallNeedsYou: 'I’ll notify you when it needs you.',
   followAfterCallAlreadyFinished: 'It’s already finished.',

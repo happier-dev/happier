@@ -64,8 +64,15 @@ export function announceVoiceApprovalTap(
 }
 
 /** A Session may answer only after minutes. This doesn't say "sent": the message can still be refused. */
-export function announceVoiceReplyAwaited(playHostText: VoiceHostTextPlayback, title: string, signal?: AbortSignal): void {
-  announceWhileToolWaits(t('voiceSurface.sessionReplyAwaited', { title }), playHostText, signal);
+export function announceVoiceReplyAwaited(
+  playHostText: VoiceHostTextPlayback,
+  presentation: Readonly<{ title?: string; waitingBehindBlockedMessage?: boolean }>,
+  signal?: AbortSignal,
+): void {
+  const text = presentation.waitingBehindBlockedMessage
+    ? t('voiceSurface.sessionSendBehindBlockedMessage')
+    : t('voiceSurface.sessionReplyAwaited', { title: presentation.title });
+  announceWhileToolWaits(text, playHostText, signal);
 }
 
 /** A no only takes back, so it counts whether or not the question was read out. */

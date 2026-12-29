@@ -422,6 +422,20 @@ export function createVoiceToolHandlers(
 
   const readSendRecipientTitle = (target: SessionAddress) => resolveVoiceSessionLabel(target,
     getVoiceContextFormatterPrefs({ settings: storage.getState().settings }), { fallbackLabel: '' });
+  const readSendWaitingBehindBlockedMessage = (target: SessionAddress, input: Record<string, unknown> | null) => {
+    const requestedAction = asPlainObject(input?.requestedAction)?.kind;
+    if (input?.recipient !== undefined
+      || (requestedAction !== undefined && requestedAction !== 'enqueue' && requestedAction !== 'steer_if_active')) {
+      return false;
+    }
+    const state = storage.getState();
+    const projectedCount = resolveVoiceContextSessionFromState(target, state)?.pendingBlockedCount;
+    if (projectedCount !== undefined) return projectedCount > 0;
+    // A compact row can omit this fact while the active Home's loaded Session has it.
+    const session = state.sessions[target.sessionId];
+    return areServerProfileIdentifiersEquivalent(session?.serverId ?? getActiveServerSnapshot().serverId, target.serverId)
+      && (session?.pendingBlockedCount ?? 0) > 0;
+  };
   const playHostText = deps.playHostText;
   const actionExecuteOptions = {
     admittedVoiceBinding: {
@@ -432,8 +446,6 @@ export function createVoiceToolHandlers(
     },
     ...(deps.playHostText ? { onBlockingApprovalPending: ({ voiceApprovalGuidance, signal }) =>
       announceVoiceApprovalTap(voiceApprovalGuidance, deps.playHostText, signal) } : {}),
-    ...(playHostText ? { onSessionReplyAwaited: (target: SessionAddress, signal?: AbortSignal) =>
-      announceVoiceReplyAwaited(playHostText, readSendRecipientTitle(target), signal) } : {}),
     trackSessionMessageSend: voiceHooks.trackSessionMessageSend,
     admitSessionMessageTarget: ({ serverId, sessionId }) => {
       return areSessionAddressesEqual(
@@ -850,12 +862,18 @@ export function createVoiceToolHandlers(
     const runOnAnotherHome = serverId && runScope && !areServerProfileIdentifiersEquivalent(serverId, runScope.serverId)
       && (opensOrSends || requestedHomeId !== undefined) && handle?.actionInvocation?.caller.kind === 'host';
     const expectedAccountId = approvalScope?.accountId ?? (runOnAnotherHome ? undefined : runScope?.accountId);
+    const announceReplyAwaited = playHostText && sends && input?.reply === 'wait'
+      ? (target: SessionAddress, signal?: AbortSignal) => announceVoiceReplyAwaited(playHostText,
+        readSendWaitingBehindBlockedMessage(target, input)
+          ? { waitingBehindBlockedMessage: true }
+          : { title: readSendRecipientTitle(target) }, signal)
+      : undefined;
     const onSessionReplyAwaited = ctx?.onSessionReplyAwaited;
-    const executeWithReply = onSessionReplyAwaited ? createFrontDoorActionExecute(undefined, {
+    const executeWithReply = onSessionReplyAwaited || announceReplyAwaited ? createFrontDoorActionExecute(undefined, {
       ...actionExecuteOptions,
       onSessionReplyAwaited(target, signal) {
-        onSessionReplyAwaited(target);
-        actionExecuteOptions.onSessionReplyAwaited?.(target, signal);
+        onSessionReplyAwaited?.(target);
+        announceReplyAwaited?.(target, signal);
       },
     }) : invocationExecute;
     const invoke = (sendExecute = executeWithReply, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
@@ -926,7 +944,8 @@ export function createVoiceToolHandlers(
           run: async ({ signal, ask, isWanted, onSending }) => {
             const { prepareHeldItemSend } = await import('@/voice/visual/heldItemSend');
             const held = await prepareHeldItemSend({ share, item: heldItem.data, message: String(message.message ?? ''), sessionId, signal, isWanted, onSending });
-            return held.ok ? await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions, ...held.options,
+            return held.ok ? await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions,
+              ...(announceReplyAwaited ? { onSessionReplyAwaited: announceReplyAwaited } : {}), ...held.options,
               onBlockingApprovalPending: ({ artifactId, scope }) => { ask(artifactId, scope); } }), signal) : held;
           } });
       }
@@ -958,7 +977,12 @@ export function createVoiceToolHandlers(
             : null;
           if (target) {
             const title = readSendRecipientTitle(target);
-            if (title) executedPayload = { ...delivery, title };
+            const waitingBehindBlockedMessage = delivery.status === 'accepted' && input?.reply !== 'wait'
+              && readSendWaitingBehindBlockedMessage(target, input);
+            if (title || waitingBehindBlockedMessage) {
+              executedPayload = { ...delivery, ...(title ? { title } : {}),
+                ...(waitingBehindBlockedMessage ? { waitingBehindBlockedMessage } : {}) };
+            }
           }
         }
       }

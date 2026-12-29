@@ -12032,6 +12032,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           sessionStartUnsure: 'Запуск ещё не подтверждён. Проверьте свои сессии, прежде чем запускать новую.',
           approvalTapRequired: 'Пока ничего не сделано. Этот запрос требует нажатия в Happier. Откройте его, чтобы одобрить или отклонить.',
           sessionReplyAwaited: ({ title }: { title?: string }) => `Передаю это сессии${title ? ` «${title}»` : ''}. Скажу тебе, когда она ответит.`,
+          sessionSendBehindBlockedMessage: 'Это сообщение ждёт, пока ты обратишь внимание на предыдущее.',
           followAfterCallFinished: 'Я сообщу, когда работа завершится.',
           followAfterCallNeedsYou: 'Я сообщу, когда потребуется ваше участие.',
           followAfterCallAlreadyFinished: 'Работа уже завершилась.',
