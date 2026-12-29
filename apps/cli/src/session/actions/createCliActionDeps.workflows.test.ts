@@ -229,7 +229,7 @@ describe('createCliActionDeps workflow boundary', () => {
         reason: 'requester_runtime_unavailable', errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' } });
     expect(http.get.mock.calls.length + http.post.mock.calls.length + machineRpc.mock.calls.length).toBe(beforeHttp);
   });
-  it.each([false, true])('lets a Full guest confirm a saved Workflow on its chosen Machine (confirm=%s)', async (confirmed) => {
+  it.each([false, true, 'pressed'] as const)('starts a Full guest Workflow on its chosen Machine (answer=%s)', async (answer) => {
     expect(pluginReloadController.getState().activeRegistry).toBeNull();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
     const target = { kind: 'machine', machineId: 'owner-machine',
@@ -249,22 +249,24 @@ describe('createCliActionDeps workflow boundary', () => {
     const executeOnMachine = vi.fn(async () => receivingResult);
     const confirm = vi.fn(async () => {
       expect(executeOnMachine).not.toHaveBeenCalled();
-      return confirmed;
+      return answer === true;
     });
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null,
       credentialProvenance: 'stored_session' }, sessionId: 'cli-global', mode: 'plain', ctx: null,
       resolveServerFeaturesSnapshot: () => enabledFeatures, requesterWorkflowStart: { disclosure, execute: executeOnMachine } });
     const result = await createActionExecutor({ ...deps, presentUserActionConfirmation: confirm }).execute('workflow.run.start',
-      input, { surface: 'cli', authority: 'present_user', requesterReviewRequired: true, runtimeAccountId: 'guest',
+      input, { surface: 'cli', authority: 'present_user', runtimeAccountId: 'guest',
+        ...(answer === 'pressed' ? {} : { requesterReviewRequired: true }),
         externalActionTarget: target });
 
-    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    if (answer === 'pressed') expect(confirm).not.toHaveBeenCalled();
+    else expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
       preview: expect.objectContaining({ requesterCredentialDisclosure: disclosure }),
     }));
-    if (confirmed) {
+    if (answer !== false) {
       expect(executeOnMachine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input,
         context: expect.objectContaining({ externalActionTarget: target, runtimeAccountId: 'guest',
-          presentUserConfirmation: expect.objectContaining({ actionId: 'workflow.run.start' }) }) }));
+          ...(answer === true ? { presentUserConfirmation: expect.objectContaining({ actionId: 'workflow.run.start' }) } : {}) }) }));
       expect(result).toMatchObject(receivingResult);
     } else {
       expect(executeOnMachine).not.toHaveBeenCalled();

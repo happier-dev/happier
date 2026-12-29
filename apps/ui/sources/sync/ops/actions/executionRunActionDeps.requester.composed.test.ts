@@ -1,9 +1,10 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -12,6 +13,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -22,6 +24,8 @@ import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const machineMethods: string[] = [];
+const guestStartSessionId = 'guest-start-session';
+let guestStartCipher: NonNullable<ReturnType<import('@/sync/encryption/encryption').Encryption['getSessionEncryption']>> | undefined;
 const attachedReadBoundary: { code: string; result?: unknown; beforeReply?: () => Promise<void> } = { code: 'target_unavailable' };
 // Only the external Socket.IO SDK transport is synthetic. Scoped Account,
 // Machine setup/reachability, RPC envelopes and response correlation stay real.
@@ -40,6 +44,14 @@ installDisconnectedServerSocketBoundary(socket => {
             return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, {
                 ok: false, errorCode: 'plugin_exec_native_launch_unavailable', error: 'Native launch preparation unavailable',
             }, request.callId) };
+        }
+        if (payload.method === `${guestStartSessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1}`) {
+            if (!guestStartCipher) throw new Error('Missing guest Session cipher');
+            const content = { mode: 'e2ee' as const, cipher: guestStartCipher };
+            const request = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+            return { ok: true, result: await socketRpcCodec.encodeResponse(
+                content, refuseActionOnSessionWithoutRequesterSignInV1(), request.callId,
+            ) };
         }
         if (payload.method.startsWith('retained-session:execution.run.')) {
             await attachedReadBoundary.beforeReply?.();
@@ -75,7 +87,7 @@ const { sessionExecutionRunGet, sessionExecutionRunList, sessionExecutionRunWait
 
 beforeEach(async () => { await homes.reset(); machineMethods.length = 0;
     attachedReadBoundary.code = 'target_unavailable'; attachedReadBoundary.result = undefined; attachedReadBoundary.beforeReply = undefined; });
-afterEach(() => standardCleanup());
+afterEach(() => { guestStartCipher = undefined; return standardCleanup(); });
 
 it.each([true, false])('admits attached Voice once through the signed Account front door: approval=%s', async canApproveRequests => {
     await loadSyncSingletonForTests();
@@ -569,6 +581,99 @@ it.each((['send', 'ensure'] as const).flatMap(operation =>
         : scenario === 'uncertain' ? 'outcome_unknown' : 'project_requester_credentials_unavailable' });
     expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(scenario === 'foreign-root' ? 0 : 1);
     expect(machineMethods).toEqual(['machine:capabilities.describe']);
+});
+
+it.each(['named Provider', 'Session selection'] as const)('starts an attached Run as a Full encrypted guest using %s', async selection => {
+    await loadSyncSingletonForTests();
+    const secret = new Uint8Array(32).fill(17);
+    const credentials = { token: createAccountTokenForTests('requester', { currentAccount: true }),
+        secret: encodeBase64(secret).replace(/=+$/, '') };
+    const serverId = await homes.addHome({
+        name: 'Guest Run start', serverUrl: 'https://guest-run-start.test',
+        serverIdentityId: 'srv_guest_run_start', accountId: 'requester', currentAccount: true,
+        accountEncryptionMode: 'e2ee', credentials,
+    });
+    homes.answer(serverId, '/v1/account/encryption/currentness', {
+        body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), pqEnrollmentAvailable: true },
+    });
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const encryption = await Encryption.create(secret);
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+        ProviderConnectionsCatalogV1Schema, sealProviderConnectionsContentV1 } = await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+    const sealing = { material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: nacl.randomBytes };
+    const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [] } });
+    const providerId = 'pc_guest';
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        connections: [{ v: 1, id: providerId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+            role: 'named', displayName: 'Guest Provider', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        machineGrants: [{ v: 1, connectionId: providerId, machineId: 'machine', connectionSecurityFingerprint: 'fixture',
+            endpointSetFingerprint: 'fixture', confirmedAt: 1 }],
+    });
+    homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
+        content: sealProviderConnectionsContentV1({ mode: 'e2ee', catalog, ...sealing }) } });
+    const sessionId = guestStartSessionId;
+    const dataKey = new Uint8Array(32).fill(23);
+    await encryption.initializeSessions(new Map([[sessionId, dataKey]]));
+    guestStartCipher = encryption.getSessionEncryption(sessionId)!;
+    const metadata = { machineId: 'machine', path: '/repo', host: 'guest-run.test', homeDir: '/home/test' };
+    const { ownerMetadata: _ownerMetadata, ...legacyRow } = createPlainV2SessionRecordFixture({ id: sessionId, active: true, metadata });
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: {
+        ...legacyRow, metadataLayoutVersion: 0, encryptionMode: 'e2ee',
+        responsibleAccountId: null, responsibleAccount: null,
+        metadata: await guestStartCipher.encryptRaw(metadata),
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
+    } } });
+    const execution: { received?: { input: unknown; binding: unknown; invocation: unknown; providerIds?: string[] } } = {};
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', sessionId, actionId: 'execution.run.start', tokenEpoch: 0,
+        custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+        sharedMachineRole: 'use', accessClass: 'full', sessionStart: 'scoped',
+        execute(input, context) {
+            execution.received = { input, binding: context.authorization.binding, invocation: context.invocation,
+                providerIds: context.runSignIns?.providers?.map(({ connectionId }) => connectionId) };
+            return { runId: 'guest-attached-run', callId: 'guest-call', sidechainId: 'guest-chain', status: 'running', startedAtMs: 1 };
+        },
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const previousStorage = storage.getState();
+    onTestFinished(() => storage.setState(previousStorage, true));
+    storage.getState().applyMachines([createMachineFixture({
+        id: 'machine', access: boundary.machine.access, accessClass: 'full',
+    })], true, { sourceServerId: serverId });
+    storage.getState().applySessions([createSessionFixture({
+        id: sessionId, serverId, metadata, active: true, encryptionMode: 'e2ee',
+    })]);
+
+    const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('execution.run.start', {
+        sessionId, intent: 'delegate', instructions: 'Read only', permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        ...(selection === 'named Provider'
+            ? { modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_guest', modelId: 'fixture-model' } }
+            : {}),
+    }, { surface: 'ui', serverId, expectedAccountId: 'requester', actionCaller: { kind: 'host' } });
+
+    const observedPaths = [`/v2/sessions/${sessionId}`, '/v1/machines/machine', '/v1/account/encryption/currentness',
+        '/v2/account/settings', PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, '/v1/actions/execution.run.start/execution-authorization',
+        '/v1/actions/execution.run.start'].filter(path => homes.requestsFor(path).length);
+    expect(result, JSON.stringify({ result, machineMethods, observedPaths })).toMatchObject({ ok: true, result: { runId: 'guest-attached-run' } });
+    expect(execution.received).toMatchObject({
+        input: { sessionId, intent: 'delegate' },
+        binding: { accountId: 'requester', custodianAccountId: 'machine-owner', fullRequesterStart: true },
+        invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+    });
+    expect((execution.received?.input as { modelSelection?: unknown } | undefined)?.modelSelection).toEqual(selection === 'named Provider'
+        ? { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: providerId, modelId: 'fixture-model' }
+        : undefined);
+    expect(execution.received?.providerIds).toEqual(selection === 'named Provider' ? [providerId] : undefined);
+    expect(machineMethods).not.toContain(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1}`);
+    expect(homes.requestsFor('/v1/actions/execution.run.start/execution-authorization')).toHaveLength(1);
 });
 
 it.each(['review.new_round', 'review.follow_up'] as const)('starts %s with the signed requester Account instead of bare Machine custody', async childActionId => {

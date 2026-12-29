@@ -405,7 +405,7 @@ import { AGENT_CATALOG_ACTION_SPECS, AGENT_INVENTORY_ACTION_SPECS, ACP_BACKEND_A
 import { PROMPT_DOCUMENT_ACTION_SPECS, PROMPT_INVOCATION_ACTION_SPECS, PROMPT_LIBRARY_ACTION_SPECS } from './specs/prompts.js';
 import { REVIEW_ACTION_SPECS } from './specs/reviews.js';
 import { readReviewRunRequestV1 } from '../reviews/reviewRoundBindingV1.js';
-import { startsSessionRunOnPersonsAccountV1 } from '../execution/runs/runPrimitives.js';
+import { isAttachedExecutionRunStartV1, startsSessionRunOnPersonsAccountV1 } from '../execution/runs/runPrimitives.js';
 import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
 import { PROJECT_CONTEXT_ACTION_SPECS } from './specs/projects.js';
 import { SESSION_FOLLOW_ACTION_SPECS, SESSION_FOLLOW_RELATION_ACTION_SPECS } from './specs/session/follow.js';
@@ -2335,18 +2335,31 @@ export function isActionAboutSessionV1(request: Readonly<{
   return typeof named === 'string' || Array.isArray(named) || named !== null && typeof named === 'object';
 }
 
+type FullMachineRequester = Readonly<{
+  actionId: string; input: unknown; accessClass: MachineAccessClassV1 | undefined;
+  credential: string | undefined; authority: ActionRequiredAuthority | undefined;
+  caller: Readonly<{ kind: string }> | undefined; surface: keyof ActionSurfaces | null | undefined;
+  accountEncryptionMode?: 'e2ee' | 'plain';
+}>;
+
+function isPresentPersonOnFullMachine(request: FullMachineRequester): boolean {
+  return request.accessClass === 'full' && request.authority === 'present_user'
+    && (!request.caller || request.caller.kind === 'host') && (request.surface === 'ui' || request.surface === 'cli');
+}
+
+/** An encrypted Account's own device can press a start in their Session on a Full computer. */
+export function isFullEncryptedGuestAttachedRunStartV1(request: FullMachineRequester): boolean {
+  return request.credential === 'account' && request.accountEncryptionMode === 'e2ee'
+    && isAttachedExecutionRunStartV1(request.actionId, request.input) && isPresentPersonOnFullMachine(request);
+}
+
 /**
  * May this request bring the person's sign-in to another person's Machine that runs their Sessions without it?
  * The Home must report full access. The person may delete their Session, start a Review or their own Run, or continue their kept Run.
  */
-export function bringsPersonSignInToFullMachineV1(request: Readonly<{
-  actionId: string; input: unknown; accessClass: MachineAccessClassV1 | undefined;
-  credential: string | undefined; authority: ActionRequiredAuthority | undefined;
-  caller: Readonly<{ kind: string }> | undefined; surface: keyof ActionSurfaces | null | undefined;
-}>): boolean {
-  return request.accessClass === 'full'
-    && (request.credential === 'account' || request.credential === 'terminal') && request.authority === 'present_user'
-    && (!request.caller || request.caller.kind === 'host') && (request.surface === 'ui' || request.surface === 'cli')
+export function bringsPersonSignInToFullMachineV1(request: FullMachineRequester): boolean {
+  return isFullEncryptedGuestAttachedRunStartV1(request) || isPresentPersonOnFullMachine(request)
+    && (request.credential === 'account' || request.credential === 'terminal')
     && ((request.actionId === SESSION_DELETE_ACTION_ID_V1 && isActionAboutSessionV1(request))
       || readReviewRunRequestV1(request.actionId, request.input)?.kind === 'follow_up'
       || (isBackgroundRunRequestV1(request.actionId)

@@ -4,7 +4,7 @@ import { isReviewRunStartActionIdV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_R
 import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { bringsPersonSignInToFullMachineV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
-import { describeExecutionRunTransportNextStep, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { describeExecutionRunTransportNextStep } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -204,8 +204,9 @@ export function createUiExecutionRunActionDeps(
     const bringsAccount = async (sessionId: string, request: object, opts: NonNullable<ExecutionRunOptions>) => {
         const actionId = 'execution.run.start';
         const input = { ...request, sessionId };
-        const machineId = startsSessionRunOnPersonsAccountV1(actionId, input) && account && resolveExactExecutionRunMachineId(sessionId, opts);
+        const machineId = account && resolveExactExecutionRunMachineId(sessionId, opts);
         return Boolean(account && machineId && bringsPersonSignInToFullMachineV1({ actionId, input,
+            accountEncryptionMode: 'e2ee',
             accessClass: resolveMachineForActiveServerFromState(storage.getState(), machineId, account)?.accessClass,
             credential: account.credentialAuthorityKind, authority: opts.authority, caller: opts.actionCaller, surface: opts.surface }))
             && await bringsReviewKey(sessionId, opts);

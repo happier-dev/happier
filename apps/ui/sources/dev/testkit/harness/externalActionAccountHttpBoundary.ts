@@ -155,6 +155,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             authorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
             envelope: ExternalActionRequestEnvelope;
             requesterAccountContext: NonNullable<ReturnType<typeof openExternalActionRequesterAccountContextV1>>;
+            runSignIns?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').WorkflowRunSignInsV1;
             pluginInvocation?: ExternalActionRequestEnvelopeV1['pluginInvocation'];
             requestId?: string;
             /** Actual network headers, for policy assertions at the HTTP boundary. */
@@ -228,9 +229,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             resourceMode: codec ? 'e2ee' as const : 'plain' as const, accessState: 'ready' as const,
             ...(params.sessionStart ? { sessionStart: params.sessionStart } : {}) } } : {}),
     };
-    // As the Home does, an encrypted person's Workflow on another person's Full Machine is sealed to that installation.
-    const encryptedForeignWorkflow = params.encryption !== undefined && params.custodian !== undefined && params.custodian.accountId !== params.accountId
-        && params.accessClass === 'full' && params.actionId === 'workflow.run.start';
+    const encryptedFullGuest = params.encryption !== undefined && params.custodian !== undefined
+        && params.custodian.accountId !== params.accountId && params.accessClass === 'full';
+    const encryptedForeignWorkflow = encryptedFullGuest && params.actionId === 'workflow.run.start';
+    const encryptedForeignRun = encryptedFullGuest && params.actionId === 'execution.run.start' && params.sessionId !== undefined;
     const roots = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
     const projectMachineRow = (init?: RequestInit) =>
         !params.custodian && params.accessClass === undefined
@@ -384,11 +386,12 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                         ...(deploymentCandidatePublication ? { deploymentCandidatePublication } : {}),
                         ...(restrictedForeignCustody ? { restrictedTarget: true as const } : {}),
-                        ...(encryptedForeignWorkflow ? { fullRequesterStart: true as const, workflowRequesterConfirmation: request.workflowRequesterConfirmation } : {}),
+                        ...(encryptedForeignWorkflow || encryptedForeignRun ? { fullRequesterStart: true as const } : {}),
+                        ...(encryptedForeignWorkflow ? { workflowRequesterConfirmation: request.workflowRequesterConfirmation } : {}),
                         requestEnvelopeDigest,
                     },
                     installationRecipient: { ...installationRecipientAnswerFixture({ publicKey: installation.publicKey, secretKey: installation.privateKey },
-                        machine.installationId!), ...(encryptedForeignWorkflow ? { accessClass: 'full' as const } : {}) },
+                        machine.installationId!), ...(encryptedForeignWorkflow || encryptedForeignRun ? { accessClass: 'full' as const } : {}) },
                 });
                 roots.set(authorization.token, authorization);
                 return Response.json(authorization);
@@ -455,6 +458,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                     if (!invocation) throw new Error('Missing private requester invocation');
                     result = await params.execute(input, { target: machineTarget, invocation,
                     authorization: request.executionAuthorization, envelope, requesterAccountContext: opened.credentials,
+                    runSignIns: opened.runSignIns,
                     ...(envelope.pluginInvocation ? { pluginInvocation: envelope.pluginInvocation } : {}),
                     requestId: envelope.requestId, signal: init?.signal, requestHeaders });
                 }

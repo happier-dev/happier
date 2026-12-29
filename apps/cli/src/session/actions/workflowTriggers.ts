@@ -239,6 +239,7 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
   automaticRenewal?: WorkflowTriggerActionsDependencies['automaticRenewal'];
   requesterCustody?: CliTriggerRequesterCustodyOptions;
   serverHttpBaseUrl?: string;
+  signal?: AbortSignal;
   resolveWorkflow: WorkflowTriggerActionsDependencies['resolveWorkflow'];
   resolveWorkflowTeamIds?: WorkflowTriggerActionsDependencies['resolveWorkflowTeamIds'];
   sessionList?: WorkflowTriggerActionsDependencies['sessionList'];

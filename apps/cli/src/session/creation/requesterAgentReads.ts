@@ -4,6 +4,7 @@ import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-de
 import { createSavedSecretComputerV1, maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { SessionSpawnEnvironmentVariablesV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
 import { projectRunStartEnvironmentSelectorV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -76,7 +77,8 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
     if (!profileId && !secretReferenceOverlay) return null;
     const profile = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId, readLaunchProfile) : undefined;
     if (profile && !profile.ok) return profile;
-    const selection = { profileId, secretReferenceOverlay };
+    const environmentVariables = SessionSpawnEnvironmentVariablesV2Schema.safeParse(run.environmentVariables).data;
+    const selection = { profileId, secretReferenceOverlay, environmentVariables };
     const prepared = await prepareRestrictedRunStartEnvironmentV1(selection, profile, async ({ ref, revision }) => {
       const parsed = parseSavedSecretRefV1(ref);
       if (parsed.kind !== 'shared_resource') return { reason: 'not_shareable' };

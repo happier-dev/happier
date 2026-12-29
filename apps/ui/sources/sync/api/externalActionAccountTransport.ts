@@ -91,11 +91,11 @@ import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requ
 import { readHttpRequestHeaderRevisions, type RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
 import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
-import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { deriveExecutionRunIdFromActionRequestId, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { openRunStartChoicesReceiptV1, sealRunStartChoicesReceiptV1,
+import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { openRunStartChoicesReceiptV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
     type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readWorkflowStartRunIdV1, requiresWorkflowRunBirthV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -113,7 +113,6 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
-import { deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -171,7 +170,7 @@ import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, 
     type MachineSetupOpaquePresetSourceV1, type MachineSetupRequesterPresetV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { prepareRequesterAccountCredentials, resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
-import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
+import { readRequesterReviewerRoleRefusalV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -2015,7 +2014,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || (plainRecapMove || plainScopedReview) && root.restrictedTarget !== true
             || Boolean(root.restrictedReviewStartCodec) !== encryptedReviewStart
             || (reviewRun !== null && reviewRun.kind !== 'follow_up' || !scopedDetachedRun && (resumeReceipt
-                || foreignGuest && custody.accountMode === 'e2ee' && startsSessionRunOnPersonsAccountV1(binding.actionId, input)))
+                || foreignGuest && custody.accountMode === 'e2ee' && isAttachedExecutionRunStartV1(binding.actionId, input)))
                 && !startsEncryptedForeignRunV1(root)
             || encryptedRestrictedSpawn && !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, params.restrictedSpawnBeforeActionSelection)) {
             return failure('admission_unavailable');
@@ -2056,17 +2055,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
         let reviewRunner: Pick<Parameters<typeof sealManagedControllerActionCodecV1>[0], 'reviewRoles' | 'runSignIns'> | undefined;
         let roundRoles: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRoles'];
-        const sealReviewerChoice = (contentRoot: Uint8Array, reviewer: ReviewEngineReviewerSelectionV1) =>
-            sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: deriveExecutionRunIdFromActionRequestId(root.requestId) },
-                [{ reviewer }], getRandomBytes);
         const readReviewerRoles = async () => {
             const roles = await readUiRequesterRoles(account, params.signal, 'reviewer');
-            const [leftOut] = roles.leftOut;
-            if (leftOut) throw createActionExecuteFailureError(createRoleLeftOutFailureV1(leftOut));
-            if (roles.changes.status !== 'ready' || roles.own.status !== 'ready') {
-                throw createActionExecuteFailureError({ ...failure('account_role_overrides_unavailable'), effectAttempted: false,
-                    details: { reason: 'source-unavailable' } });
-            }
+            const refusal = readRequesterReviewerRoleRefusalV1(roles);
+            if (refusal) throw createActionExecuteFailureError(refusal);
             return roles;
         };
         let workflowRunBirth: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunBirth'];
@@ -2142,7 +2134,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
                         if (!runSignIns) return { ...failure('requester_account_material_unavailable'), effectAttempted: false };
                         roundRoles = await readReviewerRoles();
-                        runSignIns = { ...runSignIns, reviewChoicesReceipt: sealReviewerChoice(contentRoot, reviewer) };
+                        runSignIns = { ...runSignIns, reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, reviewer, getRandomBytes) };
                     } else if (!runTeamSelection) {
                         const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                         runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
@@ -2217,7 +2209,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
                         if (reviewSignIns) {
                             reviewRunner = { runSignIns: { ...reviewSignIns.signIns,
-                                reviewChoicesReceipt: sealReviewerChoice(contentRoot, reviewSignIns.reviewer) },
+                                reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, reviewSignIns.reviewer, getRandomBytes) },
                                 reviewRoles: await readReviewerRoles() };
                         }
                     }
@@ -2229,14 +2221,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     requesterRawSettings ??= (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw;
                     requesterSettings ??= settingsParse(requesterRawSettings);
                     const birth = {
-                        runDataKey: encodeBase64(dataKey),
-                        dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
-                            purpose: 'workflow-run', contentRoot, dataKey, randomBytes: getRandomBytes,
-                        })),
+                        ...createWorkflowRunBirthKeysV1({ contentRoot, dataKey, homeId: root.serverIdentityId,
+                            runId: confirmedInput.runId, randomBytes: getRandomBytes }),
                         launchFacts: encryptedRestrictedWorkflow ? projectArmedWorkflowLaunchFactsV1(requesterSettings)
                             : projectWorkflowMaterializationLaunchFacts(requesterSettings),
-                        questionKey: encodeBase64(deriveWorkflowRunQuestionKeyV1(contentRoot,
-                            { homeId: root.serverIdentityId, runId: confirmedInput.runId })),
                     };
                     workflowRunBirth = birth;
                     // A direct Workflow also brings the person's saved sources and selected launch facts.
@@ -3234,6 +3222,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         && !(target.kind === 'session' && isRetainedSessionTranscriptActionIdV1(params.actionId))
         && !(custody.accessClass === 'restricted' && isSessionShellTargetV1(params.actionId, target))
         && !bringsPersonSignInToFullMachineV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
+            accountEncryptionMode: isAttachedExecutionRunStartV1(params.actionId, params.input)
+                ? (workflowMode ??= await account.resolveAccountMode(params.signal)) : undefined,
             credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface })) {
         return refuseActionOnSessionWithoutRequesterSignInV1();
     }

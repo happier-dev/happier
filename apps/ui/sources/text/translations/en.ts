@@ -1,3 +1,4 @@
+import { EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
@@ -11026,7 +11027,7 @@ const enSession = {
       connected_account_purpose_catalog_unavailable: "Default Connected Accounts are temporarily unavailable. Retry starting the session.",
       connected_services_default_settings_invalid: "Default Connected Account settings are invalid. Review Connected Accounts, then retry starting the session.",
       permission_denied: "Access to this operation is not allowed. Check your permissions.",
-      admission_unavailable: "The request could not be authorized. Check access before retrying.",
+      admission_unavailable: EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE,
       machine_revoked_or_replaced: "This Machine was removed or replaced. Choose another Machine, then try again.",
       installation_mismatch: "Happier on this Machine was reinstalled after you picked it. Pick the Machine again, then try again.",
       setup_manage_required: "Setting up this Machine needs Manage access. Ask its owner for Manage access, then try again.",

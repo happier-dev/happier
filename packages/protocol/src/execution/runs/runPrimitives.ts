@@ -82,6 +82,10 @@ export function readBackgroundRunAgentTargetV1(input: unknown): Readonly<{ key: 
   return key && target?.kind === 'agent' ? { key, target } : null;
 }
 
+export function isAttachedExecutionRunStartV1(actionId: string, input: unknown): boolean {
+  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && typeof readRecord(input).sessionId === 'string';
+}
+
 /**
  * This start inside a Session uses something from the person's Account: an account it names, their default one, or an
  * Agent they set up themselves, a Preset they selected, or a Saved Secret they picked.
@@ -89,7 +93,7 @@ export function readBackgroundRunAgentTargetV1(input: unknown): Readonly<{ key: 
 export function startsSessionRunOnPersonsAccountV1(actionId: string, input: unknown): boolean {
   const start = readRecord(input);
   const accounts = readRunConnectedServiceSelectionV1(start);
-  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && typeof start.sessionId === 'string'
+  return isAttachedExecutionRunStartV1(actionId, start)
     && (typeof start.launchProfileId === 'string'
       || Object.keys(readRecord(readRecord(start.secretReferenceOverlay).bindings)).length > 0
       || startsRunOnAgentDefaultAccountV1(actionId, input) || readBackgroundRunAgentTargetV1(input)?.target.definitionId !== undefined

@@ -2,7 +2,8 @@ import { deriveRunStartChoicesReceiptKeyV1 } from '../../crypto/keyDerivation.js
 import { decryptSecretStringV1, encryptSecretStringV1 } from '../../crypto/settingsSecretStringsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { RunStartEnvironmentSelectorV1Schema } from '../../workflows/workflowRunSignInsV1.js';
-import { ReviewReviewerChangeV1Schema } from '../../reviews/reviewStart.js';
+import { deriveExecutionRunIdFromActionRequestId } from './runPrimitives.js';
+import { ReviewReviewerChangeV1Schema, type ReviewEngineReviewerSelectionV1 } from '../../reviews/reviewStart.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 const choiceSchema = lazyZodSchema(() => z.strictObject({
@@ -31,6 +32,17 @@ export function sealRunStartChoicesReceiptV1(
   } finally {
     key.fill(0);
   }
+}
+
+export function sealReviewRunnerChoiceV1(
+  contentRoot: Uint8Array,
+  admission: Omit<ReceiptScope, 'runId'> & Readonly<{ requestId: string }>,
+  reviewer: ReviewEngineReviewerSelectionV1,
+  randomBytes: (length: number) => Uint8Array,
+): string {
+  return sealRunStartChoicesReceiptV1(contentRoot,
+    { ...admission, runId: deriveExecutionRunIdFromActionRequestId(admission.requestId) },
+    [{ reviewer }], randomBytes);
 }
 
 export function openRunStartChoicesReceiptV1(

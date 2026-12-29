@@ -2690,6 +2690,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                       return actionFailure(machineAccess.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied');
                     }
                     const effectiveAccessClass = machineAccess.effectiveAccessClass;
+                    const fullAccountCliStart = effectiveAccessClass === 'full' && ordinary
+                      && credentials.credentialProvenance !== 'api_token';
                     await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId,
                       machine: { access: machineAccess, accessClass: effectiveAccessClass },
                       scopedStart: machineAccess.sessionStart === 'scoped',
@@ -2712,13 +2714,16 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                       false, undefined, {
                         disclosure,
                         execute: async ({ input, context: reviewed }) => {
-                          const invocation = projectRequesterInvocation(reviewed);
+                          const pressed = fullAccountCliStart && !reviewed.presentUserApproval
+                            ? bindPresentUserActionConfirmationV1(WORKFLOW_RUN_START_ACTION_ID_V1, input, reviewed)
+                            : reviewed;
+                          const invocation = projectRequesterInvocation(pressed);
                           if (!invocation?.presentUserConfirmation) return actionFailure('approval_context_unavailable');
                           return await consumeMachineApproval(await run(invocation, input, reviewed.signal ?? signal), requestId);
                         },
                       });
                     return await executor.execute(WORKFLOW_RUN_START_ACTION_ID_V1, admittedInput, {
-                      ...requesterContext, requesterReviewRequired: true, runtimeAccountId: accountId,
+                      ...requesterContext, ...(!fullAccountCliStart ? { requesterReviewRequired: true } : {}), runtimeAccountId: accountId,
                     });
                   }
                 }

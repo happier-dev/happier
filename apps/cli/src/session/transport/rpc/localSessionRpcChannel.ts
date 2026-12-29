@@ -961,7 +961,7 @@ export function enableLocalSessionRpcCalls(): void {
   localSessionRpcCallerEnabled = true;
 }
 
-export type LocalSessionRpcRoute = Readonly<{ socket: SocketRpcSocket }>;
+export type LocalSessionRpcRoute = Readonly<{ socket: SocketRpcSocket; hostPid: number }>;
 
 /**
  * The router's local decision for one Session RPC: a published same-user host for this sessionId,
@@ -1014,7 +1014,7 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
       return response.body;
     },
   };
-  return { socket };
+  return { socket, hostPid: descriptor.pid };
 }
 
 // Session host admission. One session host process per daemon runs many daemon-started Sessions;

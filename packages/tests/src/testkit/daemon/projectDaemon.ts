@@ -389,7 +389,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
             compose: Awaited<ReturnType<typeof import('@happier-tests/ui-action-client')['connectUiPersonActionClient']>>['submitSessionMessage'],
             openSession: Awaited<ReturnType<typeof import('@happier-tests/ui-action-client')['connectUiPersonActionClient']>>['openSession']) => Promise<T>,
             options: Readonly<{ presentation?: Readonly<{ action: PluginContributionIdentityV1; machineId: string }>;
-              surface?: 'coreAction'; confirmation?: 'presented' | 'direct' }> = {}): Promise<T> {
+              surface?: 'coreAction' | 'appShell'; confirmation?: 'presented' | 'direct' }> = {}): Promise<T> {
             const { connectUiPersonActionClient, connectUiSignedInActionClient } = await (personActions ?? loadPersonActions());
             const signIn = personSignIn;
             const { presentation } = options;

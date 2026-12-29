@@ -422,7 +422,8 @@ import {
 import { isValidConnectedServiceRunMaterializeToken } from '../connectedServices/runs/capabilityToken';
 import { createExecutionRunConnectedServicesBridge, registerExecutionRunConnectedServicesTarget, type CreateExecutionRunConnectedServicesBridgeDeps } from '../connectedServices/runs/executionRunMaterialization';
 import { createExecutionRunRequesterAccountAccess } from '../connectedServices/runs/requesterAccountContext';
-import { assertLentProviderKey, withLentProvider } from '../providers/lentProvider';
+import { assertLentProviderKey, withLentProvider, withSelectedProvider } from '../providers/lentProvider';
+import { takePendingRunProvider } from '../connectedServices/runs/pendingRunTeamAccount';
 import { createSessionLentConnectedAccountsReader, LentConnectedAccountsRefusedError, openLentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { acknowledgeConnectedServiceLaunchGeneration, resolveConnectedServiceAuthForLaunch } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import { readExecutionRunConnectedServiceGenerationCurrent } from '../connectedServices/runs/executionRunGenerationAdmission';
@@ -14360,7 +14361,8 @@ export async function startDaemonSessionControlRuntime(
   });
   const resolveAttachedProviderAccount = async (sessionId: string, tracked: TrackedSession,
     expectedScopeKey: string, signal: AbortSignal,
-    code: 'provider_authorization_changed' | 'provider_endpoint_unavailable' = 'provider_endpoint_unavailable') => (async () => {
+    code: 'provider_authorization_changed' | 'provider_endpoint_unavailable' = 'provider_endpoint_unavailable',
+    run?: Pick<ExecutionRunProviderLaunchRequest, 'runId' | 'selection'>) => (async () => {
     const requester = await resolveSessionAccountContext(sessionId, undefined, signal);
     const refuse = (reason: RunProviderAuthorizationRefusal, outerCode = code) => reportRunProviderAuthorizationRefusal(
       reason, requester ? 'requester_account' : 'daemon_account', outerCode);
@@ -14377,7 +14379,15 @@ export async function startDaemonSessionControlRuntime(
         throw refuse('request_home_origin_mismatch');
       }
       const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-      const savedSecretOperationContext = requester ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
+      const { selection } = run ?? {};
+      const operation = requester?.bootstrap.savedSecretOperationContext;
+      const broughtProvider = operation?.settingsWithheld && run && selection && 'providerConnectionId' in selection && selection.providerConnectionId
+        ? takePendingRunProvider({ runId: run.runId, sessionId, hostPid: tracked.sessionRunnerPid ?? tracked.pid,
+          requesterAccountId: requestAccountId, agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+          providerConnectionId: selection.providerConnectionId }) : undefined;
+      const savedSecretOperationContext = operation
+        ? broughtProvider ? withSelectedProvider(operation, broughtProvider) : withLentProvider(operation, tracked)
+        : undefined;
       const readSnapshotForAccount = () => savedSecretOperationContext ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
       const readSnapshot = () => {
         const snapshot = readSnapshotForAccount();
@@ -14421,6 +14431,7 @@ export async function startDaemonSessionControlRuntime(
       // Returned closures borrow the exact tracked runtime; PID retirement owns it.
       accountReturned = true;
       return { accountId: requestAccountId, credentials, requester, serverHttpBaseUrl,
+        broughtProvider: broughtProvider !== undefined,
         isCurrent, isCurrentPidOwner, readCurrentnessRefusal, readCheckedAccountSnapshot, refuse,
         managedProviderAccountAuthority: managedProviderAccountAuthorityFor(requester),
         ...(activatePurposeBindings && observeConnectedAccountSourceModels ? { connectedAccountProviderLaunch: {
@@ -14598,9 +14609,9 @@ export async function startDaemonSessionControlRuntime(
     context.signal?.throwIfAborted();
     const account = await traceRunPreparationPhase(request.runId, 'request_account_context', context.signal, () =>
       resolveAttachedProviderAccount(context.sessionId, tracked, request.expectedAccountSettingsScopeKey,
-        shutdownCancellationDomains.daemonWorkSignal, 'provider_authorization_changed'));
+        shutdownCancellationDomains.daemonWorkSignal, 'provider_authorization_changed', request));
     try {
-      if (account.savedSecretOperationContext && request.selection && 'providerConnectionId' in request.selection) {
+      if (!account.broughtProvider && account.savedSecretOperationContext && request.selection && 'providerConnectionId' in request.selection) {
         assertLentProviderKey(account.savedSecretOperationContext, tracked, request.selection.providerConnectionId);
       }
       const readCurrentnessRefusal = async () => readDaemonProviderUnavailable() ?? (await context.isCurrent()

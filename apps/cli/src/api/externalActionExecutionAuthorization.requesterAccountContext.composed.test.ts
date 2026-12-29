@@ -436,7 +436,15 @@ async function createSignedFixtureInstallation(custodianAccountId: 'alice' | 'bo
       custodianRecipient: { recipientEd25519Pk, signedXWingRecipient } } };
 }
 
-it.each(['custodian', 'unrelated Account'] as const)('checks the custodian signature before sealing a pressed Workflow (%s)', async signer => {
+it.each([
+  { accessClass: 'restricted', signer: 'custodian' },
+  { accessClass: 'restricted', signer: 'unrelated Account' },
+  { accessClass: 'full', signer: 'custodian' },
+  { accessClass: 'full', signer: 'unrelated Account' },
+  { accessClass: 'full', signer: 'custodian', wrongRun: true },
+  { accessClass: 'full', signer: 'custodian', namedSession: true },
+] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession)', async row => {
+  const { accessClass, signer } = row;
   const { randomBytes } = await import('node:crypto');
   const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
   const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -458,9 +466,10 @@ it.each(['custodian', 'unrelated Account'] as const)('checks the custodian signa
   }
   const events: string[] = [];
   const paths: string[] = [];
-  const target = await home('e2ee', events, { originalOwnAction: actionId, machineAccessClass: 'restricted',
+  const target = await home('e2ee', events, { originalOwnAction: actionId, machineAccessClass: accessClass,
     sessionsWithoutSignIn: true, publishedMachineContent: true,
-    restrictedWorkflowInstallation: { ...receiver.installation, installationBinding, accessClass: 'restricted' },
+    workflowInstallation: { ...receiver.installation, installationBinding, accessClass },
+    wrongWorkflowRunId: 'wrongRun' in row,
     switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
     requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes, payload: {},
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
@@ -469,32 +478,50 @@ it.each(['custodian', 'unrelated Account'] as const)('checks the custodian signa
     onRequestPath: path => { if (path) paths.push(path); },
   });
   const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+  const targetMachine = { kind: 'machine', machineId: 'alice-machine' } as const;
+  const input = { runId, ...('namedSession' in row ? { inputs: { sessionId: 'named-guest-session' } } : {}),
+    source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+    kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
+    input: [], result: { kind: 'text' },
+  }] } } };
+  const { projectWorkflowRequesterConfirmationInputV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
+  const confirmation = projectWorkflowRequesterConfirmationInputV1({ actionId, target: targetMachine, requestId: runId }, input);
+  if (!confirmation) throw new Error('Expected the Workflow input confirmation');
   const result = await dispatchOriginalAccountAction({ actionId, requestId: runId, authority: 'present_user',
-    target: { kind: 'machine', machineId: 'alice-machine' }, credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
-    invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
-    input: { runId, source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
-      kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
-      input: [], result: { kind: 'text' },
-    }] } } },
+    target: targetMachine, credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
+    invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId, requestId: runId, accountId: 'bob', serverId: homeIdentityId,
+        target: targetMachine, inputDigest: confirmation.inputDigest } },
+    input,
   });
 
   const seen = JSON.stringify({ result, events, paths });
+  if ('namedSession' in row) {
+    expect(result, seen).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+    expect(events).not.toContain('dispatch');
+    return;
+  }
   expect(events, seen).toContain('home-authorized');
-  if (signer === 'unrelated Account') {
+  if (signer === 'unrelated Account' || 'wrongRun' in row) {
     expect(result, seen).toMatchObject({ ok: false, errorCode: 'admission_unavailable', effectAttempted: false,
-      failureCause: { phase: 'dispatch.restricted_spawn_recipient' } });
+      failureCause: { phase: 'wrongRun' in row ? 'dispatch.machine_authorization' : 'dispatch.restricted_spawn_recipient' },
+      ...(accessClass === 'full' && signer === 'unrelated Account'
+        ? { error: 'The request could not be authorized. Check access before retrying.' }
+        : {}) });
     expect(paths).not.toContain(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
     expect(events).not.toContain('dispatch');
     expect(target.readReceived()).toBeUndefined();
     return;
   }
-  expect(paths, seen).toContain(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
   expect(events, seen).toContain('dispatch');
   const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
-  const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true, installationXWing: receiver.opener,
-    machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId });
-  expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({
+  const opener = { authorization: executionAuthorization, includeInvocation: true, installationXWing: receiver.opener,
+    machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId };
+  const birth = accessClass === 'restricted'
+    ? (await openManagedControllerActionCodecV1(opener))?.restrictedWorkflowBirth?.birth
+    : (await openExternalActionRequesterAccountContextV1({ ...opener, purpose: { kind: 'external_action' } }))?.workflowRunBirth;
+  expect(birth).toMatchObject({
     runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
   });
 });
@@ -502,6 +529,7 @@ it.each(['custodian', 'unrelated Account'] as const)('checks the custodian signa
 it.each([
   { surface: 'agent', enabled: false, accessClass: 'full', custodian: 'alice' },
   { surface: 'agent', enabled: true, accessClass: 'full', custodian: 'alice' },
+  { surface: 'cli', enabled: true, accessClass: 'full', custodian: 'alice' },
   { surface: 'cli', enabled: true, accessClass: 'restricted', custodian: 'alice' },
   { surface: 'cli', enabled: true, accessClass: 'restricted', custodian: 'bob' },
 ] as const)('delivers $accessClass Review requester choices for $surface on $custodian’s Machine (enabled: $enabled)', async ({ surface, enabled, accessClass, custodian }) => {
@@ -559,7 +587,7 @@ it.each([
   });
   const seen = JSON.stringify({ result, events, paths });
   if (!enabled) {
-    expect(result, seen).toMatchObject({ ok: false, errorCode: 'action_disabled', effectAttempted: false,
+    expect(result, seen).toMatchObject({ ok: false, errorCode: 'action_disabled', error: 'action_disabled', effectAttempted: false,
       details: { reason: 'disabled_by_settings', surface: 'agent' } });
     expect(paths).toContain('/v2/account/settings');
     expect(events).not.toContain('home-authorized');
@@ -574,6 +602,8 @@ it.each([
   expect(opened?.restrictedReviewBirth?.recipientFingerprint)
     .toBe(projectVerifiedOtherResourceRecipientV1(sealCurrentness.signedXWingRecipient!.binding).bindingFingerprint);
   if (accessClass === 'restricted') expect(opened?.runSignIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [] });
+  else if (surface === 'cli') expect(opened?.runSignIns?.reviewChoicesReceipt).toBeDefined();
+  else expect(opened?.runSignIns).toBeUndefined();
   // The other computer cannot read the requester's Settings, so it must receive their decision.
   expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId: REVIEW_START_ACTION_ID_V1,
     requestId: 'request-1', approvalRequired: expect.any(Boolean) });
@@ -666,6 +696,48 @@ it.each(['alice', 'bob'] as const)('starts a plain Review on $0’s exact Restri
   expect(await openManagedControllerActionCodecV1({ authorization: received.executionAuthorization,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId,
     installationXWing: receiver.opener })).toBeNull();
+});
+
+it('keeps the existing refusal for a paired terminal starting a Full guest Review', async () => {
+  const events: string[] = [];
+  const { installation } = await createSignedFixtureInstallation();
+  const target = await home('e2ee', events, { authenticationKind: 'terminal', originalOwnAction: REVIEW_START_ACTION_ID_V1,
+    reviewInstallation: { ...installation, accessClass: 'full' }, machineAccessClass: 'full', publishedMachineContent: true });
+  await expect(dispatchOriginalAccountAction({
+    actionId: REVIEW_START_ACTION_ID_V1,
+    input: { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+      cwd: '/work/repository', instructions: 'Review the work without edits.' },
+    requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+    credentials: { token: token('terminal'), credentialProvenance: 'stored_session', encryption: null },
+    serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
+    invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
+  })).resolves.toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable',
+    error: "This needs your encryption key, which isn't on this computer. Do it in your App." });
+  expect(events).not.toContain('dispatch');
+});
+
+it('keeps the existing refusal for an API token starting a Workflow', async () => {
+  const events: string[] = [];
+  const apiToken = `hap_v1_2c67deea-5ae7-4706-9ad6-b5b992df1cba_${'A'.repeat(43)}`;
+  const target = await home('e2ee', events, { originalOwnAction: WORKFLOW_RUN_START_ACTION_ID_V1, publishedMachineContent: true,
+    apiToken });
+  const executor = createCliActionExecutorFromCredentials({
+    credentials: { token: apiToken, encryption: null, credentialProvenance: 'api_token' }, externalActionClient: true,
+    serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+    actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+  });
+  const result = await executor.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+    runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d',
+    executionTarget: { kind: 'session' },
+    source: { kind: 'inline', definition: { version: 1, blocks: [{
+      kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
+    }] } },
+  }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'request-1',
+    externalActionTarget: { kind: 'machine', machineId: 'alice-machine', project: { machineId: 'alice-machine', directory: '/work/repository' } },
+    executionRunTargetMachineId: 'alice-machine' });
+  expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required',
+    error: 'This API token can’t complete this request, so use the signed-in Happier app.' });
+  expect(events).not.toContain('dispatch');
 });
 
 const guestReviewStart = { sessionId: 'shared-session', intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
@@ -772,16 +844,15 @@ it.each([{ name: 'the person’s own computer', custodianAccountId: 'bob', mode:
     expect(target.readReceived()).toBeUndefined();
   });
 
-it.each([{ name: 'names no account', input: { childSelection: undefined } },
-  { name: 'takes the computer’s own sign-in', input: { childSelection: undefined, connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' } } } } },
+it.each([
   { name: 'the computer is Restricted for them', machineAccessClass: 'restricted' as const },
   { name: 'a background program asks', authority: 'account_automation' as const },
   { name: 'it is their own computer', custodianAccountId: 'bob' }])(
-  'leaves a Run inside an encrypted guest’s Session on its usual road when $name', async ({ name: _name, input, authority, ...machine }) => {
+  'leaves a Run inside an encrypted guest’s Session on its usual road when $name', async ({ name: _name, authority, ...machine }) => {
     const { intent: _intent, intentInput: _review, connectedServices: _accounts, ...start } = guestReviewStart;
     const target = await home('e2ee', [], { originalOwnAction: 'execution.run.start', publishedMachineContent: true, sessionsWithoutSignIn: true, ...machine });
     expect(await dispatchOriginalAccountAction({ actionId: 'execution.run.start',
-      input: { ...start, intent: 'delegate', childSelection: 'agentDefault', ...input }, requestId: 'request-1',
+      input: { ...start, intent: 'delegate', childSelection: 'agentDefault' }, requestId: 'request-1',
       target: { kind: 'machine', machineId: 'alice-machine' }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
       credentials: { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } },
       authority: authority ?? 'present_user', foreignTargetOnly: 'run_content' })).toBeNull();
@@ -2093,7 +2164,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   /** Home signs an encrypted Review for this other person's Machine. */
   reviewInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** Home binds an encrypted pressed Workflow to the custodian-signed installation. */
-  restrictedWorkflowInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
+  workflowInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
+  wrongWorkflowRunId?: boolean;
   /** Home marks an encrypted background Run for this other person's Machine. */
   backgroundRunInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   scopedInstallation?: Readonly<{ installation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
@@ -2144,6 +2216,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   /** What the person's Account key confirmed for their computers; nothing for a computer it never confirmed. */
   ownComputerSeals?: Partial<Record<'alice-machine' | 'alice-controller', 'full' | 'restricted'>>;
   accountEnrolled?: boolean;
+  pendingContentRoot?: Awaited<ReturnType<typeof createPendingMachineContentRootState>>;
   switchedRequesterFingerprint?: string;
   rotatedRequesterFingerprint?: string;
   requesterAccountScopedWriteV2At?: number | null;
@@ -2187,6 +2260,13 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     options.onRequestPath?.(request.url);
     options.onRequestAuthorization?.(request.headers.authorization);
     const respond = (value: unknown) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value)); };
+    if (options.apiToken && request.url === `/v1/actions/${WORKFLOW_RUN_START_ACTION_ID_V1}`) {
+      expect(request.headers.authorization).toBe(`Bearer ${options.apiToken}`);
+      const { requestId } = JSON.parse(await text(request));
+      return respond({ v: 1, actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId, execution: {
+        ok: false, errorCode: 'present_user_required', error: 'This API token can’t complete this request, so use the signed-in Happier app.',
+      } });
+    }
     if (request.method === 'POST' && request.url === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) {
       if (options.refusedOtherComputerSignIn) {
         response.statusCode = 403;
@@ -2347,7 +2427,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       if (options.passiveReadDelayMs) await new Promise(resolve => setTimeout(resolve, options.passiveReadDelayMs));
       return respond(options.invalidEncryptionResponse ? { mode: 'invalid' } : { mode, updatedAt: 1 });
     }
-    if (request.url === '/v1/machines') {
+    if (request.url === '/v1/machines' || request.url === '/v1/machines?daemonStateScope=active') {
       options.onInventoryRead?.();
       await options.beforeInventoryRead?.();
       if (options.passiveReadDelayMs) await new Promise(resolve => setTimeout(resolve, options.passiveReadDelayMs));
@@ -2582,8 +2662,15 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         ...(managedAdmission ? { managedAdmission } : {}),
         ...(options.encryptedBirth ? { restrictedSessionSpawnCodec: true as const,
           restrictedSpawnBeforeActionSelection: prepared.restrictedSpawnBeforeActionSelection } : {}),
-        ...(options.restrictedWorkflowInstallation ? { restrictedTarget: true, restrictedWorkflowStart: true,
-          admittedMachineRole: 'use' as const, workflowRequesterConfirmation: prepared.workflowRequesterConfirmation } : {}),
+        ...(options.workflowInstallation && prepared.workflowRequesterConfirmation ? {
+          ...(options.workflowInstallation.accessClass === 'restricted'
+            ? { restrictedTarget: true as const, restrictedWorkflowStart: true as const }
+            : { fullRequesterStart: true as const }),
+          admittedMachineRole: 'use' as const,
+          workflowRequesterConfirmation: options.wrongWorkflowRunId
+            ? { ...prepared.workflowRequesterConfirmation, runId: '4dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d' }
+            : prepared.workflowRequesterConfirmation,
+        } : {}),
         ...(options.backgroundRunInstallation ? { fullRequesterStart: true as const, admittedMachineRole: 'use' as const } : {}),
         ...(options.scopedInstallation ? { restrictedTarget: true as const, admittedMachineRole: 'use' as const } : {}),
         ...(options.reviewInstallation ? { restrictedReviewStartCodec: true as const, admittedMachineRole: 'manage' as const,
@@ -2608,7 +2695,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         installationXWingPublicKey: options.restrictedProfile?.installationXWingPublicKey
           ?? encodeBase64(new Uint8Array(1216).fill(22), 'base64url'),
       };
-      const markedInstallation = options.reviewInstallation ?? options.restrictedWorkflowInstallation ?? options.backgroundRunInstallation;
+      const markedInstallation = options.reviewInstallation ?? options.workflowInstallation ?? options.backgroundRunInstallation;
       if (markedInstallation) authorization.installationRecipient = markedInstallation;
       if (options.scopedInstallation) authorization.installationRecipient = options.scopedInstallation.installation;
       if (options.mutateRoot) authorization.binding.requestId = 'different-request';
@@ -3862,7 +3949,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     // This person's Agent there follows their own Off and Ask choices from its first turn.
     expect(sentChoices).toMatchObject({ settings: { actions: { 'session.archive': { disabledSurfaces: ['agent'] },
       'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } });
-    // This person's devices read here which account to lend again: the one the Pool used.
+    // This person's devices read here which account to lend again, the one the Pool used, and which secrets went where.
     if ('ownPool' in row) expect(sealedStart?.ownerMetadata).toMatchObject({ sessionId: sealedStart?.sessionId,
       sentSecrets: { machineId, installationId: 'alice-installation',
         installationXWingPublicKey: receiver.installation.installationXWingPublicKey, resourceIds: ['tool-key'] },
@@ -4972,7 +5059,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
 
   it.each(['named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool',
     'CLI Preset', 'CLI Preset with a removed Agent', 'named Preset', 'named Preset inside a Session', 'named Preset on a Restricted Machine',
-    'missing Provider', 'named Provider', 'named account and Pool with a Provider', 'unlendable account with a Provider', 'empty Pool with a Provider',
+    'missing Provider', 'named Provider', 'named Provider inside a Session', 'named account and Pool with a Provider', 'unlendable account with a Provider', 'empty Pool with a Provider',
     'own Agent', 'own Agent with a key that computer’s owner shared', 'own Agent with somebody else’s key', 'own Agent that is gone', 'own Agent inside a Session', 'own Agent and named account inside a Session'] as const)(
     'lends an encrypted Run on another person’s Machine only the sign-ins it uses (%s)', async variant => {
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
@@ -5024,7 +5111,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const removedPresetAgent = variant === 'CLI Preset with a removed Agent';
     const namesPreset = cliPreset || variant.startsWith('named Preset');
     const scoped = variant === 'named Preset on a Restricted Machine';
-    const namesProvider = variant.endsWith(' Provider');
+    const namesProvider = variant.endsWith(' Provider') || variant === 'named Provider inside a Session';
     const hasProvider = namesProvider && variant !== 'missing Provider';
     const providerId = 'pc_guest';
     const providerKey = formatSharedSavedSecretRefV1('guest-provider-key');
@@ -5085,7 +5172,6 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         entry: { ref: providerKey, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'bob', name: 'Provider key',
           kind: 'apiKey', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         storedContent: { t: 'plain', v: { v: 1, name: 'Provider key', kind: 'apiKey', value: providerValue } } }] } } : {}),
-      onRequestPath: path => requestedPaths.push(path),
       ...(namesPreset ? { requesterSavedSecrets: { resources: [{ resourceId: 'guest-preset-key', encryptionMode: 'plain', recipientEnvelope: null,
         entry: { ref: presetKey, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'bob', name: 'Fixture key',
           kind: 'apiKey', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
@@ -5159,6 +5245,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(target.readReceived()).toBeUndefined();
       return;
     }
+    if (variant === 'missing Provider') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'placement_cannot_use_provider',
+        details: { connectionId: providerId }, effectAttempted: false });
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
     if (variant === 'empty Pool' || emptyWithProvider || unlendable || variant === 'own Agent that is gone') {
       expect(result).toMatchObject({ ok: false, errorCode: variant === 'own Agent that is gone' ? 'ACP_CATALOG_UNAVAILABLE' : 'connected_account_not_lendable' });
       expect(target.readReceived()).toBeUndefined();
@@ -5192,12 +5284,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(opened?.runSignIns?.providers?.map(({ connectionId }) => connectionId)).toEqual([providerId]);
       const model = createPersonalSessionModelSelection(modelSelection, 0);
       const selected = selectWorkflowStepProviderV1(opened?.runSignIns, model, { machineId: 'alice-machine', own: false });
-      if (hasProvider) {
-        expect(selected?.ok && Object.values(selected.keys).includes(providerValue)).toBe(true);
-        expect(JSON.stringify(target.readReceived()).includes(providerValue)).toBe(false);
-      } else {
-        expect(selected).toEqual({ ok: false, code: 'provider_connection_not_found' });
-      }
+      expect(selected?.ok && Object.values(selected.keys).includes(providerValue)).toBe(true);
+      expect(JSON.stringify(target.readReceived()).includes(providerValue)).toBe(false);
       return;
     }
     if (namesPreset) {

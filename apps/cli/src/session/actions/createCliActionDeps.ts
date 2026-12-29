@@ -1830,8 +1830,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
         },
       });
       if (wake) return wake;
-      // The requester reviews disclosure. The chosen Machine prepares and admits the Workflow.
-      if (request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && request.context.requesterReviewRequired) {
+      // The chosen Machine prepares and admits the Workflow. The requester reviews disclosure when required.
+      if (request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        && (params.requesterWorkflowStart || request.context.requesterReviewRequired)) {
         const requester = params.requesterWorkflowStart;
         return requester ? { children: [], executeAdmittedAction: requester.execute } : null;
       }

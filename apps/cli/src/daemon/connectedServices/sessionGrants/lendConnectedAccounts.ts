@@ -11,7 +11,7 @@ import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
-import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
@@ -145,6 +145,14 @@ export async function readPlainDetachedStartProviderSignIns(lender: RunLender, a
   const signIns = await lendProviders(lender, readDetachedStartProviderConnectionIdsV1(actionId, input), { kind: 'machine', machineId });
   assertRunProviderPlacementV1(signIns);
   return signIns.providers?.length ? signIns : undefined;
+}
+
+export async function readFullWorkflowRunSignIns(lender: RunLender,
+  needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
+  const { signIns } = await readSignIns(lender, needs, { kind: 'machine', machineId });
+  const own = await prepareRunOwnAgentsV1(needs.startAgentTargets.values(), { required: true, ...createRequesterAgentReads(lender) });
+  if (!own.ok) throw createActionExecuteFailureError(own);
+  return withRunOwnAgentsV1(signIns, own.ownAgents);
 }
 
 /** What one background Run on another person's Machine needs: the account it names or this person's default for its Agent, and that Agent when it is their own. */

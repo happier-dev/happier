@@ -125,6 +125,22 @@ it('joins the friendly Workflow retry operand to its canonical invocation', () =
     .toMatchObject({ ok: true, input: { ...base, input } });
 });
 
+it('assigns a fresh Workflow Run id when omitted and preserves an explicit retry id', () => {
+  const path = ['workflow', 'run', 'start'];
+  const base = { source: { kind: 'inline', definition: { version: 1, blocks: [{
+    kind: 'step', id: 'check', document: { text: 'Check the work.', references: [], attachments: [] },
+  }] } }, executionTarget: { kind: 'session' } };
+  const first = compose(path, json(base));
+  const second = compose(path, json(base));
+  const uuid = expect.stringMatching(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
+  expect(first).toMatchObject({ ok: true, input: { ...base, runId: uuid } });
+  expect(second).toMatchObject({ ok: true, input: { ...base, runId: uuid } });
+  if (!first.ok || !second.ok) throw new Error('Workflow input did not compose');
+  expect(second.input).not.toEqual(first.input);
+  const runId = '12345678-4321-4123-a123-123456789012';
+  expect(compose(path, json({ ...base, runId }))).toMatchObject({ ok: true, input: { ...base, runId } });
+});
+
 it('keeps canonical Follow rules when a friendly policy is also supplied', () => {
   const managerPolicy = { preset: 'quiet' };
   const composed = compose(['follow', 'preferences', 'set'], ['--manager-policy-json', JSON.stringify(managerPolicy),

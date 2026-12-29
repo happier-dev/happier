@@ -34,12 +34,13 @@ import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import type { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { describeExecutionRunTransportNextStep, startsRunOnAgentDefaultAccountV1, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { describeExecutionRunTransportNextStep, isAttachedExecutionRunStartV1, startsRunOnAgentDefaultAccountV1, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunStartRequest } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { isSessionMachineNotSharedV1, readSessionAccessProjectionRoleV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { readBackgroundRunAccountsV1, selectRunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { createPersonalSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { describeWorkflowStepProviderRefusalV1, readBackgroundRunAccountsV1, selectRunStartEnvironmentV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExecutionRunMachineAdmissionFailure, readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { describeExecutionRunProtocolV2 } from './preflight';
@@ -47,7 +48,7 @@ import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErro
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { buildExecutionRunCallOptions } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent, CliOriginalAccountMachineActionDispatch } from './machineTransport';
 
@@ -306,6 +307,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       && (isHomeAdmittedPresentUserHostInvocation(runtime, actionId) || isTypedTerminalCommand(runtime, actionId));
   };
 
+  const isAdmittedGuestRunStart = (opts?: ExecutionRunActionTransportOptions) => {
+    const binding = opts?.externalActionExecutionAuthorization?.binding;
+    const runtime = opts?.runtimeAccountContext;
+    return binding && !binding.restrictedTarget && startsEncryptedForeignRunV1(binding)
+      && runtime && !runtime.actionRequestAttributionV1 && opts?.workDepth === undefined
+      && isHomeAdmittedPresentUserHostInvocation(runtime, EXECUTION_RUN_START_ACTION_ID_V1);
+  };
+
   const readAdmittedResumeContext = (sessionId: string, opts?: ExecutionRunActionTransportOptions) => {
     const binding = opts?.externalActionExecutionAuthorization?.binding;
     return binding && !binding.restrictedTarget && isKeptRunContinuationActionIdV1(binding.actionId)
@@ -326,13 +335,15 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ? readAdmittedResumeContext(sessionId, opts) : {
         ...projectExecutionRunContext(opts),
         ...((method === SESSION_RPC_METHODS.EXECUTION_RUN_START || waitsForAdmittedStart)
-          && binding && isPersonRunRequest(EXECUTION_RUN_START_ACTION_ID_V1, opts)
+          && binding && isAdmittedGuestRunStart(opts)
           ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId } } : {}),
       };
-    if (!admitted || !resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
-      ...executionRunAuthorityCeiling(opts), localActionContext: admitted })) return null;
+    const route = admitted && resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
+      ...executionRunAuthorityCeiling(opts), localActionContext: admitted });
+    if (!route) return null;
     const { SessionRpcTransportUnavailableError } = await import('@/session/services/resolveSessionTransportContext');
     return { token: params.token, sessionId, mode: 'deferred' as const,
+      hostPid: route.hostPid,
       resolveEncryption: async () => { throw new SessionRpcTransportUnavailableError(code); },
       ...executionRunAuthorityCeiling(opts), localActionContext: { ...admitted, bypassApprovals: true },
       ...(opts?.signal ? { signal: opts.signal } : {}) };
@@ -347,7 +358,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
 
   /** The guest's own Session process gets only what this admitted request brought. */
   const withRequesterRunStartHandover = async <T>(sessionId: string, opts: ExecutionRunActionTransportOptions | undefined,
-    run: () => Promise<T>, start?: ExecutionRunStartRequest, resume?: true): Promise<T> => {
+    run: () => Promise<T>, start?: ExecutionRunStartRequest, resume?: true, hostPid?: number): Promise<T> => {
     const requester = readRequesterAccountActionTransportContext(opts?.externalActionExecutionAuthorization
       ?? opts?.runtimeAccountContext?.externalActionExecutionAuthorization);
     if (!requester) return await run();
@@ -360,6 +371,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         profileId: start.launchProfileId, secretReferenceOverlay: start.secretReferenceOverlay,
       })
       : canLend && resume && readAdmittedResumeContext(sessionId, opts) && Array.isArray(environments) && environments.length === 1 ? environments[0] : undefined;
+    const model = hostPid && canLend && start?.modelSelection && isAdmittedGuestRunStart(opts)
+      ? createPersonalSessionModelSelection(start.modelSelection, 0) : undefined;
+    const namedProvider = model && selectWorkflowStepProviderV1(requester.runSignIns, model, { machineId: binding.machineId, own: false });
+    if (namedProvider?.ok === false) throw createActionExecuteFailureError({
+      ok: false, errorCode: namedProvider.code, error: describeWorkflowStepProviderRefusalV1(namedProvider),
+      details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
+    });
     const target = opts?.externalActionTarget;
     const machineTargetedHere = target?.kind === 'machine' && target.machineId === binding.machineId
       && binding.machineId === params.machineActionDirectTargetTransport?.machineId
@@ -368,10 +386,19 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       && (machineTargetedHere || isAdmittedForSessionHere(sessionId, opts)) && isPersonRunRequest(EXECUTION_RUN_START_ACTION_ID_V1, opts)
       ? requester.runSignIns?.teamConnectedAccount : undefined;
     const expiresAt = binding.requesterRunTeamCredential?.expiresAt;
-    const startRun = teamConnectedAccount && expiresAt !== undefined && opts?.actionRequestId
+    const startWithTeamAccount = teamConnectedAccount && expiresAt !== undefined && opts?.actionRequestId
       ? async () => (await import('@/daemon/connectedServices/runs/pendingRunTeamAccount')).withPendingRunTeamAccount({
         requestId: opts.actionRequestId!, requesterAccountId: binding.accountId, expiresAt, account: teamConnectedAccount }, run)
       : run;
+    const startRun = namedProvider?.ok && model && hostPid
+      ? async () => {
+        const { withPendingRunProvider } = await import('@/daemon/connectedServices/runs/pendingRunTeamAccount');
+        const { withRunProviderCredentials } = await import('@/daemon/workflows/heldWorkflowStepSession');
+        return await withPendingRunProvider({ requestId: binding.requestId, sessionId, hostPid,
+          requesterAccountId: binding.accountId, agentTargetKey: model.ref.agentTargetKey, modelId: model.ref.modelId,
+          provider: withRunProviderCredentials(namedProvider) }, startWithTeamAccount);
+      }
+      : startWithTeamAccount;
     if (!requester.reviewRunKey && !startEnvironment) return await startRun();
     if (!params.serverId || !opts?.actionRequestId) throw new Error('requester_session_custody_unavailable');
     const { withRunStartHandoverForSession } = await import('@/daemon/sessionEncryption/reviewRunKeyHandover');
@@ -403,7 +430,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const review = readReviewRunRequestV1(actionId, input);
     const carriesReview = review?.kind === 'follow_up' ? takeNamedReviewV1(actionId, input).reviewDiscussionId : review;
     if (!context || !machineId || machineId === params.machineActionDirectTargetTransport?.machineId
-      || !carriesReview && !startsSessionRunOnPersonsAccountV1(actionId, input)) return null;
+      || !carriesReview && !startsSessionRunOnPersonsAccountV1(actionId, input)
+        && !(isAttachedExecutionRunStartV1(actionId, input) && context.surface === 'cli' && isPresentUserHostInvocation(context))) return null;
     const sent = await host.dispatchOriginalAccountMachineAction({ actionId, machineId, input, context,
       foreignTargetOnly: 'run_content', ...(opts?.signal ? { signal: opts.signal } : {}) });
     if (!sent) return null;
@@ -881,7 +909,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         if (ownProcess) {
           const { startExecutionRun } = await import("@/session/services/executionRuns");
           return await withRequesterRunStartHandover(sessionId, opts, () => startExecutionRun({ ...ownProcess,
-            request: withoutInheritedProfile(withSignInsBroughtAlong(sessionId, request, opts), opts) }), request);
+            request: withoutInheritedProfile(withSignInsBroughtAlong(sessionId, request, opts), opts) }), request, undefined, ownProcess.hostPid);
         }
         return {
           ...refuseWithoutTransport(transport.code, sessionId, opts),
@@ -897,15 +925,16 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return { ok: false, code: refusal.errorCode, message: refusal.error,
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
       }
-      const sendWithItsContent = () => sendRunWithItsContent('execution.run.start', machineId, transport.sessionId, request, opts);
-      const review = request.intent === 'review' ? await sendWithItsContent() : null;
-      if (review) return review.result;
       if (localActionContext && machineId !== params.machineActionDirectTargetTransport?.machineId) {
         return unavailable('direct_machine_mismatch');
       }
       const admittedMachineId = normalizeStringValue(opts?.exactMachineId);
       if (admittedMachineId && machineId !== admittedMachineId) {
         return unavailable('admitted_machine_mismatch');
+      }
+      if (request.intent === 'review' || !usesSessionSelection && transport.rawSession.active === true) {
+        const signed = await sendRunWithItsContent('execution.run.start', machineId, transport.sessionId, request, opts);
+        if (signed) return signed.result;
       }
       const resumed = await resumeInactiveSessionTransport({
         transport,
@@ -937,8 +966,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       }
       // The account goes to the running Session, so a stopped one was started again first.
       if (!usesSessionSelection) {
-        const withAccount = request.intent === 'review' ? null : await sendWithItsContent();
-        if (withAccount) return withAccount.result;
+        if (request.intent !== 'review' && transport.rawSession.active !== true) {
+          const signed = await sendRunWithItsContent('execution.run.start', machineId, transport.sessionId, request, opts);
+          if (signed) return signed.result;
+        }
         request = withSignInsBroughtAlong(transport.sessionId, request, opts);
       }
       const { startExecutionRun } = await import("@/session/services/executionRuns");

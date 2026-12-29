@@ -5,7 +5,8 @@ import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1,
   type AvailableE2eeAutomationAccountEncryptionV1, type AutomationAccountCurrentnessWitnessV1, type ValidatedAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
 import { resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
-import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { deriveWorkflowRunQuestionKeyV1 } from '../crypto/keyDerivation.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { accountDataKeyPredecessorsV1, createAccountDataKeyRootOpenerV1 } from '../crypto/accountDataKeyReadV1.js';
@@ -16,6 +17,22 @@ import type { WorkflowReplaySourceKeyV1, WorkflowRunBirthV1 } from '../sessions/
 import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
 import type { AccountScopedCryptoMaterialSnapshotV1, ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
 import { createRecoverySelectedResealHistoryReader } from '../auth/recoveryHistoryV1.js';
+
+/** The receiving computer gets one Run's keys. Only its requester can reopen the Account envelope. */
+export function createWorkflowRunBirthKeysV1(input: Readonly<{
+  contentRoot: Uint8Array;
+  dataKey: Uint8Array;
+  homeId: string;
+  runId: string;
+  randomBytes: (length: number) => Uint8Array;
+}>): Pick<WorkflowRunBirthV1, 'runDataKey' | 'dataEncryptionKey' | 'questionKey'> {
+  const { contentRoot, dataKey, homeId, runId, randomBytes } = input;
+  return {
+    runDataKey: encodeBase64(dataKey),
+    dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run', contentRoot, dataKey, randomBytes })),
+    questionKey: encodeBase64(deriveWorkflowRunQuestionKeyV1(contentRoot, { homeId, runId })),
+  };
+}
 
 /** Reader material has no Account cursor and cannot authorize execution or sealing. */
 export type WorkflowRunReadEncryptionV1 =

@@ -7,6 +7,8 @@ import { expect, it, onTestFinished } from 'vitest';
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
@@ -23,8 +25,8 @@ const first = { id: 'guest_first', key: 'pi-fixture-guest-first', reply: 'Reply 
 const next = { id: 'guest_next', key: 'pi-fixture-guest-next', reply: 'Reply from the next guest Provider' };
 const machineKey = 'pi-fixture-machine-sign-in';
 
-it('keeps the guest Pi conversation when the next message uses their other Provider', async () => {
-  const testDir = createRunDirs({ runLabel: 'pi-guest-next-message' }).testDir('switch');
+it.each(['plain', 'e2ee'] as const)('uses the guest’s own Providers in a shared Pi Session (%s)', async mode => {
+  const testDir = createRunDirs({ runLabel: 'pi-guest-next-message' }).testDir(mode);
   const machineHome = join(testDir, 'machine-pi');
   const machineAuth = JSON.stringify({ openai: { type: 'api_key', key: machineKey } });
   await mkdir(join(machineHome, 'sessions'), { recursive: true });
@@ -65,32 +67,44 @@ it('keeps the guest Pi conversation when the next message uses their other Provi
     serverEnv: {
       HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
     },
   });
   onTestFinished(() => fixture.stop());
   onTestFinished(installPersonFirstUseAnswerBoundary());
-  const owner = await fixture.createAccount('owner', { encryptionMode: 'plain' });
-  const guest = await fixture.createAccount('guest', { encryptionMode: 'plain' });
-  const settle = async (result: ReturnType<typeof guest.executeAsPerson>) => {
+  const enrolledOwner = await fixture.createAccount('home-owner');
+  const settle = async (result: ReturnType<typeof enrolledOwner.executeAsPerson>) => {
     const settled = await result;
     if (!settled.ok) throw new Error(JSON.stringify(settled));
     return settled.result;
   };
 
-  await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await settle(owner.executeAsPerson('teams.create', {
-    v: 1, name: 'Shared computer', initialOwnerAccountId: await fetchAccountId(fixture.server.baseUrl, owner.auth.token),
+  await fixture.claimHomeOwner(enrolledOwner);
+  if (mode === 'plain') {
+    const home = HomeGovernanceProjectionV1Schema.parse(await settle(enrolledOwner.executeAsPerson('home.governance.get', {})));
+    await settle(enrolledOwner.executeAsPerson('home.policy.set', {
+      expectedRevision: home.policy.revision, confirmWidening: true,
+      authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' },
+    }));
+  }
+  const owner = mode === 'e2ee' ? enrolledOwner : await fixture.createAccount('owner', { encryptionMode: mode });
+  const guest = await fixture.createAccount('guest', { encryptionMode: mode });
+  const team = TeamSummaryV1Schema.parse(await settle(enrolledOwner.executeAsPerson('teams.create', {
+    v: 1, name: 'Shared computer', initialOwnerAccountId: await fetchAccountId(fixture.server.baseUrl, enrolledOwner.auth.token),
     requestKey: randomUUID(),
   })));
   const guestId = await fetchAccountId(fixture.server.baseUrl, guest.auth.token);
-  await settle(owner.executeAsPerson('teams.members.add', {
-    v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing',
-  }));
+  for (const accountId of mode === 'plain'
+    ? [guestId, await fetchAccountId(fixture.server.baseUrl, owner.auth.token)] : [guestId]) {
+    await settle(enrolledOwner.executeAsPerson('teams.members.add', {
+      v: 1, teamId: team.id, accountId, role: 'member', historyAccess: 'all_existing',
+    }));
+  }
   const machine = await fixture.enrollDaemon(owner, { workspaceDir: testDir, env: { PI_CODING_AGENT_DIR: machineHome } });
   await settle(owner.executeAsPerson('machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: guestId },
   }));
+  if (mode === 'e2ee') await settle(owner.executeAsPerson('machines.access.prepareKeys', machine.target));
+  const cli = await guest.actionsFromAccountCli();
 
   await guest.withPersonActionClient(async execute => {
     async function addProvider(provider: typeof first) {
@@ -120,6 +134,35 @@ it('keeps the guest Pi conversation when the next message uses their other Provi
       }))));
     if (started.type !== 'success') throw new Error(`Pi launch failed: ${JSON.stringify(started)}`);
     const { sessionId } = started;
+    async function startRuns() {
+      const failures: unknown[] = [];
+      for (const [surface, press] of [['App', execute], ['CLI', cli.execute]] as const) {
+        for (const [selection, named] of [['Session selection', undefined], ['named Provider', replacement]] as const) {
+          try {
+            const marker = `${surface} ${selection} ${randomUUID()}`;
+            const result = await press('execution.run.start', {
+              sessionId, intent: 'delegate', backendTarget: agentTarget, instructions: marker,
+              permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+              ...(named ? { modelSelection: { agentTargetKey, providerConnectionId: named.providerConnectionId, modelId: named.modelId } } : {}),
+            }, { defaultSessionId: sessionId, executionRunTargetMachineId: machine.target.machineId });
+            if (!result.ok) throw new Error(`${surface} ${selection}: ${result.errorCode}`);
+            const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+            const observed = () => requests.find(({ messages }) => JSON.stringify(messages).includes(marker));
+            await waitFor(() => Boolean(observed()), { timeoutMs: 45_000, context: `Pi receives the ${surface} ${selection} Run` })
+              .catch(async (error: unknown) => {
+                const read = await execute('execution.run.get', { sessionId, runId });
+                const run = read.ok ? ExecutionRunGetResponseSchema.parse(read.result).run : undefined;
+                throw new Error(`${surface} ${selection}: status=${run?.status ?? 'unavailable'} code=${run?.error?.code ?? (read.ok ? 'none' : read.errorCode)}`, { cause: error });
+              });
+            expect(observed()).toMatchObject({ model: named?.modelId ?? initial.modelId, credential: 'selected-guest' });
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+      }
+      if (failures.length) throw new AggregateError(failures, 'Pi guest Run starts');
+    }
+    if (mode === 'e2ee') return await startRuns();
     async function runnerPid() {
       const listed = await daemonControlPostJson<{ children?: { happySessionId: string; pid: number }[] }>({
         port: machine.daemon.state.httpPort, controlToken: machine.daemon.state.controlToken, path: '/list',

@@ -186,8 +186,8 @@ export type WorkflowSignInNeeds = Readonly<{
 export function readBackgroundRunSignInNeedsV1(input: unknown): WorkflowSignInNeeds {
   const { sessionId, modelSelection } = readRecord(input);
   const choice = readRunConnectedServiceSelectionV1(input);
-  const model = sessionId ? null : PersonalSessionModelRefSchema.safeParse(modelSelection);
-  const provider = model?.success ? readSessionModelRefProviderConnectionId(model.data) : null;
+  const model = PersonalSessionModelRefSchema.safeParse(modelSelection);
+  const provider = model.success ? readSessionModelRefProviderConnectionId(model.data) : null;
   const providerConnectionIds = new Set(provider ? [provider] : []);
   const defaultServiceIds = choice.ok ? choice.defaultServiceIds : [];
   const wantsAllDefaults = choice.ok && choice.bindings === undefined && !provider

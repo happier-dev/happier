@@ -318,6 +318,7 @@ type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' |
   /** The Discussion key this Session's daemon left for exactly this Review request. */
   heldReviewRunKey?: HeldReviewRunKey;
   heldStartEnvironment?: RunStartEnvironmentV1;
+  admittedGuestStart?: boolean;
   appliedSessionSelection?: ExecutionRunStartCaller['appliedSessionSelection'];
 }>;
 const personRunStarterAccountId = Symbol('personRunStarterAccountId');
@@ -989,7 +990,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           instructions: runStartRequest.instructions?.trim() ? runStartRequest.instructions : normalizedReviewIntentInput.instructions,
         } : {}),
         ...readRunRequestAuthority(requestedBy, caller, actionOptions?.causalPermissionAuthority),
-        ...(actionOptions?.actionRequestId && (workflowStep || hasStartEnvironmentReceipt)
+        ...(actionOptions?.actionRequestId && (workflowStep || hasStartEnvironmentReceipt || invocation?.admittedGuestStart)
           ? { actionRequestId: actionOptions.actionRequestId,
               ...(workflowStep && typeof fanoutIndex === 'number' ? { fanoutIndex } : {}) }
           : {}),
@@ -1823,14 +1824,18 @@ export function createExecutionRunRpcActionExecutor(
   const defaultExecutor = createActionExecutor(deps);
   return {
     execute: async (actionId, input, callerContext) => {
-      // Decided once, before any Account read: a guest's Session has no sign-in here to start Runs with.
-      if (params.context.guestSession
+      const host = params.context;
+      const starter = callerContext?.admittedSessionRunStarter;
+      // Only the daemon's private Session call carries the admitted guest's start.
+      const admittedGuestStart = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && callerContext?.bypassApprovals === true
+        && !callerContext.agentAuthoredContent && (!callerContext.actionCaller || callerContext.actionCaller.kind === 'host')
+        && starter && !starter.useSessionSelection && starter.sessionId === host.sessionId && starter.accountId === host.runtimeAccountId
+        && resolveExecutionRunScope(input, { ...callerContext, defaultSessionId: starter.sessionId }) === starter.sessionId;
+      if (host.guestSession && !admittedGuestStart
         && (isAgentStartActionV1(actionId) || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1)) {
         return { ...refuseActionOnSessionWithoutRequesterSignInV1(), details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
       }
       let appliedSessionSelection: RunInvocation['appliedSessionSelection'];
-      const host = params.context;
-      const starter = callerContext?.admittedSessionRunStarter;
       if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && callerContext && starter?.useSessionSelection) {
         const sessionId = host.sessionId;
         if (!sessionId || starter.sessionId !== sessionId
@@ -1927,7 +1932,7 @@ export function createExecutionRunRpcActionExecutor(
       const admittedLocalStart = handoverCaller?.bypassApprovals === true
         && isPresentUserHostInvocation({ ...handoverCaller, authority: 'present_user' });
       if (params.context.sessionId !== null && handoverCaller?.actionRequestId && !handoverCaller.agentAuthoredContent
-        && (admittedLocalStart || isPresentUserHostInvocation(handoverCaller) || isHomeAdmittedPresentUserHostInvocation(handoverCaller, actionId))
+        && (admittedGuestStart || admittedLocalStart || isPresentUserHostInvocation(handoverCaller) || isHomeAdmittedPresentUserHostInvocation(handoverCaller, actionId))
         && (actionId === EXECUTION_RUN_START_ACTION_ID_V1 || resumesKeptRun || readReviewRunRequestV1(actionId, request))) {
         const handover = await takeRunStartHandoverForSession(handoverCaller.actionRequestId);
         heldReviewRunKey = handover?.review;
@@ -2011,7 +2016,9 @@ export function createExecutionRunRpcActionExecutor(
       // The settings just read, or the protected snapshot, supply Action governance and native launch.
       let context: RpcActionExecutorContext & RunInvocationContext = skipsRunSettings
         ? callerContext ?? {}
-        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, appliedSessionSelection });
+        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, {
+          protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, appliedSessionSelection, admittedGuestStart,
+        });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
       if (await deps.isActionEnabled?.(actionId, context ?? {}) === false) return await executor.execute(actionId, input, context);

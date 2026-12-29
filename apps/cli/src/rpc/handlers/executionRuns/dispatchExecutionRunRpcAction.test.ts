@@ -256,6 +256,35 @@ function createAgentExecutionRunStartExecutor(
 }
 
 describe('execution-run RPC Action settings provider', () => {
+  it.each(['admitted', 'bare RPC', 'wrong Session', 'wrong Account'] as const)(
+    'starts a guest’s Run only within the exact Session and Account admitted by the daemon (%s)', async (variant) => {
+      const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+        runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1,
+      }));
+      const executor = createExecutionRunRpcActionExecutor({
+        manager: createExecutionRunBridgeWithRun({ start }),
+        context: { sessionId: 'sess_1', cwd: '/workspace', guestSession: true, runtimeAccountId: 'guest' },
+        policy: resolveExecutionRunPolicy(),
+        isExecutionRunsEnabled: () => true,
+      });
+      const result = await executor.execute('execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, {
+        surface: 'rpc', authority: 'account_automation',
+        ...(variant !== 'bare RPC' ? { bypassApprovals: true, admittedSessionRunStarter: {
+          sessionId: variant === 'wrong Session' ? 'sess_2' : 'sess_1',
+          accountId: variant === 'wrong Account' ? 'other' : 'guest',
+        } } : {}),
+      });
+      if (variant === 'admitted') {
+        expect(result).toMatchObject({ ok: true, result: { runId: 'run_started' } });
+        expect(start.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'sess_1', personStarterAccountId: 'guest' });
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable',
+          failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
+        expect(start).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('checks a running guest Run without needing its launch settings', async () => {
     const executor = createExecutionRunRpcActionExecutor({
       manager: createExecutionRunBridgeWithRun({ ensure: async () => ({ ok: true }) }),

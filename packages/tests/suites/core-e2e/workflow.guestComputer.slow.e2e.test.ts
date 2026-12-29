@@ -821,6 +821,91 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
   } finally { database.close(); }
 });
 
+const accountCliGuestJourneys = [
+  { mode: 'plain', journey: 'workflow' }, { mode: 'encrypted', journey: 'workflow' }, { mode: 'plain', journey: 'review' },
+] as const;
+it.each(accountCliGuestJourneys)('starts and reopens a Full guest Workflow and Review ($mode, $journey)', async ({ mode, journey }) => {
+  const { owner, guest, stranger } = people[mode];
+  const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
+  const { ReviewGetResponseV1Schema } = await import('@happier-dev/protocol/reviews/reviewListV1');
+  const { ReviewRoundBindingV1Schema } = await import('@happier-dev/protocol/reviews/reviewRoundBindingV1');
+  const fake = await createIsolatedFakeClaudeControlShim({
+    testDir: join(testDir, `guest-account-cli-${mode}-${journey}`), scenario: 'echo-user-text',
+    captureEnvironmentKeys: [], logFullStdin: true, keepLaunchConfigDir: true,
+  });
+  const machine = await fixture.enrollDaemon(owner, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: fake.executablePath } });
+  const { initGitRepo } = await import('../../src/testkit/uiE2e/gitRepoFixtures');
+  await initGitRepo({ repoDir: machine.workspaceDir });
+  await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: accountIdOf(guest) },
+  });
+  if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  const { machineId } = machine.target;
+  const onMachine = {
+    executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } },
+  } as const;
+  const cli = await guest.actionsFromAccountCli();
+  const read = async (actionId: ActionId, input: unknown, placement?: typeof onMachine) => {
+    const result = await cli.execute(actionId, input, placement);
+    if (!result.ok) throw new Error(`${actionId} refused: ${JSON.stringify(result)}`);
+    return result.result;
+  };
+  const connectedServices = mode === 'encrypted' ? (await connectAccount(guest)).choice : undefined;
+  if (journey === 'workflow') {
+    const marker = `account-cli-${randomUUID()}`;
+    const runId = randomUUID();
+    const workflow = await cli.execute('workflow.run.start', {
+      runId, executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
+        version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+          kind: 'step', id: 'guest', document: document(marker), input: [],
+          execution: { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}) },
+          result: { kind: 'text' },
+        }],
+      } },
+    }, onMachine);
+    expect(workflow, JSON.stringify(workflow)).toMatchObject({ ok: true, result: { run: { id: runId } } });
+    expect(await read('workflow.run.wait', { runId, conditions: ['terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
+    await waitForFakeClaudeUserText(fake.logPath, text => text.includes(marker));
+
+    await machine.restart();
+    expect(WorkflowRunGetResultV1Schema.parse(await read('workflow.run.get', { runId })).run)
+      .toMatchObject({ id: runId, state: 'succeeded' });
+    for (const other of [owner, stranger]) {
+      expect(await other.executeAsPerson('workflow.run.get', { runId })).toMatchObject({ ok: false });
+    }
+    return;
+  }
+
+  const reviewInput = {
+    target: { kind: 'detached' }, cwd: machine.workspaceDir, scope: 'repository',
+    reviewers: [{ kind: 'engine', engineId: 'claude', runnerAgentTarget: agentTarget,
+      ...(connectedServices ? { connectedServices } : {}) }],
+    instructions: 'Review these changes.', reviewCommentAuthorIntent: 'open',
+  };
+  const review = await cli.executeReviewed('review.start', reviewInput, onMachine);
+  expect(review, JSON.stringify(review)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+  if (!review.ok || !review.result || typeof review.result !== 'object' || !('results' in review.result)
+    || !Array.isArray(review.result.results)) throw new Error('Review did not return its detached Run');
+  const entry: unknown = review.result.results[0];
+  if (!entry || typeof entry !== 'object' || !('result' in entry)) throw new Error('Reviewer did not start');
+  expect(ExecutionRunStartResponseSchema.parse(entry.result).runId).toBeTruthy();
+  const { reviewId } = ReviewRoundBindingV1Schema.parse('reviewRound' in review.result ? review.result.reviewRound : undefined);
+  const reviewRead = { reviewId, includeHeaderArtifact: true } as const;
+  const before = ReviewGetResponseV1Schema.parse(await read('review.get', reviewRead));
+  expect(before.review).toMatchObject({ reviewId, sourceKind: 'direct', currentRoundOrdinal: 1 });
+  expect(before.reviewHeader).toMatchObject({ title: expect.any(String) });
+
+  await machine.restart();
+  const after = ReviewGetResponseV1Schema.parse(await read('review.get', reviewRead));
+  expect(after.review).toMatchObject({ reviewId, sourceKind: 'direct', currentRoundOrdinal: 1, startedAt: before.review.startedAt });
+  expect(after.reviewHeader).toEqual(before.reviewHeader);
+  for (const other of [owner, stranger]) {
+    expect(await other.executeAsPerson('review.get', reviewRead)).toMatchObject({ ok: false });
+  }
+}, 600_000);
+
 it('starts and reopens encrypted Reviews on a computer shared with Full access from App and CLI', async () => {
   const { owner, guest, stranger } = people.encrypted;
   const { initGitRepo } = await import('../../src/testkit/uiE2e/gitRepoFixtures');

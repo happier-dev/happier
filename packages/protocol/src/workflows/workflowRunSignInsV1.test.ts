@@ -88,12 +88,12 @@ it('preserves account lending for Runs inside Sessions and Runs on Team Provider
   const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
   const model = { agentTargetKey, modelId: 'model-a' };
   const base = { backendTarget, connectedServices: bindings(work.connected) };
-  for (const input of [
-    { ...base, sessionId: 'session', modelSelection: { ...model, providerConnectionId: 'pc_personal' } },
-    { ...base, teamCredentialModel: { ...model, kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'provider', expectedResourceRevision: 1, deliveryMode: 'brokered' } },
+  for (const { input, providerConnectionIds } of [
+    { input: { ...base, sessionId: 'session', modelSelection: { ...model, providerConnectionId: 'pc_personal' } }, providerConnectionIds: ['pc_personal'] },
+    { input: { ...base, teamCredentialModel: { ...model, kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'provider', expectedResourceRevision: 1, deliveryMode: 'brokered' } }, providerConnectionIds: [] },
   ]) {
     expect(readBackgroundRunSignInNeedsV1(input)).toMatchObject({
-      agentTargets: new Map(), connectedServices: [base.connectedServices], providerConnectionIds: new Set(),
+      agentTargets: new Map(), connectedServices: [base.connectedServices], providerConnectionIds: new Set(providerConnectionIds),
     });
     expect(readBackgroundRunSignInRefusalV1(input, undefined)).toBe('connected_account_not_lendable');
   }

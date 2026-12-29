@@ -22,13 +22,15 @@ import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAG
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
-import { projectArmedWorkflowLaunchFactsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
+import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { projectSessionApprovalProfilePolicyV1 } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
-import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { deriveAccountSigningSeedV2, deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { requiresWorkflowRunBirthV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -46,11 +48,11 @@ import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcr
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readReviewRunRequestV1, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { deriveExecutionRunIdFromActionRequestId, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { openRunStartChoicesReceiptV1, sealRunStartChoicesReceiptV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
+import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { openRunStartChoicesReceiptV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, isFullEncryptedGuestAttachedRunStartV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -63,7 +65,7 @@ import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSche
 import { buildMachineAgentsDetectRequest, MachineAcpInventoryRequestSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { createSessionDataKeyCipher } from './encryption';
 import { mintExternalActionExecutionAuthorization } from './externalActionAuthorizationHttp';
-import { projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { projectRelayedHomeAuthorizationFailure, readSignedHomeAuthorizationHttpError, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { MachineNpmProfileAdmissionResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -1536,22 +1538,46 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
   }, { personStopHeld: input.personStopHeld });
 }
 
-async function readCliRestrictedWorkflowChoices(input: Parameters<typeof readWorkflowRunApprovalProfileIdsV1>[0] & {
+async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunApprovalProfileIdsV1>[0] & {
   machineId: string; custodianAccountId: string; serverHttpBaseUrl: string; credentials: StoredCredentials;
-  accountMode: 'plain' | 'e2ee'; isCurrent(): Promise<boolean>; signal?: AbortSignal;
+  accessClass: 'full' | 'restricted'; accountMode: 'plain' | 'e2ee'; isCurrent(): Promise<boolean>; signal?: AbortSignal;
+  originalLaunchChoices?: NonNullable<ReturnType<typeof openRunStartChoicesReceiptV1>>;
 }) {
   const { machineId, serverHttpBaseUrl, credentials, signal } = input;
-  const { roleIds } = readWorkflowRunSignInNeedsV1(input);
+  const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
+  const requester = createRequesterAgentReads(input);
+  const startEnvironments: RunStartEnvironmentV1[] = [];
+  const launchProfiles = new Map<string, NonNullable<RunStartEnvironmentV1['launchProfile']>>();
+  const launchChoices: RunStartChoiceV1[] = [];
+  if (input.accessClass === 'full') {
+    const selections = input.originalLaunchChoices?.filter(choice => 'selector' in choice)
+      ?? readWorkflowRunLaunchSelectionsV1(input).map(selector => ({ selector, sources: undefined }));
+    for (const { selector, sources } of selections) {
+      const prepared = await requester.prepareRunStartEnvironment({
+        launchProfileId: selector.profileId, secretReferenceOverlay: selector.secretReferenceOverlay,
+        ...('environmentVariables' in selector ? { environmentVariables: selector.environmentVariables } : {}),
+      }, sources);
+      if (!prepared) continue;
+      if (!prepared.ok) throw createActionExecuteFailureError(prepared);
+      const { values, launchProfile } = prepared.environment;
+      const selection = 'environmentVariableNames' in selector ? selector : projectRunStartEnvironmentSelectorV1(selector);
+      launchChoices.push({ selector: selection, sources: prepared.sources });
+      if (launchProfile) launchProfiles.set(launchProfile.id, launchProfile);
+      if (Object.keys(values).length) startEnvironments.push({ selection, values });
+    }
+  }
+  const choices = { ...input, launchProfiles: [...launchProfiles.values()] };
+  const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
   const roles = roleIds.size ? await (async () => {
-    const [{ readCliRequesterRoles }, { createRequesterAgentReads }] = await Promise.all([
-      import('@/session/roles/roleSources'), import('@/session/creation/requesterAgentReads'),
-    ]);
-    const { readOperation } = createRequesterAgentReads(input);
+    const { readCliRequesterRoles } = await import('@/session/roles/roleSources');
+    const { readOperation } = requester;
     return readCliRequesterRoles({ credentials, serverHttpBaseUrl, readOperation, roleIds, signal });
   })() : undefined;
-  const needs = readWorkflowRunSignInNeedsV1({ ...input, roles });
-  const { readRestrictedWorkflowRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
-  const signIns = await readRestrictedWorkflowRunSignIns(input, needs, machineId);
+  const needs = readWorkflowRunSignInNeedsV1({ ...choices, roles });
+  const { readFullWorkflowRunSignIns, readRestrictedWorkflowRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+  const signIns = input.accessClass === 'restricted'
+    ? await readRestrictedWorkflowRunSignIns(input, needs, machineId)
+    : await readFullWorkflowRunSignIns(input, needs, machineId);
   const profileIds = readWorkflowRunApprovalProfileIdsV1(input);
   const [{ readCliSavedApprovalProfile }, { bootstrapAccountSettingsContext }] = await Promise.all([
     import('@/settings/actionsSettingsProvider'), import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
@@ -1563,7 +1589,9 @@ async function readCliRestrictedWorkflowChoices(input: Parameters<typeof readWor
   }));
   if (snapshot.source !== 'network' || !await input.isCurrent()) throw new Error('Requester Workflow settings unavailable');
   return { ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}),
-    launchFacts: projectArmedWorkflowLaunchFactsV1(snapshot.settings),
+    startEnvironments, launchChoices, launchProfiles: choices.launchProfiles,
+    launchFacts: input.accessClass === 'restricted' ? projectArmedWorkflowLaunchFactsV1(snapshot.settings)
+      : projectWorkflowMaterializationLaunchFacts(snapshot.settings),
     approvalProfiles: approvalProfiles.flatMap(row => row ? [projectSessionApprovalProfilePolicyV1(row.profile)] : []) };
 }
 
@@ -1662,6 +1690,10 @@ async function prepareOriginalAccountAction(
   const pressedWorkflow = input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !automationCeiling
     && !input.installedWorkflow && !input.executeOnRequester && input.target.kind === 'machine';
   let requiresMachineProof = pressedWorkflow || cloudLinkedReceiver || input.invocation?.caller.kind === 'plugin'
+    || kind === 'account' && !automationCeiling && !input.invocation?.reviewedParent
+      && input.credentials.credentialProvenance !== 'api_token' && (input.authority ?? input.invocation?.authority) === 'present_user'
+      && (!input.invocation || input.invocation.caller.kind === 'host' && input.invocation.surface === 'cli')
+      && isAttachedExecutionRunStartV1(input.actionId, input.input)
     || requiresOriginalAccountInvocationMachineProofV1(input.actionId) && input.invocation !== undefined
     // The online Delete continues a reviewed CLI action. The ordinary relay drops that exact review.
     || input.actionId === SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1[0] && input.invocation?.presentUserConfirmation !== undefined
@@ -2145,24 +2177,38 @@ async function prepareOriginalAccountAction(
     && installedRead.status === 'fulfilled' && installedRead.value?.accessClass === 'restricted'
     && installedRead.value.access?.sessionStart === 'scoped';
   const encryptedRestrictedWorkflow = restrictedWorkflow && mode.mode === 'e2ee';
-  const restrictedWorkflowRequest = restrictedWorkflow ? WorkflowRunStartRequestV1Schema.safeParse(input.input) : undefined;
-  if (restrictedWorkflowRequest && !restrictedWorkflowRequest.success) return fail('invalid_parameters');
-  const restrictedWorkflowSources = restrictedWorkflowRequest?.success
+  const directAccountCli = !automationCeiling && authentication.data.kind === 'account'
+    && input.credentials.credentialProvenance !== 'api_token' && input.invocation?.caller.kind === 'host'
+    && input.invocation.surface === 'cli' && input.invocation.authority === 'present_user' && !input.invocation.reviewedParent;
+  const fullGuestWorkflow = directAccountCli && pressedWorkflow && foreign && mode.mode === 'e2ee' && !scopedController
+    && !(workflowPlacement?.kind === 'bound' && workflowPlacement.retainedRoot)
+    && installedRead.status === 'fulfilled' && installedRead.value?.accessClass === 'full';
+  const scopedWorkflow = restrictedWorkflow || fullGuestWorkflow;
+  if (fullGuestWorkflow && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
+  const scopedWorkflowRequest = scopedWorkflow ? WorkflowRunStartRequestV1Schema.safeParse(input.input) : undefined;
+  if (scopedWorkflowRequest && !scopedWorkflowRequest.success) return fail('invalid_parameters');
+  const scopedWorkflowSources = scopedWorkflowRequest?.success
     ? await phase('workflow_sources', () => runWithServerHttpBaseUrl(homeUrl, () => {
       const artifacts = createCredentialedAccountArtifactStore(input.credentials);
-      return readWorkflowRunSavedSourcesV1(restrictedWorkflowRequest.data.source,
+      const { source } = scopedWorkflowRequest.data;
+      return readWorkflowRunSavedSourcesV1(fullGuestWorkflow ? readWorkflowRunMaterializationSourceV1(source) : source,
         artifactId => artifacts.read(artifactId, { signal: input.signal }), accountId);
     })) : undefined;
-  let workflowChoices: Awaited<ReturnType<typeof readCliRestrictedWorkflowChoices>> | undefined;
+  let workflowChoices: (Awaited<ReturnType<typeof readCliWorkflowChoices>> & {
+    sessionStartRules?: Awaited<ReturnType<typeof import('@/api/actionAutomations').readCliOwnActionRulesV1>>;
+  }) | undefined;
   let restrictedWorkflowStepActionIds: readonly string[] | undefined;
   let replaySourceKey: NonNullable<Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth']>['replaySourceKey'];
-  if (restrictedWorkflowRequest?.success && machine?.access) {
-    const choices = { request: restrictedWorkflowRequest.data, savedSources: restrictedWorkflowSources ?? [] };
-    const refusal = readRestrictedWorkflowActionRefusalV1({ ...choices, machineId: machine.id });
+  if (scopedWorkflowRequest?.success && machine?.access) {
+    const choices = { request: scopedWorkflowRequest.data, savedSources: scopedWorkflowSources ?? [] };
+    const refusal = restrictedWorkflow && readRestrictedWorkflowActionRefusalV1({ ...choices, machineId: machine.id });
     if (refusal) return refusal;
     try {
       const { source } = choices.request;
       const fullReplay = readWorkflowFullReplayRequestV1(source);
+      let namedSessionIds = fullGuestWorkflow ? readWorkflowRunNamedSessionIdsV1(choices) : [];
+      let choiceRequest = choices.request;
+      let originalLaunchChoices: NonNullable<ReturnType<typeof openRunStartChoicesReceiptV1>> | undefined;
       const replayRunId = readWorkflowStartSourceRunIdV1(source);
       const accountMaterial = mode.mode === 'e2ee' && replayRunId ? createCliAccountScopedCryptoMaterialSnapshot(input.credentials, true) : null;
       if (mode.mode === 'e2ee' && replayRunId && !accountMaterial) return fail('requester_account_material_unavailable');
@@ -2174,13 +2220,38 @@ async function prepareOriginalAccountAction(
           encryption: accountMaterial ? { witness: { mode: 'e2ee' }, material: accountMaterial } : { witness: { mode: 'plain' } },
           signal: input.signal });
         replaySourceKey = replay?.key;
-        if (fullReplay) restrictedWorkflowStepActionIds = replay?.stepActionIds;
+        if (restrictedWorkflow && fullReplay) restrictedWorkflowStepActionIds = replay?.stepActionIds;
+        if (fullGuestWorkflow && fullReplay && replay) {
+          namedSessionIds = replay.namedSessionIds ?? [];
+          if (replay.replacementReview) {
+            choiceRequest = { ...choiceRequest,
+              source: { kind: 'inline', definition: replay.replacementReview.definition }, inputs: replay.replacementReview.inputs };
+          } else {
+            const contentRoot = accountMaterial?.material.contentRoot;
+            const receipt = replay.startChoicesReceipt;
+            const installationId = installedRead.status === 'fulfilled' ? installedRead.value?.installationId : undefined;
+            originalLaunchChoices = contentRoot && receipt && input.serverIdentityId && installationId
+              ? openRunStartChoicesReceiptV1(contentRoot, {
+                serverIdentityId: input.serverIdentityId, accountId, installationId, runId: replayRunId,
+              }, receipt) ?? []
+              : [];
+          }
+        }
       }
-      if (!fullReplay) restrictedWorkflowStepActionIds = readRestrictedWorkflowRunStepActionIdsV1(choices);
-      if (!restrictedWorkflowStepActionIds) return fail('content_unavailable');
-      workflowChoices = await readCliRestrictedWorkflowChoices({ ...choices, machineId: machine.id,
+      if (restrictedWorkflow && !fullReplay) restrictedWorkflowStepActionIds = readRestrictedWorkflowRunStepActionIdsV1(choices);
+      if (restrictedWorkflow && !restrictedWorkflowStepActionIds) return fail('content_unavailable');
+      if (namedSessionIds.length) return { ...fail('requester_account_material_unavailable'),
+        error: 'Start this Workflow from the App to use its named Sessions on this computer.' };
+      const sessionStartRules = fullGuestWorkflow ? await (async () => {
+        const { readCliOwnActionRulesV1 } = await import('@/api/actionAutomations');
+        return readCliOwnActionRulesV1({
+          serverHttpBaseUrl: homeUrl, credentials: input.credentials, isCredentialCurrent: isCurrent,
+        }, SESSION_SPAWN_NEW_ACTION_ID_V1, input.signal);
+      })() : [];
+      workflowChoices = { ...await readCliWorkflowChoices({ ...choices, request: choiceRequest, originalLaunchChoices, machineId: machine.id,
         credentials: input.credentials, serverHttpBaseUrl: homeUrl, custodianAccountId: machine.access.custodian.accountId,
-        accountMode: mode.mode, isCurrent, signal: input.signal });
+        accessClass: restrictedWorkflow ? 'restricted' : 'full', accountMode: mode.mode, isCurrent, signal: input.signal }),
+        ...(sessionStartRules.length ? { sessionStartRules } : {}) };
     } catch (error) {
       input.signal?.throwIfAborted();
       return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.workflow_choices');
@@ -2201,6 +2272,11 @@ async function prepareOriginalAccountAction(
   const scopedReview = scopedDetachedMachineAction && input.actionId === REVIEW_START_ACTION_ID_V1;
   const encryptedScopedRun = scopedDetachedRun && mode.mode === 'e2ee';
   const encryptedReview = (foreign || scopedReview) && mode.mode === 'e2ee' && input.actionId === REVIEW_START_ACTION_ID_V1;
+  if (input.scopedSessionSource && (!encryptedRestrictedSpawn || !foreign || !input.startsWithoutSignIn
+    || input.scopedSessionSource.origin.requestId !== input.requestId)) return fail('target_unavailable');
+  const fullGuestReview = directAccountCli && foreign && encryptedReview && !scopedReview && !workflow && !scopedController
+    && readRecord(readRecord(input.input).target).kind === 'detached'
+    && detachedMachine?.accessClass === 'full';
   // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
   const reviewRequest = foreign && !workflow ? readReviewRunRequestV1(input.actionId, input.input) : null;
   const namedFollowUp = reviewRequest?.kind === 'follow_up' && Boolean(continuedDiscussionId);
@@ -2213,14 +2289,20 @@ async function prepareOriginalAccountAction(
       ? input.target.sessionId : typeof requestedParent === 'string' ? requestedParent : undefined)
     : null;
   // Nor can it open this person's accounts, so the one a Run inside their Session uses goes along.
-  const bringsAccount = foreign && !workflow && mode.mode === 'e2ee' && input.foreignTargetOnly === 'run_content'
+  const fullAttachedRun = foreign && !workflow && !scopedController && !input.startsWithoutSignIn
+    && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token'
+    && isFullEncryptedGuestAttachedRunStartV1({ actionId: input.actionId, input: input.input,
+      accountEncryptionMode: mode.mode, accessClass: installedRead.status === 'fulfilled' ? installedRead.value?.accessClass : undefined,
+      credential: authentication.data.kind, authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority,
+      caller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli' });
+  const bringsAccount = fullAttachedRun || foreign && !workflow && mode.mode === 'e2ee' && input.foreignTargetOnly === 'run_content'
     && startsSessionRunOnPersonsAccountV1(input.actionId, input.input);
   const resumesRun = foreign && !workflow && input.foreignTargetOnly === 'run_content'
     && isKeptRunContinuationActionIdV1(input.actionId) && readRecord(input.input).resume === true;
   if (input.foreignTargetOnly === 'run_content' && !scopedDetachedMachineAction && !reviewRun && !namedFollowUp && !bringsAccount
     && !resumesRun && !requesterRunTeamCredential) return null;
   // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
-  if ((encryptedReview || reviewRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
+  if ((encryptedReview || reviewRun || fullAttachedRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
     error: 'Say which Review this round continues (continuedReviewId), so its key can go to the other computer.' };
   if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal'
@@ -2552,10 +2634,10 @@ async function prepareOriginalAccountAction(
           ...(!encryptedRestrictedSpawn && restrictedStart?.startValues ? { startValues: restrictedStart.startValues } : {}),
           ...(mode.mode === 'plain' && runManagedDefaults ? { runManagedDefaults } : {}),
           ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainDetachedProviderSignIns } : {}),
-          ...(restrictedWorkflowSources?.length ? { workflowRunSources: restrictedWorkflowSources } : {}),
-          ...(workflowChoices?.launchFacts.actionChoices ? { workflowRunActionChoices: workflowChoices.launchFacts.actionChoices } : {}),
-          ...(workflowChoices?.approvalProfiles.length ? { workflowRunApprovalProfiles: workflowChoices.approvalProfiles } : {}),
-          ...(workflowChoices?.signIns?.providers?.length ? { workflowRunProviderSignIns: {
+          ...(restrictedWorkflow && scopedWorkflowSources?.length ? { workflowRunSources: scopedWorkflowSources } : {}),
+          ...(restrictedWorkflow && workflowChoices?.launchFacts.actionChoices ? { workflowRunActionChoices: workflowChoices.launchFacts.actionChoices } : {}),
+          ...(restrictedWorkflow && workflowChoices?.approvalProfiles.length ? { workflowRunApprovalProfiles: workflowChoices.approvalProfiles } : {}),
+          ...(restrictedWorkflow && workflowChoices?.signIns?.providers?.length ? { workflowRunProviderSignIns: {
             providers: workflowChoices.signIns.providers, providerKeys: workflowChoices.signIns.providerKeys,
           } } : {}),
           ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
@@ -2720,7 +2802,7 @@ async function prepareOriginalAccountAction(
     if (startsWithoutKey && !scopedDetachedMachineAction && (!controllerMaterial || encryptedReview)
       && installedPublication?.access?.sessionStart === 'scoped'
       && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target, caller, surface })
-      && (workflow || !bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
+      && !fullAttachedRun && (workflow || !bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
         accessClass: installedPublication.accessClass, credential: kind,
         authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority, caller, surface }))) {
       const copyGuestReplay = input.copyGuestReplay;
@@ -2739,13 +2821,25 @@ async function prepareOriginalAccountAction(
       || input.requesterCustody.binding.custodianAccountId !== custodianAccountId)) {
       return fail('admission_unavailable', 'dispatch.retained_requester_installation');
     }
-    const confirmedWorkflowInput = restrictedWorkflow && custodianAccountId
+    const confirmedWorkflowInput = scopedWorkflow && custodianAccountId
       ? projectWorkflowRequesterConfirmationInputV1({ actionId, target: input.target, requestId }, input.input) : undefined;
-    const workflowRequesterConfirmation = confirmedWorkflowInput && custodianAccountId && restrictedWorkflowStepActionIds ? {
-      ...confirmedWorkflowInput, stepActionIds: [...restrictedWorkflowStepActionIds],
-      requesterDisclosure: { custodianAccountId, effectiveAccessClass: 'restricted' as const },
+    const confirmation = input.invocation?.presentUserConfirmation;
+    const confirmedByRequester = confirmation?.actionId === actionId && confirmation.requestId === requestId
+      && confirmation.accountId === accountId && confirmation.serverId === serverIdentityId
+      && externalActionTargetsEqualV1(confirmation.target, input.target)
+      && confirmation.inputDigest === confirmedWorkflowInput?.inputDigest;
+    const workflowRequesterConfirmation = confirmedWorkflowInput && custodianAccountId
+      && (restrictedWorkflow ? restrictedWorkflowStepActionIds !== undefined : fullGuestWorkflow && confirmedByRequester) ? {
+      ...confirmedWorkflowInput,
+      ...(restrictedWorkflowStepActionIds ? { stepActionIds: [...restrictedWorkflowStepActionIds] } : {}),
+      requesterDisclosure: { custodianAccountId, effectiveAccessClass: restrictedWorkflow ? 'restricted' as const : 'full' as const },
     } : undefined;
-    if (restrictedWorkflow && !workflowRequesterConfirmation) return fail('admission_unavailable', 'dispatch.workflow_confirmation');
+    const refuseGuestAdmission = (issuerPhase: string) => ({
+      ...fail('admission_unavailable', issuerPhase), error: EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE,
+    });
+    if (scopedWorkflow && !workflowRequesterConfirmation) {
+      return fullGuestWorkflow ? refuseGuestAdmission('dispatch.workflow_confirmation') : fail('admission_unavailable', 'dispatch.workflow_confirmation');
+    }
     const minted = await phase('mint_authorization', () => mintExternalActionExecutionAuthorization({ actionId, envelope, machineId: destinationId,
       ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
       ...(signUsageRequest ? { signRequest: signUsageRequest } : { pat: input.credentials.token }), serverHttpBaseUrl: homeUrl,
@@ -2777,7 +2871,8 @@ async function prepareOriginalAccountAction(
     if (!matchesRequester || root.accountId !== accountId
       || !sameStrictJsonValue(root.requesterRunTeamCredential?.selection, requesterRunTeamCredential ?? undefined)
       || isRestrictedWorkflowStartBindingV1(root) !== restrictedWorkflow
-      || restrictedWorkflow && !sameStrictJsonValue(root.workflowRequesterConfirmation, workflowRequesterConfirmation)
+      || scopedWorkflow && !sameStrictJsonValue(root.workflowRequesterConfirmation, workflowRequesterConfirmation)
+      || fullGuestWorkflow && !requiresWorkflowRunBirthV1(root)
       || (transportMaterial && !plainDeploymentRead && !encryptedRestrictedWorkflow
         && root.custodianAccountId === root.accountId && !isRestrictedDeploymentCarrierCodecV1(root))
       || root.serverIdentityId !== input.serverIdentityId || root.machineId !== destinationId
@@ -2803,7 +2898,8 @@ async function prepareOriginalAccountAction(
         || root.managedContinuation.creationRequestId !== input.managedContinuation.creationRequestId
         || root.managedContinuation.expectedIntentRevision !== input.managedContinuation.expectedIntentRevision
         : root.managedContinuation !== undefined)
-      || !await isCurrent()) return fail('admission_unavailable', 'dispatch.machine_authorization');
+      || !await isCurrent()) return fullGuestWorkflow || fullGuestReview
+        ? refuseGuestAdmission('dispatch.machine_authorization') : fail('admission_unavailable', 'dispatch.machine_authorization');
     const writeRefusal = readRestrictedDeploymentDatabaseWriteRefusalV1(root);
     if (writeRefusal) return { ...writeRefusal, effectAttempted: false };
     if (resumesRun && root.restrictedTarget && !scopedDetachedRun) return refuseActionOnSessionWithoutRequesterSignInV1();
@@ -2821,6 +2917,7 @@ async function prepareOriginalAccountAction(
       || restrictedSpawn && (!installationRecipient || installationRecipient.installationId !== root.installationId
         || signedAuthorization.managedFiniteWake)) return fail('admission_unavailable', 'dispatch.restricted_spawn_installation');
     let restrictedWorkflowBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth'];
+    let workflowRunBirth: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunBirth'];
     let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
     let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
     let reviewRunner: Pick<Parameters<typeof sealManagedControllerActionCodecV1>[0], 'reviewRoles' | 'runSignIns'> | undefined;
@@ -2832,18 +2929,36 @@ async function prepareOriginalAccountAction(
     const encryptedForeignRun = foreign && mode.mode === 'e2ee' && startsEncryptedForeignRunV1(root);
     let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
     if (encryptedRestrictedWorkflow && !installationRecipient) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
-    if ((encryptedRestrictedSpawn || encryptedRestrictedWorkflow || encryptedReview || encryptedScopedRun || encryptedForeignRun)
+    if ((fullGuestWorkflow || fullGuestReview) && installationRecipient?.accessClass !== 'full') {
+      return refuseGuestAdmission('dispatch.restricted_spawn_recipient');
+    }
+    if ((encryptedRestrictedSpawn || encryptedRestrictedWorkflow || fullGuestWorkflow || encryptedReview || encryptedScopedRun || encryptedForeignRun)
       && installationRecipient) {
       const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: installationRecipient });
-      if (!verified) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
+      if (!verified) return fullGuestWorkflow || fullGuestReview
+        ? refuseGuestAdmission('dispatch.restricted_spawn_recipient') : fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       startRecipient = await loadInstallationRecipientV1(verified);
     }
-    if (encryptedRestrictedWorkflow) {
+    if (encryptedRestrictedWorkflow || fullGuestWorkflow) {
       const confirmation = root.workflowRequesterConfirmation;
       const contentRoot = requesterStorage?.mode === 'e2ee' && 'contentRoot' in requesterStorage.material
         ? requesterStorage.material.contentRoot : undefined;
       if (!confirmation || !contentRoot || !startRecipient || !workflowChoices) return fail('requester_account_material_unavailable');
-      try {
+      const { startEnvironments, launchChoices, launchProfiles, ...choices } = workflowChoices;
+      const birth = { ...createWorkflowRunBirthKeysV1({ contentRoot, dataKey: randomBytes(32),
+        homeId: root.serverIdentityId, runId: confirmation.runId, randomBytes }), ...choices };
+      if (fullGuestWorkflow) {
+        const scope = { homeId: root.serverIdentityId, accountId: root.accountId, runId: confirmation.runId,
+          installationId: root.installationId };
+        const signIns = startEnvironments.length ? {
+          defaultsByAgentTargetKey: {}, accounts: [], ...choices.signIns,
+          startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: startEnvironments, scope,
+            recipientXWingPublicKey: startRecipient.installationXWing.publicKey, randomBytes }),
+        } : choices.signIns;
+        workflowRunBirth = { ...birth, ...(signIns ? { signIns } : {}), ...(launchProfiles.length ? { launchProfiles } : {}),
+          ...(launchChoices.length ? { startChoicesReceipt: sealRunStartChoicesReceiptV1(contentRoot,
+            { ...root, runId: confirmation.runId }, launchChoices, randomBytes) } : {}) };
+      } else try {
         const { recipient } = await requireOwnAccountSelfBirthRoot({ credentials: input.credentials,
           currentness: await fetchAccountSealEncryptionCurrentness({ authorizationHeaders: headers,
             serverBaseUrl: homeUrl, signal: input.signal }), homeId: root.serverIdentityId });
@@ -2855,19 +2970,12 @@ async function prepareOriginalAccountAction(
           finally { seed.fill(0); }
         })() : undefined;
         if (!await isCurrent()) return fail('requester_account_material_unavailable');
-        const runDataKey = randomBytes(32);
         restrictedWorkflowBirth = {
           accountXWingPublicKey: encodeBase64(recipient.publicKey),
           accountXWingPublicKeyFingerprint: recipient.bindingFingerprint,
           ...(stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk } : {}),
-          birth: {
-            runDataKey: encodeBase64(runDataKey),
-            dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run', contentRoot,
-              dataKey: runDataKey, randomBytes })),
-            questionKey: encodeBase64(deriveWorkflowRunQuestionKeyV1(contentRoot, { homeId: root.serverIdentityId, runId: confirmation.runId })),
-            ...workflowChoices,
-          },
-          ...(restrictedWorkflowSources?.length ? { sources: restrictedWorkflowSources } : {}),
+          birth,
+          ...(scopedWorkflowSources?.length ? { sources: scopedWorkflowSources } : {}),
           ...(replaySourceKey ? { replaySourceKey } : {}),
         };
       } catch (error) {
@@ -2907,10 +3015,13 @@ async function prepareOriginalAccountAction(
         restrictedReviewBirth = await createRestrictedReviewBirth({ contentRoot: account.material.contentRoot,
           dataKey: restrictedSessionDataKey, accountId: root.accountId, homeId: root.serverIdentityId,
           token: input.credentials.token, serverBaseUrl: homeUrl, signal: input.signal });
-        if (scopedReview) {
+        if (fullGuestReview || scopedReview) {
           const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
-          const selection = readInitialDetachedReviewEngineRunSelectionV1(input.input)?.selection;
-          if (selection) {
+          const choice = readInitialDetachedReviewEngineRunSelectionV1(input.input);
+          if (choice) {
+            if (fullGuestReview && !choice.selection.runnerAgentTarget) return {
+              ...fail('requester_agent_credential_isolation_unavailable'), error: 'Choose your own Agent sign-in to start this Review.',
+            };
             const lender = { credentials: input.credentials, serverHttpBaseUrl: homeUrl, custodianAccountId: root.custodianAccountId,
               accountMode: account.mode, isCurrent, signal: input.signal };
             const [{ readBackgroundRunSignIns }, { readCliRequesterRoles }, { createRequesterAgentReads },
@@ -2918,15 +3029,20 @@ async function prepareOriginalAccountAction(
               import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts'), import('@/session/roles/roleSources'),
               import('@/session/creation/requesterAgentReads'), import('@happier-dev/protocol/prompts/roles/requesterRolesV1'),
             ]);
-            const signIns = await readBackgroundRunSignIns(lender, selection, root.machineId);
+            const signIns = await readBackgroundRunSignIns(lender, choice.selection, root.machineId);
             const reviewRoles = await readCliRequesterRoles({ ...lender, roleIds: 'reviewer', readOperation: createRequesterAgentReads(lender).readOperation });
             const refusal = readRequesterReviewerRoleRefusalV1(reviewRoles);
             if (refusal) return refusal;
-            reviewRunner = { reviewRoles, runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], ...signIns } };
+            reviewRunner = { reviewRoles, runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+              ...(fullGuestReview ? { reviewChoicesReceipt: sealReviewRunnerChoiceV1(account.material.contentRoot, root, choice.reviewer, randomBytes) } : {}),
+            } };
           }
         }
         if (!await isCurrent()) return fail('requester_account_material_unavailable');
-      } catch (error) { return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable'); }
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
+      }
     }
     const preparesScopedRunStart = encryptedScopedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1;
     if (encryptedForeignRun || preparesScopedRunStart) {
@@ -3145,7 +3261,7 @@ async function prepareOriginalAccountAction(
           const recipient = startRecipient ?? await readAuthorizationRecipientV1(minted.authorization);
           if (!recipient) return fail('admission_unavailable', 'dispatch.requester_installation_key');
           if (signedForeign && !retainedRequester && !pendingSessionResume) {
-            const refusal = await foreignSealRefusal(root.custodianAccountId, encryptedForeignRun);
+            const refusal = await foreignSealRefusal(root.custodianAccountId, encryptedForeignRun || workflowRunBirth !== undefined);
             if (refusal) return refusal;
           }
           // An Agent's start never takes the person's sign-in to somebody else's computer.
@@ -3192,6 +3308,10 @@ async function prepareOriginalAccountAction(
               ...(syncRows?.workspaceSyncRows ? { workspaceSyncOpenInput: input.input } : {}),
               ...(!signedForeign || syncRows?.workspaceSyncRows ? { accountProofKeys: resolveAccountProofKeys(input.credentials) } : {}),
               credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
+              ...(workflowRunBirth ? { workflowRunBirth,
+                ...(scopedWorkflowSources?.length ? { workflowRunSources: scopedWorkflowSources } : {}),
+                ...(replaySourceKey ? { workflowReplaySourceKey: replaySourceKey } : {}),
+              } : {}),
               ...(runSignIns ? { runSignIns } : {}), ...(reviewRunKey ? { reviewRunKey } : {}),
               ...(invocation ? { invocation } : {}),
               ...recipient, randomBytes });

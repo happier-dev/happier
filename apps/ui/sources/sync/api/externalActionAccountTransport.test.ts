@@ -3065,7 +3065,7 @@ describe('captured Account Action response decoding', () => {
         { name: 'a Review start', request: 'start', owner: 'custodian', asks: true },
         { name: 'a new round', request: 'round', owner: 'custodian', asks: true },
         { name: 'a Review start on the person’s own Machine', request: 'start', owner: 'owner', asks: false },
-        { name: 'other Run work', request: 'delegate', owner: 'custodian', asks: false },
+        { name: 'a Run using the Session selection', request: 'delegate', owner: 'custodian', asks: true },
         { name: 'a Run on their default account', request: 'default', owner: 'custodian', asks: true },
         { name: 'a Run on an account they chose', request: 'chosen', owner: 'custodian', asks: true },
         { name: 'a Run of their own Agent', request: 'own Agent', owner: 'custodian', asks: true },
