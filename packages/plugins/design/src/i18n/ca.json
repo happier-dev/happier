@@ -2119,5 +2119,11 @@
   "plugins.design.failure.version_mismatch": "El fitxer ha canviat mentrestant. Torna’l a carregar per obrir la versió actual.",
   "plugins.design.failure.invalid_input": "Falten opcions o n’hi ha que no es poden fer servir. Revisa-les i torna-ho a provar.",
   "plugins.design.failure.cloud_link_destination_unavailable": "La destinació al núvol d’aquest enllaç no està disponible.",
-  "plugins.design.ui.stackLayer": "Pila"
+  "plugins.design.ui.stackLayer": "Pila",
+  "plugins.design.ui.fillInThisField": "Emplena aquest camp.",
+  "plugins.design.ui.enterANumberFromTo": "Escriu un nombre entre {min} i {max}.",
+  "plugins.design.ui.enterANumberFromToInSteps": "Escriu un nombre entre {min} i {max}, en passos de {step}.",
+  "plugins.design.ui.enterAColorLike": "Escriu un color, per exemple #1A73E8.",
+  "plugins.design.ui.chooseOneOfTheOptions": "Tria una de les opcions.",
+  "plugins.design.ui.enterTrueOrFalse": "Escriu true o false."
 }

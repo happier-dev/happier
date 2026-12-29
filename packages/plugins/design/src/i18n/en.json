@@ -2119,5 +2119,11 @@
   "plugins.design.failure.version_mismatch": "The file changed in the meantime. Reload to open the current version.",
   "plugins.design.failure.invalid_input": "Some choices are missing or can’t be used. Check them and try again.",
   "plugins.design.failure.cloud_link_destination_unavailable": "The cloud destination for this link isn’t available.",
-  "plugins.design.ui.stackLayer": "Stack"
+  "plugins.design.ui.stackLayer": "Stack",
+  "plugins.design.ui.fillInThisField": "Fill in this field.",
+  "plugins.design.ui.enterANumberFromTo": "Enter a number from {min} to {max}.",
+  "plugins.design.ui.enterANumberFromToInSteps": "Enter a number from {min} to {max}, in steps of {step}.",
+  "plugins.design.ui.enterAColorLike": "Enter a color, like #1A73E8.",
+  "plugins.design.ui.chooseOneOfTheOptions": "Choose one of the options.",
+  "plugins.design.ui.enterTrueOrFalse": "Enter true or false."
 }

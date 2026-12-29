@@ -2119,5 +2119,11 @@
   "plugins.design.failure.version_mismatch": "El archivo cambió mientras tanto. Vuelve a cargarlo para abrir la versión actual.",
   "plugins.design.failure.invalid_input": "Faltan opciones o algunas no se pueden usar. Revísalas e inténtalo de nuevo.",
   "plugins.design.failure.cloud_link_destination_unavailable": "El destino en la nube de este enlace no está disponible.",
-  "plugins.design.ui.stackLayer": "Pila"
+  "plugins.design.ui.stackLayer": "Pila",
+  "plugins.design.ui.fillInThisField": "Rellena este campo.",
+  "plugins.design.ui.enterANumberFromTo": "Escribe un número entre {min} y {max}.",
+  "plugins.design.ui.enterANumberFromToInSteps": "Escribe un número entre {min} y {max}, en pasos de {step}.",
+  "plugins.design.ui.enterAColorLike": "Escribe un color, por ejemplo #1A73E8.",
+  "plugins.design.ui.chooseOneOfTheOptions": "Elige una de las opciones.",
+  "plugins.design.ui.enterTrueOrFalse": "Escribe true o false."
 }

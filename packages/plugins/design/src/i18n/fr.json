@@ -2119,5 +2119,11 @@
   "plugins.design.failure.version_mismatch": "Le fichier a changé entre-temps. Recharge pour ouvrir la version actuelle.",
   "plugins.design.failure.invalid_input": "Certains choix manquent ou ne peuvent pas être utilisés. Vérifie-les, puis réessaie.",
   "plugins.design.failure.cloud_link_destination_unavailable": "La destination cloud de ce lien n’est pas disponible.",
-  "plugins.design.ui.stackLayer": "Pile"
+  "plugins.design.ui.stackLayer": "Pile",
+  "plugins.design.ui.fillInThisField": "Remplis ce champ.",
+  "plugins.design.ui.enterANumberFromTo": "Saisis un nombre entre {min} et {max}.",
+  "plugins.design.ui.enterANumberFromToInSteps": "Saisis un nombre entre {min} et {max}, par pas de {step}.",
+  "plugins.design.ui.enterAColorLike": "Saisis une couleur, par exemple #1A73E8.",
+  "plugins.design.ui.chooseOneOfTheOptions": "Choisis l’une des options.",
+  "plugins.design.ui.enterTrueOrFalse": "Saisis true ou false."
 }

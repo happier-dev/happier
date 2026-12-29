@@ -27,6 +27,7 @@ import {
   designParameterDefaultValue as defaultOf,
   type DesignParameterMedia,
 } from '../../artifacts/designParameters.js';
+import { isDesignColorValue, isDesignParameterRangeValue } from '../../artifacts/designParameterSchema.js';
 import { DESIGN_RASTER_MIME_TYPES } from '../../artifacts/designMediaImport.js';
 import type {
   DesignParameterV1,
@@ -97,7 +98,29 @@ type Applied =
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
-/** One row through the owner; its refusal carries the parameter and the reason it gave. */
+/** What to do about a value the owner refused, in the person's words. Nothing if the value itself is fine. */
+function rowValueAdvice(work: DesignWorkV1, row: DesignBulkRow, key: string): string | undefined {
+  const parameter = work.parameters?.find(candidate => candidate.key === key);
+  if (!parameter) return undefined;
+  const value = Object.hasOwn(row.values, key) ? row.values[key] : defaultOf(parameter);
+  if (parameter.kind === 'image') return say('plugins.design.ui.chooseAPngJpegWebpOr', 'Choose a PNG, JPEG, WebP, or GIF image.');
+  if (value === undefined || (typeof value === 'string' && !value.trim())) return say('plugins.design.ui.fillInThisField', 'Fill in this field.');
+  if (parameter.kind === 'range' && !(typeof value === 'number' && isDesignParameterRangeValue(parameter, value))) {
+    const { min, max, step } = parameter;
+    return step === undefined ? say('plugins.design.ui.enterANumberFromTo', 'Enter a number from {min} to {max}.', { min, max })
+      : say('plugins.design.ui.enterANumberFromToInSteps', 'Enter a number from {min} to {max}, in steps of {step}.', { min, max, step });
+  }
+  if (parameter.kind === 'color' && !(typeof value === 'string' && isDesignColorValue(value))) {
+    return say('plugins.design.ui.enterAColorLike', 'Enter a color, like #1A73E8.');
+  }
+  if (parameter.kind === 'mode' || (parameter.kind === 'enum' && !parameter.options.some(option => option === value))) {
+    return say('plugins.design.ui.chooseOneOfTheOptions', 'Choose one of the options.');
+  }
+  if (parameter.kind === 'boolean' && typeof value !== 'boolean') return say('plugins.design.ui.enterTrueOrFalse', 'Enter true or false.');
+  return undefined;
+}
+
+/** One row through the owner; its refusal carries the parameter, and this says what to do about it. */
 function applyRow(
   work: DesignWorkV1,
   media: DesignParameterMedia | undefined,
@@ -121,11 +144,11 @@ function applyRow(
       error.code === 'design_template_invalid_values' &&
       isRecord(error.details)
     ) {
-      const { key, reason } = error.details;
+      const key = typeof error.details.key === 'string' ? error.details.key : '';
       return {
         ok: false,
-        key: typeof key === 'string' ? key : '',
-        reason: typeof reason === 'string' ? reason : error.message,
+        key,
+        reason: rowValueAdvice(work, row, key) ?? say('plugins.design.ui.thisRowCannotBeApplied', 'This row cannot be applied.'),
       };
     }
     return {

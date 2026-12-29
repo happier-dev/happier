@@ -2119,5 +2119,11 @@
   "plugins.design.failure.version_mismatch": "Die Datei hat sich inzwischen geändert. Lade neu, um die aktuelle Version zu öffnen.",
   "plugins.design.failure.invalid_input": "Einige Angaben fehlen oder können nicht verwendet werden. Prüfe sie und versuche es erneut.",
   "plugins.design.failure.cloud_link_destination_unavailable": "Das Cloud-Ziel für diesen Link ist nicht verfügbar.",
-  "plugins.design.ui.stackLayer": "Stapel"
+  "plugins.design.ui.stackLayer": "Stapel",
+  "plugins.design.ui.fillInThisField": "Fülle dieses Feld aus.",
+  "plugins.design.ui.enterANumberFromTo": "Gib eine Zahl von {min} bis {max} ein.",
+  "plugins.design.ui.enterANumberFromToInSteps": "Gib eine Zahl von {min} bis {max} in Schritten von {step} ein.",
+  "plugins.design.ui.enterAColorLike": "Gib eine Farbe ein, zum Beispiel #1A73E8.",
+  "plugins.design.ui.chooseOneOfTheOptions": "Wähle eine der Optionen.",
+  "plugins.design.ui.enterTrueOrFalse": "Gib true oder false ein."
 }

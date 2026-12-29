@@ -2119,5 +2119,11 @@
   "plugins.design.failure.version_mismatch": "Plik w międzyczasie się zmienił. Wczytaj ponownie, aby otworzyć bieżącą wersję.",
   "plugins.design.failure.invalid_input": "Brakuje niektórych wyborów albo nie można ich użyć. Sprawdź je i spróbuj ponownie.",
   "plugins.design.failure.cloud_link_destination_unavailable": "Miejsce docelowe tego linku w chmurze jest niedostępne.",
-  "plugins.design.ui.stackLayer": "Stos"
+  "plugins.design.ui.stackLayer": "Stos",
+  "plugins.design.ui.fillInThisField": "Wypełnij to pole.",
+  "plugins.design.ui.enterANumberFromTo": "Wpisz liczbę od {min} do {max}.",
+  "plugins.design.ui.enterANumberFromToInSteps": "Wpisz liczbę od {min} do {max}, co {step}.",
+  "plugins.design.ui.enterAColorLike": "Wpisz kolor, na przykład #1A73E8.",
+  "plugins.design.ui.chooseOneOfTheOptions": "Wybierz jedną z opcji.",
+  "plugins.design.ui.enterTrueOrFalse": "Wpisz true lub false."
 }

@@ -2119,5 +2119,11 @@
   "plugins.design.failure.version_mismatch": "その間にファイルが変更されました。現在のバージョンを開くには再読み込みしてください。",
   "plugins.design.failure.invalid_input": "選択が足りないか、使えないものがあります。確認してから、もう一度お試しください。",
   "plugins.design.failure.cloud_link_destination_unavailable": "このリンクのクラウド上の保存先を利用できません。",
-  "plugins.design.ui.stackLayer": "スタック"
+  "plugins.design.ui.stackLayer": "スタック",
+  "plugins.design.ui.fillInThisField": "この項目を入力してください。",
+  "plugins.design.ui.enterANumberFromTo": "{min}〜{max} の数値を入力してください。",
+  "plugins.design.ui.enterANumberFromToInSteps": "{min}〜{max} の数値を {step} 刻みで入力してください。",
+  "plugins.design.ui.enterAColorLike": "#1A73E8 のように色を入力してください。",
+  "plugins.design.ui.chooseOneOfTheOptions": "選択肢から選んでください。",
+  "plugins.design.ui.enterTrueOrFalse": "true か false を入力してください。"
 }

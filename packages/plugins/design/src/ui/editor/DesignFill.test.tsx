@@ -263,7 +263,7 @@ describe('Design Fill', () => {
     await kit.press('Dark');
     await kit.type(headline, ' ');
     expect(kit.host.querySelector('[role=alert]')?.textContent).toBe(
-      'A value is required.',
+      'Fill in this field.',
     );
     const create = [...kit.host.querySelectorAll('button')].find(
       (button) => button.textContent === 'Create design',
@@ -290,6 +290,16 @@ describe('Design Fill', () => {
       },
     ]);
     expect(kit.onCreatedWork).toHaveBeenCalledExactlyOnceWith('created');
+  });
+
+  it('Bulk: says what to do about a value a field can’t take', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!, 'headline,accent\nLaunch,not a color');
+    await kit.press('Use rows');
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 1 · Accent colour: Enter a color, like #1A73E8.');
   });
 
   it('Bulk: required fields follow the selected format while unbound required fields apply everywhere', async () => {
@@ -419,7 +429,7 @@ describe('Design Fill', () => {
     expect(rows.length).toBeLessThanOrEqual(40);
     expect(slides.length).toBeLessThanOrEqual(40);
     expect(kit.host.querySelector('[role=alert]')?.textContent).toBe(
-      'Row 250 · Headline: A value is required.',
+      'Row 250 · Headline: Fill in this field.',
     );
     const create = [...kit.host.querySelectorAll('button')].find(
       (button) => button.textContent === 'Create 499 slides',
@@ -594,7 +604,7 @@ describe('Design Fill', () => {
     expect(kit.host.textContent).toContain('Row 2');
     expect(kit.host.textContent).toContain('Upload expired.');
     expect(kit.host.textContent).toContain('Row 4');
-    expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 3 · Headline: A value is required.');
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 3 · Headline: Fill in this field.');
     await kit.press('Retry 1 failed row');
     expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed']);
     expect(kit.host.textContent).toContain('Approval was withdrawn.');

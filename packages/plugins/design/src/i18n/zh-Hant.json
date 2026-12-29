@@ -2119,5 +2119,11 @@
   "plugins.design.failure.version_mismatch": "檔案在此期間已變更。請重新載入以開啟目前版本。",
   "plugins.design.failure.invalid_input": "有些選項缺少或無法使用。請檢查後重試。",
   "plugins.design.failure.cloud_link_destination_unavailable": "此連結的雲端目標無法使用。",
-  "plugins.design.ui.stackLayer": "堆疊"
+  "plugins.design.ui.stackLayer": "堆疊",
+  "plugins.design.ui.fillInThisField": "請填寫此欄位。",
+  "plugins.design.ui.enterANumberFromTo": "請輸入 {min} 到 {max} 之間的數字。",
+  "plugins.design.ui.enterANumberFromToInSteps": "請輸入 {min} 到 {max} 之間的數字，間隔為 {step}。",
+  "plugins.design.ui.enterAColorLike": "請輸入顏色，例如 #1A73E8。",
+  "plugins.design.ui.chooseOneOfTheOptions": "請選擇其中一個選項。",
+  "plugins.design.ui.enterTrueOrFalse": "請輸入 true 或 false。"
 }

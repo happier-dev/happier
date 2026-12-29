@@ -2119,5 +2119,11 @@
   "plugins.design.failure.version_mismatch": "Файл за это время изменился. Обновите, чтобы открыть текущую версию.",
   "plugins.design.failure.invalid_input": "Некоторые параметры не указаны или не подходят. Проверьте их и повторите попытку.",
   "plugins.design.failure.cloud_link_destination_unavailable": "Облачное место назначения этой ссылки недоступно.",
-  "plugins.design.ui.stackLayer": "Стек"
+  "plugins.design.ui.stackLayer": "Стек",
+  "plugins.design.ui.fillInThisField": "Заполните это поле.",
+  "plugins.design.ui.enterANumberFromTo": "Введите число от {min} до {max}.",
+  "plugins.design.ui.enterANumberFromToInSteps": "Введите число от {min} до {max} с шагом {step}.",
+  "plugins.design.ui.enterAColorLike": "Введите цвет, например #1A73E8.",
+  "plugins.design.ui.chooseOneOfTheOptions": "Выберите один из вариантов.",
+  "plugins.design.ui.enterTrueOrFalse": "Введите true или false."
 }
