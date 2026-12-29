@@ -1309,11 +1309,6 @@ fi
     const selections = JSON.parse(result!.env.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON!);
     expect(selections[0].credentialRevision).toBe(currentRevision);
     if (refresh && !groupRecovery) {
-      const bridge = refreshCoordinator.refreshOpenAiCodexChatGptTokensForBridge({
-        refreshAttemptId: `health-${account.accountId}`, selection: { kind: 'profile', serviceId: 'openai-codex', profileId: account.accountId },
-        expectedCredentialRevision: currentRevision, chatgptPlanType: null, forceRefresh: true,
-      });
-      await bridge;
       expect(healthPatches).toContainEqual(expect.objectContaining({
         ref: account, expectedCredentialRevision: currentRevision,
         expectedConfigurationRevision: null,

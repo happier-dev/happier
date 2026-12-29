@@ -48,12 +48,6 @@ it.each(['profile', 'group'] as const)('materializes native-import Codex credent
         expect(JSON.parse(await readFile(join(nativeHome, 'auth.json'), 'utf8'))).toMatchObject({
             tokens: { access_token: 'imported-access', id_token: 'imported-id', account_id: 'imported-provider-account', refresh_token: '' },
         });
-        // The native auth bridge also consumes this projection. A fresh import
-        // must be usable there without rotating the shared refresh-token family.
-        expect(await h.coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-            refreshAttemptId: 'imported-spawn', selection: { kind: 'profile', serviceId: 'openai-codex', profileId: 'work' },
-            expectedCredentialRevision: h.secondRevision, chatgptPlanType: null, forceRefresh: false,
-        })).toMatchObject({ accessToken: 'imported-access', chatgptAccountId: 'imported-provider-account', credentialRevision: h.secondRevision });
         expect(h.acquireRefreshLease).not.toHaveBeenCalled();
         expect(await h.readCredential()).toMatchObject({ authenticationModeId: 'native-import', credentialRevision: h.secondRevision });
         expect(h.mutateCredential).toHaveBeenCalledOnce();

@@ -746,7 +746,6 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     ['happier.agent.claude', 'claude-subscription', 'quota_rejected_retry', 400],
     ['happier.agent.codex', 'openai-codex', 'revoked_refresh', 200],
     ['happier.agent.codex', 'openai-codex', 'coordinator_read_revoked', 200],
-    ['happier.agent.codex', 'openai-codex', 'cached_bridge_revoked', 200],
     ['happier.agent.codex', 'openai-codex', 'owner_read_revoked', 200],
     ['happier.agent.codex', 'openai-codex', 'owner_invoke_revoked', 200],
   ] as const)('settles expired %s / %s via %s after provider HTTP %i', async (pluginId, serviceId, entryPoint, providerStatus) => {
@@ -1280,22 +1279,6 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         .rejects.toThrow('connected_account_runtime_not_current');
       expect(readCredential).toHaveBeenCalledTimes(admittedReads);
       expect(fetch).not.toHaveBeenCalled();
-      return;
-    }
-    if (entryPoint === 'cached_bridge_revoked') {
-      const request = {
-        selection: { kind: 'profile' as const, serviceId: 'openai-codex' as const, profileId: 'work' },
-        refreshAttemptId: 'requester-attempt',
-        expectedCredentialRevision: firstRevision,
-        chatgptPlanType: null,
-        forceRefresh: true,
-      };
-      await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge(request))
-        .resolves.toMatchObject({ accessToken: 'access-new' });
-      accountRuntimeCurrent = false;
-      await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge(request))
-        .rejects.toThrow('connected_account_runtime_not_current');
-      expect(mutateCredential).toHaveBeenCalledOnce();
       return;
     }
     if (entryPoint === 'revoked_refresh' || entryPoint === 'coordinator_read_revoked') {

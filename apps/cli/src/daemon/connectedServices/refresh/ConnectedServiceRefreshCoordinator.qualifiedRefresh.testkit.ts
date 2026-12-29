@@ -47,6 +47,7 @@ const now = 1_000_000;
 export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   serviceId?: 'openai-codex' | 'claude-subscription';
   runAccountOperation?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['runAccountOperation'];
+  isAccountRuntimeCurrent?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['isAccountRuntimeCurrent'];
   primaryAccountId?: string;
   setupToken?: string;
   accountMode?: 'plain' | 'e2ee';
@@ -269,6 +270,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   });
   coordinator = new ConnectedServiceRefreshCoordinator({
     runAccountOperation: input.runAccountOperation,
+    isAccountRuntimeCurrent: input.isAccountRuntimeCurrent,
     api,
     credentials,
     machineIdProvider: () => 'machine-1',
@@ -335,7 +337,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
 
 /** Real selection, purpose resolution and file materialization over the same HTTP/storage fixture. */
 export async function createBuiltInQualifiedNativeRefreshHarness(
-  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'runtimeRegistry' | 'onAuthUpdated' | 'registerSessionTranscriptSecrets' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds'> & Readonly<{
+  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'runtimeRegistry' | 'isAccountRuntimeCurrent' | 'onAuthUpdated' | 'registerSessionTranscriptSecrets' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds'> & Readonly<{
     groupBinding?: boolean;
     groupPolicy?: ConnectedServiceAuthGroupPolicyV2;
   }> = {},
