@@ -329,7 +329,7 @@ describe('approved Account proposal HTTP custody', () => {
     const context: ActionExecutorContext = { ...await admittedContext(async () => true, root),
       presentUserApproval: { artifactId: 'approval', actionId: 'workflow.run.start',
         requestId: root.binding.requestId, inputDigest: 'approved-input', decidingAccountId: 'requester' },
-      approvedActionReplay: { artifactId: 'approval', origin: { surface: 'cli', caller: { kind: 'host' }, accountId: 'requester' } },
+      approvedActionReplay: { artifactId: 'approval', origin: { authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, accountId: 'requester' } },
     };
     const request = { context, effectActionId: 'workflow.run.start', method: 'GET', path: '/v1/account/encryption/currentness',
       daemonToken: 'different-ambient-account', serverIdentityId: 'srv_home', privateKey: keys.secretKey, installationId: 'installation' };
