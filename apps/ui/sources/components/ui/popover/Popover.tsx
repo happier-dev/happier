@@ -199,6 +199,7 @@ type PopoverCommonProps = Readonly<{
      * screen and its body scrolls. A tap outside still closes it.
      */
     sheetBackdrop?: 'scrim' | 'none';
+    sheetDismissOnClearBackdrop?: boolean;
     /**
      * A phone sheet that holds this fraction of the screen instead of fitting its content, so a searchable list
      * keeps its height while results narrow (the Side Chat Switcher at its large detent).
@@ -667,6 +668,7 @@ function PhonePopoverSheet(props: PopoverShellProps) {
         placement="bottom"
         scrollHost="body"
         showBackdrop={props.sheetBackdrop !== 'none'}
+        dismissOnClearBackdrop={props.sheetDismissOnClearBackdrop}
         accessibilityLabel={props.accessibilityLabel}
         focusReturnRef={resolveFocusReturnRef(props)}
         focusReturnFallback="activation-time"

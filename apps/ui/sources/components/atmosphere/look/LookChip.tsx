@@ -70,6 +70,7 @@ function LookPopoverSurface(props: LookPopoverAnchorProps & Readonly<{ content: 
         phonePresentation="sheet"
         // On a phone Home changes above the sheet as each choice applies (lab Home look sheet).
         sheetBackdrop="none"
+        sheetDismissOnClearBackdrop
         accessibilityLabel={props.accessibilityLabel ?? t('settingsAppearance.glassControls.look')}
         anchorRef={props.anchorRef}
         autoFocusOnOpen
