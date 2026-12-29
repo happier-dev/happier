@@ -1068,6 +1068,7 @@ export async function runPermissionModePromptLoop(opts: {
       }
       if (eagerStart.exitRequested) return;
       const pendingDrainResult = await inputConsumer.drainPending({
+        abortSignal: opts.getAbortSignal(),
         shouldContinue: async () => (await (opts.beforePendingMaterialize?.() ?? true)) !== false,
         logPrefix: `[${opts.providerName}]`,
         reason: 'permission-mode-eager-start',

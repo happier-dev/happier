@@ -62,6 +62,8 @@ export type PendingMaterializationDiagnosticPhase =
   | 'materialize.input_admission';
 
 export type MaterializeNextPendingOptions = {
+  /** The local consumer can withdraw a claim attempt waiting for runner replacement. */
+  admissionSignal?: AbortSignal;
   reconcileWhenEmpty?: 'force' | 'throttled' | 'skip';
   togetherTurn?: Readonly<{ localId: string; signal: AbortSignal }>;
   deliveryTiming?: PendingMaterializationDeliveryTiming;

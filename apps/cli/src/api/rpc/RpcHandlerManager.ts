@@ -35,7 +35,7 @@ import type {
 } from './types';
 import { SocketRpcWorkflowProjectFilesCopyAdmissionV1Schema } from '@happier-dev/protocol/socketRpc';
 import { WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import { EXECUTION_RUN_PENDING_INPUT_ADMISSION, RPC_ADMISSION_PREDICATES, type RpcAdmissionPredicate } from './types';
+import { EXECUTION_RUN_PENDING_INPUT_ADMISSION, SESSION_PENDING_INPUT_ADMISSION, RPC_ADMISSION_PREDICATES, type RpcAdmissionPredicate } from './types';
 import type { Socket } from 'socket.io-client';
 import { readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema, SessionTransferRoutingV1Schema, SessionTransferRpcMethodV1Schema, SessionActionRpcOriginV1Schema, isSessionActionRpcMethodV1, SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -2166,13 +2166,25 @@ export class RpcHandlerManager {
         };
     }
 
-    /** Local Run input uses the same admission and in-flight accounting as receiving RPCs. */
+    async runSessionPendingInput<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T | undefined> {
+        return await this.runPendingInput(SESSION_PENDING_INPUT_ADMISSION, signal, operation);
+    }
+
     async runExecutionRunPendingInput<T>(
         signal: AbortSignal,
         operation: () => Promise<T>,
         canContinueWhilePaused?: () => boolean,
     ): Promise<T | undefined> {
-        const method = EXECUTION_RUN_PENDING_INPUT_ADMISSION;
+        return await this.runPendingInput(EXECUTION_RUN_PENDING_INPUT_ADMISSION, signal, operation, canContinueWhilePaused);
+    }
+
+    /** Local Pending input uses the same admission and in-flight accounting as receiving RPCs. */
+    private async runPendingInput<T>(
+        method: typeof EXECUTION_RUN_PENDING_INPUT_ADMISSION | typeof SESSION_PENDING_INPUT_ADMISSION,
+        signal: AbortSignal,
+        operation: () => Promise<T>,
+        canContinueWhilePaused?: () => boolean,
+    ): Promise<T | undefined> {
         while (!signal.aborted) {
             if (this.pausedRequestAdmission.has(method) && !canContinueWhilePaused?.()) {
                 const wait = this.revalidatePausedRequestAdmission(method, signal);

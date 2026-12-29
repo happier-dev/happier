@@ -2,7 +2,7 @@ import {
   getSessionCommittedTranscriptLocalIds,
   loadCommittedTranscriptLocalIdBaseline,
 } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
-import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunListRequest, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
@@ -328,9 +328,8 @@ function normalizeEngineTranscriptRow(row: unknown, index: number, seq?: number)
   return normalized ? [normalized] : [];
 }
 
-export function createRunParentSession(engine: SimulatedEngine, flush?: () => Promise<void>) {
+export function createRunParentSession(engine: SimulatedEngine, flush?: () => Promise<void>, sessionId = 'engine-run-parent') {
   let store: AgentStateRequestStore | null = null;
-  const sessionId = 'engine-run-parent';
   const transcript: unknown[] = [];
   const write: ApiSessionClient['enqueueAgentMessageCommitted'] = async (...row) => ({
     persisted: true, delivered: true, committedSequence: transcript.push(row),
@@ -977,6 +976,7 @@ export async function startRun(
       ? {} : { requesterWorkAttributionV1: { ...attribution, accountId: options?.accountId ?? requesterAccountId } })
   );
   return Object.assign(conversation, { readRun: () => host.getPublic(runId),
+    readAppRunList: (request: ExecutionRunListRequest) => app.executionRunList(appScope, request, appOptions),
     readAppRun: (waitForInputId?: string) => app.executionRunGet(appScope, { runId, waitForInputId }, appOptions),
     waitForAppRun: () => app.executionRunWait(appScope, { runId }, appOptions),
     readAppTranscript,

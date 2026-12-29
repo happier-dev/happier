@@ -6670,10 +6670,24 @@ export class ApiSessionClient extends EventEmitter {
         return changed;
     }
 
-    async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}): Promise<MaterializeNextPendingResult> {
+    private async materializeForegroundPending<T>(
+        materialize: () => Promise<T>,
+        admissionSignal?: AbortSignal,
+    ): Promise<T | undefined> {
         if (this.pendingNativeAnswerDrain) await this.pendingNativeAnswerDrain;
-        if (this.providerInputClosing) return { type: 'no_pending' };
-        return await this.trackPendingProviderInputMaterialization(this.interactionApi.materializeNextPendingMessageSafely(opts));
+        if (this.providerInputClosing) return undefined;
+        const lifetime = this.socketAckAbortController.signal;
+        const signal = admissionSignal ? AbortSignal.any([lifetime, admissionSignal]) : lifetime;
+        return await this.rpcHandlerManager.runSessionPendingInput(signal, async () => {
+            if (this.providerInputClosing) return undefined;
+            return await this.trackPendingProviderInputMaterialization(materialize());
+        });
+    }
+
+    async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}): Promise<MaterializeNextPendingResult> {
+        return await this.materializeForegroundPending(
+            () => this.interactionApi.materializeNextPendingMessageSafely(opts), opts.admissionSignal,
+        ) ?? { type: 'no_pending' };
     }
 
     bindExecutionRunPendingInput(options: ExecutionRunPendingInputBinding): ExecutionRunPendingInputPort {
@@ -7547,9 +7561,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async popPendingMessage(): Promise<boolean> {
-        if (this.pendingNativeAnswerDrain) await this.pendingNativeAnswerDrain;
-        if (this.providerInputClosing) return false;
-        return await this.trackPendingProviderInputMaterialization(this.interactionApi.popPendingMessage());
+        return await this.materializeForegroundPending(() => this.interactionApi.popPendingMessage()) ?? false;
     }
 }
 

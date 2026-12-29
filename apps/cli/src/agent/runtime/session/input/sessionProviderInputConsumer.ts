@@ -174,7 +174,8 @@ async function materializeWithRuntimeActivityTail(
   options: ReturnType<typeof buildMaterializeOptions>,
   abortSignal: AbortSignal,
 ): Promise<MaterializeNextPendingResult> {
-  const first = await session.materializeNextPendingMessageSafely?.(options)
+  const materializeOptions = { ...options, admissionSignal: abortSignal };
+  const first = await session.materializeNextPendingMessageSafely?.(materializeOptions)
     ?? { type: 'retryable_transport' as const };
   if (
     options.deliveryTiming !== 'after_runtime_idle'
@@ -188,7 +189,7 @@ async function materializeWithRuntimeActivityTail(
     const committedRevision = readExactIdleRuntimeActivityRevision(tail);
     if (committedRevision !== undefined) {
       return await session.materializeNextPendingMessageSafely?.({
-        ...options,
+        ...materializeOptions,
         expectedRuntimeActivityRevision: committedRevision,
       }) ?? { type: 'retryable_transport' as const };
     }

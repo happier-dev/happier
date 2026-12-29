@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_PENDING_INPUT_ADMISSION, type RpcHandlerRegistrar } from '@/api/rpc/types';
+import { EXECUTION_RUN_PENDING_INPUT_ADMISSION, SESSION_PENDING_INPUT_ADMISSION, type RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { randomUUID } from 'node:crypto';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -110,7 +110,7 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
     };
     try {
       const rpc = readRpc();
-      const methods = [...await readRunCreationMethods(), EXECUTION_RUN_PENDING_INPUT_ADMISSION];
+      const methods = [...await readRunCreationMethods(), EXECUTION_RUN_PENDING_INPUT_ADMISSION, SESSION_PENDING_INPUT_ADMISSION];
       if (holdSignal.aborted || held !== preparing) return { status: 'unavailable' as const };
       release = rpc.pauseRequestAdmission(methods, {
         details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
