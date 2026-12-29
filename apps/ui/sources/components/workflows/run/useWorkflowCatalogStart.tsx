@@ -28,7 +28,11 @@ export function readWorkflowCatalogEntry(entry: WorkflowCatalogEntry, language?:
         title: entry.title, description: entry.description, pluginId: entry.pluginId,
         source: { kind: 'catalog' as const, workflow: entry.workflow, pluginVersion: entry.version },
         builtin: null, testIDPrefix: 'workflow-plugin',
-    } : {
+    } : readBuiltinWorkflowCatalogEntry(entry, language);
+}
+
+export function readBuiltinWorkflowCatalogEntry(entry: BuiltinWorkflowCatalogEntryV1, language?: SupportedLanguage) {
+    return {
         workflow: entry.id, version: entry.version, definition: localizeWorkflowBuiltinDefinition(entry.id, entry.definition, language),
         title: tLoose(entry.titleKey), description: tLoose(entry.descriptionKey), pluginId: undefined,
         source: { kind: 'catalog' as const, workflow: entry.id },

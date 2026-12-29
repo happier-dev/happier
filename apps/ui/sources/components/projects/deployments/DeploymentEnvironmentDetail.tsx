@@ -973,7 +973,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const setMaintenance = previewActions && detail.environment.capabilities.manage && ownDomains.length > 0
       ? (enabled: boolean) => void maintenanceChange.press(async () => {
           const { outcomes } = await previewActions.setMaintenance({ environmentId, enabled }, undefined, ({ preview }) => {
-            if (!enabled) return true;
+            if (!enabled) return Promise.resolve(true);
             const listed = (readMaintenanceApprovalDomains(preview) ?? []).join(', ');
             return Modal.confirm(t('projects.deployments.maintenance.confirmTitle'),
               t('projects.deployments.maintenance.confirmBody', { domains: listed }), { confirmText: t('projects.deployments.maintenance.turnOn') });

@@ -169,9 +169,12 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
     nextId: string | undefined,
     isCurrent: () => boolean,
   ): Promise<ProjectContextOutcome> => {
+    const { placement } = entry;
+    if (placement !== 'system_append') return 'refused';
+    const authoredEntry = { ...entry, placement };
     const attached = layer === 'shared'
-      ? await latest.current.shared.update({ kind: 'attach', attachment: { purpose: 'context', entry } })
-      : await latest.current.personal.update({ kind: 'attach', entry });
+      ? await latest.current.shared.update({ kind: 'attach', attachment: { purpose: 'context', entry: authoredEntry } })
+      : await latest.current.personal.update({ kind: 'attach', entry: authoredEntry });
     if (attached !== 'applied' || !isCurrent() || !nextId || !latest.current[layer].entries.some(({ id }) => id === nextId)) return attached;
     return layer === 'shared'
       ? latest.current.shared.update({ kind: 'reorder', attachmentId: entry.id, beforeId: nextId })

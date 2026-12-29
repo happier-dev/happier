@@ -412,7 +412,7 @@ it.each(['add', 'withdraw'] as const)('settles a peer %s when a mounted exact re
     const reading = createDeferred<void>();
     const discussion = { ...storedSummary(id), messageSeq: 2 };
     const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
-    const edited = { ...target, reactions: current, content: {
+    const edited: DiscussionMessagesResponseV1['messages'][number] = { ...target, reactions: current, content: {
         t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Edited while saving' }] },
     } };
     const batch = () => response({ discussions: [{

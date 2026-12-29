@@ -21,7 +21,7 @@ import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } 
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { WorkflowRunComposer } from './WorkflowRunComposer';
 import { useWorkflowComposerStart } from './useWorkflowComposerStart';
-import { readWorkflowCatalogEntry } from './useWorkflowCatalogStart';
+import { readBuiltinWorkflowCatalogEntry } from './useWorkflowCatalogStart';
 import type { WorkflowStartSelection } from './WorkflowStartPicker';
 import { isWorkflowStartResource, type WorkflowStartSource } from './workflowStartDetailsModel';
 
@@ -70,7 +70,7 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
     }, [accountLifetime, project, requestKey, source]);
     const selection = React.useMemo<WorkflowStartSelection | null>(() => {
         if (builtin) {
-            const entry = readWorkflowCatalogEntry(builtin, language);
+            const entry = readBuiltinWorkflowCatalogEntry(builtin, language);
             return { id: entry.workflow, name: entry.title, description: entry.description, definition: entry.definition, source };
         }
         if (source.kind === 'catalog' && plugin.source) return { id: plugin.source.workflow, name: plugin.source.title,

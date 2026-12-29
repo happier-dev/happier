@@ -1,5 +1,5 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
-import { ACCOUNT_ID, type SyncAccountChangeCatchUpHarness, account, changesResponse, domainHttp, jsonResponse, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
+import { ACCOUNT_ID, type SyncAccountChangeCatchUpHarness, type SyncAccountChangeWakeSchedulingHarness, account, changesResponse, domainHttp, jsonResponse, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
 import { expect } from 'vitest';
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -18,7 +18,7 @@ const wireRow = (row: Row) => ({
                 segmentState: row.segment.state, updatedAtMs: row.updatedAt } } } : {}) }
         : { role: 'user', content: { type: 'text', text: row.text } } },
 });
-type Runtime = SyncAccountChangeCatchUpHarness & Readonly<{
+type Runtime = SyncAccountChangeCatchUpHarness & Pick<SyncAccountChangeWakeSchedulingHarness, 'handleUpdate'> & Readonly<{
     refreshSessionMessages(sessionId: string): Promise<void>;
     onSessionVisible(sessionId: string): void;
     consumeSessionRealtimeEphemeralForHome(input: unknown): Promise<void>;

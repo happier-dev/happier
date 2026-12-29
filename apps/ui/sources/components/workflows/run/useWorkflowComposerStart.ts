@@ -22,7 +22,7 @@ import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/
 import { projectWorkflowTestStepCut } from '../editor/stepIo/workflowStepOccurrence';
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
 import { projectWorkflowTestStepInputSeed, readWorkflowReviewCompositionInputs } from './WorkflowReviewCompositionControl';
-import { readWorkflowCatalogEntry } from './useWorkflowCatalogStart';
+import { readBuiltinWorkflowCatalogEntry } from './useWorkflowCatalogStart';
 
 type InlineStartSelection = Pick<WorkflowStartSelection, 'name' | 'description' | 'definition'> & Readonly<{
     source: Extract<WorkflowRunStartRequestV1['source'], { kind: 'inline' }>;
@@ -145,7 +145,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         if (typeof workflow === 'string') {
             const builtin = BUILTIN_WORKFLOW_CATALOG_V1.find((candidate) => candidate.id === workflow);
             if (!builtin) return false;
-            entry = readWorkflowCatalogEntry(builtin);
+            entry = readBuiltinWorkflowCatalogEntry(builtin);
         } else if ('source' in workflow) {
             // A Run… picker choice (built-in, saved or plugin) already names its exact start source.
             entry = { definition: workflow.definition, title: workflow.name, description: workflow.description, source: workflow.source };
