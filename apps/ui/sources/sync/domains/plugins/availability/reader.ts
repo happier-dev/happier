@@ -38,7 +38,7 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { preparePluginContributionPointDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
 import { forwardPrecomputedDeclarationFields } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
-import { normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { accountClientArtifactBundleId, normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginMachineMaterializations } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { prepareProjectionPluginIndex, publishProjectionWithInstalledPackages, type PublishedProjectionPluginIndex } from '@/sync/domains/plugins/ui/projectionUnionIndex';
@@ -2981,7 +2981,8 @@ function deriveAccountUiProjection(input: Readonly<{
                         ...(compatible ? { cacheKey: derivePluginReactNativeBundleCacheKey({ artifactDigest: graph.digest }),
                             cacheIdentity: { artifactDigest: graph.digest }, loadPolicy: { source: 'installedArtifact' } } : {}) }),
                 });
-                entries[entry.id] = Object.freeze({ ...entry, occurrenceId: custodyId, hostAccountOrigin });
+                const id = entries[entry.id] ? accountClientArtifactBundleId(entry.id, graph.artifactId) : entry.id;
+                entries[id] = Object.freeze({ ...entry, id, occurrenceId: custodyId, hostAccountOrigin });
             }
             return compatible;
         };

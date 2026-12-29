@@ -19,6 +19,7 @@ import {
     type PluginUiClientExecutableTarget,
 } from './clientExecutableContributions';
 import {
+    accountClientArtifactBundleId,
     isPluginProjectedActionExecutable,
     type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
@@ -531,9 +532,9 @@ function readClientContributionCandidate(input: Readonly<{
         || input.connectedAccountDescriptor !== undefined || input.accountProviderParser !== undefined;
     if ((accountRealm && !('kind' in origin.authority))
         || ('kind' in origin.authority && entry.occurrenceId !== origin.authority.custodyId)) return null;
-    const bundle = input.source.projection.reactNativeBundlesById[
-        `reactNativeBundle:${entry.pluginId}:${contributionId}`
-    ];
+    const { reactNativeBundlesById } = input.source.projection;
+    const bundleId = `reactNativeBundle:${entry.pluginId}:${contributionId}`;
+    const bundle = reactNativeBundlesById[accountClientArtifactBundleId(bundleId, client.artifactId)] ?? reactNativeBundlesById[bundleId];
     if (
         !bundle
         || bundle.pluginId !== entry.pluginId

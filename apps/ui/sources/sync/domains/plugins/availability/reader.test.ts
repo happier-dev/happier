@@ -1592,6 +1592,61 @@ describe('Plugin Account Availability reader', () => {
         expect(action?.secretInputPaths).toEqual(['tone']);
     });
 
+    it('resolves Account Action and Resource slots with the same contribution ID on different artifacts', () => {
+        const actionId = 'resources/status';
+        const resourceId = 'status';
+        const makeGraph = (artifactId: string, digest: string) => {
+            const entry = `react-native/${artifactId}/entry.cjs.bundle`;
+            return PluginUiArtifactsManifestEntryV2Schema.parse({
+                artifactId, tier: 'reactNative', entry, digest,
+                files: [{ relativePath: entry, digest, byteSize: 1 }],
+                builtWith: { bundler: 'esbuild', version: '1.0.0' },
+                executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0',
+            });
+        };
+        const actionGraph = makeGraph('account-actions', artifactDigest);
+        const resourceGraph = makeGraph('account-resources', `sha256:${'d'.repeat(64)}`);
+        const current = intentRead();
+        const release = current.release!;
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...release.normalizedManifest,
+            contributes: {
+                actions: [{
+                    id: actionId, title: 'Read', scopes: ['global'], surfaces: ['ui'],
+                    placementBindings: [], dangerLevel: 'safe',
+                    execution: { target: 'account', account: { artifactId: actionGraph.artifactId, exportName: 'activate' } },
+                    inputSchema: { type: 'object' }, resultSchema: { type: 'object' },
+                }],
+                resources: [{
+                    id: resourceId, source: 'dynamic', scope: 'session', kind: 'config', contentType: 'application/json',
+                    execution: { target: 'account', account: { artifactId: resourceGraph.artifactId, exportName: 'activate' } },
+                }],
+            },
+        });
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            ...current,
+            release: {
+                ...release,
+                normalizedManifest: manifest,
+                uiSlots: [actionGraph, resourceGraph].map(artifactGraph => ({
+                    contributionId: actionId, artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
+                    platform: 'web', artifactDigest: artifactGraph.digest,
+                    hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph,
+                })),
+            },
+            uiArtifacts: [],
+        });
+        const store = createPluginAccountAvailabilityReaderStore();
+        store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: manifest.id, response }], materializations: [], snapshots: [] }) });
+        const projection = store.bind(scope).readAccountUiProjection();
+        if (!projection) throw new Error('Missing published Account UI');
+        const targets = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web' });
+        expect(targets.find(entry => entry.artifactGraph.artifactId === actionGraph.artifactId)?.actions)
+            .toEqual([expect.objectContaining({ id: actionId })]);
+        expect(targets.find(entry => entry.artifactGraph.artifactId === resourceGraph.artifactId)?.contributes.resources)
+            .toEqual([expect.objectContaining({ id: resourceId })]);
+    });
+
     it.each([
         { target: 'account', actionId: 'read', resourceSlot: 'resources/status' },
         { target: 'client', actionId: 'read', resourceSlot: 'resources/status' },
