@@ -329,6 +329,8 @@ function FolderRow({ folder, lead, totals, onToggle }: Readonly<{
 /** One drawn row: the source's own file row in either layout, or a folder of the tree. */
 type FolderEntry = Readonly<{ folder: HostChangedFilesTreeRow }>;
 type FilesEntry<TRow extends TriageChangedFileV1> = TRow | FolderEntry;
+
+const changedFileRowKey = (path: string): string => `file:${path}`;
 const isFolder = (entry: TriageChangedFileV1 | FolderEntry): entry is FolderEntry => 'folder' in entry;
 
 const NO_CLOSED_FOLDERS: ReadonlySet<string> = new Set();
@@ -410,7 +412,7 @@ export function TriageChangedFilesList<TRow extends TriageChangedFileV1>(
     [entries, props.sections],
   );
   const revealRequest = React.useMemo(
-    () => (props.focusPath === null ? undefined : { key: props.focusPath }),
+    () => (props.focusPath === null ? undefined : { key: changedFileRowKey(props.focusPath) }),
     [props.focusPath],
   );
   // Single-line file rows stack flush, as an index does; the open row lifts out of them on its own margin.
@@ -422,7 +424,7 @@ export function TriageChangedFilesList<TRow extends TriageChangedFileV1>(
       accessibilityLabelKey={props.accessibilityLabelKey}
       density="flush"
       sections={sections}
-      keyForItem={(entry) => isFolder(entry) ? `folder:${entry.folder.path}` : entry.path}
+      keyForItem={(entry) => isFolder(entry) ? `folder:${entry.folder.path}` : changedFileRowKey(entry.path)}
       header={<FilesHeader>{props.header}</FilesHeader>}
       endContent={props.endContent}
       // Seed the page window with a single padded line before the List measures its rows.

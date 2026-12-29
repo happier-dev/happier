@@ -200,9 +200,12 @@ describe('TriageChangedFilesList as folders', () => {
     { path: 'docs/list.md', lines: { additions: 3, deletions: 0 }, diffAvailable: true },
   ] as const;
 
-  async function mountFolders(layout: 'list' | 'tree') {
+  async function mountFolders(layout: 'list' | 'tree', initialFiles: readonly { path: string; diffAvailable: boolean }[] = FILES) {
     let focus!: (path: string | null) => void;
+    let replaceFiles!: (files: typeof initialFiles) => void;
     function Files() {
+      const [files, setFiles] = React.useState(initialFiles);
+      replaceFiles = setFiles;
       const [focusPath, setFocusPath] = React.useState<string | null>(null);
       focus = setFocusPath;
       return (
@@ -210,8 +213,8 @@ describe('TriageChangedFilesList as folders', () => {
           accessibilityLabel="Changed files"
           accessibilityLabelKey="fixture.files"
           sections={[
-            { key: 'source', title: 'Source', data: FILES.slice(0, 2) },
-            { key: 'docs', title: 'Docs', data: FILES.slice(2) },
+            { key: 'source', title: 'Source', data: files.slice(0, 2) },
+            { key: 'docs', title: 'Docs', data: files.slice(2) },
           ]}
           focusPath={focusPath}
           onFocusPath={setFocusPath}
@@ -234,7 +237,11 @@ describe('TriageChangedFilesList as folders', () => {
       });
     });
     mounted.push(fixture);
-    return { fixture, focus: (path: string | null) => act(async () => { focus(path); }) };
+    return {
+      fixture,
+      focus: (path: string | null) => act(async () => { focus(path); }),
+      replaceFiles: (files: typeof initialFiles) => act(async () => { replaceFiles(files); }),
+    };
   }
 
   it('closes a folder over its files, keeps its line total, and opens it again for a file that is asked for', async () => {
@@ -257,6 +264,20 @@ describe('TriageChangedFilesList as folders', () => {
     // Reading a file does not hold its folder open.
     await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'src/ui, +15 −3' })); });
     await expect(fixture.queryByRole('button', { name: 'src/ui/row.tsx, +5 −1' })).resolves.toBeUndefined();
+  });
+
+  it('removes a folder on refresh when a real filename matches its list key', async () => {
+    const otherFile = { path: 'folder:src/ui', diffAvailable: true };
+    const { fixture, focus, replaceFiles } = await mountFolders('tree', [
+      { path: 'src/ui/row.tsx', diffAvailable: true }, otherFile,
+    ]);
+    await expect(fixture.getByRole('button', { name: 'src/ui, 1' })).resolves.toBeDefined();
+    await focus(otherFile.path);
+    await expect(fixture.getByText('diff of folder:src/ui')).resolves.toBeDefined();
+
+    await replaceFiles([{ path: 'docs/guide.md', diffAvailable: true }, otherFile]);
+    await expect(fixture.queryByRole('button', { name: 'src/ui, 1' })).resolves.toBeUndefined();
+    await expect(fixture.getByText('diff of folder:src/ui')).resolves.toBeDefined();
   });
 
   it('keeps the bands and whole paths in the flat list, under the same switch', async () => {
