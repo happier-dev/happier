@@ -515,10 +515,12 @@ function getInventoryReader(serverId: string, accountId: string, homeId: string,
 
 /** Borrow the same active inventory as the host hook; the last current consumer releases its read and observation. */
 export function retainManagedMachineInventory(lifetime: ServerAccountScopeLifetime, listener: (entry: ManagedMachineInventoryEntry) => void,
-    selection?: Readonly<{ managedId?: string; enrolledMachineId?: string }>) {
+    selection?: Readonly<{ managedId?: string; enrolledMachineId?: string; expectedHomeId?: string }>) {
     const serverId = resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId) || lifetime.scope.serverId;
     const homeId = getServerProfileById(serverId)?.serverIdentityId;
-    if (!homeId || !lifetime.isCurrent()) throw Object.assign(new Error('Managed inventory Account is unavailable'), { code: 'plugin_resource_unavailable' });
+    if (!homeId || (selection?.expectedHomeId !== undefined && selection.expectedHomeId !== homeId) || !lifetime.isCurrent()) {
+        throw Object.assign(new Error('Managed inventory Account is unavailable'), { code: 'plugin_resource_unavailable' });
+    }
     const reader = getInventoryReader(serverId, lifetime.scope.accountId, homeId, selection?.managedId, false, execute,
         undefined, selection?.enrolledMachineId);
     const getSnapshot = () => reader.select(false);

@@ -20,6 +20,8 @@ export interface MachineAliveAdmission {
     accountChanges?: readonly AccountChangePublication[];
     /** Set when the containing semantic writer already persisted active/lastActiveAt atomically under the same lock. */
     presencePersisted?: boolean;
+    /** This observation changed the admitted activity projection. */
+    managedActivityTransition?: true;
 }
 
 /** The containing semantic writer may share the same admitted observation. */
@@ -44,8 +46,13 @@ export async function recordMachineAliveInTx(
     const presenceAlreadyCurrent = !current.wasOffline
         && params.timestamp === current.lastActiveAt.getTime()
         && params.managedActivity === undefined;
+    const preserveIdleAnchor = !current.wasOffline && !current.connected;
     if (!current.presencePersisted && !presenceAlreadyCurrent
-        && await persistMachinePresence(tx, params) !== 1) return null;
+        && await persistMachinePresence(tx, params, undefined, preserveIdleAnchor) !== 1) return null;
+    const activity = params.managedActivity;
+    const activityTransition = activity && (activity.kind !== machine.managedActivityKind
+        || activity.kind === 'idle' && (machine.managedActivityIdleSince == null
+            || !preserveIdleAnchor && activity.since !== machine.managedActivityIdleSince.getTime()));
     if (current.wasOffline) await retainMachinePresenceTransitionInTx(tx, {
         machineId: params.machineId, active: true, occurredAt: params.timestamp,
         recipientAccountIds: current.recipientAccountIds,
@@ -58,7 +65,7 @@ export async function recordMachineAliveInTx(
         // Whichever of its messages arrives first, waiting work for this Machine can go to it now.
         emitHostedPresetWake({ kind: 'machine', machineId: params.machineId });
     });
-    return current;
+    return activityTransition ? { ...current, managedActivityTransition: true } : current;
 }
 
 export async function recordMachineAlive(
@@ -78,7 +85,7 @@ export async function recordMachineAlive(
                 wasOffline: false, lastActiveAt: new Date(params.timestamp),
             };
         }
-        // Offline recovery still owns its locked transition and notification.
+        // Offline recovery and activity changes settle under the presence lock.
         // A refused/future observation reaches that same owner without renewal.
     }
     return await inTx(tx => recordMachineAliveInTx(tx, params, admitInTx));

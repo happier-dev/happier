@@ -8,7 +8,6 @@ import { useManagedPendingWakeObservation } from './useManagedPendingWakeObserva
 import { resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
-const SOCKET_LAST_CONNECTED_SCOPE = Object.freeze({ socketLastConnectedAt: true as const });
 
 /** Acquired once by the presented Session; header and composer consume the same observed wake. */
 export function useSessionManagedWakePresentation(input: Readonly<{
@@ -24,13 +23,8 @@ export function useSessionManagedWakePresentation(input: Readonly<{
 }>) {
     // The stages of a computer's start belong to its owner; an Embed's visitor sees only their own waiting message.
     const authorization = input.session && !isEmbedWindowContext() ? readManagedWakeAuthorization(input.session) : null;
-    const reconnectSignal = useStorage(
-        state => authorization ? state.socketLastConnectedAt : null,
-        authorization ? SOCKET_LAST_CONNECTED_SCOPE : EMPTY_STORAGE_SCOPE,
-    );
     const observation = useManagedPendingWakeObservation({
         sessionId: input.session?.id ?? '', authorization, accountLifetime: input.accountLifetime,
-        reconnectSignal,
         ...(input.active ? { active: input.active } : {}),
     });
     const inventoryStatus = useMachineListStatusForServer(authorization ? input.accountLifetime?.scope.serverId ?? '' : '');

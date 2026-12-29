@@ -152,7 +152,9 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     // publish their separate content-free notifications.
     const publication = publishMachineAliveObservation(userId, machineId, Math.max(timestamp, presence.lastActiveAt.getTime()), presence, !input.continuingBeat,
         input.workSummaryChanged === true);
-    const activityInstallation = input.managedActivityChanged === true
+    // Older guests can send the hint without an activity projection.
+    const legacyActivityHint = input.managedActivity === undefined && input.managedActivityChanged === true;
+    const activityInstallation = presence.managedActivityTransition || legacyActivityHint
         ? readVerifiedMachineSocketInstallationIdFromSocketData(socket.data) : null;
     if (activityInstallation) {
         // A recipient failure cannot swallow the independent managed-policy wake.
