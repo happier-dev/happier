@@ -80,6 +80,15 @@ describe('resolveMcpToolCallRequestTimeoutMs', () => {
     reloadConfiguration();
     expect(resolveMcpToolCallRequestTimeoutMs({ toolName, args: { timeout: { durationMs: 120000 } } })).toBe(165000);
   });
+
+  it('keeps the original Session input wait alive through the scoped Action tool', () => {
+    process.env.HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS = '60000';
+    process.env.HAPPIER_MCP_EXECUTION_RUN_WAIT_TIMEOUT_GRACE_MS = '45000';
+    expect(resolveMcpToolCallRequestTimeoutMs({ toolName: 'action_execute',
+      args: { actionId: 'session.input.result.get', input: { timeoutSeconds: 120 } } })).toBe(165_000);
+    expect(resolveMcpToolCallRequestTimeoutMs({ toolName: 'action_execute',
+      args: { actionId: 'session.input.result.get', input: {} } })).toBe(60_000);
+  });
 });
 
 describe('callMcpToolWithResolvedTimeout', () => {

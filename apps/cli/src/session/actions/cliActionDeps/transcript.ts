@@ -68,19 +68,32 @@ export function createCliTranscriptActionDeps(
 	      })).catch(homeRefusalResult);
 	    }),
 
-    sessionInputResultGet: async ({ context, sessionId, localId, projection, callerPluginId, serverId, signal }) => readFromHome(serverId, context, async () => {
-      if (!params.credentials) return { ok: false, code: 'result_read_failed' };
-      const { readSessionInputResult } = await import('@/session/services/sendSessionMessage');
-      const exactSessionMaterial = readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId);
-      return readSessionInputResult({ credentials: params.credentials, idOrPrefix: sessionId, localId,
-        ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
-        serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
-        ...(projection ? { projection } : {}),
-        ...(callerPluginId ? { callerPluginId } : {}), ...(serverId ? { serverId } : {}), ...(signal ? { signal } : {}),
-        resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context,
-          context?.externalActionExecutionAuthorization?.binding.actionId ?? 'session.input.result.get', request),
-      });
-    }),
+    sessionInputResultGet: async ({ context, sessionId, localId, projection, timeoutSeconds, callerPluginId, serverId, signal }) =>
+      readFromHome(serverId, context, async () => {
+        if (!credentials) return { ok: false, code: 'result_read_failed' };
+        const { readSessionInputResult, waitForSessionInputResult } = await import('@/session/services/sendSessionMessage');
+        return withRequesterSessionMaterial(sessionId, async exactSessionMaterial => {
+          const request = { credentials, idOrPrefix: sessionId, localId,
+            ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
+            serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
+            ...(serverId ? { serverId } : {}), ...(signal ? { signal } : {}),
+            resolveAuthorizationHeaders: (request: Parameters<typeof resolveServerRequestHeaders>[2]) =>
+              resolveServerRequestHeaders(context, context?.externalActionExecutionAuthorization?.binding.actionId ?? 'session.input.result.get', request),
+          };
+          if (timeoutSeconds === undefined || projection === 'reply') {
+            return readSessionInputResult({ ...request, ...(projection ? { projection } : {}),
+              ...(callerPluginId ? { callerPluginId } : {}) });
+          }
+          // Scoped authorization travels on every held Home request. The
+          // ordinary Account event socket would require a person's bearer.
+          const observed = await waitForSessionInputResult({ ...request, timeoutMs: timeoutSeconds * 1_000,
+            observeThroughHomeReplyWait: context.externalActionExecutionAuthorization !== undefined });
+          if (!observed.ok) throw createActionExecuteFailureError({ ok: false, errorCode: observed.code,
+            ...(observed.candidates ? { candidates: observed.candidates } : {}),
+            ...(observed.failureCause ? { failureCause: observed.failureCause } : {}) });
+          return { ok: true, sessionId: observed.sessionId, localId: observed.localId, result: observed.result };
+        }, context, signal);
+      }),
     sessionTranscriptGet: async ({
       context,
       serverId,

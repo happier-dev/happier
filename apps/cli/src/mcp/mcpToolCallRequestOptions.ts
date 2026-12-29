@@ -1,3 +1,4 @@
+import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import type { Client, RequestOptions, RequestMeta } from "@/mcp/sdk/client";
 import {
@@ -34,6 +35,12 @@ function readTimeoutSeconds(args: unknown): number | null {
 }
 
 function readObservationTimeoutSeconds(toolName: string, args: unknown): number | null {
+  const envelope = normalizeMcpToolArguments(args);
+  if ((toolName === 'action_execute' || toolName.endsWith('__action_execute'))
+    && envelope?.actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1) {
+    return readTimeoutSeconds(envelope.input);
+  }
+  if (toolName === 'session_input_result_get' || toolName.endsWith('__session_input_result_get')) return readTimeoutSeconds(args);
   if (toolName !== 'wait' && !toolName.endsWith('__wait')) return null;
   const timeout = normalizeMcpToolArguments(normalizeMcpToolArguments(args)?.timeout);
   const durationMs = timeout?.durationMs;

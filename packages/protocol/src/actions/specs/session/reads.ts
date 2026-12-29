@@ -325,7 +325,7 @@ function createSessionReadActionSpecs() {
     originalExecution: { machineAdmission: 'requester_own_work' }, approval: { result: 'required' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Get Session input result',
-    description: 'Read one original input’s host-proven native start and current result without waiting, or select projection: reply for its live Ask reply custody (including queued originals).',
+    description: 'Read one original input’s host-proven native start and current result as a snapshot or wait on it with timeoutSeconds. Select projection: reply for live Ask reply custody (including queued originals).',
     safety: 'safe', placements: [], bindings: { mcpToolName: 'session_input_result_get' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Check the outcome of an earlier Session input.', fields: [

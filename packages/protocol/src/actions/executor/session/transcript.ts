@@ -79,6 +79,7 @@ export async function dispatchSessionTranscript(inv: Pick<CoreInvocation, 'actio
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           return completeActionResult(await deps.sessionInputResultGet({ context: ctx, sessionId, localId,
             ...(data.projection === 'reply' ? { projection: data.projection } : {}),
+            ...(typeof data.timeoutSeconds === 'number' ? { timeoutSeconds: data.timeoutSeconds } : {}),
             ...(ctx.actionCaller?.kind === 'plugin' ? { callerPluginId: ctx.actionCaller.pluginId } : {}),
             ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) }));
         }

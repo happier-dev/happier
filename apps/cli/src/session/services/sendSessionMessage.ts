@@ -271,6 +271,7 @@ export type WaitForSessionInputResultParams = Readonly<{
   /** Account Pending admits the submitting Account, including shared Session recipients. */
   scope?: 'user';
   recipient?: Extract<ParticipantRecipientV1, { kind: 'execution_run' }>;
+  exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   /**
    * An API-token invocation's executor has no Session socket: Home holds the reply read
@@ -1546,6 +1547,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
           usage: 'read',
           credentials: params.credentials,
           idOrPrefix: params.idOrPrefix,
+          ...(params.exactSessionMaterial ? { exactSessionMaterial: params.exactSessionMaterial } : {}),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
           ...(signal ? { signal } : {}),
           ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
