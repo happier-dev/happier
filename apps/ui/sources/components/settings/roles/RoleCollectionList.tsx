@@ -112,13 +112,10 @@ function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ sc
                     mark={roleMark(entry.role, 20, entry.roleId)}
                     facts={joinHappierFacts(readArtifactRowOwnerCaption(readRoleOwnership(entry), entry.ownerDisplayName, heading), describe(entry))}
                     onPress={() => props.onOpen(entry.roleId)}
-                    {...(scope && canCopyRole(entry) ? {
-                        secondaryActions: [{ id: 'copyTo', label: t('artifacts.browser.actions.copyTo') }],
-                        onSecondaryAction: (_id: string, selection?: Parameters<NonNullable<React.ComponentProps<typeof List.Item>['onSecondaryAction']>>[1]) => showRoleCopyTo({
-                            entry, scope, anchor: resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }),
-                            onCopied: id => router.push(roleRoute(id) as never),
-                        }),
-                    } : {})}
+                    onCopyTo={scope && canCopyRole(entry) ? selection => showRoleCopyTo({
+                        entry, scope, anchor: resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }),
+                        onCopied: id => router.push(roleRoute(id) as never),
+                    }) : undefined}
                 >
                     {failure ? <AttentionBanner testID={`settings.roles.bulk.failure.${entry.roleId}`} placement="inline" tone="danger"
                         title={failure.reason} details={failure.technicalDetails.map(detail => `${detail.label}: ${detail.value}`)} announce="alert" /> : null}

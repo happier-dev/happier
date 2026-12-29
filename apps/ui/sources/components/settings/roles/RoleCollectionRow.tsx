@@ -8,6 +8,8 @@ import { Typography } from '@/constants/Typography';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 
+type RowMenuSelection = Parameters<NonNullable<React.ComponentProps<typeof List.Item>['onSecondaryAction']>>[1];
+
 /**
  * One role in Settings › Roles, the same row in the rail beside a role's detail and in the phone
  * list (lab `settings-R`): the role's mark, its name with a quiet "Edited" tag when the reader
@@ -24,9 +26,11 @@ export const RoleCollectionRow = React.memo(function RoleCollectionRow(
     facts: string;
     children?: React.ReactNode;
     onPress: () => void;
-  }> & Pick<React.ComponentProps<typeof List.Item>, 'secondaryActions' | 'onSecondaryAction'>,
+    /** Offers Copy to in the row's menu. */
+    onCopyTo?: (selection: RowMenuSelection) => void;
+  }>,
 ) {
-  const { entry, presentation } = props;
+  const { entry, presentation, onCopyTo } = props;
   const dimmed = !entry.role.enabled;
   return (
     <List.Item
@@ -47,8 +51,10 @@ export const RoleCollectionRow = React.memo(function RoleCollectionRow(
         </HappierCollectionListMark>
       }
       onPress={props.onPress}
-      secondaryActions={props.secondaryActions}
-      onSecondaryAction={props.onSecondaryAction}
+      {...(onCopyTo ? {
+        secondaryActions: [{ id: 'copyTo', label: t('artifacts.browser.actions.copyTo') }],
+        onSecondaryAction: (_id: string, selection: RowMenuSelection) => onCopyTo(selection),
+      } : {})}
       density={presentation === 'rail' ? 'compact' : undefined}
       showChevron={presentation === 'page'}
       expanded={props.children != null}

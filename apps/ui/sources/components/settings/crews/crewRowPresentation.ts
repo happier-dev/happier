@@ -1,3 +1,4 @@
+import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { RoleArtifactV1, RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
@@ -104,12 +105,13 @@ function customSetupChangeFacts(now: SessionSetupBodyV1, before: SessionSetupBod
     const read = (setup: SessionSetupBodyV1) => {
         const engine = readSetupEngine(setup);
         const { permissionMode, acpSessionModeId, sessionConfigOptionOverrides } = readSetupAuthoringSelection(setup);
+        const permission = parsePermissionIntentAlias(permissionMode);
         // The engine's words already say the effort. When a choice was made is not a difference between two setups.
         const options = Object.entries(sessionConfigOptionOverrides?.overrides ?? {}).flatMap(([id, option]) =>
             id === PROVIDER_REASONING_EFFORT_OPTION_ID ? [] : [[id, option.value] as const]);
         return {
             engine, engineLabel: engine ? presentEngine(engine).label ?? undefined : t('crews.roleDefault'),
-            permission: permissionMode ? getPermissionModeLabel(permissionMode) : t('common.default'),
+            permission: permission ? getPermissionModeLabel(permission) : t('common.default'),
             fields: {
                 acpSessionModeId: acpSessionModeId ?? null,
                 approvalProfileId: setup.approvalProfileId ?? null,

@@ -265,8 +265,7 @@ export function useProviderModelProjection(query: Readonly<{
             // Keep the Connected Account read on the requester's own online computer when available.
             const managedSourcesRead = accountModelsMachineId && accountModelsMachineId !== input.machineId
                 ? describeProviderModels({
-                    machineId: accountModelsMachineId,
-                    ...(forceRefresh ? { forceRefresh: true as const } : {}),
+                    ...(forceRefresh ? { machineId: accountModelsMachineId, forceRefresh: true as const } : { machineId: accountModelsMachineId }),
                     serverId: input.serverId,
                     agentTargetKey: input.agentTargetKey,
                     connectedServices: query.connectedServices ?? EMPTY_PICKER_CONNECTED_SERVICES,

@@ -51,7 +51,7 @@ export function carryDraftDiscussionAgents(scope: ServerAccountScope, draftId: s
  * Invites the agents chosen before creation, one after the other, through the Discussion's own invite. One that fails
  * stays first with the invite's own message and Try again; the ones after it wait for it.
  */
-export function useInviteDraftDiscussionAgents(scope: ServerAccountScope, discussionId: string | null, management: Management, ready: boolean) {
+export function useInviteDraftDiscussionAgents(scope: ServerAccountScope, discussionId: string | null, management: Management, ready: boolean): Readonly<{ management: Management; inviting: boolean }> {
     const key = discussionId === null ? null : keyOf(scope, { discussionId });
     const next = useStore(remembered, state => key === null ? undefined : state[key]?.[0]);
     const asked = React.useRef<string | null>(null);

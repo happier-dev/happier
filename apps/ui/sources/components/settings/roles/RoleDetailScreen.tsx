@@ -39,6 +39,7 @@ import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import {
   PageHeaderMenu,
   type PageHeaderMenuAction,
+  type PageHeaderMenuIntent,
 } from '@/components/ui/layout/PageHeaderEntityParts';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -309,7 +310,7 @@ const RoleDetail = React.memo(function RoleDetail(
         title: t('artifacts.browser.actions.copyTo'),
         testID: 'settings.roles.detail.copyTo',
         opensChooser: true,
-        onSelect: (intent) => {
+        onSelect: (intent?: PageHeaderMenuIntent) => {
           const scope = getActiveServerAccountScope();
           if (scope) showRoleCopyTo({ entry, scope, anchor: intent?.anchor,
             onCopied: id => leave(router, roleRoute(id), 'RoleDetail.copied') });
