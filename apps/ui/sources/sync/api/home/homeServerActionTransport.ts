@@ -150,11 +150,21 @@ export { classifyAnswer as classifyHomeDomainHttpFailure };
 
 function classifyAnswer<TCode extends string>(
     status: number,
-    body: unknown,
+    payload: unknown,
     schema?: StrictDomainSchema<TCode>,
+    headerRequestId?: string | null,
 ): Extract<HomeDomainResult<never, TCode | HomeDomainErrorCode>, { ok: false }> {
-    const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, body);
-    if (scopeDenial) return failure('forbidden', false, scopeDenial.errorCode, undefined, status, scopeDenial);
+    const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, payload);
+    if (scopeDenial) return failure('forbidden', false, scopeDenial.errorCode, undefined, status, {
+        ...scopeDenial, requestId: headerRequestId || scopeDenial.requestId,
+    });
+
+    // Correlation metadata belongs to the HTTP answer, outside the strict domain payload.
+    const { requestId: bodyRequestId, ...domainBody } = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+        ? payload as Record<string, unknown> : {};
+    const body = bodyRequestId === undefined ? payload : domainBody;
+    const requestId = headerRequestId || (typeof bodyRequestId === 'string' && bodyRequestId ? bodyRequestId : undefined);
+    const metadata = { requestId };
     const confirmedRollback = readHomeDomainConfirmedRollbackV1(status, body);
     if (confirmedRollback) {
         return failure(
@@ -163,6 +173,7 @@ function classifyAnswer<TCode extends string>(
             confirmedRollback.code,
             confirmedRollback.details,
             status,
+            metadata,
         );
     }
     const domain = readHomeDomainActionErrorV1(body);
@@ -183,10 +194,11 @@ function classifyAnswer<TCode extends string>(
             domain.code,
             domain.details,
             status,
+            metadata,
         );
     }
     const code = readAdditionalTypedErrorCode(body, schema);
-    return failure(homeDomainFailureKindForHttpStatus(status, code), status >= 500 || status === 408 || status === 429, code, undefined, status);
+    return failure(homeDomainFailureKindForHttpStatus(status, code), status >= 500 || status === 408 || status === 429, code, undefined, status, metadata);
 }
 
 type TeamBatchAnswer = Readonly<{ status: number; body: unknown }>;
@@ -358,7 +370,9 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 if (!params.requestAuthority?.requestWithResponse || params.effect === 'read') {
                     params.requestAuthority?.assertCurrent();
                 }
-                if (!response.ok) return classifyAnswer<TCode>(response.status, body, params.errorSchema);
+                if (!response.ok) {
+                    return classifyAnswer<TCode>(response.status, body, params.errorSchema, response.headers.get('x-request-id'));
+                }
                 const parsed = params.schema.safeParse(body);
                 return parsed.success ? Object.freeze({ ok: true as const, value: parsed.data })
                     : failure<HomeDomainErrorCode>('invalid', false, null, undefined, response.status);

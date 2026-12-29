@@ -267,7 +267,8 @@ function bindAccountServiceCommunityIndex(
         if (request.method === 'GET' && !custody.isCurrent()) {
           return { ok: false, failure: { kind: 'unauthorized', code: 'action_account_scope_changed', retryable: false } };
         }
-        return response.ok ? { ok: true, value: payload } : classifyHomeDomainHttpFailure(response.status, payload);
+        return response.ok ? { ok: true, value: payload }
+          : classifyHomeDomainHttpFailure(response.status, payload, undefined, response.headers.get('x-request-id'));
       });
     } catch (error) {
       if (error instanceof AccountDirectoryRequestError) {

@@ -820,6 +820,22 @@ describe('Saved Secret operations through their real Account and Action owners',
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('secrets.catalog.status.recipient_mode_unsupported'));
     });
 
+    it('keeps the Home refusal code and request ID on a Saved Secret create', async () => {
+        const account = await openAccount();
+        const requestId = 'qa-a-r20-refusal-01';
+        account.setEffect(() => Response.json({ error: 'resource_changed', requestId }, {
+            status: 409, headers: { 'x-request-id': requestId },
+        }));
+
+        await expect(createSavedSecretResource({
+            scope: account.scope, name: 'Synthetic', kind: 'token', value: 'synthetic',
+            accountGrants: [], teamGrants: [], groupGrants: [],
+        })).resolves.toMatchObject({
+            ok: false,
+            failure: { code: 'resource_changed', actionFailure: { errorCode: 'resource_changed', requestId } },
+        });
+    });
+
     it.each(['account_mode_mismatch', 'recipient_mode_unsupported'])('keeps the closed create refusal in standalone and bulk results (%s)', async code => {
         const account = await openAccount();
         account.setEffect(() => Response.json({ error: code }, { status: 409 }));
