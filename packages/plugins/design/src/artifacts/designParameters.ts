@@ -5,7 +5,7 @@ import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/cli
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
 import { designBlockParameterKey, readDesignBlockBaseline, readDesignBlockProvenance } from './designBlocks.js';
 import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
-import { isDesignColorValue } from './designParameterSchema.js';
+import { DesignParameterV1Schema, isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
 import {
@@ -332,6 +332,22 @@ export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: s
     return { operations };
 }
 
+function readPlacementValue(tree: DesignLayerTreeV1, layer: DesignElement, parameter: PlacementParameter) {
+    const readText = () => directParameterTextIds(tree, layer).map(id => {
+        const node = tree.nodes[id];
+        return node?.kind === 'text' ? node.text : '';
+    }).join('');
+    if (parameter.kind === 'text') return readText();
+    if (parameter.kind === 'image') return layer.assetId ? { kind: 'asset' as const, assetId: layer.assetId } : undefined;
+    if (parameter.kind === 'boolean') return layer.styles.display !== 'none';
+    const raw = layer.styles[parameter.token ?? `--param-${parameter.key}`]
+        ?? (parameter.kind === 'color' ? undefined : readText());
+    if (parameter.kind !== 'range') return raw || undefined;
+    const unit = parameter.unit ?? '';
+    const number = raw && raw.endsWith(unit) ? Number(unit ? raw.slice(0, -unit.length) : raw) : NaN;
+    return isDesignParameterRangeValue(parameter, number) ? number : undefined;
+}
+
 export function projectDesignPlacementParameters(work: DesignWorkV1, frameId: string, rootId: string) {
     const placement = placementParameterTargets(work, frameId, rootId);
     if (!placement) return [];
@@ -340,28 +356,43 @@ export function projectDesignPlacementParameters(work: DesignWorkV1, frameId: st
         const content = isPlacementContentParameter(parameter);
         const layer = targets.find(([id]) => !isDesignLayerEditLocked(placement.locks.get(id), content))?.[1];
         if (!layer) return [];
-        const readText = () => directParameterTextIds(placement.tree, layer).map(id => {
-            const node = placement.tree.nodes[id];
-            return node?.kind === 'text' ? node.text : '';
-        }).join('');
-        let value: ReturnType<typeof designParameterDefaultValue>;
-        if (parameter.kind === 'text') value = readText();
-        else if (parameter.kind === 'image') value = layer.assetId ? { kind: 'asset', assetId: layer.assetId } : undefined;
-        else if (parameter.kind === 'boolean') value = layer.styles.display !== 'none';
-        else {
-            const raw = layer.styles[parameter.token ?? `--param-${parameter.key}`]
-                ?? (parameter.kind === 'color' ? undefined : readText());
-            if (parameter.kind !== 'range') value = raw || parameter.defaultValue;
-            else {
-                const unit = parameter.unit ?? '';
-                const number = raw && raw.endsWith(unit) ? Number(unit ? raw.slice(0, -unit.length) : raw) : NaN;
-                value = isDesignParameterRangeValue(parameter, number) ? number : parameter.defaultValue;
-            }
-        }
+        const actual = readPlacementValue(placement.tree, layer, parameter);
+        const value = parameter.kind === 'image' ? actual : actual ?? designParameterDefaultValue(parameter);
         const edited = baseline !== undefined
             && targets.some(([id, target]) => readPlacementParameterReset(placement, baseline, parameter, id, target) !== undefined);
         return [{ parameter, value, edited }];
     });
+}
+
+/** A prior Fill default follows its saved value only if the refreshed binding still carries it. */
+export function retainDesignPlacementFillDefaults(tree: DesignLayerTreeV1, parameters: readonly DesignParameterV1[],
+    edits: ReturnType<typeof projectDesignPlacementParameters>, copies?: Readonly<Record<string, string>>) {
+    const scalar = (value: ReturnType<typeof designParameterDefaultValue>) => typeof value === 'object' ? value.assetId : value;
+    const saved = new Map(edits.flatMap(({ parameter, value }) => {
+        const prior = scalar(designParameterDefaultValue(parameter));
+        return prior !== undefined && prior === scalar(value)
+            ? [[copies?.[parameter.key] ?? parameter.key, { kind: parameter.kind, value: prior }] as const] : [];
+    }));
+    if (!saved.size) return parameters;
+    const locks = designLayerLocks(tree);
+    const candidates = new Map(parameters.flatMap(parameter => {
+        const prior = saved.get(parameter.key);
+        if (!prior || parameter.kind === 'mode' || parameter.kind !== prior.kind) return [];
+        const withSavedValue = DesignParameterV1Schema.safeParse(withDefaultValue(parameter, prior.value));
+        if (!withSavedValue.success || (parameter.kind === 'text' && parameter.required
+            && typeof prior.value === 'string' && !prior.value.trim())) return [];
+        return [[parameter.key, { parameter, replacement: withSavedValue.data, value: prior.value }] as const];
+    }));
+    const retained = new Set<string>();
+    for (const [id, layer] of Object.entries(tree.nodes)) {
+        const key = designBlockParameterKey(layer);
+        const candidate = key === undefined ? undefined : candidates.get(key);
+        if (!candidate || layer.kind !== 'element' || isDesignLayerEditLocked(locks.get(id), isPlacementContentParameter(candidate.parameter))) continue;
+        if (!mismatchedParameterLayer(layer, candidate.parameter.kind)
+            && scalar(readPlacementValue(tree, layer, candidate.parameter)) === candidate.value) retained.add(candidate.parameter.key);
+        else candidates.delete(candidate.parameter.key);
+    }
+    return parameters.map(parameter => retained.has(parameter.key) ? candidates.get(parameter.key)?.replacement ?? parameter : parameter);
 }
 
 /** Use the same typed binding as Fill, applied to this placement's layers through the regular Undo-capable edit. */

@@ -4,6 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { designBlockActions, DESIGN_BLOCK_ACTION_IDS as ids } from './designBlockActions.js';
+import { runDesignRenderAction, type DesignRenderEffects } from './designRenderActions.js';
 import { designActions } from './designActions.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { projectDesignFrameReferences, serializeDesignMarkup } from '../artifacts/designCode.js';
@@ -1112,4 +1113,78 @@ it.each([false, true])('copies only selected-frame fields and keeps a binding fi
     const filledFrame = filledWork.frames[applied.works[0]!.frames[0]!.frameId]!;
     expect(Object.values(filledFrame.layerTree.nodes).filter(layer => layer.kind === 'text').map(layer => layer.text))
         .toEqual(['Filled selected frame']);
+});
+
+it.each(['Template value', undefined])('reuses the last filled placement headline after a Library update (%s)', async defaultValue => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const block = {
+        id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'headline', kind: 'text', label: 'Headline', required: true, defaultValue: 'Original default' }],
+        layerTree: importDesignHtml('<h1 data-design-param="headline">Original default</h1>'),
+    };
+    const source = makeWork('<p>Before</p>');
+    source.viewports = [{ id: 'screen', name: 'Screen', width: 640, height: 480 }];
+    source.themeModes = [{ id: 'light', name: 'Light', kind: 'light', tokens: {} }];
+    seed('target', source);
+    seed('system', { ...system, blocks: [block] });
+    for (let index = 0; index < 2; index++) {
+        await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    }
+    const key = readWork('target').parameters![0]!.key;
+    async function fill(id: string, values: Record<string, string>) {
+        const created = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+            ref: ref(id), revision: rows.get(id)!.revision, title: 'Filled hero', rows: [{ values }],
+        }, context) as { works: { ref: { artifactId: string } }[] };
+        return created.works[0]!.ref.artifactId;
+    }
+    const saved = readWork(await fill('target', { [key]: 'Personal' }));
+    seed('saved', saved);
+    const control = readWork(await fill('saved', {}));
+    expect(serializeDesignMarkup(Object.values(control.frames)[0]!.layerTree)).toContain('>Personal</h1>');
+    const layerTree = structuredClone(block.layerTree);
+    const headline = layerTree.nodes[layerTree.roots[0]!]!;
+    if (headline.kind !== 'element') throw new Error('Expected the headline');
+    headline.styles.color = 'red';
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree,
+        parameters: [{ ...block.parameters[0]!, label: 'Updated headline', defaultValue }] }] });
+    const frame = Object.values(saved.frames)[0]!;
+    const change = await invoke(ids.refresh, { ref: ref('saved'), expectedRevision: rows.get('saved')!.revision,
+        placements: [{ frameId: frame.frameId, nodeId: frame.layerTree.roots[1]!, systemRef: ref('system') }] });
+    expect(change).toMatchObject({ localChangesKept: 1, droppedSlots: [] });
+    expect(serializeDesignMarkup(readWork('saved').frames[frame.frameId]!.layerTree)).toContain('>Personal</h1>');
+
+    const refilled = readWork(await fill('saved', {}));
+    const html = serializeDesignMarkup(Object.values(refilled.frames)[0]!.layerTree);
+    expect(html).toContain('>Personal</h1>');
+    expect(html).toContain('>Original default</h1>');
+    expect(refilled.parameters![0]).toMatchObject({ label: 'Updated headline', defaultValue: 'Personal' });
+
+    const renderTarget = { ref: ref('saved'), revision: rows.get('saved')!.revision, frameId: frame.frameId,
+        frameRevision: readWork('saved').frames[frame.frameId]!.frameRevision, viewportId: 'screen', modeId: 'light', filledValues: {} };
+    const effects: DesignRenderEffects = {
+        requesterAccountId: 'requester', signal: context.signal,
+        async open() { return { artifact: { artifactId: 'saved', ...rows.get('saved')! } }; },
+        async openRepo() { throw new Error('Artifact capture'); },
+        async reverse() { throw new Error('Filled rendering uses the daemon'); },
+        async render([input]) {
+            if (!input) throw new Error('Expected the render request');
+            if ('rasterExpression' in input) {
+                expect(input.rasterExpression).toContain('>Personal</h1>');
+                return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] };
+            }
+            expect(input.html).toContain('>Personal</h1>');
+            return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
+        },
+        async persist() {
+            return { artifactRef: { ...ref('captured'), revision }, digest: 'a'.repeat(64), byteSize: 64, mime: 'image/png' };
+        },
+    };
+    await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon' });
+    await expect(runDesignRenderAction(DESIGN_ACTION_IDS.screenshot, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon' });
+
+    const { frames } = change as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('saved'), expectedRevision: rows.get('saved')!.revision,
+        mutationId: 'undo-saved-headline-update', edits: frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    expect(readWork('saved').parameters).toEqual(saved.parameters);
 });

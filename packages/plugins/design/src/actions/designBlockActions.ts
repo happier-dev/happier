@@ -7,7 +7,7 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resource
 import { designPlacementResetAssetIds, designBlockParameterKey, designBlockParameters, projectDesignBlockLayer, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, releaseDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
-import { projectDesignPlacementParameters } from '../artifacts/designParameters.js';
+import { projectDesignPlacementParameters, retainDesignPlacementFillDefaults } from '../artifacts/designParameters.js';
 import { DesignParameterKeyV1Schema } from '../artifacts/designParameterSchema.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
 import { encodeDesignPackageV1, mergeDesignPackageMedia, prepareDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
@@ -260,7 +260,11 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             for (const name of metadata.droppedSlots) droppedSlots.add(labels.get(name) ?? name);
             detail = metadata;
             operations = refreshOperations;
-            const parameters = reconcilePlacementParameters(work.parameters ?? [], usage, placementParameters);
+            const replacement = refreshOperations.find(operation => operation.op === 'insert_layers');
+            const fields = replacement && edits.length
+                ? retainDesignPlacementFillDefaults(replacement.layerTree, placementParameters, edits, parameterCopies)
+                : placementParameters;
+            const parameters = reconcilePlacementParameters(work.parameters ?? [], usage, fields);
             if (parameters !== undefined) operations = [...operations, { op: 'set_parameters', parameters }];
         }
         const edited = editDesignWorkLayers(work, frameId, operations, writeRevision);
