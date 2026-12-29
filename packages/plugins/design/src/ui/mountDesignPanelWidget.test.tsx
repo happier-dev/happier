@@ -2465,7 +2465,7 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(picks(card)).toHaveLength(0);
     });
 
-    it.each(['add', 'remove'] as const)('retries a refused part %s without losing a later Details choice', async edit => {
+    it.each(['add', 'remove', 'undo on card'] as const)('reconciles a refused part edit (%s) with a later Details choice', async edit => {
         const { native, hostApi, openSurface } = await mixedDesigns();
         native.rows.get('destination')!.frames[frameId]!.layerTree = importDesignHtml('<header>A plan</header><main>More of the plan</main>');
         let refuseNextPick = false;
@@ -2495,7 +2495,8 @@ describe('Design Panel journeys from the mounted card', () => {
         await comeBack();
         const retry = card.element.querySelector<HTMLButtonElement>('[role="alert"] button');
         expect(retry?.textContent?.trim()).toBe('Retry');
-        await act(async () => retry!.click());
+        if (edit === 'undo on card') await card.pick([' ']);
+        else await act(async () => retry!.click());
 
         const expected = edit === 'add' ? '2 selected' : '1 selected';
         expect(selectedIn(card, 1)).toContain(expected);

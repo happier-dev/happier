@@ -451,35 +451,43 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         onSaved?.();
     }
 
-    function setParts(parts: readonly DesignMixPart[], baseParts = draftWrites.current.baseParts ?? latestMixParts.current) {
+    async function reconcilePartEdit() {
+        const written = draftWrites.current;
+        const baseParts = written.baseParts;
+        if (!baseParts) return;
+        const parts = latestMixParts.current;
+        const current = await draft?.read();
+        if (signal.aborted || !current || written !== draftWrites.current || parts !== latestMixParts.current) return;
+        // Apply only the local additions and removals to the choices saved in either view.
+        const before = new Set(baseParts.map(designMixPartKey));
+        const after = new Set(parts.map(designMixPartKey));
+        const kept = current.parts.filter(part => {
+            const key = designMixPartKey(part);
+            return !before.has(key) || after.has(key);
+        });
+        const saved = new Set(kept.map(designMixPartKey));
+        const added = parts.filter(part => {
+            const key = designMixPartKey(part);
+            return !before.has(key) && !saved.has(key);
+        });
+        const merged = [...kept, ...added];
+        if (sameMixParts(current.parts, merged)) {
+            draftWrites.current = { unsettled: false };
+            setDraftNotice(undefined);
+            reconcileDraft(current);
+        } else {
+            reconcileDraft({ selecting: true, parts: merged });
+            void saveDraft({ selecting: true, parts: merged }, { baseParts: current.parts, onRetry: reconcilePartEdit });
+        }
+    }
+
+    function setParts(parts: readonly DesignMixPart[]) {
+        const write = draftWrites.current;
+        const baseParts = write.baseParts ?? latestMixParts.current;
         latestMixParts.current = parts;
         setMixParts(parts);
-        void saveDraft({ selecting: true, parts }, { baseParts, onRetry: async () => {
-            const written = draftWrites.current;
-            const current = await draft?.read();
-            if (signal.aborted || !current || written !== draftWrites.current) return;
-            // Replay our changes by identity so picks made in Details survive the retry.
-            const before = new Set(baseParts.map(designMixPartKey));
-            const after = new Set(parts.map(designMixPartKey));
-            const kept = current.parts.filter(part => {
-                const key = designMixPartKey(part);
-                return !before.has(key) || after.has(key);
-            });
-            const saved = new Set(kept.map(designMixPartKey));
-            const added = parts.filter(part => {
-                const key = designMixPartKey(part);
-                return !before.has(key) && !saved.has(key);
-            });
-            const merged = [...kept, ...added];
-            if (sameMixParts(current.parts, merged)) {
-                draftWrites.current = { unsettled: false };
-                setDraftNotice(undefined);
-                reconcileDraft(current);
-            } else {
-                reconcileDraft({ selecting: true, parts: merged });
-                setParts(merged, current.parts);
-            }
-        } });
+        if (write.baseParts && !write.pending) void reconcilePartEdit();
+        else void saveDraft({ selecting: true, parts }, { baseParts, onRetry: reconcilePartEdit });
     }
 
     function removePart(part: DesignMixPart) {
