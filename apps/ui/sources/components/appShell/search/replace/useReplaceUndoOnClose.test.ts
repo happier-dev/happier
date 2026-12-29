@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceFilesReplaceActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 
-import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
   readPresentationNotice,
   readPresentationNotices,
@@ -220,8 +220,8 @@ describe('useReplaceUndoOnClose', () => {
   });
 
   it('names the Machine that started Apply when the outcome is unknown after closing', async () => {
-    const observeTerminal = Promise.withResolvers<void>();
-    const terminal = Promise.withResolvers<unknown>();
+    const observeTerminal = createDeferred<void>();
+    const terminal = createDeferred<unknown>();
     rpc.call.mockImplementation(async ({ method }) => {
       if (method === 'daemon.workspaceFiles.replace.preview.v1') return {
         ok: true, files: [file], skipped: { notText: 0 }, hasMore: false, coverage: 'complete',

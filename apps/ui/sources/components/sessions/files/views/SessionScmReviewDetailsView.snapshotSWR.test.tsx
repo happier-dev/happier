@@ -314,6 +314,7 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
         const statusReads = () => fixture.requests.filter(request => request.method === 'scm.status.snapshot').length;
         const testId = `scm-discard-${toTestIdSafeValue(filePath)}`;
         const diffRefreshToken = (await reviewProps(screen)).diffRefreshToken;
+        if (diffRefreshToken === undefined) throw new Error('Expected the review to publish its diff refresh token');
         await screen.pressByTestIdAsync(testId);
         // The modal test boundary supplies the person's answer for both native and review dialogs.
         await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());

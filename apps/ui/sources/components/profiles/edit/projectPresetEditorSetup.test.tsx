@@ -14,7 +14,7 @@ it('offers the existing checkout for saving after switching away from the Preset
     }));
     try {
         expect(hook.getCurrent().checkoutCreationDraft?.kind).toBe('git_worktree');
-        const opened = { selectedMachineId: 'machine', selectedPath: '/repo', permissionMode: 'default' } as const;
+        const opened = { selectedMachineId: 'machine', selectedPath: '/repo', permissionMode: 'default', acpSessionModeId: null } as const;
         const authored = () => ({ checkoutCreationDraft: hook.getCurrent().checkoutChoice });
         expect(isDraftSetupAsOpened(authored(), opened)).toBe(true);
         await act(async () => hook.getCurrent().setCheckoutCreationDraft(null));

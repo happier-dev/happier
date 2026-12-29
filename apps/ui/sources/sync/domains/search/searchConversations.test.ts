@@ -148,7 +148,7 @@ describe('conversation search fan-out', () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const accountLifetime = captureActiveServerAccountScopeLifetime()!;
         const sessions = [['selected', 'one'], ['excluded-by-query', 'one'], ['other-machine', 'two']].map(([id, machineId]) =>
-            createPlainSessionWithDisplayRecordFixture({ id, seq: 2, metadata: { path: '/repo', machineId } }));
+            createPlainSessionWithDisplayRecordFixture({ id, seq: 2, metadata: { path: '/repo', host: machineId, machineId } }));
         for (const session of sessions) homes.answer(input.serverId, `/v2/sessions/${session.id}`, { body: { session } });
         homes.answer(input.serverId, '/v2/sessions', { body: { sessions, nextCursor: null, hasNext: false } });
         for (const path of ['/v2/sessions/active', '/v2/sessions/archived']) {

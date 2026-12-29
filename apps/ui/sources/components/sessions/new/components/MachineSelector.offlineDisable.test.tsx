@@ -43,7 +43,7 @@ const rowFacts = (option: { titleAccessory?: unknown; subtitle?: string } | unde
     [(option?.titleAccessory as { props?: { word?: string } } | undefined)?.props?.word, option?.subtitle]
         .filter(Boolean).join(' · ').toLowerCase();
 
-async function admitMachineSelectorMachines(machines: Machine[]) {
+async function admitMachineSelectorMachines(machines: readonly Machine[]) {
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { linkMachineActivity } = await import('@/sync/domains/machines/machineActivity');
