@@ -100,6 +100,7 @@ export function MachineSetupRunSpecimen(props: Readonly<{ state: MachineSetupRun
     () => projectMachineSetupStepChecklist(attachment, (value) => localize('', value), null, operation.observation),
     [attachment, localize, operation.observation],
   );
+  if (!steps) return null;
   return (
     <ItemList>
       <PageHeader title="Machine Setup run" description={`Specimen · ${state}`} />

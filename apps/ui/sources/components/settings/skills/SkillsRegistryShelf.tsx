@@ -103,7 +103,8 @@ export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
         ? await installSkills(execute, { source: { kind: 'registry', sourceId: card.sourceId, itemId: card.itemId, version } })
           .catch(() => null)
         : null;
-      const failure = result?.status ?? (read?.ok === false ? readRegistryFailureStatus(read.details, read.errorCode) : null);
+      const installFailure = result?.ok === false ? result.status : undefined;
+      const failure = installFailure ?? (read?.ok === false ? readRegistryFailureStatus(read.details, read.errorCode) : null);
       setAdds((previous) =>
         new Map(previous).set(key, result && (result.ok || result.skillIds.length > 0)
           ? { outcome: result, status: !result.ok || result.incomplete.length > 0 ? 'partial' : 'added' }

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
-import { MachineAgentIsolationPreviewResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationReadyPreviewV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
 
 import { AgentIsolationRecovery, AgentIsolationReview } from '@/components/inbox/actionOperations/AgentIsolationReview';
 import { projectActionOperationDetail } from '@/components/inbox/actionOperations/actionOperationDetailPresentation';
@@ -95,7 +95,7 @@ export function IsolationRecoverySpecimen(props: Readonly<{ state: string }>) {
         cancellation: 'unsupported',
         observation: held
           ? { kind: 'review_required', code: 'agent_isolation_effect_changed', machineId: MACHINE, enabled: true,
-            current: MachineAgentIsolationPreviewResultV1Schema.parse({ kind: 'ready', policy: { enabled: false }, metadataVersion: 7,
+            current: MachineAgentIsolationReadyPreviewV1Schema.parse({ kind: 'ready', policy: { enabled: false }, metadataVersion: 7,
               status: { kind: 'enable_required', reason: 'existing_machine_workspace_migration' }, plan: plan('digest-held', ['/srv/shop', '/srv/site', '/srv/infra']) }) }
           : { kind: 'outcome_uncertain', code: 'action_outcome_unknown' },
       },

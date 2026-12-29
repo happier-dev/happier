@@ -152,7 +152,7 @@ const InlineDiffBody = React.memo(function InlineDiffBody<TFile extends DiffFile
         file.kind === 'new' || file.kind === 'deleted' || file.oldText === '' || file.newText === ''
             ? 'unified'
             : undefined;
-    const input = React.useMemo(() => ({
+    const input = React.useMemo<Parameters<NonNullable<DiffFilesListViewProps<TFile>['renderInlineUnifiedDiff']>>[0]>(() => ({
         findState: props.findState,
         file: props.file,
         presentationStyleOverride,

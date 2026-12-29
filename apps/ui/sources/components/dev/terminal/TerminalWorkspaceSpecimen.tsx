@@ -17,6 +17,7 @@ import {
     TERMINAL_MENU_GLYPH_PX,
 } from '@/components/sessions/terminal/strip/sessionTerminalMenus';
 import { SessionTerminalWorkspaceView } from '@/components/sessions/terminal/strip/SessionTerminalWorkspaceView';
+import { canRestartSessionTerminalTarget } from '@/components/sessions/terminal/sessionTerminalActions';
 import { reduceSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
@@ -222,8 +223,10 @@ export function TerminalWorkspaceSpecimen(props: Readonly<{ variant: string | nu
     const tabMenuItems = React.useCallback((tabId: string) => {
         const tab = workspace.tabs.find((candidate) => candidate.id === tabId);
         const descriptor = tabs.find((candidate) => candidate.tabId === tabId);
-        return tab && descriptor ? buildSessionTerminalTabMenuItems({
-            tab: descriptor, terminalId: tab.focusedTerminalId,
+        const terminal = tab?.terminals.find((candidate) => candidate.id === tab.focusedTerminalId);
+        return descriptor && terminal ? buildSessionTerminalTabMenuItems({
+            tab: descriptor, terminalId: terminal.id,
+            canRestart: canRestartSessionTerminalTarget(terminal.target.kind),
             mounted: { copySelection: true, paste: true, clear: true, restart: true },
             canSplit: true, canOpenInDetails: true, hasOtherTabs: workspace.tabs.length > 1,
             splitShortcut: shortcuts['terminal.split'],

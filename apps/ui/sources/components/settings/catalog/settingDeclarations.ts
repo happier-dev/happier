@@ -332,7 +332,8 @@ export type SettingsSubpageDeclaration = Readonly<{
 export type SettingsPageDeclaration<Sections extends Record<string, SettingsSectionDeclaration> = Record<string, SettingsSectionDeclaration>> = Readonly<{
     pageId: SettingsPageId;
     subpage?: SettingsSubpageDeclaration;
-    sections: Sections;
+    sections: { readonly [Section in keyof Sections]:
+        Omit<Sections[Section], 'featureId'> & Pick<SettingsSectionDeclaration, 'featureId'> };
     /** Every declared section, keyed by its id, ready to hand to `SettingSection`. */
     sectionRefs: Readonly<Record<keyof Sections & string, SettingsSectionRef>>;
     /** Declared rows and Actions, keyed by id. Section refs identify the rows search can reveal. */
@@ -579,7 +580,7 @@ export function defineSettingsPage<const Sections extends Record<string, Setting
     return {
         pageId: input.pageId,
         subpage: input.subpage,
-        sections: sections as Sections,
+        sections: sections as SettingsPageDeclaration<Sections>['sections'],
         sectionRefs: sectionRefs as SettingsPageDeclaration<Sections>['sectionRefs'],
         settings: settings as SettingsPageDeclaration<Sections>['settings'],
     };
