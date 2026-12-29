@@ -59,6 +59,31 @@ function rowOrder(screen: Awaited<ReturnType<typeof renderScreen>>): string[] {
     .map((row) => row.id);
 }
 
+it('offers a retry when a cold library read fails, then shows the checklist', async () => {
+  let unavailable = true;
+  const home = await createSeededSkillsHome('https://skills-choose-cold-read.test', {
+    skills: [{ id: 'pdf' }],
+    handleRequest: async path => path === '/v1/account/entity-rows/prompt-library' && unavailable
+      ? Response.json({ status: 'invalid-stored-content' })
+      : null,
+  });
+  capabilityDismissalState.remove('skillsFirstRunDecidedAt');
+  try {
+    const screen = await renderScreen(<SkillsChooseScreen />);
+    await vi.waitFor(() => expect(screen.findByTestId('skills.choose.loadFailed-action')).not.toBeNull(), { timeout: 10_000 });
+    expect(screen.findByTestId('skills.choose.nothingWaits')).toBeNull();
+
+    unavailable = false;
+    await screen.pressByTestIdAsync('skills.choose.loadFailed-action');
+
+    await vi.waitFor(() => expect(screen.findByTestId('skills.choose.pdf')).not.toBeNull());
+    expect(screen.findByTestId('skills.choose.loadFailed-action')).toBeNull();
+  } finally {
+    await standardCleanup();
+    await home.dispose();
+  }
+});
+
 it('ranks used skills first and pre-ticks them, then Turn on writes Everywhere for exactly the ticked ones and lands home', async () => {
   const home = await chooseHome('https://skills-choose-turn-on.test');
   const receipt = createDeferred<void>();

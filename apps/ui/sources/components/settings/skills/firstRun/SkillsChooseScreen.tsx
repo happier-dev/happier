@@ -104,7 +104,16 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
           }
         />
         {library.status === 'loading' &&
-        library.items.length === 0 ? null : !firstRun.eligible ? (
+        library.items.length === 0 ? null : library.status === 'unavailable' && library.items.length === 0 ? (
+          <SurfaceStateCard
+            testID="skills.choose.loadFailed"
+            size="page"
+            kind="error"
+            title={t('capabilities.skills.loadFailed')}
+            diagnosticCode={library.errorCode ?? undefined}
+            action={{ label: t('common.retry'), onPress: library.retry }}
+          />
+        ) : !firstRun.eligible ? (
           <SurfaceStateCard
             testID="skills.choose.nothingWaits"
             size="page"
