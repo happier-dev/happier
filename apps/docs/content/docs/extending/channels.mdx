@@ -525,10 +525,11 @@ provider states that block polling:
   a short restart overlap using its local backoff policy, but it does not
   present that local delay as a retry instruction from Telegram.
 
-Telegram retains pending updates for no longer than 24 hours. Under the
+Telegram retains pending updates for no longer than 24 hours. With **Happier
+checks regularly**, a message sent while your computer is off for longer than
+that doesn't arrive, and Happier can't tell that it was sent. Under the
 unreleased 0.3 history-recovery contract, checkpoint age or clock skew alone
-does not discard a valid saved offset: polling continues from that offset with
-a notice. An invalid offset or a new update sequence starts from the current
+does not discard a valid saved offset: polling continues from that offset. An invalid offset or a new update sequence starts from the current
 point, skips existing updates, and shows a notice instead of pausing polling.
 
 ### GitHub repositories
