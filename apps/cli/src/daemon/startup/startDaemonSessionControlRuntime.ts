@@ -1415,7 +1415,7 @@ export async function startDaemonSessionControlRuntime(
     startupControl?: DaemonStartupControl;
     startupSessionHosts?: Readonly<{
       placement: ReturnType<typeof createSessionHostPlacement>;
-      connect(home: ReattachedSessionHostHomeLifecycle, observeExit: ReturnType<typeof createOnChildExited>): void;
+      connect(home: ReattachedSessionHostHomeLifecycle, observeExit: (pid: number, exit: ChildExit) => Promise<void>): void;
     }>;
     trackedSessionsByKey: TrackedSessionMap;
     skillStore?: SkillStore;
