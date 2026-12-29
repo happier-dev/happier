@@ -472,6 +472,7 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
             }
             const daemonUsername = input.daemonUsername ?? (isMachineSetupBootstrapBasisV1(plan.basis) ? 'happier' : undefined);
             const awaiting = stepsAwaitingEarlierEffects({ steps: plan.steps, nativeFacts });
+            let presenceFacts: MachineSetupStepObservationV1[] | undefined;
             const potentialEffects = new Set(potentialEffectSteps[planIndex]);
             for (let index = 0; index < plan.steps.length; index++) {
                 const step = plan.steps[index]!;
@@ -500,6 +501,12 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                 if (observed.status === 'unsupported' || observed.status === 'unavailable' && !startBeforeProbe) {
                     const failure = readMachineSetupObservationFailureV1(observed);
                     return result(observed.status, step.id, observed.reason, failure?.requiredFact, failure);
+                }
+                // Keep preflight evidence except where a missing prerequisite deferred the first observation.
+                if (initialPresence[planIndex] === 'unknown' && awaiting.has(step.id)
+                    && (observed.status === 'satisfied' || observed.status === 'drifted')) {
+                    presenceFacts ??= [...nativeFacts];
+                    presenceFacts[index] = observed;
                 }
                 captureHostKey(planIndex, observed);
                 if (observed.status === 'satisfied' && !establishesAdministrator) continue;
@@ -561,6 +568,7 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                 if (verified.status !== 'satisfied') return result('failed', step.id, verified.reason ?? 'required_fact_unavailable');
                 captureHostKey(planIndex, verified);
             }
+            if (presenceFacts) initialPresence[planIndex] = readMachineSetupInitialPresenceV1({ ...plan, nativeFacts: presenceFacts }) ?? 'unknown';
         }
         return result('applied');
     } catch (error) {
