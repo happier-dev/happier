@@ -1,3 +1,4 @@
+import type { InjectOptions } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PUBLIC_PROFILE_FIELDS_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileMutationResultV1Schema, PublicProfileOwnerReadV1Schema,
@@ -69,7 +70,8 @@ describe('public-profile project visibility through Actions and SQLite routes', 
                         beforeRefreshWrite = undefined;
                         await update();
                     }
-                    const reply = await app.inject({ method: request.method, url: request.path, headers, payload: request.body });
+                    const reply = await app.inject({ method: request.method as InjectOptions['method'], url: request.path,
+                        headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(request.body) });
                     expect(reply.statusCode).toBe(200);
                     return PublicProfileMutationResultV1Schema.parse(reply.json());
                 },
