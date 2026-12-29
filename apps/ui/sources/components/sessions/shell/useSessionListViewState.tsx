@@ -54,6 +54,7 @@ import { resolveSessionListShellFlags } from './resolveSessionListShellFlags';
 import { resolveSessionListDensityViewState, SESSION_LIST_ROW_DENSITY } from './resolveSessionListDensityViewState';
 import { resolveSessionListOrderingPersistenceState } from './resolveSessionListOrderingPersistenceState';
 import {
+    isSelectedSessionRow,
     SessionListHeaderItemWithFacts,
     SessionListRowOrderWithFacts,
     SessionListSessionRowWithFacts,
@@ -73,7 +74,7 @@ import {
     type SessionListRowViewport,
     type SessionListRowViewportOwner,
 } from './sessionListRowViewport';
-import { resolveSessionListUnscopedSelectionIsUnique } from './sessionListRowViewModels';
+import { useSessionListPresentedSelection } from './useSessionListPresentedSelection';
 import { reuseEqualEntries } from './sessionListProjectHeaderViewModels';
 import { useSessionListRenderModels } from './useSessionListRenderModels';
 import { useSessionListSearchTextByKey } from './useSessionListSearchTextByKey';
@@ -1529,10 +1530,7 @@ export function useSessionListViewStateFromPaneState(
         liveViewItems: renderModels.listItems,
     });
     const renderedListItems = frozenListProjection.viewItems;
-    const unscopedSelectionIsUnique = React.useMemo(() => (
-        !String(selectedSessionServerId ?? '').trim()
-        && resolveSessionListUnscopedSelectionIsUnique(renderedListItems, selectedSessionId)
-    ), [renderedListItems, selectedSessionId, selectedSessionServerId]);
+    const presentedSelection = useSessionListPresentedSelection(selectedSession, renderedListItems, renderModels.selectionScopeListItems);
     const olderRowCandidates = options.projectOlderRows === true && surfaceOwnership.dataActive && searchQuery.trim() === ''
         ? renderedListItems : null;
     const olderRowRenderables = useSessionListRowRenderablesForItems(olderRowCandidates);
@@ -1570,8 +1568,7 @@ export function useSessionListViewStateFromPaneState(
                 items: olderRowIntrinsicScreening.eligibleItems,
                 nowMs,
                 readFacts: (item: Extract<SessionListIndexItem, { type: 'session' }>) => {
-                    const selected = (item.sessionId === selectedSessionId && (selectedSessionServerId
-                        ? areServerProfileIdentifiersEquivalent(selectedSessionServerId, item.serverId ?? '') : unscopedSelectionIsUnique))
+                    const selected = isSelectedSessionRow(presentedSelection, item)
                         || sessionListSelectionSnapshot.selectedKeys.has(buildServerScopedSessionKey(item.sessionId, item.serverId, item.keyParts));
                     return {
                         settledAt: olderRowIntrinsicScreening.settledAtByNodeId.get(buildSessionListIndexNodeId(item)) ?? null,
@@ -1587,8 +1584,7 @@ export function useSessionListViewStateFromPaneState(
             items: olderRowCandidates,
             nowMs,
             readFacts: (item: Extract<SessionListIndexItem, { type: 'session' }>, evalNowMs: number) => {
-                const selected = (item.sessionId === selectedSessionId && (selectedSessionServerId
-                    ? areServerProfileIdentifiersEquivalent(selectedSessionServerId, item.serverId ?? '') : unscopedSelectionIsUnique))
+                const selected = isSelectedSessionRow(presentedSelection, item)
                     || sessionListSelectionSnapshot.selectedKeys.has(buildServerScopedSessionKey(item.sessionId, item.serverId, item.keyParts));
                 if (selected || item.groupKind === 'attention') {
                     return { settledAt: null, lastFocusedAt: null, active: false, needsYou: item.groupKind === 'attention', selected };
@@ -1616,8 +1612,8 @@ export function useSessionListViewStateFromPaneState(
                 };
             },
         };
-    }, [olderRowCandidates, olderRowIntrinsicScreening, olderRowRenderables, selectedSessionId, selectedSessionServerId,
-        sessionListSelectionSnapshot.selectedKeys, unscopedSelectionIsUnique, sessionMruOrder]);
+    }, [olderRowCandidates, olderRowIntrinsicScreening, olderRowRenderables, presentedSelection,
+        sessionListSelectionSnapshot.selectedKeys, sessionMruOrder]);
     const olderRows = useSessionListOlderRows(attentionInteraction, olderRowsInput, surfaceOwnership.dataActive);
     const [expandedOlderGroups, setExpandedOlderGroups] = React.useState<ReadonlySet<string>>(() => new Set());
     const toggleOlderGroup = React.useCallback((key: string) => {
@@ -2444,7 +2440,6 @@ export function useSessionListViewStateFromPaneState(
         shellFlags.showServerBadge,
         getRowMoveActionHandlers,
         rowLabelByTreeRowId,
-        unscopedSelectionIsUnique,
     ]);
 
     const addressedRunWindows = renderPaneState.addressedWorkflowRunWindows;
@@ -2658,7 +2653,7 @@ export function useSessionListViewStateFromPaneState(
         reachableSessionDisplayById: renderModels.reachableSessionDisplayById,
         reachableSessionDisplayByKey: renderModels.reachableSessionDisplayByKey,
         projectHeaderViewModelState: renderModels.projectHeaderViewModelState,
-        selection: { sessionId: selectedSessionId, serverId: selectedSessionServerId, unscopedSelectionIsUnique },
+        selection: presentedSelection,
         agentSwitchingByServerId,
         pinnedSessionKeys: orderingPersistenceState.pinnedKeySet,
         nativeContextMenuRowId: rowInteractions.nativeContextMenuRowId,
@@ -2669,7 +2664,7 @@ export function useSessionListViewStateFromPaneState(
         serverNameByRowHomeId,
     }), [agentSwitchingByServerId, attentionStanding.policy, draggedTreeRowId, normalizedShellState.sessionTags, orderingPersistenceState.pinnedKeySet,
         renderModels.projectHeaderViewModelState, renderModels.reachableSessionDisplayById, renderModels.reachableSessionDisplayByKey,
-        rowInteractions.nativeContextMenuRowId, selectedSessionId, selectedSessionServerId, serverNameByRowHomeId, unscopedSelectionIsUnique, webPointerDragActive]);
+        presentedSelection, rowInteractions.nativeContextMenuRowId, serverNameByRowHomeId, webPointerDragActive]);
     const virtualizedRowExtraData = React.useMemo(() => ({
         allKnownTagsSignature,
         attentionStandingEnabled: attentionStanding.actionEnabled,
