@@ -28,7 +28,7 @@ describe('the Account encryption request body history budget', () => {
             sessionOrganization: { action: 'assert_empty' }, pets: { action: 'assert_empty' },
         } as const;
         const request: AccountEncryptionMigrateRequest = toMode === 'plain'
-            ? { ...required, toMode, settingsContent: { t: 'plain', v: '' }, automations: { ...required.automations, runs: [live], templates: [] } }
+            ? { ...required, toMode, settingsContent: { t: 'plain', v: { fixture: '' } }, automations: { ...required.automations, runs: [live], templates: [] } }
             : { ...required, toMode, settingsContent: { t: 'encrypted', c: '' },
                 automations: { ...required.automations, runs: [live], templates: [] },
                 keyProof: { v: 1, publicKey: 'key', contentPublicKey: 'content', contentPublicKeySig: 'key-signature', signature: 'account-signature' } };
@@ -41,7 +41,7 @@ describe('the Account encryption request body history budget', () => {
         const bytes = SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 - Buffer.byteLength(JSON.stringify(emptySettingsBody))
             - (Buffer.byteLength(JSON.stringify(padding)) - 2);
         const settingsContent = 'a'.repeat(bytes) + padding;
-        if (request.toMode === 'plain') request.settingsContent = { t: 'plain', v: settingsContent };
+        if (request.toMode === 'plain') request.settingsContent = { t: 'plain', v: { fixture: settingsContent } };
         else request.settingsContent = { t: 'encrypted', c: settingsContent };
 
         async function* finishedRuns() {
