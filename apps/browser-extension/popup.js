@@ -68,8 +68,7 @@ function presentNotices(status, groups) {
       groupKey: paused.key,
     });
   }
-  const skipped = (status.groups ?? []).flatMap((group) => group.skippedTabs ?? [])[0];
-  if (skipped) {
+  for (const skipped of (status.groups ?? []).flatMap((group) => group.skippedTabs ?? [])) {
     const ownPage = skipped.reason === 'browser_page';
     const unavailable = skipped.reason === 'daemon_unavailable';
     notices.push({

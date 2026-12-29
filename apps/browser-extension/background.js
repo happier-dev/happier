@@ -1217,7 +1217,7 @@ export function createExtensionController(chromeApi) {
   }
 
   async function authorizeDragInWithDaemon({ tabId, ownerSessionId, url }) {
-    if (!nativePort) return null;
+    if (!connected) return null;
     dragInSeq += 1;
     const requestId = `drag-in-${Date.now()}-${dragInSeq}`;
     const ackPromise = new Promise((resolve) => {

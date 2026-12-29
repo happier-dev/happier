@@ -934,6 +934,37 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('shows how to recover a skipped tab in a second group when the first is a protected page', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      await ext.open('https://example.test/other', 'Other task', 'sess-other');
+      const [first, second] = [...ext.mock.tabs.values()];
+      ext.mock.tabs.set(77, { id: 77, url: 'chrome://settings/', title: 'Settings', groupId: first!.groupId, windowId: 1 });
+      ext.mock.emitTabUpdated(77, { groupId: first!.groupId });
+      await ext.mock.sendPopupMessage({ kind: 'popup_disconnect' });
+      ext.mock.tabs.set(78, { id: 78, url: 'https://other.test/', title: 'Other', groupId: second!.groupId, windowId: 1 });
+      ext.mock.emitTabUpdated(78, { groupId: second!.groupId });
+      const status = () => ext.mock.sendPopupMessage({ kind: 'popup_status' });
+      await vi.waitFor(async () => expect(await status()).toMatchObject({ groups: [
+        { skippedTabs: [{ tabId: 77, reason: 'browser_page' }] },
+        { skippedTabs: [{ tabId: 78, reason: 'daemon_unavailable' }] },
+      ] }));
+      await ext.mock.sendPopupMessage({ kind: 'popup_connect' });
+      ext.mock.emitNativeMessage({ kind: 'bridge_ready' });
+      const { notices } = await ext.popup();
+      expect(notices.map(({ tabId }) => tabId)).toEqual([77, 78]);
+      expect(notices.find(({ tabId }) => tabId === 78)?.body).toContain('drag');
+      ext.bridge.setDragInAuthorizer(async () => ({ allowed: true }));
+      ext.mock.tabs.get(78)!.groupId = -1;
+      ext.mock.emitTabUpdated(78, { groupId: -1 });
+      ext.mock.tabs.get(78)!.groupId = second!.groupId;
+      ext.mock.emitTabUpdated(78, { groupId: second!.groupId });
+      await vi.waitFor(() => expect(ext.controller.getAttachedTabs().has(78)).toBe(true));
+      expect((await ext.popup()).notices.map(({ tabId }) => tabId)).toEqual([77]);
+    } finally { ext.dispose(); }
+  });
+
   it('explains a drag when the native port closes before reconnect hello', async () => {
     const ext = await connectExtension();
     try {

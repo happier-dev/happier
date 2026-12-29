@@ -264,9 +264,12 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const acknowledgements: unknown[] = [];
+    const ready = Promise.withResolvers<void>();
     const done = Promise.withResolvers<void>();
     const decoder = createNativeMessageFrameDecoder(message => {
-      if ((message as { kind?: string }).kind !== 'drag_in_ack') return;
+      const { kind } = message as { kind?: string };
+      if (kind === 'bridge_ready') ready.resolve();
+      if (kind !== 'drag_in_ack') return;
       acknowledgements.push(message);
       if (acknowledgements.length === 2) done.resolve();
     });
@@ -274,6 +277,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     const host = await connectNativeMessagingHostToDaemon({ ...server, daemonPort: server.port, stdin, stdout });
     cleanups.push(() => host.close());
     stdin.write(encodeNativeMessageFrame({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } }));
+    await ready.promise;
     for (const tabId of [7, 8]) {
       stdin.write(encodeNativeMessageFrame({ kind: 'drag_in_authorize', browserSessionId: tabId === 8 ? 'unreadable' : 'session', requestId: String(tabId), tabId }));
     }
@@ -386,6 +390,13 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     // Simulate Chrome extension on the other end of stdio
     const receivedFromDaemon: Array<Record<string, unknown>> = [];
     const screenshotsDispatched = Promise.withResolvers<unknown>();
+    const policyEntered = Promise.withResolvers<void>();
+    const releasePolicy = Promise.withResolvers<void>();
+    cleanups.push(bridge.setDragInAuthorizer(async () => {
+      policyEntered.resolve();
+      await releasePolicy.promise;
+      return { allowed: false, policy: 'deny' };
+    }));
     let screenshotCount = 0;
     const extDecoder = createNativeMessageFrameDecoder((msg) => {
       const record = msg as Record<string, unknown>;
@@ -518,13 +529,28 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
       (err: unknown) => err instanceof ExtensionBridgeTransportError && err.code === 'user_revoked',
     ));
     const targetId = await screenshotsDispatched.promise;
-    stdin.write(encodeNativeMessageFrame({
-      kind: 'tab_lifecycle',
-      event: 'detached',
-      targetId,
-      reason: 'user_revoked',
-    }));
-    await Promise.all(pending);
+    const cancellations = Promise.all(pending);
+    let cancelSettled = false;
+    void cancellations.then(() => { cancelSettled = true; }, () => {});
+    try {
+      stdin.write(encodeNativeMessageFrame({
+        kind: 'drag_in_authorize',
+        browserSessionId: 'session',
+        requestId: 'held-drag',
+        tabId: 101,
+      }));
+      await policyEntered.promise;
+      stdin.write(encodeNativeMessageFrame({
+        kind: 'tab_lifecycle',
+        event: 'detached',
+        targetId,
+        reason: 'user_revoked',
+      }));
+      await vi.waitFor(() => expect(cancelSettled).toBe(true));
+    } finally {
+      releasePolicy.resolve();
+      await cancellations;
+    }
     expect(screenshotCount).toBe(2);
 
     await expect(bridge.closeTab({
