@@ -54,7 +54,12 @@ type SessionStatusGet = NonNullable<ActionExecutorDeps['sessionStatusGet']>;
 export async function readUiSessionStatus(
   account: LazyActionAccountContext | null | undefined,
   { sessionId, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, serverId, signal }: Parameters<SessionStatusGet>[0],
-  options?: Readonly<{ refreshReadiness?: boolean; readAdmittedInventory?: boolean }>,
+  options?: Readonly<{
+    refreshReadiness?: boolean;
+    readAdmittedInventory?: boolean;
+    /** Local readiness callers do not present turn-dependent status or pending requests. */
+    includeTurns?: false;
+  }>,
 ): ReturnType<SessionStatusGet> {
     if (!account) return { ok: false, code: 'not_authenticated' };
     account.assertCurrent();
@@ -65,7 +70,7 @@ export async function readUiSessionStatus(
     try {
       ({ session } = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope,
         activeRequest: account.request }, authority => readSessionSnapshotForAuthority({ authority, sessionId,
-          isCurrent: account.accountLifetime.isCurrent, signal })));
+          includeTurns: options?.includeTurns, isCurrent: account.accountLifetime.isCurrent, signal })));
     } catch (error) {
       // The Home answered that this Session does not exist: a definite answer, unlike an unreachable Home.
       if (error instanceof SessionSnapshotReadError && error.httpStatus === 404) return { ok: false, code: 'session_not_found' };

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { SESSION_HEADER_ICON_SIZE_PX } from '@/components/sessions/actions/sessionHeaderIconMetrics';
@@ -24,10 +25,15 @@ export function SessionFollowHeaderChip(
     compact: boolean;
     anchorRef: React.RefObject<View | null>;
     open: boolean;
-    onPress: () => void;
+    onPress: (focusReturnRef: React.RefObject<HappierFocusable | null>) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
+  const focusReturnRef = React.useRef<HappierFocusable>(null);
+  const bindControl = React.useCallback((control: HappierFocusable | null) => {
+    focusReturnRef.current = control;
+  }, []);
+  const press = () => props.onPress(focusReturnRef);
   const row = useSessionListRenderableWithServerScope(props.serverId, props.sessionId);
   const { defaults, matchedPolicy } = useSessionFollowDisplayRules(props.serverId, props.sessionId, row);
   const preset = useSessionSelector(
@@ -53,9 +59,10 @@ export function SessionFollowHeaderChip(
           accessibilityLabel={t('session.follow.editor.title')}
           tooltip={label}
           expanded={props.open}
+          controlRef={bindControl}
           // The header keeps 6 px between its actions: neighbouring hit areas split it.
           interactiveTargetGapPx={6}
-          onPress={props.onPress}
+          onPress={press}
         />
       ) : (
         <ToolbarButton
@@ -70,8 +77,9 @@ export function SessionFollowHeaderChip(
             />
           }
           active={props.open}
+          controlRef={bindControl}
           accessibilityLabel={`${t('session.follow.editor.title')}: ${label}`}
-          onPress={props.onPress}
+          onPress={press}
         />
       )}
     </View>

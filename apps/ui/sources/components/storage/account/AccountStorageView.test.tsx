@@ -1106,6 +1106,30 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
   });
 
+  it('hides failed Artifact names when their rows are outside the selected kind', async () => {
+    const disconnect = await serve(null, { refuseHeadersOnce: true, trimLastHistory: true });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    const retry = 'storage:items:names-failed:retry';
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(screen.findHostByTestId(retry)).not.toBeNull());
+      expect(headerReads).toEqual([[LARGE, SMALL]]);
+      await act(async () => { filterBar(screen).props.onSelectTab('discussionAttachments'); });
+      await vi.waitFor(() => {
+        expect(screen.findHostByTestId(`storage:item:discussionAttachments-${BLOB}`)).not.toBeNull();
+        expect(screen.findHostByTestId(`storage:item:${LARGE}`)).toBeNull();
+      });
+      expect(screen.findHostByTestId(retry)).toBeNull();
+      expect(headerReads).toHaveLength(1);
+      await act(async () => { filterBar(screen).props.onSelectTab('all'); });
+      await vi.waitFor(() => expect(screen.findHostByTestId(retry)).not.toBeNull());
+      await screen.pressByTestIdAsync(retry);
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan'));
+      expect(headerReads).toEqual([[LARGE, SMALL], [LARGE, SMALL]]);
+    } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
+  });
+
   it('settles both Artifact header batches when Show more is pressed during the first read', async () => {
     const headerRetry = createDeferred<void>();
     const absent = { ...PAGE_2[0]!, id: ABSENT, location: { kind: 'artifact' as const, artifactId: ABSENT } };

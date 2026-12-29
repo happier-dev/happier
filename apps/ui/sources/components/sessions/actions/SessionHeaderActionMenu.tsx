@@ -1625,7 +1625,9 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
           compact={followChipCompact}
           anchorRef={followChipAnchorRef}
           open={followEditor.open}
-          onPress={() => followEditor.openEditor({ address: { serverId: sessionServerId, sessionId: props.sessionId }, archived: session.archivedAt != null })}
+          onPress={focusReturnRef => followEditor.openEditor({
+            address: { serverId: sessionServerId, sessionId: props.sessionId }, archived: session.archivedAt != null,
+          }, focusReturnRef)}
         />
       ) : null}
       {followEditor.editor}

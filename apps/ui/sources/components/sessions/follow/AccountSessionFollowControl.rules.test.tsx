@@ -22,6 +22,8 @@ const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serv
 const { ActivityPersonalSessionMembershipProvider, useActivityFollowRulesByServerId } =
     await import('@/activity/source/activityPersonalSessionMembership');
 const { readActivitySessionRuleMatches } = await import('@/activity/source/readActivitySessionRulePolicies');
+const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+const { useSessionFollowRules } = await import('./useSessionFollowRules');
 const { AccountSessionFollowControl } = await import('./AccountSessionFollowControl');
 const { SessionFollowHeaderChip } = await import('./SessionFollowHeaderChip');
 const initialState = storage.getState();
@@ -124,6 +126,48 @@ it('allows unfollowing one of two Sessions matched by the same private Follow ru
             await second.unmount();
         }
     } finally {
+        await connection.dispose();
+    }
+});
+
+it('keeps the rule refresh pending until the post-save policy is read', async () => {
+    const serverUrl = 'https://follow-editor-refresh.test';
+    const accountId = 'follow-account';
+    const serverId = await home.addHome({ name: 'Follow rules', serverUrl, accountId, currentAccount: true, followingEnabled: true });
+    const stale = createDeferred<void>();
+    const fresh = createDeferred<void>();
+    let reads = 0;
+    home.answer(serverId, '/v2/account/session-follow-rules', { select: () => {
+        const version = ++reads;
+        return { respondAfter: version === 1 ? stale.promise : fresh.promise, body: { rules: [{
+            ruleId: 'updated-rule', receiver: { kind: 'session', sessionId: 'session-a' },
+            version, inception: { createdAt: 1 }, sources: [],
+            content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: version === 1 ? 'quiet' : 'important' },
+                filter: normalizeSessionListFilterV1({ show: ['sessions'] }) } },
+        }] } };
+    } });
+    const connection = await restoreServerAccountForTest({ serverUrl, accountId,
+        credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request: home.request });
+    let refresh!: ReturnType<typeof useSessionFollowRules>['refresh'];
+    function Rules() {
+        refresh = useSessionFollowRules(serverId, true).refresh;
+        return null;
+    }
+    const screen = await renderSettingsView(<Rules />);
+    try {
+        await vi.waitFor(() => expect(reads).toBe(1));
+        let result: Awaited<ReturnType<typeof refresh>> | undefined;
+        let pending!: Promise<void>;
+        await act(async () => { pending = refresh().then(snapshot => { result = snapshot; }); });
+        await act(async () => stale.resolve());
+        await vi.waitFor(() => expect(reads).toBe(2));
+        expect(result).toBeUndefined();
+        await act(async () => { fresh.resolve(); await pending; });
+        expect(result).toMatchObject({ status: 'ready', rules: [{ version: 2, definition: { policy: { preset: 'important' } } }] });
+    } finally {
+        stale.resolve();
+        fresh.resolve();
+        await screen.unmount();
         await connection.dispose();
     }
 });

@@ -165,6 +165,9 @@ describe('Session presence surfaces', () => {
         }));
         expectPresenceText(screen, 'session-presence-announcement', 'Viewing now: Alice, Bob');
 
+        await act(async () => home!.setStatus('unavailable'));
+        expectPresenceText(screen, 'session-presence-announcement', 'May be out of date: Alice, Bob');
+
         await act(async () => { screen.findByTestId('session-presence-summary-anchor')?.props.onBlur?.(); });
         expect(screen.findByTestId('session-presence-announcement')).toBeNull();
     });

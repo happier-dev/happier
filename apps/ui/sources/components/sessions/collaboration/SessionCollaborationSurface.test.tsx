@@ -748,6 +748,7 @@ describe('SessionCollaborationSurface', () => {
         await publishFeatures(active.id, ['sharing.session'], ['sharing.public', 'sessions.conversations']);
         storage.setState({ profileScope: { serverId: active.id, accountId: credentials.accountId } });
         const record = serveSession(active.id);
+        homeFor(active.id).sessions.set(record.id, { ...record, seq: 500 });
         homeFor(active.id).accessResponse = () => Response.json(SessionAccessGrantsListResponseV1Schema.parse({ visibility: 'complete',
             owner: { kind: 'account', accountId: credentials.accountId, firstName: 'Alex', lastName: null, username: 'alex', avatarUrl: null },
             effectiveAccess: record.effectiveAccess, primaryTeamId: null,
@@ -765,6 +766,7 @@ describe('SessionCollaborationSurface', () => {
         if (says) await vi.waitFor(() => expect(screen.getTextContent()).toContain(says));
         else expect(screen.getTextContent()).not.toContain('Shared with');
         expect(listReads()).toHaveLength(1);
+        expect(transport.requests.filter(request => request.path === '/v1/sessions/same-id/turns')).toEqual([]);
         await screen.unmount();
     });
 

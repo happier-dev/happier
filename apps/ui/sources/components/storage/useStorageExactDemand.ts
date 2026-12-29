@@ -84,18 +84,38 @@ export function useStorageExactDemand<Value, Failure>(
   const demand = current?.demand;
   const answers = current?.answers ?? NO_ANSWERS;
   const failedReads = current?.failedReads ?? NO_FAILED_READS;
+  const visible = React.useMemo(() => {
+    if (failedReads.length === 0) return null;
+    const demanded = new Set(keys);
+    const reads = new Map<FailedRead<Failure>, readonly string[]>();
+    const failed = new Set<string>();
+    for (const entry of failedReads) {
+      const currentKeys = entry.keys.filter(key => demanded.has(key));
+      if (currentKeys.length === 0) continue;
+      reads.set(entry, currentKeys);
+      for (const key of currentKeys) failed.add(key);
+    }
+    return reads.size > 0 ? { reads, failed, failure: reads.keys().next().value?.failure ?? null } : null;
+  }, [failedReads, keys]);
   const retry = React.useCallback(() => {
-    if (!demand || active.current !== demand) return;
-    const again = failedReads.filter(entry => !retried.has(entry));
-    if (again.length === 0) return;
-    for (const entry of again) retried.add(entry);
-    setSettled(previous => previous?.demand === demand
-      ? { ...previous, failedReads: previous.failedReads.filter(entry => !again.includes(entry)) }
-      : previous);
-    for (const entry of again) read(demand, entry.keys);
-  }, [demand, failedReads, read, retried]);
-  const failed = React.useMemo(() => failedReads.length > 0
-    ? new Set(failedReads.flatMap(entry => entry.keys)) : NO_FAILED, [failedReads]);
+    if (!demand || active.current !== demand || !visible) return;
+    const again = new Map<FailedRead<Failure>, readonly string[]>();
+    for (const [entry, currentKeys] of visible.reads) {
+      if (retried.has(entry)) continue;
+      retried.add(entry);
+      again.set(entry, currentKeys);
+    }
+    if (again.size === 0) return;
+    setSettled(previous => previous?.demand === demand ? {
+      ...previous,
+      failedReads: previous.failedReads.flatMap(entry => {
+        if (!again.has(entry)) return [entry];
+        const remaining = entry.keys.filter(key => !visible.failed.has(key));
+        return remaining.length > 0 ? [{ ...entry, keys: remaining }] : [];
+      }),
+    } : previous);
+    for (const batch of again.values()) read(demand, batch);
+  }, [demand, read, retried, visible]);
 
-  return { answers, failed, failure: failedReads[0]?.failure ?? null, retry: failedReads.length > 0 ? retry : null };
+  return { answers, failed: visible?.failed ?? NO_FAILED, failure: visible?.failure ?? null, retry: visible ? retry : null };
 }

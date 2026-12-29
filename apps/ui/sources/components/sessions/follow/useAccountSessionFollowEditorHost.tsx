@@ -54,7 +54,7 @@ export function useAccountSessionFollowEditorHost(params: Readonly<{
     });
     const enabled = Boolean(params.serverId?.trim()) && featureEnabled;
     const usePopover = useIsTablet();
-    const [openedTarget, setOpenedTarget] = React.useState<FollowEditorTarget | null>(null);
+    const [openedTarget, setOpenedTarget] = React.useState<(FollowEditorTarget & Pick<FollowEditorPanelProps, 'focusReturnRef'>) | null>(null);
     const pendingClose = React.useRef<(() => void) | null>(null);
     const settleClose = React.useCallback(() => {
         pendingClose.current?.();
@@ -67,11 +67,11 @@ export function useAccountSessionFollowEditorHost(params: Readonly<{
     }, [close, enabled]);
     React.useEffect(() => settleClose, [settleClose]);
 
-    const openEditor = React.useCallback((target: FollowEditorTarget): Promise<void> => {
+    const openEditor = React.useCallback((target: FollowEditorTarget, focusReturnRef?: FollowEditorPanelProps['focusReturnRef']): Promise<void> => {
         if (!enabled || target.address.serverId !== params.serverId || target.address.sessionId !== params.sessionId) return Promise.resolve();
         if (usePopover) {
             settleClose();
-            return new Promise(resolve => { pendingClose.current = resolve; setOpenedTarget(target); });
+            return new Promise(resolve => { pendingClose.current = resolve; setOpenedTarget({ ...target, focusReturnRef }); });
         }
         router.push(buildScopedSessionRouteHref({
             ...target.address,
@@ -82,7 +82,7 @@ export function useAccountSessionFollowEditorHost(params: Readonly<{
     }, [enabled, params.serverId, params.sessionId, router, settleClose, usePopover]);
 
     const editor = openedTarget ? (
-        <DeferredAccountSessionFollowControl {...openedTarget} onClose={close}
+        <DeferredAccountSessionFollowControl address={openedTarget.address} archived={openedTarget.archived} onClose={close}
             onOpenNotificationSettings={() => {
                 close();
                 void import('./openFollowNotificationSettings').then((module) => module.openFollowNotificationSettings({
@@ -91,7 +91,7 @@ export function useAccountSessionFollowEditorHost(params: Readonly<{
                 }));
             }}
             frame={(parts) => (
-                <DeferredFollowEditorPanel anchorRef={anchorRef} focusReturnRef={triggerRef} onRequestClose={close}
+                <DeferredFollowEditorPanel anchorRef={anchorRef} focusReturnRef={openedTarget.focusReturnRef ?? triggerRef} onRequestClose={close}
                     testID="account-session-follow-popover" accessibilityLabel={t('session.follow.editor.title')}
                     title={parts.title} subtitle={parts.subtitle} mark={parts.mark} footer={parts.footer}>
                     {parts.body}

@@ -84,7 +84,7 @@ export function useSessionReadiness(input: Readonly<{
                             }
                             return SessionStatusActionResultV1Schema.parse(await readUiSessionStatus(account, {
                                 ...input, signal: controller.signal,
-                            }, { refreshReadiness, readAdmittedInventory }));
+                            }, { refreshReadiness, readAdmittedInventory, includeTurns: false }));
                         },
                     );
                     if (!current()) return;

@@ -105,7 +105,7 @@ function DiscussionChoiceRows(
       color={theme.colors.text.primary}
     />
   );
-  if (discussions.length === 0) {
+  if (discussions.length === 0 && !list.nextCursor) {
     const loading = list.status === 'idle' || list.status === 'loading';
     const failed = !loading && list.status !== 'ready';
     return (
@@ -163,6 +163,16 @@ function DiscussionChoiceRows(
           />
         );
       })}
+      {list.nextCursor ? (
+        <Item
+          testID="session-talk-discussion-more"
+          rowRole="menu"
+          showChevron={false}
+          showDivider={false}
+          title={t('session.collaboration.discussion.loadMore')}
+          onPress={() => void repository.loadMoreAnchoredList(sessionId, 'active')}
+        />
+      ) : null}
     </>
   );
 }

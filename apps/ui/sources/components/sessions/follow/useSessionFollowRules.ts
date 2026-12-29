@@ -47,8 +47,7 @@ export function useSessionFollowRules(serverId: string | null, enabled: boolean)
     const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const refresh = React.useCallback(async () => {
         if (!input || !lifetime?.isCurrent()) return null;
-        ruleInputs.invalidate(input);
-        await ruleInputs.read(input);
+        await (ruleInputs.invalidate(input) ?? ruleInputs.read(input));
         return lifetime.isCurrent() ? ruleInputs.getState(input) : null;
     }, [input, lifetime]);
     return { snapshot, lifetime, accountId, refresh,

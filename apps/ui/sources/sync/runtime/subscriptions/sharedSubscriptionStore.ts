@@ -146,7 +146,8 @@ export type SharedSubscriptionStore<
         listener: () => void,
         options?: SharedSubscriptionStoreOptions<TSnapshotClient, TWatchClient>,
     ): () => void;
-    invalidate(input: TInput): void;
+    /** Resolves after the requested refresh for a demanded entry, including a queued refresh. */
+    invalidate(input: TInput): Promise<void> | undefined;
     /** Re-arm the existing watch after a consumer changes its requested fields. */
     renewWatch(input: TInput): void;
     /** Change a demanded facet at the same resource key, retiring its old transport but keeping content. */
@@ -658,13 +659,15 @@ export function createSharedSubscriptionStore<
             // An explicit invalidation also permits a new one-shot read of a retained entry.
             if (entry) entry.readStarted = false;
             if (entry && entry.refCount > 0) {
-                if (entry.inFlight) entry.refreshRequested = true;
+                const inFlight = entry.inFlight;
+                if (inFlight) entry.refreshRequested = true;
                 const refresh = runRefresh(entry);
                 // A user-initiated refresh is also the recovery path for a retired watch.
                 if (entry.watching) entry.watchRecoveryRequested = true;
                 entry.watchRetired = false;
                 if (config.watchAfterRefresh) void refresh.then(() => runWatchLoop(entry));
                 else runWatchLoop(entry);
+                return inFlight ? inFlight.then(() => entry.inFlight ?? undefined) : refresh;
             }
         },
         publish(input, snapshot, options) {
