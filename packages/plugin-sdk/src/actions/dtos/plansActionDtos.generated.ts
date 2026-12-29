@@ -173,11 +173,13 @@ export type PlansActionInputById = {
     } & {
         clientId?: string | undefined;
     };
-    readonly "supporter.profile.get": ActionDtoShape_68e32215229391a8;
-    readonly "supporter.profile.update": ActionDtoShape_2125ac3f6493ddd6 & {
-        clientId?: string | undefined;
+    readonly "supporter.profile.get": {
+        [x: string]: never;
     };
-    readonly "supporter.credits.list": ActionDtoShape_68e32215229391a8;
+    readonly "supporter.profile.update": ActionDtoShape_2125ac3f6493ddd6;
+    readonly "supporter.credits.list": {
+        [x: string]: never;
+    };
     readonly "supporter.ring.set": {
         visible: boolean;
         includePublicProfile?: boolean | undefined;
