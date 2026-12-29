@@ -128,12 +128,13 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
     } = props;
     // The draft, its filtering and the commit rule are the shared owner's (a plugin page field
     // typed in place commits through the same one).
-    const [saving, setSaving] = React.useState(false);
+    const [pendingSaves, setPendingSaves] = React.useState(0);
+    const saving = pendingSaves > 0;
     const save = (draft: string) => {
         const answer = onCommit(draft);
         if (saveButton && answer instanceof Promise) {
-            setSaving(true);
-            const settled = () => setSaving(false);
+            setPendingSaves(count => count + 1);
+            const settled = () => setPendingSaves(count => count - 1);
             void answer.then(settled, settled);
         }
         return answer;

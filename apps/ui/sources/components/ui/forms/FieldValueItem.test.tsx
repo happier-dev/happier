@@ -55,6 +55,25 @@ function field(screen: Awaited<ReturnType<typeof renderField>>) {
 }
 
 describe('FieldValueItem', () => {
+    it.each([0, 1])('keeps Save and Cancel busy when submission %i settles first', async (firstToSettle) => {
+        const { FieldValueItem } = await import('./FieldValueItem');
+        const pending: Array<(accepted: boolean) => void> = [];
+        const onCommit = vi.fn((_draft: string) => new Promise<boolean>(resolve => { pending.push(resolve); }));
+        const screen = await renderScreen(<FieldValueItem title="Address" value="old" fieldTestID="field" saveButton={{}}
+            onCommit={onCommit} />);
+        for (const draft of ['first', 'second']) {
+            await act(async () => { field(screen).props.onChangeText(draft); });
+            await act(async () => { field(screen).props.onSubmitEditing(); });
+        }
+        expect(onCommit.mock.calls).toEqual([['first'], ['second']]);
+        const cancel = () => screen.findByTestId('field.cancel')!;
+        expect(cancel().props.disabled ?? cancel().props.accessibilityState?.disabled).toBe(true);
+        await act(async () => { pending[firstToSettle]!(false); });
+        expect(cancel().props.disabled ?? cancel().props.accessibilityState?.disabled).toBe(true);
+        await act(async () => { pending[1 - firstToSettle]!(false); });
+        expect(cancel().props.disabled ?? cancel().props.accessibilityState?.disabled).not.toBe(true);
+    });
+
     it('draws a refusal beneath the whole row, never in the field column that centres beside the label', async () => {
         const { FieldValueItem } = await import('./FieldValueItem');
         const screen = await renderScreen(<FieldValueItem title="Budget" value="1" fieldTestID="field" error="Too big" onCommit={() => {}} />);
