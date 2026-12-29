@@ -46,7 +46,7 @@ function resolveToolRenderingOverrideTitle(toolName: string): string {
     return resolved;
 }
 
-export const TOOL_RENDERING_OVERRIDE_ENTRIES: ReadonlyArray<ToolRenderingOverrideEntry> = (() => {
+export function resolveToolRenderingOverrideEntries(): ReadonlyArray<ToolRenderingOverrideEntry> {
     const seen = new Set<string>();
     const entries: ToolRenderingOverrideEntry[] = [];
 
@@ -69,4 +69,4 @@ export const TOOL_RENDERING_OVERRIDE_ENTRIES: ReadonlyArray<ToolRenderingOverrid
         ...entry,
         title: `${entry.title} (${humanizeToolName(entry.toolName)})`,
     });
-})();
+}

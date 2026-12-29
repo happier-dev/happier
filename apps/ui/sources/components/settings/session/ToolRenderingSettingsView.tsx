@@ -1,14 +1,15 @@
 import * as React from 'react';
+import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { TOOL_DETAIL_LEVEL_WITH_DEFAULT_OPTIONS } from '@/components/settings/session/toolRendering/toolRenderingSettingOptions';
-import { TOOL_RENDERING_OVERRIDE_ENTRIES } from '@/components/settings/session/toolRendering/toolRenderingOverrideEntries';
+import { resolveToolRenderingOverrideEntries } from '@/components/settings/session/toolRendering/toolRenderingOverrideEntries';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { TOOL_RENDERING_SETTINGS } from '@/components/settings/session/toolRenderingSettings';
@@ -22,13 +23,15 @@ export const ToolRenderingSettingsView = React.memo(function ToolRenderingSettin
     const toolViewExpandedDetailLevelByToolName = useSetting('toolViewExpandedDetailLevelByToolName');
     const { setSetting } = useSettingActionFeedback();
 
+    const language = usePreferredLanguage();
+    const toolEntries = React.useMemo(resolveToolRenderingOverrideEntries, [language]);
     const [openToolDetailMenu, setOpenToolDetailMenu] = React.useState<null | string>(null);
     // One row per tool: the section says what the choice means, so the rows carry only the value.
     const expandedOptions = React.useMemo(() => [
         { id: 'default' as const, label: t('settingsSession.toolDetailLevel.defaultTitle') },
         { id: 'summary' as const, label: t('settingsSession.toolDetailLevel.summaryTitle') },
         { id: 'full' as const, label: t('settingsSession.toolDetailLevel.fullTitle') },
-    ], []);
+    ], [language]);
 
     return (
         <ItemList ref={popoverBoundaryRef} style={{ paddingTop: 0 }}>
@@ -38,7 +41,7 @@ export const ToolRenderingSettingsView = React.memo(function ToolRenderingSettin
                     title={t('settingsSession.toolDetailOverrides.title')}
                     description={t('settingsSessionPages.toolRendering.collapsedDescription')}
                 >
-                    {TOOL_RENDERING_OVERRIDE_ENTRIES.map((toolKey) => {
+                    {toolEntries.map((toolKey) => {
                         const override = toolViewDetailLevelByToolName[toolKey.toolName];
                         const selected = override ?? 'default';
 
@@ -83,7 +86,8 @@ export const ToolRenderingSettingsView = React.memo(function ToolRenderingSettin
                     title={t('settingsSession.toolDetailOverrides.expandedTitle')}
                     description={t('settingsSession.toolDetailOverrides.expandedFooter')}
                 >
-                    {TOOL_RENDERING_OVERRIDE_ENTRIES.map((toolKey) => {
+                    {toolEntries.map((toolKey) => {
+                        if (isGenericSubAgentToolName(toolKey.toolName)) return null;
                         const override = toolViewExpandedDetailLevelByToolName[toolKey.toolName];
                         return (
                             <SegmentedChoiceItem<ExpandedOverride>
