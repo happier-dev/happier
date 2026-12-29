@@ -232,7 +232,11 @@ export function resolveWorkflowConditionValueFacts(
 export function workflowValueHoldsSeveral(draft: WorkflowEditorDraft, reference: WorkflowValueReference): boolean {
   if (resolveWorkflowConditionValueFacts(draft, reference).type === 'list') return true;
   if (reference.kind !== 'result' || reference.path.length > 0) return false;
-  const projection = resultFieldsOf(draft, reference.producer.blockId);
+  const block = findWorkflowBlock(draft, reference.producer.blockId);
+  if (block === null) return false;
+  const contract = block.kind === 'code' ? block.output : block.kind === 'step' || block.kind === 'wait' ? block.result : undefined;
+  if (contract?.kind === 'json' && (contract.schema.type === 'array' || contract.schema.type === 'object')) return true;
+  const projection = projectWorkflowBlockResultFields(block);
   return projection !== null && (projection.kind === 'fields' || projection.valuePath.length > 0);
 }
 

@@ -11,6 +11,7 @@ import {
     WORKFLOW_OPERATION_PROBLEM_COPY_V1,
     readWorkflowProjectFilesCopyProblemCopyV1,
     type WorkflowOperationErrorCodeV1,
+    type WorkflowProgressEnvelopeV1,
     type WorkflowTargetUnavailableReasonV1,
     type WorkflowReasonDetailsV1,
     type WorkflowRunSummaryV1,
@@ -824,7 +825,13 @@ export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): s
         : t(`workflows.problem.conversationChecks.${details.reason}`);
 }
 
-export function formatWorkflowActionInputIssueFields(fields: readonly string[]): string | null {
+export function describeWorkflowActionInputFailure(progress: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'reason' | 'validationIssues'>): string | null {
+    if (progress.blockKind !== 'action' || progress.reason?.code !== 'invalid_input') return null;
+    return formatWorkflowActionInputIssueFields(listWorkflowActionInputIssueFieldsV1(
+        progress.validationIssues?.map(issue => issue.pointer) ?? [], 'action'));
+}
+
+function formatWorkflowActionInputIssueFields(fields: readonly string[]): string | null {
     return fields.length === 0 ? null
         : fields.map(field => t('workflows.issue.fieldInvalid', { field: formatWorkflowFieldLabel(field) })).join(' ');
 }

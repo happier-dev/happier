@@ -62,7 +62,7 @@ function textCapable(hint: EffectiveActionInputField | null, literalOnly: boolea
     return !literalOnly && hint !== null && (hint.widget === 'text' || hint.widget === 'url' || hint.widget === 'textarea');
 }
 
-/** The field widgets that take exactly one value. A long-text field can stand for any JSON, so it is not among them. */
+/** Widgets that take exactly one value. A host long-text widget can also edit structured JSON. */
 const ONE_VALUE_WIDGETS: ReadonlySet<EffectiveActionInputField['widget']> = new Set(['text', 'url', 'number', 'integer', 'boolean']);
 
 /** The literal a newly set field starts from: a switch's only value or off, an empty selection for a multi-select, empty text otherwise. */
@@ -421,7 +421,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const choosesConnection = databaseTarget && (binding === undefined || fixedConnection
                     || (binding.kind === 'literal' && binding.value === ''));
                 const typed = !choosesConnection && binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
-                const takesOneValue = !databaseTarget && row.hint !== null && row.nestedFields === undefined && ONE_VALUE_WIDGETS.has(row.hint.widget);
+                const takesOneValue = !databaseTarget && row.hint !== null && row.nestedFields === undefined
+                    && (ONE_VALUE_WIDGETS.has(row.hint.widget) || row.hint.widget === 'textarea'
+                        && (isPluginAction || spec?.stringTextareaFields?.has(row.key) === true));
                 const holdsSeveral = takesOneValue && binding !== undefined && binding.kind !== 'text' && binding.kind !== 'list'
                     && binding.kind !== 'object' && binding.kind !== 'origin_session_id' && workflowValueHoldsSeveral(props.draft, binding);
                 const unsetLabel = (choosesConnection || isSavedQueryField(row.key)) && editable ? t('common.choose') : row.hint?.unsetLabel;

@@ -2,8 +2,9 @@ import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedP
 import { findActionSpec, isWorkflowStepActionSpecV1, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionDiscoveryDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionJsonSchemaProjectionError } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { ActionJsonSchemaProjectionError, zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { resolveWorkflowActionInputV1, serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
+import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -24,6 +25,8 @@ import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/prot
 export type WorkflowActionSpec = Readonly<Pick<ActionSpec, 'title' | 'description' | 'inputHints'> & {
     id: string;
     initialInput?: Readonly<Record<string, JsonValue>>;
+    /** Host textarea fields whose Workflow input schema describes a string. */
+    stringTextareaFields?: ReadonlySet<string>;
     icon?: IconName;
     sourceLabel?: string;
     /** One malformed declaration stays visible without taking down the editor. */
@@ -108,10 +111,16 @@ export function projectWorkflowHostActionSpecs(specs: readonly ActionSpec[], sel
             // A malformed schema can throw from `inputHints`, so only the guarded read may consult it.
             const described = (description: string | null) => description === null ? {} : { description };
             return projectWorkflowAction(() => {
-                const { inputHints: hints, initialInput } = purpose === 'workflowStep' ? resolveWorkflowActionInputV1(spec)
-                    : { inputHints: spec.inputHints, initialInput: undefined };
+                const { inputSchema, inputHints: hints, initialInput } = purpose === 'workflowStep' ? resolveWorkflowActionInputV1(spec)
+                    : { inputSchema: spec.inputSchema, inputHints: spec.inputHints, initialInput: undefined };
+                // Native hints can also use a textarea for JSON; project the schema without widget overrides.
+                const stringTextareaFields = purpose === 'workflowStep' && hints?.fields.some(field => field.widget === 'textarea')
+                    ? new Set(deriveActionInputHints(zodSchemaToJsonSchemaObject(inputSchema, { target: 'draft-7', reused: 'ref', unrepresentable: 'any' }), undefined, false)
+                        ?.fields.filter(field => field.widget === 'text' || field.widget === 'url' || field.widget === 'select').map(field => field.path))
+                    : undefined;
                 return { ...presentation, ...described(resolveActionDescription(spec)),
                     ...(hints === undefined ? {} : { inputHints: localizeBuiltinInputHints(hints) }),
+                    ...(stringTextareaFields === undefined ? {} : { stringTextareaFields }),
                     ...(initialInput === undefined ? {} : { initialInput }) };
             }, () => ({ ...presentation, ...described(resolveActionDescription({ id: spec.id })) }));
         });

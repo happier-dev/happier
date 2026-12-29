@@ -37,6 +37,7 @@ import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { removeWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -97,7 +98,8 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key: string, params) => key === 'errors.errorWithCode'
         ? `${key}:${params?.code}` : key === 'workflows.interchange.importFailedInvalidYamlAt'
-            ? `${key}:${params?.line}:${params?.column}` : key });
+            ? `${key}:${params?.line}:${params?.column}` : key === 'workflows.issue.fieldInvalid'
+                ? `${key}:${params?.field}` : key });
 });
 
 const home = createHomeGovernanceHarness();
@@ -2445,6 +2447,71 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it('names the refused Notify me field in the Test step output', async () => {
+        const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+        const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000037';
+        const occurrencePath = { blockId: 'notify', scope: [] };
+        const pin = { occurrencePath: { blockId: 'check', scope: [] }, output: { issue: 'Needs review' } };
+        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [
+            { kind: 'code', id: 'check', name: 'Check', input: [], code: 'return { issue: "Needs review" };' },
+            { kind: 'action', id: 'notify', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
+                message: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] },
+            } },
+        ] });
+        await seedSavedDefinition(definitionId, definition);
+        runStart.mockImplementation(async request => ({
+            admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }),
+        }));
+        const schema = zodSchemaToJsonSchemaObject(getActionSpec(NOTIFICATION_NOTIFY_ME_ACTION_ID).inputSchema, { target: 'draft-7' });
+        const validation = validateExecutionRunProfileResult({ message: pin.output }, { kind: 'json', schema });
+        if (validation.ok || !('issues' in validation)) throw new Error('Expected the Notify me input schema to refuse an object');
+        const validationIssues = validation.issues?.map(({ pointer, message }) => ({ pointer, message }));
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
+        home.answer(appliedHome.serverId, storageRoute, { select: input => {
+            if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected a storage request');
+            const { operation, progressEnvelopes, pageByteLimit: _budget, retainedHistory: _history, ...fields } = input as Record<string, unknown>;
+            if (operation === 'run-key.census') return { body: runKeyCensus(String(fields.runId)) };
+            if (operation === 'summaries') return { body: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (operation !== 'invocations.list') throw new Error(`Unexpected Test step storage request: ${String(operation)}`);
+            const request = WorkflowInvocationListRequestV1Schema.parse(fields);
+            const root = createWorkflowInvocationIndexFixture({ id: 'root', runId: request.runId, lifecycle: 'failed', contentRevision: '1' });
+            const leaf = createWorkflowInvocationIndexFixture({ id: 'refused-notify', runId: request.runId, parentRecordId: root.id,
+                memberOrdinal: '1', sequence: '1', lifecycle: 'failed', contentRevision: '1' });
+            const index = request.invocationId === undefined ? root : leaf;
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: index === root ? 'root' : 'action',
+                invocationPath: index === root ? { blockId: '$root', scope: [] } : occurrencePath,
+                attempt: '0', logicalInvocationRecordId: index.id,
+                ...(index === leaf ? { reason: { code: 'invalid_input' }, validationIssues } : {}),
+            });
+            return { body: { invocations: index === root ? [root, leaf] : [leaf], parentRevision: 1, keyCensus: runKeyCensus(request.runId),
+                ...(progressEnvelopes === true ? { progressEnvelopesByInvocationId: {
+                    [index.id]: storedProgress({ index, parentRevision: 1, progress }, scope.accountId),
+                } } : {}) } };
+        } });
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            await act(async () => {
+                pinWorkflowOutput(scope, definitionId, pin);
+                screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.({ machineId: 'machine-1', directory: '/repo' });
+            });
+            await screen.pressByTestIdAsync('workflow-editor-action-notify-options');
+            await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
+            await waitForHomeGovernance(() => expect(startRequests()[0]?.source).toMatchObject({
+                kind: 'inline', testStep: { fromOccurrencePath: occurrencePath, mockOutputs: [pin] },
+            }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor-step-io-output-failure-diagnostics')).not.toBeNull());
+            expect(screen.getTextContent()).toContain('workflows.issue.fieldInvalid:Message');
+        } finally {
+            unpinWorkflowOutput(scope, definitionId, pin.occurrencePath);
+            await screen.unmount();
+        }
+    });
+
     it('starts a private Test step with one press without asking which granted Team can see it', async () => {
         const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
         if (!endpoint) throw new Error('Missing Workflow start fixture');
@@ -2596,7 +2663,7 @@ describe('editor workflow composer', () => {
                     reason: reason === null ? null : screen.getTextContent(reason),
                 }).toEqual({
                     disabled: true,
-                    reason: scenario === 'unfinished default' ? 'workflows.issue.fieldInvalid' : 'workflows.start.addToStart',
+                    reason: scenario === 'unfinished default' ? 'workflows.issue.fieldInvalid:Payload' : 'workflows.start.addToStart',
                 });
                 expect(button?.props.accessibilityHint).toBe(screen.getTextContent(reason!));
                 return;

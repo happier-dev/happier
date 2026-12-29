@@ -216,8 +216,8 @@ export function WorkflowStepIoOutputPane(
   });
   // A reason the Run already knows in words reads as those words.
   const reason = run.state === 'ready' ? run.reason : undefined;
-  const resultContractFailure = describeWorkflowResultContractFailure(reason?.code);
-  const knownReason = resultContractFailure ?? (reason
+  const specificReason = describeWorkflowResultContractFailure(reason?.code) ?? run.actionInputFailure ?? null;
+  const knownReason = specificReason ?? (reason
     ? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message ?? null : null);
   // An occurrence that ended other than by finishing (failed, stopped, skipped, superseded) is said through its
   // lifecycle, above any reason. A recorded code is a technical fact: the Run page's details keep it.
@@ -347,7 +347,7 @@ export function WorkflowStepIoOutputPane(
             {knownReason !== null ? (
               <Text style={styles.failureMessage}>{knownReason}</Text>
             ) : null}
-            {resultContractFailure === null && reason?.message && reason.message !== knownReason ? (
+            {specificReason === null && reason?.message && reason.message !== knownReason ? (
               <Text selectable style={styles.failureMessage}>{reason.message}</Text>
             ) : null}
           </View>

@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -353,11 +356,18 @@ describe('workflow editor declared bindings', () => {
         expect(selected.findByTestId('editor-action-verify-field-env')).not.toBeNull();
     });
 
-    it('says at once when a one-value field is given a result of several values, and stays quiet when nothing types it', async () => {
-        const whole = { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: [] };
-        const render = async (output: WorkflowResultContract | undefined, path: string[] = []) => {
-            const block = { kind: 'action' as const, id: 'tell', actionId: 'notifications.notify_me', input: {
-                message: { kind: 'literal' as const, value: 'Done' }, title: { ...whole, path },
+    it.each(['title', 'message'] as const)('warns when Notify me %s gets a whole object or list', async field => {
+        const whole: Extract<WorkflowActionLeafV1['input'][string], { kind: 'result' }> = {
+            kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [],
+        };
+        const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+        const token = formatInlineReferenceTokenV1({ label: 'Check', ref });
+        const prefixed = { kind: 'text' as const, document: {
+            text: `Done: ${token}`, references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label: 'Check', token }],
+        }, input: [whole] };
+        const render = async (output: WorkflowResultContract | undefined, value: typeof whole | typeof prefixed = whole) => {
+            const block = { kind: 'action' as const, id: 'tell', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
+                message: { kind: 'literal' as const, value: 'Done' }, [field]: value,
             } };
             const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'tell', name: 'Tell me',
                 definition: createWorkflowDefinitionFixture({ blocks: [
@@ -365,13 +375,16 @@ describe('workflow editor declared bindings', () => {
                 ] }) });
             const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={2}
                 actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" />);
-            return screen.findByTestId('editor-action-tell-field-title-issue');
+            return screen.findByTestId(`editor-action-tell-field-${field}-issue`);
         };
         const named: WorkflowResultContract = { kind: 'json', schema: { type: 'object',
             properties: { folder: { type: 'string' }, files: { type: 'array', items: { type: 'string' } } } } };
-        expect(await render(named)).not.toBeNull();
-        expect(await render(named, ['files'])).not.toBeNull();
-        expect(await render(named, ['folder'])).toBeNull();
+        const issue = await render(named);
+        expect(issue?.props.children).toBe('workflows.page.blocks.oneValueOnly');
+        expect(await render({ kind: 'json', schema: { type: 'array', items: { type: 'string' } } })).not.toBeNull();
+        expect(await render(named, { ...whole, path: ['files'] })).not.toBeNull();
+        expect(await render(named, { ...whole, path: ['folder'] })).toBeNull();
+        expect(await render(named, prefixed)).toBeNull();
         expect(await render(undefined)).toBeNull();
     });
 
