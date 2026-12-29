@@ -169,6 +169,8 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "browser.recording.start",
   "browser.recording.stop",
   "browser.reload",
+  "browser.requestRules.read",
+  "browser.requestRules.set",
   "browser.sandbox.install",
   "browser.stop",
   "browser.target.set",
@@ -1674,6 +1676,10 @@ export type GeneratedActions = Readonly<{
       readonly stop: (input: PublicActionInputById["browser.recording.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.recording.stop">>;
     }> ;
     readonly reload: (input: PublicActionInputById["browser.reload"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.reload">>;
+    readonly requestRules: Readonly<{
+      readonly read: (input: PublicActionInputById["browser.requestRules.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.requestRules.read">>;
+      readonly set: (input: PublicActionInputById["browser.requestRules.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.requestRules.set">>;
+    }> ;
     readonly sandbox: Readonly<{
       readonly install: (input: PublicActionInputById["browser.sandbox.install"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.sandbox.install">>;
     }> ;
@@ -5362,6 +5368,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           stop: (input: PublicActionInputById["browser.recording.stop"], options?: ActionExecutionOptions) => execute("browser.recording.stop", input, options),
         },
         reload: (input: PublicActionInputById["browser.reload"], options?: ActionExecutionOptions) => execute("browser.reload", input, options),
+        requestRules: {
+          read: (input: PublicActionInputById["browser.requestRules.read"], options?: ActionExecutionOptions) => execute("browser.requestRules.read", input, options),
+          set: (input: PublicActionInputById["browser.requestRules.set"], options?: ActionExecutionOptions) => execute("browser.requestRules.set", input, options),
+        },
         sandbox: {
           install: (input: PublicActionInputById["browser.sandbox.install"], options?: ActionExecutionOptions) => execute("browser.sandbox.install", input, options),
         },
