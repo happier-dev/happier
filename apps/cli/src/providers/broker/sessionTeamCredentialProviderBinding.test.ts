@@ -825,26 +825,35 @@ describe('Session Team credential Provider binding', () => {
         brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
       openTunnel: async () => ({ localPort: failingPort, localCapability: 'c'.repeat(64), observedPath: 'relay',
         retire: async () => undefined, close: async () => undefined }),
-    })).rejects.toThrow();
+    })).rejects.toMatchObject({ code: 'model_not_allowed' });
     expect(exposeAborted).toBe(true);
   });
 
-  it('marks a refusal of this computer\u2019s own Agent endpoint, so nobody blames the computer that shares the model', async () => {
-    const server = createServer((_req, res) => {
-      res.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' });
-      res.end();
-    });
+  it.each(['local refusal', 'caller cancellation'] as const)('preserves %s during Agent endpoint setup', async scenario => {
+    vi.unstubAllGlobals();
+    const cancellation = new AbortController();
+    const cancellationReason = new Error('Caller cancelled');
+    const endpointStarted = Promise.withResolvers<void>();
+    const server = createServer(() => { endpointStarted.resolve(); });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    onTestFinished(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+    onTestFinished(async () => {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    });
     const { port } = server.address() as { port: number };
     const refused = await openExactSessionTeamCredentialProviderBinding({
       sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
       selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
         sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
       lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
-      materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
-      exposeEndpoint: async () => {
-        // The own owner's cause carries a step of its own.
+      materializationBaseDir: '/tmp/happier-team-target', signal: cancellation.signal,
+      exposeEndpoint: async ({ signal }) => {
+        await endpointStarted.promise;
+        if (scenario === 'caller cancellation') {
+          cancellation.abort(cancellationReason);
+          signal.throwIfAborted();
+        }
+        // The local endpoint owner reports a lower-level step.
         throw Object.assign(new Error('no route into the container'), { failureCause: {
           phase: 'providers.runtime_start', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null } });
       },
@@ -853,9 +862,13 @@ describe('Session Team credential Provider binding', () => {
       openTunnel: async () => ({ localPort: port, localCapability: 'c'.repeat(64), observedPath: 'relay',
         retire: async () => undefined, close: async () => undefined }),
     }).then(() => null, (error: unknown) => error);
-    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refused });
-    expect(issue).toMatchObject({ code: 'provider_endpoint_unavailable', failureCause: { actionCause: {
-      phase: 'providers.team_credential.consumer_endpoint', errorCode: 'ECONNREFUSED' } } });
+    if (scenario === 'caller cancellation') {
+      expect(refused).toBe(cancellationReason);
+    } else {
+      const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refused });
+      expect(issue).toMatchObject({ code: 'provider_endpoint_unavailable', failureCause: { actionCause: {
+        phase: 'providers.team_credential.consumer_endpoint', errorCode: 'ECONNREFUSED' } } });
+    }
   });
 
   it.each(['brokered', 'direct', 'vendor-native'] as const)('admits an experimental Team pairing without anyone confirming (%s)', async deliveryMode => {

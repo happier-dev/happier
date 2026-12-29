@@ -289,9 +289,14 @@ export function createProviderInlineSuggestionQuery(dependencies: ProviderInline
           }
         }
         const result = await awaitAbortableWithinProviderOperation(async requestSignal => {
-          const response = await (dependencies.openHttp ?? openPinnedHttpStream)({ url: url.toString(), validatedAddresses: addresses, headers,
+          const response = await (dependencies.openHttp ?? openPinnedHttpStream)({ url: url.toString(), validatedAddresses: addresses,
+            headers: { ...headers, 'accept-encoding': 'identity' },
             method: 'POST', body: new TextEncoder().encode(JSON.stringify(encodeRequest(operation, model, context))), signal: requestSignal });
           try {
+            const encoding = response.headers['content-encoding'];
+            if (response.status === 200 && encoding !== undefined && encoding.toLowerCase() !== 'identity') {
+              return failure('request_failed');
+            }
             return await finish(response.status, () => readResponseBody(response.read));
           } finally { response.cancel(); }
         }, lifetime);

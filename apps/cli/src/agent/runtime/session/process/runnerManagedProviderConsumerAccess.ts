@@ -27,7 +27,7 @@ import type { ExecutionRunManagedProviderSourceOpener } from '@/agent/runtime/br
 import type { RunnerManagedProviderRunServices } from './agentRuntimeDaemonServiceAuthorityClient';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
-import { ProviderBrokerApplicationFailureError, readTrustedProviderBrokerApplicationFailure } from '@/providers/broker/providerBrokerApplicationFailure';
+import { ProviderBrokerApplicationFailureError, readTrustedProviderBrokerApplicationResponseFailure } from '@/providers/broker/providerBrokerApplicationFailure';
 import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import { classifyNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 
@@ -135,25 +135,27 @@ export function createRunnerManagedProviderHttpBindingRequest(
                 headers: { ...request.headers, ...access.headers }, signal }).catch(async error => {
                     throw await observeFailure(error) ?? error;
                 });
-            // Private daemon output is filtered; local shared CPX gateway output
-            // comes from its bound-purpose SDK, which drops upstream headers.
-            const failure = readTrustedProviderBrokerApplicationFailure(response.status, response.headers);
-            if (failure) { response.cancel(); return failure; }
             let cancelled = false;
             const cancelResponse = () => { if (!cancelled) { cancelled = true; response.cancel(); } };
+            const body = new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                    try { const bytes = await response.read(); if (bytes === null) controller.close(); else controller.enqueue(bytes); }
+                    catch (error) {
+                        if (cancelled && !signal.aborted) return;
+                        cancelResponse();
+                        controller.error(await observeFailure(error) ?? error);
+                    }
+                },
+                cancel: cancelResponse,
+            });
+            // Private daemon output is filtered; local shared CPX gateway output
+            // comes from its bound-purpose SDK, which drops upstream headers.
+            const failure = await readTrustedProviderBrokerApplicationResponseFailure(response.status, response.headers,
+                () => new Response(body).json());
+            if (failure) { cancelResponse(); return failure; }
             return { ok: true, response: { ok: true, status: response.status, statusText: '',
                 headers: Object.fromEntries(Object.entries(response.headers).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-                body: new ReadableStream<Uint8Array>({
-                    async pull(controller) {
-                        try { const bytes = await response.read(); if (bytes === null) controller.close(); else controller.enqueue(bytes); }
-                        catch (error) {
-                            if (cancelled && !signal.aborted) return;
-                            cancelResponse();
-                            controller.error(await observeFailure(error) ?? error);
-                        }
-                    },
-                    cancel: cancelResponse,
-                }),
+                body,
             } };
         } catch (error) {
             const pluginError = isPluginError(error) ? error : undefined;

@@ -3,6 +3,7 @@ import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'nod
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { z } from 'zod';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 
 import { createRunnerManagedProviderConsumerAccess, createRunnerManagedProviderRunSourceOpener } from './runnerManagedProviderConsumerAccess';
@@ -133,13 +134,19 @@ describe('runner shared Provider consumer access', () => {
         } finally { await cleanup?.(); await replacement?.close(); await daemon.close(); }
     });
 
-    it('preserves a real daemon refusal through the runner application hop', async () => {
+    it('preserves a real daemon refusal through the runner application hop and in turn evidence', async () => {
+        const failureCause = projectActionFailureCauseV1(
+            Object.assign(new Error('private-daemon-address'), { code: 'ECONNREFUSED' }), 'providers.runtime_start');
+        const refusal = { ok: false, reasonCode: 'broker_unavailable', failureCause } as const;
         const daemon = await startProviderBrokerApplicationServer({
-            handler: async () => ({ ok: false, reasonCode: 'broker_unavailable' }),
-            localConsumer: { authorize: () => true, request: async () => ({ ok: false, reasonCode: 'broker_unavailable' }) },
+            handler: async () => refusal,
+            localConsumer: { authorize: () => true, request: async () => refusal },
         });
+        const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'session-1', pid: process.pid,
+            readActiveTurnId: () => 'turn-1', isCurrent: () => true });
         const consumer = await createRunnerManagedProviderConsumerAccess({
             signal: new AbortController().signal,
+            beginRequest: evidence.beginManagedGatewayRequest,
             credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
             readAccess: async () => ({ endpointUrl: `${daemon.localConsumerEndpointUrl}/v1`, headers: {} }),
             materialize: async ({ endpointUrl, credentialPlaceholder }) => ({ v: 1, kind: 'spawnEnv', env: [
@@ -155,7 +162,12 @@ describe('runner shared Provider consumer access', () => {
             });
             expect(response.status).toBe(503);
             expect(response.headers.get('x-happier-provider-broker-error-code')).toBe('broker_unavailable');
-            expect(await response.json()).toMatchObject({ error: { code: 'broker_unavailable' } });
+            const body: unknown = await response.json();
+            expect.soft(body).toMatchObject({ error: { code: 'broker_unavailable', failureCause } });
+            expect(JSON.stringify(body)).not.toContain('private-daemon-address');
+            expect(await evidence.readFailureEvidence('turn-1')).toMatchObject({
+                managedGatewayFailure: { code: 'broker_unavailable', actionCause: failureCause },
+            });
         } finally { await consumer.cleanup(); await daemon.close(); }
     });
 

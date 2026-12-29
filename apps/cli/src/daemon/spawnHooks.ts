@@ -236,6 +236,9 @@ export function createDaemonSpawnToolResolutionContext(params: Readonly<{
 
       const env = { ...params.processEnv, ...(input.env ?? {}) };
       const resolved = await resolveSystemTool(input, env);
+      if (signal.aborted) {
+        return { ok: false, reasonCode: 'aborted', errorMessage: 'Tool execution was cancelled.' };
+      }
       if (!resolved.ok) return resolved;
 
       const args = [...resolved.args, ...(input.args ?? [])];

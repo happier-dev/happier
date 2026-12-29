@@ -386,21 +386,23 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
       try {
         const endpointPromise = readEndpoint(wave.signal).then(
           url => ({ ok: true as const, url }),
-          (error: unknown) => { wave.abort(error); return { ok: false as const, error }; },
+          (error: unknown) => { wave.abort(error); return { ok: false as const }; },
         );
         const exposurePromise = observePhase('broker_consumer_endpoint_expose', () =>
           exposeEndpoint({ endpointUrl: localOrigin, signal: wave.signal })).then(
           value => ({ ok: true as const, value }),
-          (error: unknown) => { wave.abort(error); return { ok: false as const, error }; },
+          (error: unknown) => {
+            wave.abort(new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'consumer_endpoint', {
+              failureCause: { ...projectActionFailureCauseV1(error), phase: SHARED_MODEL_OWN_ENDPOINT_PHASE_V1 },
+            }));
+            return { ok: false as const };
+          },
         );
         const [endpointResult, exposureResult] = await Promise.all([endpointPromise, exposurePromise]);
         if (exposureResult.ok) exposure = exposureResult.value;
-        if (!endpointResult.ok) throw endpointResult.error;
-        if (!exposureResult.ok) {
+        if (!endpointResult.ok || !exposureResult.ok) {
           input.signal.throwIfAborted();
-          // This computer failed here, not the one that shares the model: the step says so whatever the error's own cause is.
-          throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'consumer_endpoint', {
-            failureCause: { ...projectActionFailureCauseV1(exposureResult.error), phase: SHARED_MODEL_OWN_ENDPOINT_PHASE_V1 } });
+          throw wave.signal.reason;
         }
         controllerEndpointUrl = endpointResult.url;
       } finally {

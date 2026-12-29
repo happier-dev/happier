@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema,
   ProviderContributionV1Schema, ProviderSettingsV1Schema } from '@happier-dev/protocol';
@@ -47,14 +48,19 @@ function response(text = 'answer') {
 
 function fixture() {
   const definition = ProviderContributionV1Schema.parse({ v: 1, id: 'suggestions', name: 'Suggestions', kind: 'cloud',
-    endpointTemplates: [{ id: 'main', protocol: 'ollama-native', baseUrl, capabilities: {
+    endpointTemplates: [{ id: 'main', protocol: 'ollama-native', baseUrl, publicHeaders: { 'accept-encoding': 'gzip' }, capabilities: {
       streaming: 'unsupported', toolRoundTrips: 'unsupported', statefulResponses: 'unsupported', reasoningControls: 'unsupported',
     } }],
     credential: { kind: 'apiKey', required: true, transports: [{ id: 'bearer', protocols: ['ollama-native'], uses: ['runtime'],
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
     catalog: { source: 'static', manualModelPolicy: 'catalog-only', staticModels: [{ id: 'fim', name: 'FIM', contextWindowTokens: 8192,
-      inlineCompletion: { operationId: 'fim', tokenAccounting: 'utf8-bytes', outputTokens: 64, promptOverheadTokens: 3 } }] },
-    inlineCompletion: [{ id: 'fim', mode: 'native-fim', endpointTemplateId: 'main', path: '/api/generate', wireFormat: 'ollama-generate' }],
+      inlineCompletion: { operationId: 'fim', tokenAccounting: 'utf8-bytes', outputTokens: 64, promptOverheadTokens: 3 } },
+    { id: 'next-edit', name: 'Next edit', contextWindowTokens: 8192,
+      nextEdit: { operationId: 'next-edit', tokenAccounting: 'utf8-bytes', outputTokens: 64, promptOverheadTokens: 3 } }] },
+    inlineCompletion: [
+      { id: 'fim', mode: 'native-fim', endpointTemplateId: 'main', path: '/api/generate', wireFormat: 'ollama-generate' },
+      { id: 'next-edit', mode: 'next-edit-codec', codec: 'rewrite-window-v1', endpointTemplateId: 'main', path: '/api/generate', wireFormat: 'ollama-generate' },
+    ],
   });
   const registry = resolveProviderContributionRegistryView({ providersByContributionKey: new Map([['acme.suggestions/suggestions', {
     provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.suggestions',
@@ -94,6 +100,31 @@ function fixture() {
 }
 
 describe('inline suggestion admission', () => {
+  it('requests identity responses for both editor actions even when the endpoint advertises gzip', async () => {
+    const f = fixture();
+    f.publish(f.providers, { ...f.settings, filesEditorAiSuggestionsV1: {
+      ...f.settings.filesEditorAiSuggestionsV1, nextEditEnabled: true, nextEditModelId: 'next-edit',
+    } });
+    const inlined = 'answer';
+    const rewritten = 'function renamed() {}\r\nnext();\r\n';
+    const original = 'function renamed() {}\r\nold();\r\n';
+    const range = { start: { line: 0, character: 0 }, end: { line: 2, character: 0 } };
+    const nextEdit = DaemonLspQueryRequestSchema.parse({
+      rootPath: '/workspace', path: 'src/main.ts', languageId: 'typescript', kind: 'ai.nextEdit', version: 3,
+      position: { line: 0, character: 3 },
+      nextEdit: { connectionId, modelId: 'next-edit', document: original, target: { range, text: original },
+        recentEdits: [{ baseVersion: 2, version: 3, range: { start: { line: 0, character: 9 }, end: { line: 0, character: 12 } }, oldText: 'old', newText: 'renamed' }] },
+    });
+    const negotiate = (answer: string): PinnedHttpStreamTransport => async ({ headers }) => {
+      if (headers['accept-encoding'] === 'identity') return response(answer);
+      const encoded = gzipSync(JSON.stringify({ done: true, done_reason: 'stop', response: answer }));
+      return { ...response(), headers: { 'content-encoding': 'gzip' },
+        read: vi.fn<() => Promise<Uint8Array | null>>().mockResolvedValueOnce(encoded).mockResolvedValue(null) };
+    };
+    f.openHttp.mockImplementationOnce(negotiate(inlined)).mockImplementationOnce(negotiate(rewritten));
+    expect.soft(await f.query(request(), machineId)).toMatchObject({ status: 'ok', kind: 'ai.inlineSuggest', text: inlined });
+    expect(await f.query(nextEdit, machineId)).toMatchObject({ status: 'ok', kind: 'ai.nextEdit', edits: [expect.objectContaining({ oldText: 'old', newText: 'next' })] });
+  });
   it('resolves policy once per request and applies a real policy change at the next admission', async () => {
     const f = fixture();
     // Observation only: the actual policy function runs on every invocation.
