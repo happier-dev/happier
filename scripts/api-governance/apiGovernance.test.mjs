@@ -393,8 +393,8 @@ test('plugin package scripts prepare declarations and invoke the shared governan
     'node --max-old-space-size=6144 ../../scripts/api-governance/cli.mjs --profile plugin-ui --check',
   );
   assert.deepEqual(
-    ['API.md', 'api-surface.json', 'api-declarations.md'].every((path) => pluginUiPackage.files.includes(path)),
-    true,
+    ['API.md', 'api-surface.json', 'api-declarations.md'].filter((path) => pluginUiPackage.files.includes(path)),
+    ['API.md'],
   );
   assert.equal(
     sdkPackage.scripts['prepare:api-governance'],
