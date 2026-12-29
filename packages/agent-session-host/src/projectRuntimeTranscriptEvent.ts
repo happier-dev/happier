@@ -363,7 +363,7 @@ export function createRuntimeTranscriptProjector(): (
         : undefined;
       let toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResultCreatedAtMs;
       if (event.kind === 'tool-result' && !pendingCall && event.turnId === undefined) {
-        // An earlier process of this Session launched the call; its stored row says whether an answer is still owed.
+        // A Session-scoped launch can arrive without a matching runtime call, or be restored from Home.
         const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
         const resultLocalId = buildRuntimeToolLocalId(event, 'tool-result');
         toolRowCreatedAtMs = getCommittedLaunchCreationTimes(committedLocalIds).get(resultLocalId);
@@ -383,14 +383,19 @@ export function createRuntimeTranscriptProjector(): (
           ...(isForegroundTurnRuntimeTranscriptEvent(event) ? { turnId: event.turnId } : {}),
         });
       } else if (result.projected && event.kind === 'tool-result') {
-        if (pendingCall && isAsyncSubAgentLaunchToolResult(event.output)) pendingCall.provisionalResultCreatedAtMs ??= event.emittedAtMs;
+        const isLaunch = isAsyncSubAgentLaunchToolResult(event.output);
+        if (pendingCall && isLaunch) pendingCall.provisionalResultCreatedAtMs ??= event.emittedAtMs;
         else {
           pendingCalls.delete(buildRuntimeToolLocalId(event, 'tool-call'));
-          if (!pendingCall && event.turnId === undefined && !isAsyncSubAgentLaunchToolResult(event.output)) {
+          if (!pendingCall && event.turnId === undefined) {
             const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
             const resultLocalId = buildRuntimeToolLocalId(event, 'tool-result');
-            committedLocalIds.add(resultLocalId);
-            getCommittedLaunchCreationTimes(committedLocalIds).delete(resultLocalId);
+            const launchCreationTimes = getCommittedLaunchCreationTimes(committedLocalIds);
+            if (isLaunch) launchCreationTimes.set(resultLocalId, toolRowCreatedAtMs ?? event.emittedAtMs);
+            else {
+              committedLocalIds.add(resultLocalId);
+              launchCreationTimes.delete(resultLocalId);
+            }
           }
         }
       }

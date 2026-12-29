@@ -10,10 +10,13 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readSessionWorkStateV1FromMetadata, SessionStoredMessageContentSchema } from '@happier-dev/protocol';
 import { normalizePendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { applyTranscriptObservationMetadata } from '@happier-dev/session-core/messages';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { deriveSubAgentSidechainSubagents } from '@happier-dev/session-core/transcript';
 import { createAgentNativeHomeReadService } from '@/agent/runtime/nativeHomeFileService';
 import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 
@@ -68,7 +71,7 @@ type TerminalVendor = SimulatedVendor & {
   delayNextInterrupt(): void;
   emitInterrupt(promptId: string): Promise<void>;
   queueTerminalPrompt(text: string, busyPromptId: string): Promise<void>;
-  submitTerminalPrompt(text: string): Promise<void>;
+  submitTerminalPrompt(text: string): Promise<string>;
   beforeNextPrompt(action: (writeRow: (payload: Record<string, unknown>) => Promise<void>) => Promise<void>): void;
   emitStop(promptId: string, lastAssistantMessage?: string): Promise<void>;
   stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
@@ -399,7 +402,9 @@ const withTerminal = (
         const promptId = randomUUID();
         generating = true;
         await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: promptId });
-        await row({ type: 'user', promptId, message: { role: 'user', content: text } });
+        await row({ type: 'user', promptId, origin: { kind: 'human' }, promptSource: 'typed', turnOrigin: 'human',
+          message: { role: 'user', content: text } });
+        return promptId;
       },
       beforeNextPrompt(action) { beforeNextPrompt = action; },
       async emitStop(promptId, lastAssistantMessage) {
@@ -1223,6 +1228,71 @@ it.each([
     } finally { await session.dispose(); }
   }, true));
 
+// The parent JSONL from Claude Code 2.1.358, with incidental fields elided.
+const nativeBackgroundAgentStart = [
+  {
+    type: 'assistant',
+    message: { id: 'msg_hgg7mo5dit', role: 'assistant', content: [{
+      type: 'tool_use', id: 'toolu_native_walnut', name: 'Agent',
+      input: { description: 'Look up the walnut', prompt: 'CHILDONLY say the word',
+        subagent_type: 'general-purpose', run_in_background: true },
+    }] },
+  },
+  {
+    type: 'user',
+    message: { role: 'user', content: [{
+      tool_use_id: 'toolu_native_walnut', type: 'tool_result',
+      content: [{ type: 'text', text: 'Async agent launched successfully.\nagentId: ae0c4a398b924ddac' }],
+    }] },
+    toolUseResult: { isAsync: true, status: 'async_launched', agentId: 'ae0c4a398b924ddac',
+      description: 'Look up the walnut', outputFile: '/tmp/claude/tasks/ae0c4a398b924ddac.output' },
+  },
+] as const;
+
+const nativeBackgroundAgentEndings = [
+  {
+    status: 'succeeded',
+    notification: [
+      '<task-notification>',
+      '<task-id>ae0c4a398b924ddac</task-id>',
+      '<tool-use-id>toolu_native_walnut</tool-use-id>',
+      '<output-file>/tmp/claude/tasks/ae0c4a398b924ddac.output</output-file>',
+      '<status>completed</status>',
+      '<summary>Agent "Look up the walnut" finished</summary>',
+      '<result>CHILD WALNUT RESULT</result>',
+      '<usage><subagent_tokens>1020</subagent_tokens><tool_uses>0</tool_uses><duration_ms>1383</duration_ms></usage>',
+      '</task-notification>',
+    ].join('\n'),
+    expectedResult: 'CHILD WALNUT RESULT',
+  },
+  {
+    status: 'cancelled',
+    notification: [
+      '<task-notification>',
+      '<task-id>ae0c4a398b924ddac</task-id>',
+      '<tool-use-id>toolu_native_walnut</tool-use-id>',
+      '<output-file>/tmp/claude/tasks/ae0c4a398b924ddac.output</output-file>',
+      '<status>killed</status>',
+      '<summary>Agent "Look up the walnut" was stopped by user</summary>',
+      '</task-notification>',
+    ].join('\n'),
+    expectedResult: 'was stopped by user',
+  },
+  {
+    status: 'failed',
+    notification: [
+      '<task-notification>',
+      '<task-id>ae0c4a398b924ddac</task-id>',
+      '<tool-use-id>toolu_native_walnut</tool-use-id>',
+      '<output-file>/tmp/claude/tasks/ae0c4a398b924ddac.output</output-file>',
+      '<status>failed</status>',
+      '<summary>Agent "Look up the walnut" failed: Agent terminated early due to an API error: API Error: 400 CHILD REFUSAL (error type unknown, HTTP 400, request id req_q332mpreri, model sent to the API: claude-opus-5-6)</summary>',
+      '</task-notification>',
+    ].join('\n'),
+    expectedResult: 'CHILD REFUSAL',
+  },
+];
+
 describe('protected terminal input', () => {
   let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
 
@@ -1233,6 +1303,81 @@ describe('protected terminal input', () => {
   }, 75_000);
 
   afterAll(async () => { await home?.close(); });
+
+  it.each(nativeBackgroundAgentEndings)('persists a native background Agent as $status after a terminal follow-up', ({ status, notification, expectedResult }) =>
+    withTerminal(async engine => {
+      const fixture = await home.createSession('START HELPER', {
+        enqueueImmediately: false, enqueueViaAccountHttp: true, metadata: { path: engine.cwd },
+      });
+      const { vendor } = engine;
+      const activeCounts: number[] = [];
+      const session = await openSession(withRuntimeObserver(engine, event => {
+        if (event.kind === 'runtime-activity-snapshot') activeCounts.push(event.activeCount);
+      }), null, undefined, undefined, fixture);
+      const readApp = async () => {
+        const { messages: wireRows } = SessionMessagesPageV1Schema.parse(await fixture.readTranscriptPage());
+        const rows = wireRows.flatMap(row => {
+          if (row.content.t !== 'plain') throw new Error('Expected a plain Session');
+          const message = normalizeRawMessage(row.id, row.localId, row.createdAt, row.content.v, { seq: row.seq });
+          if (!message) return [];
+          applyTranscriptObservationMetadata(message, row);
+          return [message];
+        });
+        const { messages } = reducer(createReducer(), rows, undefined, [], { mainHistoryStartLoaded: true });
+        return { rows, agents: deriveSubAgentSidechainSubagents({ messages }) };
+      };
+      const hasAnswer = (rows: Awaited<ReturnType<typeof readApp>>['rows'], text: string) =>
+        rows.some(row => row.role === 'agent' && row.content.some(item => item.type === 'text' && item.text === text));
+      try {
+        await session.openTerminal();
+        const startId = await vendor.submitTerminalPrompt('START HELPER');
+        await vendor.replay(nativeBackgroundAgentStart);
+        await vendor.say('MAIN ANSWER');
+        vendor.setGenerating(false);
+        await vendor.emitStop(startId, 'MAIN ANSWER');
+        await vendor.replay([{ type: 'system', subtype: 'turn_duration', durationMs: 1041, pendingBackgroundAgentCount: 1 }]);
+        await vi.waitFor(async () => {
+          const app = await readApp();
+          expect(hasAnswer(app.rows, 'MAIN ANSWER')).toBe(true);
+          expect(app.agents.map(agent => agent.status)).toEqual(['running']);
+          expect(activeCounts.at(-1)).toBe(1);
+        }, { timeout: 5_000 });
+
+        const followUpId = await vendor.submitTerminalPrompt('FOLLOWUP');
+        await vendor.say('FOLLOWUP ANSWER');
+        vendor.setGenerating(false);
+        await vendor.emitStop(followUpId, 'FOLLOWUP ANSWER');
+        await vendor.replay([{ type: 'system', subtype: 'turn_duration', durationMs: 559, pendingBackgroundAgentCount: 1 }]);
+        await vi.waitFor(async () => {
+          expect(hasAnswer((await readApp()).rows, 'FOLLOWUP ANSWER')).toBe(true);
+        }, { timeout: 5_000 });
+        expect(activeCounts.at(-1)).toBe(1);
+
+        // Only the runtime is attached when the recorded task notification arrives.
+        await vendor.replay([
+          { type: 'queue-operation', operation: 'enqueue', content: notification },
+          { type: 'queue-operation', operation: 'dequeue' },
+          { type: 'user', message: { role: 'user', content: notification },
+            origin: { kind: 'task-notification', producer: 'session-task', runId: '0my80yti8-9e102a32' },
+            promptSource: 'system', rowSource: 'recorded', turnOrigin: 'task_notification' },
+        ]);
+        await vi.waitFor(() => expect(activeCounts.at(-1)).toBe(0), { timeout: 5_000 });
+
+        // A fresh App reducer reads back the persisted session, including the tool result.
+        await vi.waitFor(async () => {
+          const { rows, agents } = await readApp();
+          expect(agents.map(agent => agent.status)).toEqual([status]);
+          const results = rows.flatMap(message => message.role === 'agent' ? message.content : [])
+            .filter(content => content.type === 'tool-result' && content.tool_use_id === 'toolu_native_walnut'
+              && JSON.stringify(content.content).includes(expectedResult));
+          expect(results).toHaveLength(1);
+        }, { timeout: 5_000 });
+      } finally {
+        fixture.client.prepareForClose();
+        await session.dispose();
+        await fixture.close();
+      }
+    }, true, 'app_only', false, true), 30_000);
 
   async function advanceToDraftNotice(vendor: TerminalVendor, capturesBeforeSend: number): Promise<void> {
     await vi.waitFor(() => expect(vendor.readDraftCaptures()).toBeGreaterThan(capturesBeforeSend), { timeout: 5_000 });
