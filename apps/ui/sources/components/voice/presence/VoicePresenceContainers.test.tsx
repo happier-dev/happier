@@ -48,7 +48,7 @@ vi.mock('react-native', async () => {
  * Voice section rather than ending the call. Facts come from the real `resolveVoiceAttemptControl`.
  */
 
-type Phase = 'idle' | 'live' | 'connecting' | 'listening' | 'reconnecting' | 'failed';
+type Phase = 'idle' | 'live' | 'speaking' | 'connecting' | 'listening' | 'reconnecting' | 'failed';
 
 function projection(phase: Phase, overrides: Partial<{ muted: boolean; canCommitInput: boolean; inputEndsOnSilence: boolean }> = {}): VoiceAttemptControlProjection {
     const surfaceState: VoiceSurfaceState = phase === 'idle' ? 'idle' : phase === 'failed' ? 'error' : phase;
@@ -620,6 +620,31 @@ describe('VoiceTopBarPresence', () => {
         expect(screen.findByTestId('voice-top-bar-hold-status')).toBeNull();
         expect(screen.findByTestId('voice-top-bar-label')).toBeTruthy();
         expect(idle.onPrimaryAction).not.toHaveBeenCalled();
+    });
+
+    it('holds the live mark to interrupt a reply and releases without ending Voice', async () => {
+        await act(async () => { getStorage().setState(state => ({
+            localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true },
+        })); });
+        const held = { ready: Promise.resolve(true), release: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
+        const beginHoldToTalk = vi.fn(() => held);
+        const voice = { ...projection('speaking'), canHoldToTalk: true, beginHoldToTalk };
+        screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
+
+        const mark = screen.findAllByTestId('voice-top-bar-mark').find(node => typeof node.props.onLongPress === 'function');
+        expect(mark).toBeDefined();
+        await act(async () => { mark!.props.onPressIn(); mark!.props.onLongPress(); });
+        expect(beginHoldToTalk).toHaveBeenCalledOnce();
+        await screen.update(<VoiceTopBarPresence voice={{ ...voice, surfaceState: 'listening' }} />);
+        const gesture = screen.findAllByTestId('voice-top-bar-mark-gesture').find(node => node.props.onTouchEnd)!;
+        await act(async () => { gesture.props.onTouchEnd(); mark!.props.onPress(); });
+        expect(held.release).toHaveBeenCalledOnce();
+        expect(held.cancel).not.toHaveBeenCalled();
+        expect(voice.onPrimaryAction).not.toHaveBeenCalled();
+
+        await act(async () => { mark!.props.onPressIn(); });
+        screen.pressByTestId('voice-top-bar-mark');
+        expect(voice.onPrimaryAction).toHaveBeenCalledOnce();
     });
 
     it('grows into the live pill whose mark ends and whose admitted presentation opens the section', async () => {

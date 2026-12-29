@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_DEFAULT,
@@ -46,8 +45,8 @@ const REST_TARGET_EDGES_PX = { leading: 8, trailing: 8, top: 6, bottom: 4 } as c
  *
  * At rest it is a quiet dot microphone at the trailing end of the title strip: one tap (or the
  * Voice shortcut) starts the preferred idle scope there. Starting grows the same anchor into the live pill —
- * mark · status · cell · time · Mute · End. The pill's **mark** is always start/end, never a
- * popover trigger; its **label** opens the Voice section anchored under it.
+ * mark · status · cell · time · Mute · End. Tap the mark to start or end, hold it to talk when
+ * enabled, or use the label to open the Voice section anchored under the pill.
  *
  * The node is reserved by the title strip's trailing slot, and every control in it is outside the
  * window drag region.
@@ -107,13 +106,21 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
             </View>
         );
     }
-    return <VoiceTopBarPill voice={voice} readAloud={readAloud} testID={testID} />;
+    return <VoiceTopBarPill
+        voice={voice}
+        readAloud={readAloud}
+        testID={testID}
+        beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
+        isActivelyFocused={isActivelyFocused}
+    />;
 });
 
 const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
     voice: VoiceAttemptControlProjection;
     readAloud?: VoiceReadAloud;
     testID: string;
+    beginHoldToTalk?: VoiceAttemptControlProjection['beginHoldToTalk'];
+    isActivelyFocused: boolean;
 }>) {
     const styles = stylesheet;
     const { voice } = props;
@@ -127,18 +134,23 @@ const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
         fireAndForget(executePresentationAction('ui.voice_global.glance.close', {}), { tag: 'VoiceTopBar.glance.close' });
     }, []);
     // The label shows the Voice section: in the Companion when it is beside the work, otherwise
-    // anchored under the pill. The mark never does this — it is always start/end.
+    // anchored under the pill. The mark handles the call's primary action and hold.
     const toggleOpen = React.useCallback(() => {
         fireAndForget(executePresentationAction(open ? 'ui.voice_global.glance.close' : 'ui.voice_global.glance.open', {}),
             { tag: 'VoiceTopBar.glance' });
     }, [open]);
     return (
         <VoiceTopBarAnatomy anchorRef={anchorRef} testID={props.testID}
-            mark={<IconButton
+            mark={<VoiceHoldButton
                 testID={`${props.testID}-mark`}
                 accessibilityLabel={voice.primaryActionLabel ?? t('voiceAssistant.endVoice')}
-                accessibilityHint={voice.primaryActionHint ?? undefined}
+                accessibilityHint={[
+                    voice.primaryActionHint,
+                    props.beginHoldToTalk ? t('voicePresence.holdToTalkHint') : null,
+                ].filter(Boolean).join(' ') || undefined}
                 onPress={voice.onPrimaryAction}
+                beginHoldToTalk={props.beginHoldToTalk}
+                isActivelyFocused={props.isActivelyFocused}
                 variant="plain"
                 size={PILL_HEIGHT}
                 // The label sits flush beside the mark, so the mark's hit area reaches only above and below it.
