@@ -248,3 +248,152 @@ it.each([
   expect(modelRequests).toHaveLength(5);
   await fresh.driver.close({ code: 'user_stop' });
 });
+
+it.each([60, 180])('continues a Hosted conversation after %i completed spoken exchanges', async (exchanges) => {
+  // 15 words in each direction at a combined 150 words/minute.
+  const exchangeMs = 12_000;
+  const question = (n: number) => `For item ${n}, could you check the notes and tell me what still needs attention?`;
+  const answer = (n: number) => `Item ${n} is ready for review, and the remaining step is to confirm the owner.`;
+  let elapsed = performance.now();
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+  cleanup.push(() => clock.mockRestore());
+
+  const claims: string[] = [];
+  let ended = Promise.withResolvers<void>();
+  let exchange = 0;
+  let latestRequest: Message[] = [];
+  const reservedSeconds = Math.max(1_200, exchanges * exchangeMs / 1_000 + 60);
+  const expiresAtMs = Date.now() + reservedSeconds * 1_000;
+  const bridge = createVoiceRealtimeBridge({
+    verifyLease: token => token === 'hosted-token' ? { leaseId: 'lease', exp: expiresAtMs / 1_000 } : null,
+    async claimLease({ leaseId }) {
+      claims.push(leaseId);
+      ended = Promise.withResolvers<void>();
+      return { ok: true, reservedSeconds };
+    },
+    async heartbeatLease() {},
+    async closeLease() { ended.resolve(); },
+    stt: (emit: (event: SttEvent) => void) => ({
+      append() {
+        queueMicrotask(() => {
+          emit({ type: 'start' });
+          emit({ type: 'final', text: question(exchange) });
+        });
+      },
+      commit() {},
+      close() {},
+    }),
+    async *llm(messages) {
+      latestRequest = structuredClone(messages);
+      yield { usage: { input: 10, output: 5, cached: 0 } };
+      yield { text: answer(exchange) };
+    },
+    async *tts() { yield new Uint8Array(4_800); },
+  });
+  bridge.server.listen(0, '127.0.0.1');
+  await once(bridge.server, 'listening');
+  cleanup.push(() => { bridge.close(); bridge.server.closeAllConnections(); });
+  const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
+
+  const hostedConversation = {
+    start: vi.fn(async () => ({
+      allowed: true as const, token: 'hosted-token', leaseId: 'lease', bindingNonce: 'nonce', endpointUrl, expiresAtMs,
+    })),
+    complete: vi.fn(async () => {}),
+    abort: vi.fn(async () => {}),
+  };
+  const sockets: WebSocket[] = [];
+  vi.stubGlobal('WebSocket', class extends WebSocket {
+    constructor(url: string, protocols?: string | string[]) {
+      super(url, protocols);
+      sockets.push(this);
+    }
+  });
+  const register = vi.fn();
+  activateHappierHostedVoice({ voiceProviders: { register } });
+  const leaf: RealtimeVoiceProviderRuntime = register.mock.calls[0]![1];
+  const signal = new AbortController().signal;
+  const media = {
+    createPcmConnection: vi.fn((_input: Parameters<VoiceConnectionMediaHost['createPcmConnection']>[0]) => ({
+      enqueueOutput: () => true,
+      waitForOutputDrain: vi.fn(),
+      clearOutput: vi.fn(),
+      connection: { state: () => 'open' },
+      captureOutputPlayback: () => ({ waitForDrain: async () => 'drained' as const }),
+    })),
+    createWebRtcConnection: vi.fn(),
+  };
+  const connect = async (reason: 'initial' | 'reconnect') => {
+    const prepared = await leaf.protocol.prepare({
+      controlSessionId: 'voice', attemptId: 1, reason, request: null, platform: 'web',
+      providerConfig: {
+        model: { kind: 'pinned', id: 'gpt-realtime' }, voice: 'marin', instructions: null,
+        turnDetection: 'server_vad', inputTranscriptionModel: null,
+      },
+      credentials: { phase: 'prepare', mediated: null, raw: null }, hostedConversation, signal,
+    });
+    if (prepared.kind !== 'prepared') throw new Error(`prepare ${reason}: ${JSON.stringify(prepared)}`);
+    await leaf.createConnection({ session: prepared.session, attemptId: 1, media, tools: [], execution: { kind: 'direct_media' } });
+    const { driver, onInputChunk } = media.createPcmConnection.mock.lastCall![0];
+    const remoteClose = Promise.withResolvers<{ reason: string; error?: unknown }>();
+    let transcribed = Promise.withResolvers<void>();
+    let reply = Promise.withResolvers<string>();
+    const withSocket = <T>(next: Promise<T>) => Promise.race([
+      next,
+      remoteClose.promise.then(({ reason, error }) => { throw error ?? new Error(reason); }),
+    ]);
+    await driver.open({
+      signal,
+      onTransport() {},
+      onRemoteClose(reason, error) { remoteClose.resolve({ reason, error }); },
+      onControl(event) {
+        const frame = event as { type: string; transcript?: string };
+        if (frame.type === 'conversation.item.input_audio_transcription.completed') transcribed.resolve();
+        if (frame.type === 'response.output_audio_transcript.done') reply.resolve(frame.transcript ?? '');
+      },
+    });
+    const socket = sockets.at(-1)!;
+    if (reason === 'reconnect') {
+      // The pong follows the replay frames on this socket. Keep the ingress
+      // clock fixed through replay and advance it again only for live speech.
+      const replayArrived = withSocket(once(socket, 'pong'));
+      socket.ping();
+      await replayArrived;
+    }
+    return {
+      async speak() {
+        exchange++;
+        elapsed += exchangeMs;
+        transcribed = Promise.withResolvers<void>();
+        reply = Promise.withResolvers<string>();
+        onInputChunk('AQI=');
+        await withSocket(transcribed.promise);
+        await driver.sendControl({ type: 'response.create' });
+        expect(await withSocket(reply.promise)).toBe(answer(exchange));
+      },
+      async drop() {
+        socket.terminate();
+        await remoteClose.promise;
+        await ended.promise;
+      },
+      close: () => driver.close({ code: 'user_stop' }),
+    };
+  };
+
+  let connection = await connect('initial');
+  for (let n = 0; n < exchanges; n++) await connection.speak();
+  for (let reconnect = 0; reconnect < (exchanges === 60 ? 2 : 1); reconnect++) {
+    await connection.drop();
+    connection = await connect('reconnect');
+    await connection.speak();
+    expect(latestRequest.filter(message => message.role === 'user' || message.role === 'assistant')).toHaveLength(exchange * 2 - 1);
+    expect(latestRequest.slice(-3)).toEqual([
+      { role: 'user', content: question(exchange - 1) },
+      { role: 'assistant', content: answer(exchange - 1) },
+      { role: 'user', content: question(exchange) },
+    ]);
+  }
+  expect(hostedConversation.start).toHaveBeenCalledTimes(1);
+  expect(claims).toEqual(exchanges === 60 ? ['lease', 'lease', 'lease'] : ['lease', 'lease']);
+  await connection.close();
+});

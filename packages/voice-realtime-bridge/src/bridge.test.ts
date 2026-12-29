@@ -1783,17 +1783,55 @@ it('retains complete earlier turns until the context or lease budget requires tr
   expect(f.closedLeases[0]!.providerUsage!.inputTokens + f.closedLeases[0]!.providerUsage!.outputTokens).toBeLessThan(maxTokens);
 });
 
-it('bounds messages queued without a response request', async () => {
-  const f = await fixture(10_000, false, { maxContextBytes: 200 });
+it('trims complete replayed exchanges and still limits ordinary control messages', async () => {
+  const now = performance.now();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(now);
+  cleanup.push(() => clock.mockRestore());
+  const f = await fixture(10_000, false, { maxContextBytes: 220, maxMessagesPerSecond: 2 });
   const client = f.connect();
   await client.event('session.created');
-  for (const role of ['system', 'user']) client.send({ type: 'conversation.item.create', item: {
-    type: 'message', role, content: [{ type: 'input_text', text: 'a'.repeat(101) }],
-  } });
-  await vi.waitFor(() => expect(client.events).toContainEqual(expect.objectContaining({
-    type: 'error', error: { code: 'voice_context_limit' },
-  })));
+  const latest = [
+    { role: 'user', content: 'Keep my latest question with every word intact.' },
+    { role: 'assistant', content: 'This is the newest complete answer to that question.' },
+  ];
+  for (const exchange of [
+    [{ role: 'user', content: 'This earlier question should fall out of the model window.' },
+      { role: 'assistant', content: 'Its paired answer should leave with the question.' }],
+    [{ role: 'user', content: 'This middle question should also fall out of the model window.' },
+      { role: 'assistant', content: 'Its paired answer should also leave with the question.' }],
+    latest,
+  ]) {
+    for (const { role, content } of exchange) {
+      client.send({ type: 'conversation.item.create', item: {
+        type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text: content }],
+      } });
+    }
+  }
+  client.send(create);
+  await vi.waitFor(() => {
+    expect(client.events.find(event => event.type === 'error')).toBeUndefined();
+    expect(f.requests[0]?.messages).toEqual(latest);
+  });
+  const clear = { type: 'output_audio_buffer.clear' };
+  for (let i = 0; i < 3; i++) client.send(clear);
+  await vi.waitFor(() => expect(client.events.filter(event => event.type === 'output_audio_buffer.cleared')).toHaveLength(3));
+  client.send(clear);
+  expect((await client.event('error')).error.code).toBe('voice_message_rate_limit');
   expect(await client.closed).toBe(1008);
+});
+
+it.each([
+  { limits: { maxContextBytes: 200 }, closeCode: 1008, errorCode: 'voice_context_limit' },
+  { limits: { maxPayloadBytes: 200 }, closeCode: 1009, errorCode: undefined },
+])('bounds a single queued text item ($closeCode)', async ({ limits, closeCode, errorCode }) => {
+  const f = await fixture(10_000, false, limits);
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'conversation.item.create', item: {
+    type: 'message', role: 'user', content: [{ type: 'input_text', text: 'a'.repeat(201) }],
+  } });
+  if (errorCode) expect((await client.event('error')).error.code).toBe(errorCode);
+  expect(await client.closed).toBe(closeCode);
   expect(f.requests).toHaveLength(0);
 });
 

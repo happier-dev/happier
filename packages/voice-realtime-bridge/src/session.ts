@@ -140,19 +140,50 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   const requireUsage = budget.maxTokens !== undefined || budget.maxDollars !== undefined;
   let uncommittedAudioBytes = 0;
   let pendingContextBytes = 0;
+  let pendingHistoryStart = 0; // First queued history item charged to pendingContextBytes.
   const turnMedia = new Map<MediaMessage, { bytes: number; attachedTextBytes: number; imageTokens: number; audioTokens: number; queued: boolean }>();
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
 
-  function admitContextMessage(message: Message, attachedTextBytes = 0): boolean {
+  function trimHistory(fits: () => boolean, discard: (index: number) => void, firstProtectedIndex = Infinity): boolean {
+    let start = 0;
+    while (!fits()) {
+      let next = start + 1;
+      while (next < history.length && history[next]!.role !== 'user') next++;
+      if (next >= history.length || next > firstProtectedIndex) return false;
+      for (let i = start; i < next; i++) discard(i);
+      start = next;
+    }
+    if (start > 0) {
+      const dropped = history.splice(0, start);
+      pendingHistoryStart = Math.max(0, pendingHistoryStart - start);
+      if (outputs.size > 0) {
+        const droppedMessages = new Set(dropped);
+        for (const [itemId, output] of outputs) if (droppedMessages.has(output.message)) outputs.delete(itemId);
+      }
+    }
+    return true;
+  }
+
+  function queueContextMessage(message: Message, attachedTextBytes = 0): boolean {
     const attached = message.role === 'user' ? message.parts : message.role === 'tool' ? message.image : undefined;
     const mediaBytes = attached === undefined ? 0 : Buffer.byteLength(JSON.stringify(attached)) + (
       message.role === 'user' ? ',"parts":'.length : ',"image":'.length
     );
+    if (message.role !== 'tool') history.push(message);
     pendingContextBytes += messageJsonBytes(message) + 1 + mediaBytes;
     if (pendingContextBytes > limits.maxContextBytes) {
-      stop('voice_context_limit');
-      return false;
+      // Text replay can fill the window between replies. Live responses, tools
+      // and media still own their context until the normal reply path trims it.
+      let retainedBytes = pendingContextBytes;
+      const canTrim = message.role !== 'tool' && !active && !pendingTools && !attached && turnMedia.size === 0;
+      if (!canTrim || !trimHistory(() => retainedBytes <= limits.maxContextBytes, index => {
+        if (index >= pendingHistoryStart) retainedBytes -= messageJsonBytes(history[index]!) + 1;
+      })) {
+        stop('voice_context_limit');
+        return false;
+      }
+      pendingContextBytes = retainedBytes;
     }
     if (attached && (message.role === 'user' || message.role === 'tool')) {
       let imageTokens = 0;
@@ -257,35 +288,22 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         itemBytes[i] = 0;
       }
     }
-    let startIndex = 0;
     let inputTokens = 0;
-    for (;;) {
+    let fitsContext = true;
+    const trimmed = trimHistory(() => {
       const totalCount = contextCount + (hasSystem ? 1 : 0);
       const totalSum = contextBytesSum + systemBytes;
       const messagesBytes = totalCount === 0 ? 2 : 2 + totalSum + (totalCount - 1);
       inputTokens = (totalCount === 0 ? 0 : Math.ceil((messagesBytes + attachedTextBytes) / 4)) + toolTokens + imageTokens + audioTokens;
-      const fitsContext = CONTEXT_ENVELOPE_OVERHEAD_BYTES + messagesBytes + mediaBytes + serializedToolsBytes <= limits.maxContextBytes;
-      if (exactSpeech || fitsContext && inputTokens < remainingTokens) break;
-      let nextTurn = -1;
-      for (let i = startIndex + 1; i < history.length; i++) {
-        if (history[i]!.role === 'user') {
-          nextTurn = i;
-          break;
-        }
+      fitsContext = CONTEXT_ENVELOPE_OVERHEAD_BYTES + messagesBytes + mediaBytes + serializedToolsBytes <= limits.maxContextBytes;
+      return Boolean(exactSpeech) || (fitsContext && inputTokens < remainingTokens);
+    }, index => {
+      if (itemHasContext[index]) {
+        contextCount -= 1;
+        contextBytesSum -= itemBytes[index]!;
       }
-      if (nextTurn < 0 || nextTurn > firstMediaIndex) return stop(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
-      for (let i = startIndex; i < nextTurn; i++) {
-        if (itemHasContext[i]) {
-          contextCount -= 1;
-          contextBytesSum -= itemBytes[i]!;
-        }
-      }
-      startIndex = nextTurn;
-    }
-    if (startIndex > 0) {
-      const dropped = new Set(history.splice(0, startIndex));
-      for (const [itemId, output] of outputs) if (dropped.has(output.message)) outputs.delete(itemId);
-    }
+    }, firstMediaIndex);
+    if (!trimmed) return stop(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
     const hasMedia = !exactSpeech && (imageTokens > 0 || audioTokens > 0);
     const projectedMediaRefusal = () => hasMedia
       ? providerBudgetRefusal({ ...usage, inputTokens: usage.inputTokens + inputTokens }, budget)
@@ -296,7 +314,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     if (hasSystem) messages.unshift({ role: 'system', content: session.instructions });
     responseReady = false;
     responseRequested = false;
-    pendingContextBytes = 0;
     for (const media of turnMedia.values()) media.queued = false;
     const exact = exactSpeech;
     exactSpeech = undefined;
@@ -380,6 +397,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     if (pendingTools) history.splice(pendingTools.historyIndex++ - 1, 0, message);
     else history.push(message);
     const toolResultsIndex = history.length;
+    pendingContextBytes = 0;
+    pendingHistoryStart = toolResultsIndex;
     send('response.created', { response: { id, status: 'in_progress' } });
     send('response.output_item.added', { response_id: id, output_index: 0, item: output });
     try {
@@ -559,8 +578,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       }
       if (event.text) {
         const message = { role: 'user', content: event.text } as const;
-        if (!admitContextMessage(message)) return;
-        history.push(message);
+        if (!queueContextMessage(message)) return;
         responseReady = true;
       }
       if ((autoResponse && event.text) || (requested && (event.text || history.some(item => item.role === 'user')))) {
@@ -571,9 +589,22 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
 
   socket.on('message', data => {
     if (closed) return;
-    if (!admitMessage(1)) return stop('voice_message_rate_limit');
+    let event: Record<string, unknown> | undefined;
     try {
-      const event = record(JSON.parse(data.toString()));
+      event = record(JSON.parse(data.toString()));
+    } catch {
+      // Malformed frames still use the ordinary message budget.
+    }
+    const item = record(event?.item);
+    const messageParts = !dictation && event?.type === 'conversation.item.create'
+      && item.type === 'message' && (item.role === 'user' || item.role === 'system' || item.role === 'assistant')
+      && Array.isArray(item.content) ? item.content.map(record) : undefined;
+    const textOnlyItem = messageParts?.every(part =>
+      (part.type === 'input_text' || part.type === 'output_text') && typeof part.text === 'string'
+    ) && messageParts.some(part => part.text !== '');
+    if (!textOnlyItem && !admitMessage(1)) return stop('voice_message_rate_limit');
+    try {
+      if (!event) throw new Error();
       if (dictation) {
         switch (event.type) {
           case 'session.update':
@@ -590,7 +621,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             throw new Error();
         }
       }
-      const item = record(event.item);
       switch (event.type) {
         case 'session.update': {
           const update = record(event.session);
@@ -693,12 +723,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
                 turnMedia.delete(earlier);
               }
             }
-            if (!admitContextMessage(message)) return;
+            if (!queueContextMessage(message)) return;
             pendingTools.results.set(callId, message);
             if (pendingTools.requested) void respond();
-          } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system' || item.role === 'assistant')
-            && Array.isArray(item.content)) {
-            const parts = item.content.map(record);
+          } else if (messageParts) {
+            const parts = messageParts;
             const hasImage = parts.some(part => part.type === 'input_image');
             const hasAudio = parts.some(part => part.type === 'input_audio');
             if (hasImage && (item.role !== 'user' || !gemini?.imageInput)) {
@@ -732,8 +761,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
                 return text ? [{ type: 'text', text }] : [];
               });
             }
-            if (!admitContextMessage(message, attachedTextBytes)) return;
-            history.push(message);
+            if (!queueContextMessage(message, attachedTextBytes)) return;
             if (item.role === 'user') responseReady = true;
           } else if (item.type === 'force_message' && providers.tts && !dictation) {
             const text = Array.isArray(item.content) ? item.content.map(part => string(record(part).text)).join('') : '';

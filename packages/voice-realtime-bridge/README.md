@@ -21,7 +21,9 @@ for the required secrets, provider settings and defaults.
   since the previous report, it drops the socket. A call counts until it ends, so
   a lost connection counts for at most 30 more seconds. Once Home records a disconnect, reconnect
   with the same token within 30 seconds and before its original deadline. Reconnect uses the remaining grant and
-  cumulative provider budgets and gets a new fenced socket ID.
+  cumulative provider budgets and gets a new fenced socket ID. Replayed text uses
+  the WebSocket payload and context byte limits. The context window drops the
+  oldest complete exchanges as needed.
 - Enable Home's dedicated callback listener with `VOICE_BRIDGE_INTERNAL_PORT`
   and optionally `VOICE_BRIDGE_INTERNAL_HOST` (default `127.0.0.1`). Set
   `VOICE_BRIDGE_SERVER_INTERNAL_URL` to that listener's HTTP(S) base URL, reachable
@@ -94,7 +96,7 @@ send buffer budget.
 | `VOICE_BRIDGE_MAX_CONTEXT_BYTES` | 262144 | Combined serialized instructions, tools, messages and tool results used for provider requests |
 | `VOICE_BRIDGE_MAX_AUDIO_BYTES_PER_SECOND` | 98304 | Decoded PCM ingress |
 | `VOICE_BRIDGE_MAX_BUFFERED_AUDIO_BYTES` | 5760000 | Speech-recognition send backlog or PCM in one uncommitted input turn |
-| `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages |
+| `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages except text-only conversation items |
 | `VOICE_BRIDGE_MAX_LLM_OUTPUT_TOKENS` | 1024 | OpenAI-compatible `max_tokens` |
 | `VOICE_BRIDGE_MAX_TTS_CHARS_PER_TURN` | Unset | Optional UTF-16 code unit budget for each turn. Reaching it ends the reply as incomplete. |
 | `VOICE_BRIDGE_MAX_CONCURRENT_SESSIONS` | 200 | Connections and pending admissions per replica |
