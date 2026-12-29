@@ -311,7 +311,7 @@ export function createExtensionBridgeActionHandler(
             status: 'attached',
             targetId: handle.targetId,
             ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
-            mine: false as const,
+            mine: handle.mine,
           };
         } catch (error) {
           if (error instanceof ExtensionBridgeTransportError) {

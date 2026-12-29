@@ -341,8 +341,11 @@ async function initPopup() {
     moreMenuBtn.setAttribute('aria-expanded', String(open));
   }
 
-  function setFeedback(text, isError = false) {
-    if (!text) {
+  let feedbackCause;
+  function setFeedback(text, isError = false, cause) {
+    feedbackCause = cause;
+    if (!text || (cause === 'daemon_unavailable' && uiState.lastStatus?.connected)) {
+      feedbackCause = undefined;
       feedbackText.textContent = '';
       feedbackText.hidden = true;
       feedbackText.classList.remove('error');
@@ -396,6 +399,7 @@ async function initPopup() {
   function render(status) {
     uiState.lastStatus = status;
     const vm = derivePopupViewModel(status, uiState);
+    if (vm.connected && feedbackCause === 'daemon_unavailable') setFeedback('');
 
     statusDot.classList.toggle('off', !vm.connected);
     statusText.textContent = vm.connectionText;
@@ -527,12 +531,16 @@ async function initPopup() {
       } else if (res?.cancelled) {
         setFeedback('Cancelled.');
       } else {
-        setFeedback(res?.error || 'Could not capture active tab.', true);
+        setFeedback(
+          (res?.errorCode !== 'runtime_action_disabled' && res?.error) || 'Could not capture active tab.',
+          true,
+          res?.errorCode,
+        );
       }
     } catch {
       uiState.busyMode = null;
       if (uiState.lastStatus) render(uiState.lastStatus);
-      setFeedback('Happier daemon is unavailable.', true);
+      setFeedback('Happier daemon is unavailable.', true, 'daemon_unavailable');
     }
   }
 

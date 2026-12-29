@@ -1108,10 +1108,12 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
   });
 
   it.each([
-    { failures: 49, olderErrors: 0 },
-    { failures: 50, olderErrors: 0 },
-    { failures: 1, olderErrors: 20 },
-  ])('keeps the latest console and HTTP failures with $failures HTTP failures and $olderErrors older errors', async ({ failures, olderErrors }) => {
+    { failures: 49, olderErrors: 0, latestConsole: true, truncated: false },
+    { failures: 50, olderErrors: 0, latestConsole: true, truncated: true },
+    { failures: 51, olderErrors: 0, latestConsole: false, truncated: true },
+    { failures: 0, olderErrors: 50, latestConsole: true, truncated: true },
+    { failures: 1, olderErrors: 20, latestConsole: true, truncated: true },
+  ])('keeps the latest console and HTTP failures with $failures HTTP failures and $olderErrors older errors', async ({ failures, olderErrors, latestConsole, truncated }) => {
     const vm = await import('node:vm');
     const mock = createMockChrome();
     const tab = { id: 30, url: 'https://example.com/broken', title: 'Broken page', groupId: -1, windowId: 1 };
@@ -1134,35 +1136,30 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       await controller.handleNativeMessage({ kind: 'attach_tab', requestId: 'attach-console', tabId: tab.id });
       for (let i = 0; i < olderErrors; i += 1) {
         mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
-          type: 'error', args: [{ type: 'string', value: `Older failure ${i} ${'x'.repeat(980)}` }],
+          type: 'error', args: [{ type: 'string', value: `Older failure ${i} ${'x'.repeat(failures === 1 ? 980 : 1)}` }],
         });
       }
-      mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
+      if (latestConsole) mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
         type: 'error', args: [{ type: 'string', value: 'Latest failure' }],
       });
       await expect(controller.triggerActiveTabCapture({ mode: 'console_errors', destination: 'active_session' }))
         .resolves.toEqual({ ok: true });
       const submitted = mock.postedNativeMessages.find((message): message is { kind: string; payload: { errors: { text: string; source: string }[] } } =>
         !!message && typeof message === 'object' && 'kind' in message && message.kind === 'capture_submit');
-      expect(submitted?.payload.errors).toHaveLength(Math.min(50, failures + olderErrors + 1));
-      expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'console', text: 'Latest failure' }));
-      expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'resource', text: expect.stringContaining(`failure-${failures - 1}`) }));
-      if (olderErrors) {
-        const bridge = createExtensionCdpControlTransport();
-        try {
-          bridge.subscribeCaptures(capture => {
-            const context = captureBrowserContext(capture);
-            const portable = buildBrowserCaptureComposerAttachment(context, 'console-test', 'Browser capture');
-            expect(portable.value).toMatchObject({ contexts: expect.arrayContaining([
-              expect.objectContaining({
-                kind: 'browserConsoleSummary', truncated: true,
-                summary: expect.stringContaining('Latest failure\nHTTP 500 loading fetch: https://example.com/failure-0'),
-              }),
-            ]) });
-          });
-          await expect(bridge.handleCaptureSubmit(submitted)).resolves.toEqual({ captured: true });
-        } finally { bridge.dispose(); }
-      }
+      expect(submitted?.payload.errors).toHaveLength(Math.min(50, failures + olderErrors + Number(latestConsole)));
+      if (latestConsole) expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'console', text: 'Latest failure' }));
+      if (failures) expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'resource', text: expect.stringContaining(`failure-${failures - 1}`) }));
+      const bridge = createExtensionCdpControlTransport();
+      try {
+        bridge.subscribeCaptures(capture => {
+          const context = captureBrowserContext(capture);
+          const portable = buildBrowserCaptureComposerAttachment(context, 'console-test', 'Browser capture');
+          expect(portable.value).toMatchObject({ contexts: expect.arrayContaining([
+            expect.objectContaining({ kind: 'browserConsoleSummary', truncated }),
+          ]) });
+        });
+        await expect(bridge.handleCaptureSubmit(submitted)).resolves.toEqual({ captured: true });
+      } finally { bridge.dispose(); }
     } finally { controller.disconnect(); }
   });
 
@@ -1718,6 +1715,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         this.children.push(child);
         return child;
       }
+      addEventListener() {}
       attachShadow() {
         return {
           adoptedStyleSheets: [] as unknown[],
@@ -1977,6 +1975,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         this.childNodes.push(child);
         return child;
       }
+      addEventListener() {}
       attachShadow() {
         return { adoptedStyleSheets: [] as unknown[], appendChild: () => {} };
       }
@@ -2215,6 +2214,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       getBoundingClientRect() {
         return { left: 0, top: 0, width: 100, height: 40 };
       }
+      addEventListener() {}
       attachShadow() {
         return { adoptedStyleSheets: [] as unknown[], appendChild: () => {} };
       }

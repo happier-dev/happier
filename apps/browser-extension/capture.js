@@ -394,7 +394,8 @@ export function runActiveTabCapture(mode, requestId) {
   function captureConsoleErrors() {
     const sensitiveValues = collectSensitiveFieldValues();
     const maskText = createBrowserTextMasker(sensitiveValues, '[REDACTED]');
-    const entries = collectResourceFailures().slice(-50).map((entry) => {
+    const failures = collectResourceFailures();
+    const entries = failures.slice(-50).map((entry) => {
       if (!entry || typeof entry !== 'object') return entry;
       return {
         ...entry,
@@ -409,6 +410,7 @@ export function runActiveTabCapture(mode, requestId) {
       url: maskText(redactUrlAttrValue(location.href)),
       title: redactTextBeforeTruncate(document.title || '', maskText),
       errors: entries,
+      errorsTruncated: entries.length < failures.length,
       sensitiveValues,
       capturedAt: Date.now(),
     };
@@ -458,11 +460,12 @@ export function runActiveTabCapture(mode, requestId) {
           font: 450 13px/20px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
           box-shadow: 0 8px 24px rgba(0,0,0,.12); overflow-wrap: anywhere;
         }
-        .result button {
+        .hint button, .result button {
           flex-shrink: 0; min-height: 32px; border: 0; border-radius: 6px; padding: 4px 8px;
           background: transparent; color: inherit; font: inherit; cursor: pointer;
         }
-        .result button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+        .hint button { pointer-events: auto; text-decoration: underline; }
+        button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
         @media (prefers-reduced-motion: reduce) { .box { transition: none; } }
       `);
       shadow.adoptedStyleSheets = [sheet];
@@ -470,7 +473,15 @@ export function runActiveTabCapture(mode, requestId) {
       box.className = 'box';
       const hint = document.createElement('div');
       hint.className = 'hint';
-      hint.textContent = 'Click an element to send to Happier · Press Esc to cancel';
+      const cancelButton = document.createElement('button');
+      cancelButton.type = 'button';
+      cancelButton.textContent = 'Cancel (Esc)';
+      cancelButton.addEventListener('click', event => {
+        event.stopPropagation();
+        cancel();
+      });
+      hint.textContent = 'Click an element to send to Happier · ';
+      hint.appendChild(cancelButton);
       shadow.appendChild(box);
       shadow.appendChild(hint);
       (document.documentElement || document.body).appendChild(host);
@@ -483,7 +494,7 @@ export function runActiveTabCapture(mode, requestId) {
         const status = document.createElement('span');
         status.setAttribute('role', message.result?.ok === true ? 'status' : 'alert');
         status.textContent = message.result?.ok === true ? 'Sent to Happier.'
-          : message.result?.error || 'Could not send to Happier.';
+          : (message.result?.errorCode !== 'runtime_action_disabled' && message.result?.error) || 'Could not send to Happier.';
         const dismiss = document.createElement('button');
         dismiss.type = 'button';
         dismiss.textContent = 'Dismiss';
@@ -520,6 +531,7 @@ export function runActiveTabCapture(mode, requestId) {
       }
 
       function onClick(event) {
+        if (event.target === host) return;
         event.preventDefault();
         event.stopPropagation();
         const target = event.target instanceof Element ? event.target : null;

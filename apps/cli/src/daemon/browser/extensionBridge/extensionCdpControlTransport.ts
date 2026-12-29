@@ -130,7 +130,11 @@ export type ExtensionBridgeAttachedTabInventoryItem = Readonly<{
 export type ExtensionBridgeConnectionEvent =
   | Readonly<{ nativeHostChanged: true }>
   | Readonly<{ connected: false }>
-  | Readonly<{ connected: true; attachedTabs?: readonly ExtensionBridgeAttachedTabInventoryItem[] }>;
+  | Readonly<{
+    connected: true;
+    attachedTabs?: readonly ExtensionBridgeAttachedTabInventoryItem[];
+    pausedAttachmentIds?: readonly string[];
+  }>;
 
 export type ExtensionBridgeCapturePayload = Readonly<{
   mode: 'tab' | 'element' | 'console';
@@ -452,7 +456,13 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         }
       }
       if (connection.stream) connection.write({ kind: 'bridge_ready', machineLabel: readMachineLabel() });
-      emitConnection({ connected: true, ...(attachedTabs ? { attachedTabs } : {}) });
+      const pausedAttachmentIds = connection.supportsCdpAutomation && Array.isArray(message.pausedAttachmentIds)
+        ? message.pausedAttachmentIds.filter((id): id is string => typeof id === 'string') : undefined;
+      emitConnection({
+        connected: true,
+        ...(attachedTabs ? { attachedTabs } : {}),
+        ...(pausedAttachmentIds ? { pausedAttachmentIds } : {}),
+      });
       return;
     }
 
@@ -650,7 +660,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         },
         input,
       );
-      if (!isRecord(result) || typeof result.targetId !== 'string') {
+      if (!isRecord(result) || typeof result.targetId !== 'string' || result.mine !== false) {
         throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension attach_tab returned malformed targetId.');
       }
       const targetId = qualifyTargetId(result.targetId);
@@ -663,7 +673,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         targetId,
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
         ...(typeof result.attachmentId === 'string' ? { attachmentId: result.attachmentId } : {}),
-        mine: false,
+        mine: result.mine,
       };
     },
     async closeTab(input) {

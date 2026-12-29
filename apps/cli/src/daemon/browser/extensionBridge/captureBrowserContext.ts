@@ -82,7 +82,7 @@ export function captureBrowserContext(capture: Capture): BrowserContextMessagePa
       const lines = Array.isArray(facts.errors)
         ? facts.errors.map((entry) => text(typeof entry === 'string' ? entry : factsOf(entry).text)).filter(Boolean)
         : [];
-      summary('browserConsoleSummary', lines.join('\n') || text(facts.text));
+      summary('browserConsoleSummary', lines.join('\n') || text(facts.text), facts.errorsTruncated === true);
       break;
     }
   }

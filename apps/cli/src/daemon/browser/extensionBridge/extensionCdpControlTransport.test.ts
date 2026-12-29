@@ -655,7 +655,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
           kind: 'bridge_reply',
           requestId: frame.requestId,
           ok: true,
-          result: { targetId: 'tab-10', sessionId: 'ext-tab-10' },
+          result: { targetId: 'tab-10', sessionId: 'ext-tab-10', mine: frame.kind === 'open_tab' },
         });
       }
     });
@@ -709,7 +709,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: true } }, 'original-connection');
     const receive = vi.fn((frame: Record<string, unknown>) => {
       bridge.handleIncomingBridgeMessage({
-        kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { targetId: 'tab-10' },
+        kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { targetId: 'tab-10', mine: false },
       });
     });
     bridge.attachBridgeWriter(receive, { id: 'replacement-connection', close: () => {} });

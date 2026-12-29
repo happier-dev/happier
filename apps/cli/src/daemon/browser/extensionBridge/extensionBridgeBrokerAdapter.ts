@@ -422,18 +422,30 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     }
     if (reason === 'group_exit' || reason === 'tab_closed') {
       for (const { view, handle, targetAlias } of [...endedViews.values()]) {
-        if (matchesAttachment(handle) && view.events.some((item) => item.kind === 'adapterUnavailable' && item.reasonCode === 'user_revoked')) {
-          endView(view, reason, handle, targetAlias);
-        }
+        // A paused view is already ended. A new native stream may report its final departure using the same attachment.
+        const sameAttachment = event.attachmentId === undefined ? matchesAttachment(handle) : event.attachmentId === handle.attachmentId;
+        if (sameAttachment && isPausedView(view)) endView(view, reason, handle, targetAlias);
       }
     }
   });
+
+  function isPausedView(view: BrowserDaemonViewV1): boolean {
+    return view.events.some(item => item.kind === 'adapterUnavailable' && item.reasonCode === 'user_revoked');
+  }
 
   const unsubscribeBridgeConnection = input.bridge.subscribeConnection((event) => {
     if ('nativeHostChanged' in event) return;
     if (!event.connected) {
       for (const bound of [...viewsByKey.values()]) endBoundView(bound, 'extension_disconnected');
       return;
+    }
+    if (event.pausedAttachmentIds) {
+      const paused = new Set(event.pausedAttachmentIds);
+      for (const { view, handle, targetAlias } of [...endedViews.values()]) {
+        if (handle.attachmentId && isPausedView(view) && !paused.has(handle.attachmentId)) {
+          endView(view, 'group_exit', handle, targetAlias);
+        }
+      }
     }
     if (event.attachedTabs) {
       const liveTargetIds = new Set(event.attachedTabs.map((item) => item.targetId));
