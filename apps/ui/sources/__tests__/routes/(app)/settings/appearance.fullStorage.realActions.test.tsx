@@ -164,12 +164,16 @@ describe('Appearance preferences through Actions with full browser storage', () 
         await view.set();
         await vi.waitFor(() => expect(view.find().props.value).toBe(false));
         // A separate admitted local edit is still in the debounce window when the Account leaves.
+        view.fillStorage();
         await act(async () => {
             sync.applySettings({ showChatCodeBlockWrapControls: false }, { expectedSettingsScope: storage.getState().settingsScope });
-            view.fillStorage();
+        });
+        const refusedBeforeDisconnect = view.refusedWrites();
+        expect(refusedBeforeDisconnect).toBeGreaterThan(0);
+        await act(async () => {
             await disconnectActiveServerConnection();
         });
-        expect(view.refusedWrites()).toBeGreaterThan(0);
+        expect(view.refusedWrites()).toBeGreaterThan(refusedBeforeDisconnect);
         expect(storage.getState().settingsScope).toBeNull();
         expect(view.writes).toEqual([]);
     });
