@@ -5,16 +5,20 @@ import { act } from 'react-test-renderer';
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
-import { type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { computeHomeQrBindingProofV2, createHomeQrReverseInviteV2, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
 import { buildHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
-import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { createHomeClientCertificateSelection } from '@/sync/runtime/homeClientCertificates/selection';
 import type { HomeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/types';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -163,6 +167,102 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
             await act(async () => { await repair.retryWithCertificate(candidate); });
             expect(writes).toEqual(['/v2/auth/account/request', '/v1/auth/pairing/request']);
             expect(confirmSpy).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([
+        { beforeRepair: 'cancel', afterRepair: 'approve' },
+        { beforeRepair: 'approve', afterRepair: 'cancel' },
+        { beforeRepair: 'cancel', afterRepair: 'expired' },
+    ] as const)('requires a new requester answer after $beforeRepair and certificate repair ($afterRepair)', async ({ beforeRepair, afterRepair }) => {
+        const address = 'https://requester-certificate-restore.example.test:8443';
+        const protectedLoopback = 'http://127.0.0.1:49189';
+        const homeDescriptor = {
+            v: 1, homeServerIdentityId: 'srv_requester_certificate', canonicalServerUrl: address, revision: 1,
+            endpoints: [{ kind: 'https', url: address }],
+        } satisfies HomeQrInviteV2['home'];
+        const { invite, requesterPublicKey } = await createHomeQrReverseInviteV2({
+            home: homeDescriptor, recipientProfile: 'box-bundle', nowMs: Date.now(), requestedDeviceLabel: 'Marta’s phone',
+        });
+        const expiresAt = new Date(invite.expiresAtMs).toISOString();
+        const credentials = { token: createAccountTokenForTests('trusted-requester-home'), secret: encodeBase64(new Uint8Array(32).fill(11)) };
+        const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (init?.method === 'POST' && (url.pathname.startsWith('/v1/auth/pairing/') || url.pathname === '/v1/auth/account/response')) {
+                writes.push({ path: url.pathname, body: JSON.parse(String(init.body)) });
+            }
+            if (url.origin === address) return new Response(null, { status: 400 });
+            if (url.pathname === '/v1/features') {
+                return Response.json(createBoundQrV2Features({
+                    capabilities: { serverIdentity: { serverIdentityId: url.origin === protectedLoopback
+                        ? homeDescriptor.homeServerIdentityId : 'srv_retained' } },
+                }));
+            }
+            if (url.origin !== protectedLoopback) return new Response(null, { status: 404 });
+            if (url.pathname === '/v1/auth/pairing/start') return Response.json({ pairId: invite.pairId, expiresAt });
+            if (url.pathname === '/v1/auth/pairing/status') {
+                return Response.json({
+                    state: 'requested', pairId: invite.pairId, expiresAt, homeServerIdentityId: homeDescriptor.homeServerIdentityId,
+                    requestedPublicKey: encodeBase64(requesterPublicKey), requestedDeviceLabel: invite.requestedDeviceLabel,
+                    bindingProof: computeHomeQrBindingProofV2({
+                        direction: invite.direction, qrSecret: decodeBase64(invite.qrSecretBase64Url, 'base64url'), pairId: invite.pairId,
+                        homeServerIdentityId: homeDescriptor.homeServerIdentityId, requesterPublicKey, expiresAtMs: invite.expiresAtMs,
+                    }),
+                });
+            }
+            if (url.pathname === '/v1/account/encryption/currentness') {
+                return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+            }
+            return Response.json({});
+        });
+        const focusedHome = await upsertAndActivateServer({ serverUrl: 'https://retained-before-requester-repair.example.test', source: 'manual', scope: 'device' });
+        expect((await getServerFeaturesSnapshot({ serverId: focusedHome.id, force: true })).status).toBe('ready');
+        const trustedHome = await adoptHomeProfile({ descriptor: homeDescriptor, source: 'manual', descriptorAuthority: 'current_connection_observation' });
+        await TokenStorage.setCredentialsForServerUrl(address, { serverId: trustedHome.id }, credentials);
+        const captureRepair = vi.fn((_repair: HomeQrCertificateRepair) => null);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <RestoreScanComputerQrView entryIntent="add_home" initialPairingLink={buildHomeQrInviteDeepLink({ invite })}
+                renderCertificateRepair={captureRepair} />
+        </InjectedAuthProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`restore-enrollment-${beforeRepair}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`restore-enrollment-${beforeRepair}`);
+            const repair = captureRepair.mock.lastCall?.[0];
+            expect(repair).toMatchObject({ address, failure: { code: 'http_bad_request' } });
+            if (!repair) throw new Error('Expected requester certificate repair');
+            expect(writes).toEqual([]);
+            savedCertificate.address = address;
+            const selection = createHomeClientCertificateSelection({
+                origin: address, native: certificateNative, nextAttemptId: () => 'requester-trial', mode: 'connect',
+            });
+            expect(await selection.choose()).toBe('selected');
+            const candidate = selection.takeCertificateAttempt();
+            if (!candidate) throw new Error('Expected selected trial');
+            const clock = afterRepair === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(invite.expiresAtMs) : undefined;
+            try {
+                await act(async () => { await repair.retryWithCertificate(candidate); });
+            } finally {
+                clock?.mockRestore();
+            }
+            expect(writes).toEqual([]);
+            if (afterRepair === 'expired') {
+                expect(screen.findByTestId('restore-enrollment-scan-new')).not.toBeNull();
+                expect(screen.findByTestId('restore-enrollment-approve')).toBeNull();
+                return;
+            }
+            expect(savedCertificate.replaced).toBe(true);
+            expect(screen.findByTestId('restore-enrollment-approve')).not.toBeNull();
+            expect(screen.findByTestId('restore-enrollment-cancel')).not.toBeNull();
+            await screen.pressByTestIdAsync(`restore-enrollment-${afterRepair}`);
+            await vi.waitFor(() => expect(writes).toEqual([
+                { path: '/v1/auth/pairing/start', body: expect.objectContaining({ pairId: invite.pairId }) },
+                afterRepair === 'approve'
+                    ? { path: '/v1/auth/account/response', body: expect.objectContaining({ pairId: invite.pairId }) }
+                    : { path: '/v1/auth/pairing/consume', body: { pairId: invite.pairId, intent: 'reject' } },
+            ]));
         } finally {
             await screen.unmount();
         }

@@ -805,9 +805,14 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         }
 
                         if (!await saveSelectedCertificate(approvalTarget)) return;
-                        if (selected && !link.decline) {
+                        if (selected) {
                             if (Date.now() >= link.invite.expiresAtMs) publishTerminalResult('expired');
-                            else setPendingRequesterApproval(link);
+                            else {
+                                const { invite, profile, descriptor } = link;
+                                const approval = { invite, profile, descriptor };
+                                setRequesterApproval(approval);
+                                setPendingRequesterApproval(approval);
+                            }
                             return;
                         }
                         const qrSecret = decodeBase64(link.invite.qrSecretBase64Url, 'base64url');
