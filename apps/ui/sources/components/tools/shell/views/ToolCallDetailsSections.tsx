@@ -184,7 +184,7 @@ const GenericToolCallDetailsSections = React.memo(
     const resultFields = React.useMemo(
       () =>
         actionId && decoded !== undefined
-          ? describeActionResultFields({ result: decoded, actionArgs: args })
+          ? describeActionResultFields({ actionId, result: decoded, actionArgs: args })
           : null,
       [actionId, args, decoded],
     );

@@ -4,6 +4,9 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { ToolCallDetailsSections } from './ToolCallDetailsSections';
+import { ToolDetailsPageHeader } from '../presentation/ToolDetailsPageHeader';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text/i18n';
+import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 
 afterEach(standardCleanup);
 
@@ -88,4 +91,43 @@ it('shows a refused call its input as sent, without advice to deny or resend it'
     expect(screen.getTextContent()).not.toContain('approvals.unsafeDetailsBody');
     expect(screen.getTextContent()).toContain('Coffee copy');
     await screen.unmount();
+});
+
+it('names an ACP Project update and its requested and saved permissions in German', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+        const toolName = 'mcp__happier__action_execute';
+        const agentKey = 'agent:happier.agent.codex/codex';
+        const defaults = { permissionModeByAgentTargetKey: { [agentKey]: 'read-only' } };
+        const tool: ToolCall = {
+            name: 'other', state: 'completed', description: toolName,
+            createdAt: 1, startedAt: 1, completedAt: 2,
+            input: {
+                actionId: 'projects.organization.update',
+                input: {
+                    projectRef: { serverId: 'home', projectKey: 'project' },
+                    expectedRevision: 'absent',
+                    sessionDefaults: { expectedRevision: 'absent', defaults },
+                },
+                _acp: { kind: 'other', title: toolName },
+                _happier: { v: 2, protocol: 'acp', provider: 'codex', rawToolName: 'other', canonicalToolName: 'other' },
+            },
+            result: { ok: true, sessionDefaults: { revision: 0, defaults } },
+        };
+        const screen = await renderScreen(<>
+            <ToolDetailsPageHeader tool={tool} metadata={null} />
+            <ToolCallDetailsSections tool={tool} />
+        </>);
+        const shown = screen.getTextContent();
+        expect.soft(shown).toContain(t('actionPresentation.titles.projects_organization_update'));
+        expect.soft(shown.split(t('projects.pages.defaults'))).toHaveLength(3);
+        expect.soft(shown.split(t('teams.settings.memberDefaults.permissionMode'))).toHaveLength(3);
+        expect.soft(shown.split(getPermissionModeLabelForAgentType('codex', 'read-only'))).toHaveLength(3);
+        expect.soft(shown).not.toContain('happier.agent.codex/codex');
+        expect.soft(shown).not.toContain('read-only');
+        await screen.unmount();
+    } finally {
+        setPreferredLanguageFromSettings(undefined);
+    }
 });

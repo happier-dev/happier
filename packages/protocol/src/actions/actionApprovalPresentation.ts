@@ -963,6 +963,20 @@ function appendApprovalStructuredEntries(
     output.push(...describeHomeSettingsApprovalEntries(value).map(entry => ({ ...entry, depth: entry.depth + depth + 1 })));
     return;
   }
+  if (key === 'permissionModeByAgentTargetKey' && isRecord(value) && references?.context?.formatFieldChoice) {
+    for (const [agentKey, mode] of Object.entries(value)) {
+      const agent = readApprovalAgentReference(agentKey);
+      if (agent?.kind !== 'agent') {
+        appendApprovalStructuredEntries(agentKey, humanizeApprovalKey(agentKey), mode, depth, output, widgetStructure);
+        continue;
+      }
+      const choice = references.context.formatFieldChoice('permissionMode', mode, agent.id);
+      output.push({ label: 'newSession.startAs.agent', value: agent.id, depth, reference: agent });
+      output.push({ label: 'teams.settings.memberDefaults.permissionMode',
+        value: choice?.label ?? formatApprovalEntryValue('permissionMode', mode), depth: depth + 1 });
+    }
+    return;
+  }
   const choice = key ? references?.context?.formatFieldChoice?.(key, value) : null;
   if (choice) {
     output.push({ label, value: choice.label, depth, selectedOptions: [{ label: choice.label }] });
@@ -2014,9 +2028,15 @@ export function describeApprovalActionFields(input: Readonly<{
  * A `success: true` only repeats the call's own Completed, and a value the call was given (its target id)
  * only repeats Details; both leave. A result that is not an object stays with its caller (null).
  */
-export function describeActionResultFields(input: Readonly<{ result: unknown; actionArgs?: unknown }>): ApprovalActionFieldsPresentation | null {
+export function describeActionResultFields(input: Readonly<{
+  result: unknown; actionArgs?: unknown; actionId?: string; context?: ApprovalPresentationContext;
+}>): ApprovalActionFieldsPresentation | null {
   if (!isRecord(input.result)) return null;
   const args = isRecord(input.actionArgs) ? input.actionArgs : {};
+  // The saved Project defaults use the same names as the requested defaults.
+  const defaultsFields = input.actionId === 'projects.organization.update'
+    ? new Map(getActionSpec(input.actionId).approvalPresentation?.inputHints?.fields.map(field => [field.path, field]))
+    : undefined;
   const rows: ApprovalActionFieldRow[] = [];
   for (const [key, value] of Object.entries(input.result)) {
     if (value === undefined || (key === 'success' || key === 'ok') && value === true) continue;
@@ -2024,11 +2044,13 @@ export function describeActionResultFields(input: Readonly<{ result: unknown; ac
     // The Action declared these keys on its own output, so a Session id here is the Session it acted on.
     const reference = typeof value === 'string' && value.trim() && key === 'machineId'
       ? { kind: 'machine' as const, id: value.trim() } : describeApprovalKeyReference(key, value);
-    const entries = reference ? undefined : describeApprovalStructuredValue([value]);
+    const defaults = key === 'sessionDefaults' ? defaultsFields : undefined;
+    const entries = reference ? undefined : describeApprovalStructuredValue([value], false,
+      defaults && { path: key, fields: defaults, context: input.context });
     const technical = !reference && (isTechnicalApprovalKey(key) || value === null || isEmptyApprovalValue(value)
       || typeof value === 'string' && !value.trim());
     rows.push({
-      kind: 'value', path: key, title: humanizeApprovalKey(key),
+      kind: 'value', path: key, title: defaults?.get(key)?.title ?? humanizeApprovalKey(key),
       value: typeof value === 'string' ? formatApprovalEntryValue(key, value)
         : formatApprovalFieldValues([value], { preserveStructuredValues: true }) ?? '',
       ...(reference ? { reference } : {}),

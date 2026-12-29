@@ -9,6 +9,7 @@ import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAskUserQuestionAnsweredByLabel } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { resolveToolDisplayTitle } from '@happier-dev/session-core/tools';
+import { readHappierActionToolName } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { KnownToolDefinition } from '@/components/tools/catalog/_types';
 import { resolveToolWorkKind } from './toolWorkKind';
 import { resolveToolAutoReviewStatusText } from './resolveToolAutoReviewStatusText';
@@ -111,12 +112,13 @@ export function resolveToolHeaderTextPresentation(params: {
     const answeredBy = actor?.success ? actor.data : null;
     const answeredByLabel = resolveAskUserQuestionAnsweredByLabel({ ...params, answeredBy });
 
-    if (tool.name.startsWith('mcp__')) {
+    const toolName = tool.name === 'other' ? readHappierActionToolName(tool.name, tool.input) : tool.name;
+    if (toolName.startsWith('mcp__')) {
         return {
-            normalizedToolName: tool.name,
+            normalizedToolName: toolName,
             usedInferenceFallback: false,
-            title: formatMCPTitle(tool.name, tool.permission?.mcpTool, tool.input),
-            subtitle: formatMCPToolSubtitle(tool.name, tool.input),
+            title: formatMCPTitle(toolName, tool.permission?.mcpTool, tool.input),
+            subtitle: formatMCPToolSubtitle(toolName, tool.input),
             statusText: resolveToolAutoReviewStatusText(tool.input),
             answeredBy,
             answeredByLabel,

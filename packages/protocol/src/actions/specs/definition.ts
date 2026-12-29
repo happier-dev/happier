@@ -67,7 +67,7 @@ export type ApprovalPresentationContext = Readonly<{
   /** Crew name and member changes captured against the admitted revision. */
   crewUpdate?: import('./crews.js').CrewUpdateApprovalFacts;
   /** The host's existing choice-label owner; never changes the reviewed input. */
-  formatFieldChoice?: (key: string, value: unknown) => Readonly<{ label: string; note?: string }> | null;
+  formatFieldChoice?: (key: string, value: unknown, agentId?: string) => Readonly<{ label: string; note?: string }> | null;
   /** Localize a closed choice's display label, leaving its exact value intact. */
   localizeFieldChoice?: (label: string) => string | undefined;
   /** Resolve the localized copy authored for a plugin confirmation. */
