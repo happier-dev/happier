@@ -2712,6 +2712,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.firstLook": "初回の確認です。次回から変化が表示されます",
   "plugins.database.insights.inStatementsShown": "表示中のステートメント内",
   "plugins.database.insights.indexes": "インデックス",
+  "plugins.database.insights.lastLookSaveFailed": "次回の比較用に今回の表示を保存できませんでした。",
   "plugins.database.insights.lastVacuum": "前回の VACUUM",
   "plugins.database.insights.mean": "平均",
   "plugins.database.insights.meanSince": "前回の確認からの平均 {mean}",

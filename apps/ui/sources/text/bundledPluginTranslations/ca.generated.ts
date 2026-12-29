@@ -2712,6 +2712,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.firstLook": "és la primera vegada que ho consultes. Els canvis apareixeran en la propera consulta.",
   "plugins.database.insights.inStatementsShown": "en les sentències que es mostren",
   "plugins.database.insights.indexes": "Índexs",
+  "plugins.database.insights.lastLookSaveFailed": "No s’ha pogut desar aquesta consulta per a la pròxima vegada.",
   "plugins.database.insights.lastVacuum": "Últim VACUUM",
   "plugins.database.insights.mean": "Mitjana",
   "plugins.database.insights.meanSince": "{mean} des de l’última consulta",
