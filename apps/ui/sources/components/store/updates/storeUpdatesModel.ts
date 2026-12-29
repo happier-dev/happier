@@ -310,8 +310,7 @@ export function buildStoreUpdates(
             };
     }
     const upstream = latest && latest.state !== 'unchecked' ? latest : recorded;
-    if (row.kind === 'app'
-      && (!upstream || upstream.state === 'unchecked' || latest?.state === 'unchecked')) {
+    if (row.kind === 'app' && (!upstream || latest?.state === 'unchecked')) {
       markUnread(readStoreInstalledMachineIds(row));
     }
     if (!entry && upstream?.state === 'update_available') {

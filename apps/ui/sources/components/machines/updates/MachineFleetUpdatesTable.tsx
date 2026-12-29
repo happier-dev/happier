@@ -173,7 +173,7 @@ export function MachineFleetUpdatesTable(
       byline: (row, layout) => [
         formatOSPlatform(row.platform),
         layout?.fieldColumns && fleetChecked ? describeHolds(row) : describeFacts(row, fleetChecked),
-        layout?.shownColumnKeys.has('appsAndTools') ? null : describeAppsAndTools(row),
+        layout?.shownColumnKeys?.has('appsAndTools') ? null : describeAppsAndTools(row),
       ].filter(Boolean).join(' · ') || null,
       ...(phone || !fleetChecked ? { titleMeta: (row: FleetUpdatesRow) => row.checkedAt === null ? null : <CheckedCell row={row} /> } : {}),
       fields,
