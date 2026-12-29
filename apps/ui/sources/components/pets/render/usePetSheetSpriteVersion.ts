@@ -8,21 +8,24 @@ import {
 
 type SheetVersion = 1 | 2 | null;
 
-/** Decoded sizes are facts of the sheet's bytes: one read per sheet URL per app run. */
+/** Decoded sizes are facts of the sheet's bytes. An unavailable sheet can be tried again. */
 const decoded = new Map<string, Promise<SheetVersion>>();
 
 function readSheetVersion(uri: string): Promise<SheetVersion> {
   const held = decoded.get(uri);
   if (held) return held;
-  const read = new Promise<SheetVersion>((resolve) => {
+  const read = new Promise<SheetVersion>((resolve, reject) => {
     Image.getSize(
       uri,
       (width, height) => {
         const atlas = getPetAtlasForDimensionsV1(width, height);
         resolve(atlas === null ? null : atlas === PET_ATLAS_V2 ? 2 : 1);
       },
-      () => resolve(null),
+      reject,
     );
+  }).catch(() => {
+    decoded.delete(uri);
+    return null;
   });
   decoded.set(uri, read);
   return read;
