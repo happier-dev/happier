@@ -501,6 +501,10 @@ const DiscoverBody = React.memo(function DiscoverBody(
   }>,
 ) {
   const { curation, nav, page } = props;
+  // The card says why it is here; its own description would tell the same thing twice.
+  const featuredReason = page.featured?.reason;
+  const featuredProjection = React.useMemo(() => featuredReason ? { ...itemProjection, description: () => featuredReason } : itemProjection,
+    [featuredReason]);
   const held =
     page.featured !== null || page.suggestions.length > 0 || page.jobs.length > 0 || page.sections.length > 0;
   // No curated shelf to show because its catalogs failed: everything else the Store can read stays on the page. A
@@ -524,10 +528,9 @@ const DiscoverBody = React.memo(function DiscoverBody(
         <RegistryShelf<StoreDiscoverItem>
           testID="store.discover.featured"
           title={t('capabilities.store.discover.featured')}
-          description={page.featured.reason}
           items={[page.featured.item]}
           perRow={1}
-          projection={itemProjection}
+          projection={featuredProjection}
           loading={false}
           where={(item) => storeKindWord(item.kind)}
           glyph={(item) => <StoreDiscoverItemMark item={item} size={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx} />}

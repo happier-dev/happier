@@ -219,7 +219,7 @@ const press = async (screen: Awaited<ReturnType<typeof renderScreen>>, testID: s
 };
 
 let fixtureSequence = 0;
-async function renderDiscoverWithOneJob(options?: { view: string; focused: boolean; visible: boolean; distinctJobChoices?: boolean; curatedUnavailable?: boolean; unusedApp?: boolean; communityFollowing?: boolean; holdCurated?: Promise<void>; retainedNativeDirectory?: boolean }, withFailures = false, allHealthy = false) {
+async function renderDiscoverWithOneJob(options?: { view: string; focused: boolean; visible: boolean; distinctJobChoices?: boolean; featured?: boolean; curatedUnavailable?: boolean; unusedApp?: boolean; communityFollowing?: boolean; holdCurated?: Promise<void>; retainedNativeDirectory?: boolean }, withFailures = false, allHealthy = false) {
   // A skill choice from another admitted Registry: the curated catalog only points at it.
   const reference = {
     type: 'registryItem' as const,
@@ -233,7 +233,8 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
     entries: [],
     diagnostics: [],
     discovery: {
-      items: [{ id: 'review-skill', title: 'Review skill', reference },
+      ...(options?.featured ? { featured: { item: 'review-skill', reason: 'Works with Reviews' } } : {}),
+      items: [{ id: 'review-skill', title: 'Review skill', reference, ...(options?.featured ? { description: 'Reviews a change' } : {}) },
         ...(options?.unusedApp ? [{ id: 'unused-app', title: 'Unused app', reference: {
           type: 'registryItem' as const, kind: 'app' as const, sourceId: 'builtin:compose-catalog', itemId: 'unused-app',
         } }] : [])],
@@ -606,6 +607,16 @@ it('keeps Discover rows in the covered native scene when its listing carries a M
   await act(async () => { nav.back(); });
   expect(nav.top().pathname).toBe('/plugins');
   expect(screen.findHostByTestId(choiceId)).toBe(choice);
+});
+
+it('says once why the featured item is featured, on its own card', async () => {
+  const { screen } = await renderDiscoverWithOneJob({ view: 'discover', focused: true, visible: true, featured: true });
+  const shelves = () => screen.findAllByTestId('store.discover.featured').filter(node => 'projection' in node.props);
+  await waitForHomeGovernance(() => expect(shelves()).not.toHaveLength(0));
+  // Cards need a measured width, which this renderer has not: read what the shelf gives its card.
+  const { items, projection, description } = shelves()[0]!.props;
+  expect(items.map(projection.description)).toEqual(['Works with Reviews']);
+  expect(description).toBeUndefined();
 });
 
 it('gives same-local-id jobs from two sources distinct mounted focus-return targets', async () => {
