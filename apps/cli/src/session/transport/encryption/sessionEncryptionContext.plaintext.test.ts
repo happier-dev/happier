@@ -103,19 +103,19 @@ describe('decryptStoredSessionPayload (plaintext)', () => {
   });
 
   it('resolves stored content mode from session.encryptionMode', () => {
-    expect(resolveSessionStoredContentEncryptionMode(undefined, false, null)).toBe('e2ee');
-    expect(resolveSessionStoredContentEncryptionMode({}, false, null)).toBe('e2ee');
-    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'e2ee' }, false, null)).toBe('e2ee');
-    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain' }, false, null)).toBe('plain');
-    expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'unknown' }, false, null))
+    expect(resolveSessionStoredContentEncryptionMode(undefined, false, { noOwnerEvidence: 'session-principal' })).toBe('e2ee');
+    expect(resolveSessionStoredContentEncryptionMode({}, false, { noOwnerEvidence: 'session-principal' })).toBe('e2ee');
+    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'e2ee' }, false, { noOwnerEvidence: 'session-principal' })).toBe('e2ee');
+    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain' }, false, { noOwnerEvidence: 'session-principal' })).toBe('plain');
+    expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'unknown' }, false, { noOwnerEvidence: 'session-principal' }))
       .toThrow('Session stored content encryption mode mismatch');
   });
 
   it('refuses a Home-reported plain Session row that carries an E2EE data-key envelope', () => {
     // Persisted Session mode never transitions; the envelope proves this Session was created E2EE.
-    expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: 'c2Vzc2lvbi1lbnZlbG9wZQ==' }, false, null))
+    expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: 'c2Vzc2lvbi1lbnZlbG9wZQ==' }, false, { noOwnerEvidence: 'session-principal' }))
       .toThrow(expect.objectContaining({ code: 'account_mode_downgrade_unverified', canTryAgain: false }));
-    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: null }, false, null)).toBe('plain');
+    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: null }, false, { noOwnerEvidence: 'session-principal' })).toBe('plain');
   });
 
   it('parses JSON when mode is plain', () => {

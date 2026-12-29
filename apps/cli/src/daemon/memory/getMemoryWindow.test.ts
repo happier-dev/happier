@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
 import { encryptSessionPayload, type SessionEncryptionContext } from '@/session/transport/encryption/sessionEncryptionContext';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { getMemoryWindow } from './getMemoryWindow';
 import { openDeepIndexDb } from './deepIndex/deepIndexDb';
@@ -181,6 +183,34 @@ describe('getMemoryWindow', () => {
     expect(window.snippets[0]!.text).toContain('hello openclaw');
     expect(window.snippets[0]!.text).toContain('memory search');
     expect(window.citations[0]!.sessionId).toBe('sess-1');
+  });
+
+  it('refuses a transcript window whose stored mode conflicts with sealed owner metadata', async () => {
+    const sessionId = 'window-session';
+    const secret = new Uint8Array(32).fill(3);
+    const credentials: StoredCredentials = { token: 't', encryption: { type: 'legacy', secret } };
+    const fields = buildSessionMetadataEnvelopeCreateFields({
+      credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      preparedFinalSessionId: sessionId, encryptionKey: new Uint8Array(32).fill(4), encryptionVariant: 'dataKey',
+      metadata: { path: '/work', host: 'test' }, agentState: null,
+    });
+    const fetchEncryptedTranscriptMessagesPage = vi.fn(async () => ({
+      messages: [{ seq: 1, createdAt: 1,
+        content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Window turn' } } } }],
+      hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    }));
+    await expect(getMemoryWindow({
+      credentials, sessionId, seqFrom: 1, seqTo: 1, paddingMessages: 0,
+      deps: {
+        fetchSessionById: async () => createSessionRecordFixture({
+          id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
+          metadata: '{}', ownerMetadata: fields.ownerMetadata, share: null,
+        }),
+        fetchEncryptedTranscriptMessagesPage,
+      },
+    })).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+    expect(fetchEncryptedTranscriptMessagesPage).not.toHaveBeenCalled();
   });
 
   it('supports plaintext transcript windows (no decrypt)', async () => {

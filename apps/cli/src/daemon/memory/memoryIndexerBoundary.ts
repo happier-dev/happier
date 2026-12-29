@@ -1,3 +1,4 @@
+import type { SessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
@@ -19,8 +20,11 @@ import type { fetchMemorySemanticTranscriptPage } from './transcript/fetchSemant
 // Forward the already admitted wrapping basis. Unwrapping stays with the
 // existing credential-bound resolver in the Memory child.
 export type MemorySessionCryptoInputs = Pick<RawSessionListRow,
-  'encryptionMode' | 'dataEncryptionKey' | 'effectiveAccess' | 'share' | 'metadataLayoutVersion' | 'metadata'
-> & Readonly<{ rollbackRanges?: readonly SessionRollbackRangeV1[] }>;
+  'dataEncryptionKey' | 'effectiveAccess' | 'share' | 'metadataLayoutVersion' | 'metadata'
+> & Readonly<{
+  encryptionMode: SessionStoredContentEncryptionMode;
+  rollbackRanges?: readonly SessionRollbackRangeV1[];
+}>;
 
 /** An exact Session observation already authorized and admitted by the daemon. */
 export type MemorySessionInventoryObservation = Readonly<{

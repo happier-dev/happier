@@ -796,7 +796,7 @@ export async function prepareMemoryWorker(params: Readonly<{
         const eligibility = session && owner?.local === true
           ? resolveMemoryInventorySessionEligibility({ session, backfillPolicy: basis.backfillPolicy,
             includeArchivedSessions: basis.includeArchivedSessions, enabledAtMs: basis.enabledAtMs ?? 0, nowMs: Date.now() }) : null;
-        if (!session || !eligibility || !owner) {
+        if (!session || !eligibility || owner?.local !== true) {
           // This ineligible read cannot write; only other admitted work needs removal.
           pushedAdmissions.delete(change.sessionId);
           committedRowsBySessionId.delete(change.sessionId);
@@ -812,6 +812,7 @@ export async function prepareMemoryWorker(params: Readonly<{
           finally { if (!stopped && desired.enabled && workLoop === loop) loop?.resume(); }
           continue;
         }
+        if (owner.mode === null) continue;
         const pending = pendingRevisions.get(change.sessionId);
         const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
         const acceptsCommittedRows = readSessionAccessProjectionRoleV1(session) === 'owner';
@@ -826,7 +827,7 @@ export async function prepareMemoryWorker(params: Readonly<{
           revised: rewound || pending?.revised,
           indexableAppendUnchangedAfterSeq: change.transcriptSuffix?.observedSeq === eligibility.observedSeq
             ? change.transcriptSuffix.unchangedAfterSeq : undefined,
-          cryptoInputs: { encryptionMode: session.encryptionMode, dataEncryptionKey: session.dataEncryptionKey,
+          cryptoInputs: { encryptionMode: owner.mode, dataEncryptionKey: session.dataEncryptionKey,
             effectiveAccess: session.effectiveAccess, share: session.share,
             metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata, rollbackRanges: owner.rollbackRanges },
         });

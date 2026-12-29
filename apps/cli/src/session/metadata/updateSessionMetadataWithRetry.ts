@@ -1154,7 +1154,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           if (!runtimeRaw) {
             throw createMetadataUpdateError('Session not found', 'session_not_found');
           }
-          if (resolveSessionStoredContentEncryptionMode(runtimeRaw, params.mode === 'e2ee', null) !== params.mode) {
+          if (resolveSessionStoredContentEncryptionMode(runtimeRaw, params.mode === 'e2ee', { noOwnerEvidence: 'session-principal' }) !== params.mode) {
             throw createMetadataUpdateError(
               'Session encryption context changed during tuple mutation',
               'metadata_privacy_upgrade_required',
@@ -1180,7 +1180,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             );
           }
           if (
-            resolveSessionStoredContentEncryptionMode(sharedRaw, params.mode === 'e2ee', null) !== params.mode
+            resolveSessionStoredContentEncryptionMode(sharedRaw, params.mode === 'e2ee', { noOwnerEvidence: 'shared-editor' }) !== params.mode
           ) {
             throw createMetadataUpdateError(
               'Session encryption context changed during tuple mutation',

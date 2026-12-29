@@ -120,14 +120,20 @@ type OpenedSessionEncryptionContextResolution =
   | Readonly<{ ctx: SessionEncryptionContext; custody: SessionKeyCustody; authoredBy?: 'account' }>
   | UnopenedSessionEncryptionContext;
 
+type SessionStoredContentModeEvidence = Readonly<(
+  | { credentials: StoredCredentials; openedSealedOwnerMetadata?: SessionOwnerMetadataV1 | null }
+  | { credentials?: never; openedSealedOwnerMetadata: SessionOwnerMetadataV1 | null }
+  | {
+    credentials?: never;
+    openedSealedOwnerMetadata?: never;
+    noOwnerEvidence: 'create-receipt' | 'session-material' | 'session-principal' | 'shared-editor';
+  }
+) & { predecessorHistory?: RecoverySelectedResealHistory }>;
+
 export function resolveSessionStoredContentEncryptionMode(
   rawSession: SessionMetadataSource | undefined,
   admittedE2ee: boolean,
-  evidence: Readonly<{
-    credentials?: StoredCredentials | null;
-    openedSealedOwnerMetadata?: SessionOwnerMetadataV1 | null;
-    predecessorHistory?: RecoverySelectedResealHistory;
-  }> | null,
+  evidence: SessionStoredContentModeEvidence,
 ): SessionStoredContentEncryptionMode {
   if (rawSession && Object.prototype.hasOwnProperty.call(rawSession, 'encryptionMode')
     && rawSession.encryptionMode !== undefined
@@ -138,10 +144,10 @@ export function resolveSessionStoredContentEncryptionMode(
   const reported = rawSession?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
   const sessionId = typeof rawSession?.id === 'string' ? rawSession.id : null;
   const ownerMetadata = reported === 'plain' && sessionId && rawSession
-    ? evidence?.openedSealedOwnerMetadata === undefined && evidence?.credentials
+    ? evidence.openedSealedOwnerMetadata === undefined && evidence.credentials
       ? tryOpenSealedSessionOwnerMetadata({ rawSession, credentials: evidence.credentials,
         predecessorHistory: evidence.predecessorHistory })
-      : evidence?.openedSealedOwnerMetadata
+      : evidence.openedSealedOwnerMetadata
     : null;
   return admitReportedSessionMode({ reported, dataEncryptionKey: rawSession?.dataEncryptionKey, admittedE2ee,
     openedOwnerRecord: sessionId && ownerMetadata ? { sessionId, metadata: ownerMetadata } : null });
@@ -156,7 +162,7 @@ export function admitSessionCreateReceiptMode(
 ): SessionStoredContentEncryptionMode {
   const rejoiningKnownPlain = rejoining && retainedE2ee === false;
   const admittedE2ee = retainedE2ee === true || (requestedMode === 'e2ee' && !rejoiningKnownPlain);
-  const mode = resolveSessionStoredContentEncryptionMode(rawSession, admittedE2ee, null);
+  const mode = resolveSessionStoredContentEncryptionMode(rawSession, admittedE2ee, { noOwnerEvidence: 'create-receipt' });
   if (!rejoining && mode !== requestedMode) {
     throw new SessionStoredContentError('session_content_mode_mismatch');
   }
@@ -180,9 +186,10 @@ export function resolveSessionTransportContextFromMaterial(params: Readonly<{
   const failure = { ok: false, code: 'encryption_material_unavailable' } as const;
   let mode: SessionStoredContentEncryptionMode;
   try {
-    mode = resolveSessionStoredContentEncryptionMode(params.rawSession, false, null);
+    mode = resolveSessionStoredContentEncryptionMode(params.rawSession, params.material.mode === 'e2ee',
+      { noOwnerEvidence: 'session-material' });
   } catch (error) {
-    if (error instanceof SessionStoredContentError) return failure;
+    if (error instanceof SessionStoredContentError || error instanceof AccountModeDowngradeUnverifiedError) return failure;
     throw error;
   }
   if (params.material.mode !== mode) return failure;
@@ -408,29 +415,34 @@ export function tryDecryptSessionMetadata(params: Readonly<{
   return readSessionMetadataContent({ ...params, ...(params.ctx ? { resolved: { ctx: params.ctx } } : {}) }).metadata;
 }
 
+function readSessionMetadataMode(
+  params: Readonly<{ rawSession: SessionMetadataSource; credentials: StoredCredentials;
+    predecessorHistory?: RecoverySelectedResealHistory }>,
+  openedSealedOwnerMetadata?: SessionOwnerMetadataV1 | null,
+): SessionStoredContentEncryptionMode | null {
+  try {
+    return resolveSessionStoredContentEncryptionMode(params.rawSession, false, {
+      credentials: params.credentials, predecessorHistory: params.predecessorHistory, openedSealedOwnerMetadata,
+    });
+  } catch (error) {
+    if (error instanceof AccountModeDowngradeUnverifiedError) return null;
+    throw error;
+  }
+}
+
 function readSessionMetadataContent(params: Readonly<{
   credentials: StoredCredentials;
   recipientEnvelopeReadiness?: AccountRecipientEnvelopeReadiness;
   rawSession: SessionMetadataSource;
   predecessorHistory?: RecoverySelectedResealHistory;
-  /** The owner envelope already opened while reading this row. */
-  openedSealedOwnerMetadata?: SessionOwnerMetadataV1 | null;
   /** The key a read already opened; list and scan reads resolve it here. */
   resolved?: SessionEncryptionContextResolution;
-}>): SessionPresentationContent {
+}>,
+  mode = readSessionMetadataMode(params),
+): SessionPresentationContent {
+  if (mode === null) return { metadata: null, content: { mode: 'e2ee', keyState: 'inconsistent' } };
   const encodedMetadata =
     typeof params.rawSession.metadata === 'string' ? String(params.rawSession.metadata).trim() : '';
-  let mode: SessionStoredContentEncryptionMode;
-  try {
-    mode = resolveSessionStoredContentEncryptionMode(params.rawSession, false, {
-      credentials: params.credentials,
-      openedSealedOwnerMetadata: params.openedSealedOwnerMetadata,
-      predecessorHistory: params.predecessorHistory,
-    });
-  } catch (error) {
-    if (!(error instanceof AccountModeDowngradeUnverifiedError)) throw error;
-    return { metadata: null, content: { mode: 'e2ee', keyState: 'inconsistent' } };
-  }
   if (mode === 'plain') {
     return {
       metadata: tryReadSessionMetadataRecordForLayout(
@@ -627,8 +639,9 @@ function readOpenedSessionMetadataViews(
   includeRawOwnerMetadata = false,
   openedSealedOwnerMetadata = params.rawSession.encryptionMode === 'plain'
     ? tryOpenSealedSessionOwnerMetadata(params) : undefined,
+  mode = readSessionMetadataMode(params, openedSealedOwnerMetadata),
 ) {
-  const shared = readSessionMetadataContent({ ...params, resolved, openedSealedOwnerMetadata });
+  const shared = readSessionMetadataContent({ ...params, resolved }, mode);
   const base = readSessionOwnerViewBase(params, shared.metadata);
   const ownerEnvelope = base.kind === 'owner' || includeRawOwnerMetadata
     ? parseSessionOwnerEnvelope(params.rawSession)
@@ -691,20 +704,16 @@ export async function openSessionForRead(params: SessionPresentationContentInput
   presentation: SessionPresentationContent;
   rawOwnerMetadata: SessionOwnerMetadataV1 | null;
 }>> {
-  let mode: SessionStoredContentEncryptionMode | null;
-  try {
-    mode = resolveSessionStoredContentEncryptionMode(params.rawSession, false, null);
-  } catch (error) {
-    if (!(error instanceof SessionStoredContentError)) throw error;
-    mode = null;
-  }
   return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history => {
+    const sealedOwner = params.rawSession.encryptionMode === 'plain' && params.openedSealedOwnerMetadata === undefined
+      ? tryOpenSealedSessionOwnerMetadata(params) : params.openedSealedOwnerMetadata;
+    const mode = readSessionMetadataMode(params, sealedOwner);
     const resolved = mode === 'e2ee'
       ? await openSessionEncryptionResolution(params.credentials, params.rawSession, undefined, history).catch(readRelinkAsUnopenableRow)
       : undefined;
-    const views = readOpenedSessionMetadataViews(params, resolved, params.includeRawOwnerMetadata, params.openedSealedOwnerMetadata);
+    const views = readOpenedSessionMetadataViews(params, resolved, params.includeRawOwnerMetadata, sealedOwner, mode);
     const { rawOwnerMetadata, ownerMetadata } = await completeSessionOwnerMetadataView({ ...params, history }, views);
-    const crypto: SessionStoredContentCryptoContext | null = views.shared.content.mode === 'plain' ? { mode: 'plain', ctx: null }
+    const crypto: SessionStoredContentCryptoContext | null = mode === 'plain' ? { mode, ctx: null }
       : mode === 'e2ee' && resolved?.ctx ? { mode, ctx: resolved.ctx } : null;
     return { crypto, keyCustody: resolved?.ctx ? resolved.custody : null,
       ...(resolved?.ctx && resolved.authoredBy ? { keyAuthorship: resolved.authoredBy } : {}),
@@ -738,9 +747,10 @@ export function currentCustodyOpensSessionKey(credentials: StoredCredentials, ra
 }
 
 function sessionRowNeedsPredecessorHistory(params: SessionPresentationContentInput): boolean {
-  let mode: SessionStoredContentEncryptionMode;
+  const sealedOwner = params.rawSession.encryptionMode === 'plain' ? tryOpenSealedSessionOwnerMetadata(params) : undefined;
+  let mode: SessionStoredContentEncryptionMode | null;
   try {
-    mode = resolveSessionStoredContentEncryptionMode(params.rawSession, false, null);
+    mode = readSessionMetadataMode(params, sealedOwner);
   } catch (error) {
     if (error instanceof SessionStoredContentError) return false;
     throw error;
@@ -756,7 +766,7 @@ function sessionRowNeedsPredecessorHistory(params: SessionPresentationContentInp
       return true;
     }
   }
-  const views = readOpenedSessionMetadataViews(params, resolved);
+  const views = readOpenedSessionMetadataViews(params, resolved, false, sealedOwner, mode);
   return !views.ownerMetadata && views.base.kind === 'owner'
     && ownsSealedOwnerMetadata(params);
 }
@@ -784,8 +794,9 @@ export function readSessionPresentationContentFromMaterial(params: Readonly<{
   rawSession: SessionMetadataSource;
   material: SessionTransportEncryptionMaterial;
 }>): SessionPresentationContent {
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession, false, null);
-  if (mode === 'plain') {
+  const resolved = resolveSessionTransportContextFromMaterial({ rawSession: params.rawSession, material: params.material });
+  if (!resolved.ok) return { metadata: null, content: { mode: 'e2ee', keyState: 'unknown' } };
+  if (resolved.mode === 'plain') {
     const encodedMetadata = typeof params.rawSession.metadata === 'string' ? params.rawSession.metadata.trim() : '';
     return {
       metadata: tryReadSessionMetadataRecordForLayout(
@@ -794,10 +805,6 @@ export function readSessionPresentationContentFromMaterial(params: Readonly<{
       ),
       content: { mode: 'plain' },
     };
-  }
-  const resolved = resolveSessionTransportContextFromMaterial({ rawSession: params.rawSession, material: params.material });
-  if (!resolved.ok || resolved.mode !== 'e2ee') {
-    return { metadata: null, content: { mode: 'e2ee', keyState: 'unknown' } };
   }
   return readEncryptedSessionSharedMetadata({ rawSession: params.rawSession, ctx: resolved.ctx });
 }

@@ -5,6 +5,7 @@ import { MemoryIndexPolicyV1Schema } from '@happier-dev/protocol/memory/memorySe
 import type { MemoryWorkerStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { readRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
 import type { StoredCredentials } from '@/persistence';
 import { DEFAULT_MEMORY_SETTINGS, type MemorySettingsV1 } from '@/settings/memorySettings';
@@ -211,7 +212,7 @@ export async function createMemoryIndexer(params: Readonly<{
   ): Promise<MemorySessionCryptoContext | null> => {
     signal?.throwIfAborted();
     const cached = sessionCryptoContextCache.get(sessionId);
-    if (cached) {
+    if (cached && (!cryptoInputs || cryptoInputs.encryptionMode === cached.mode)) {
       if (cryptoInputs?.rollbackRanges === undefined) return cached;
       const updated = { ...cached, rollbackRanges: cryptoInputs.rollbackRanges };
       sessionCryptoContextCache.set(sessionId, updated);
@@ -223,6 +224,15 @@ export async function createMemoryIndexer(params: Readonly<{
     const raw = cryptoInputs ?? session;
     signal?.throwIfAborted();
     if (!raw) return null;
+    let mode = cryptoInputs?.encryptionMode;
+    if (mode === undefined) {
+      try {
+        mode = resolveSessionStoredContentEncryptionMode(raw, false, { credentials: params.credentials });
+      } catch (error) {
+        if (error instanceof AccountModeDowngradeUnverifiedError) return null;
+        throw error;
+      }
+    }
     const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: raw });
     let rollbackRanges = cryptoInputs?.rollbackRanges ?? readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [];
     if (session?.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
@@ -236,7 +246,6 @@ export async function createMemoryIndexer(params: Readonly<{
     const agentTarget = metadata ? resolveAgentExecutionTargetFromSessionMetadata(metadata) : null;
     const agentTargetKey = agentTarget ? buildBackendTargetKeyV2(agentTarget) : null;
 
-    const mode = resolveSessionStoredContentEncryptionMode(raw, false, null);
     if (mode === 'plain') {
       const resolved = { mode, ctx: null, agentTargetKey, rollbackRanges } as const;
       sessionCryptoContextCache.set(sessionId, resolved);

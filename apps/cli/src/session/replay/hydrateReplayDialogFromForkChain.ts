@@ -10,8 +10,6 @@ import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { findTranscriptEncryptedMessageByLocalId } from '@/api/session/transcriptMessageLookup';
 import { configuration } from '@/configuration';
 import {
-  openSessionReadEncryptionContext,
-  openSessionForRead,
   type SessionEncryptionContext,
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -335,7 +333,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   };
   const accountEncryptionMode = opened ? opened.crypto.mode : await readAccountEncryptionMode();
   const { segments, chainTerminatedNaturally, acquisitionError } = opened ? {
-    segments: [{ sessionId: params.startingSessionId, rawSession: opened.rawSession, metadata: opened.metadata, crypto: opened.crypto,
+    segments: [{ sessionId: params.startingSessionId, rawSession: opened.rawSession, metadata: opened.metadata, presentationMetadata: opened.metadata, crypto: opened.crypto,
       ...(params.upToSeqInclusive === undefined ? {} : { upToSeqInclusive: params.upToSeqInclusive }) }],
     chainTerminatedNaturally: !opened.beganAsFork, acquisitionError: undefined,
   } : await fetchForkTranscriptSegments({
@@ -367,30 +365,6 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   const referencedSessionMediaWorkspacePaths = new Set<string>();
   const wantSynopsisText = params.wantSynopsisText === true;
 
-  /**
-   * WHICH key opens a Session is not this reader's decision. The canonical
-   * session-crypto owner already answers it for every credential shape the
-   * daemon can hold — the Account secret for a legacy home, the Session's
-   * sealed DEK (or the machine key for a pre-DEK Session) for a data-key home
-   * — and every other reader of a Session's stored content goes through it.
-   *
-   * This owner used to ask for `dataKey` material only, so a legacy-secret
-   * home marked every e2ee segment unavailable and the whole hydration
-   * answered `null`. The same-Session Agent transition asks this AFTER it has
-   * confirmed the source stopped, so that `null` surfaced as
-   * `source_stopped` / `context_unavailable`: source stopped, switch failed.
-   */
-  const openSegment = async (segment: { rawSession: any; crypto?: SessionStoredContentCryptoContext | null }): Promise<SessionStoredContentCryptoContext | 'unavailable'> => {
-    if ((segment.rawSession as any)?.encryptionMode === 'plain') return { mode: 'plain', ctx: null };
-    // The lineage acquisition already opened this segment's key when it read its metadata.
-    const ctx = segment.crypto !== undefined ? segment.crypto?.ctx ?? null
-      : await openSessionReadEncryptionContext(params.credentials, segment.rawSession, params.history);
-    // Token-only credentials: this daemon holds no Account key material at all.
-    // The mode stays with the key so no reader below can open a segment's row
-    // under an envelope kind that segment's Session cannot have written.
-    return ctx ? { mode: 'e2ee', ctx } : 'unavailable';
-  };
-
   const startingSegment = segments[0]!;
   const startingSessionSeq =
     typeof (startingSegment.rawSession as any)?.seq === 'number' && Number.isFinite((startingSegment.rawSession as any).seq)
@@ -401,9 +375,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
       ? Math.max(0, Math.floor(startingSegment.upToSeqInclusive))
       : startingSessionSeq;
 
-  const startingMetadata = startingSegment.metadata
-    ?? (await openSessionForRead({ credentials: params.credentials, rawSession: startingSegment.rawSession,
-      accountEncryptionMode, ...(params.history ? { history: params.history } : {}) })).metadata;
+  const startingMetadata = startingSegment.presentationMetadata;
   const sourceTitleText = readSessionTitleText(startingMetadata);
 
   // Resolved BEFORE the walk, because the summary is part of the frame the
@@ -411,17 +383,16 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   // more than the framer can carry and the framer would drop the oldest of it
   // again. Both sources here are dialog-independent, so nothing about this
   // ordering costs the walk anything.
-  const startingCtx = await openSegment(startingSegment);
+  const startingCtx = startingSegment.crypto;
   let synopsisText: string | null = null;
-  if (wantSynopsisText && startingCtx !== 'unavailable') {
-    const encryptionMode = (startingSegment.rawSession as any)?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+  if (wantSynopsisText && startingCtx) {
     const startingRollbackRanges = rollbackRangesBySegment.get(startingSegment) ?? [];
     const acceptSynopsisCoverage = (seqTo: number) =>
       acceptsReplaySynopsisCoverage(seqTo, sourceCutoffSeqInclusive, startingRollbackRanges);
     synopsisText = await tryHydrateSynopsisFromSystemRecord({
       credentials: params.credentials,
       sessionId: startingSegment.sessionId,
-      encryptionMode,
+      encryptionMode: startingCtx.mode,
       ctx: startingCtx.ctx,
       acceptSynopsisCoverage,
     });
@@ -459,8 +430,8 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   let pageSynopsisText: string | null = null;
 
   walk: for (const segment of segments) {
-    const ctx = segment === startingSegment ? startingCtx : await openSegment(segment);
-    if (ctx === 'unavailable') {
+    const ctx = segment.crypto;
+    if (!ctx) {
       segmentContentUnavailable = true;
       everySegmentExhausted = false;
       continue;
@@ -625,7 +596,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   while (
     params.sourceKind !== 'side_question'
     && !lastUserDialogItem
-    && startingCtx !== 'unavailable'
+    && startingCtx
     && pinnedBeforeSeq > (afterSeqExclusive ?? 0) + 1
   ) {
     const pinnedPage = await fetchEncryptedTranscriptMessagesPage({

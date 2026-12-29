@@ -307,7 +307,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           if (readSessionAccessProjectionRoleV1(session) !== 'owner') return 'session_not_owner';
           admitted.sessionOwnerRead = { token: params.token, serverHttpBaseUrl: params.serverHttpBaseUrl, session };
           admitted.sessionEncryptionMode = session.encryptionMode === undefined
-            ? 'unknown' : resolveSessionStoredContentEncryptionMode(session, false, null);
+            ? 'unknown' : resolveSessionStoredContentEncryptionMode(session, false, credentials ? { credentials } : { noOwnerEvidence: 'session-principal' });
           if (credentials && accountEncryptionMode) {
             admitted.accountEncryptionMode = accountEncryptionMode;
             const metadata = tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode, rawSession: session });

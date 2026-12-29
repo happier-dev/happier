@@ -131,7 +131,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         return await withCliReadRecoveryHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness,
             ...(context?.signal ? { signal: context.signal } : {}),
         }, async history => {
-            const { ownerMetadata: parentMetadata } = await openSessionForRead({
+            const { ownerMetadata: parentMetadata, crypto: parentCrypto } = await openSessionForRead({
                 credentials,
                 rawSession: parentSession,
                 accountEncryptionMode: accountEncryptionCurrentness.mode,
@@ -193,8 +193,8 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             if (forkPoint.type === 'seq') {
                 try {
                     ({ cutoffSeqInclusive: effectiveCutoffSeqInclusive, firstPrompt, draftPrompt } = await resolveForkCutoffSeqInclusive({
-                        credentials, parentSessionId, parentRawSession: parentSession,
-                        targetSeqInclusive: forkPoint.upToSeqInclusive, history,
+                        credentials, parentSessionId, parentCrypto,
+                        targetSeqInclusive: forkPoint.upToSeqInclusive,
                     }));
                 } catch (error) {
                     if (isAuthenticationError(error)) throw error;

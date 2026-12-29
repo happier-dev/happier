@@ -61,7 +61,11 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     reloadConfiguration();
   });
 
-  it.each(['replay', 'first_prompt'])('hydrates a layout-v1 %s fork from the owner metadata envelope', async (strategy) => {
+  it.each([
+    { strategy: 'replay', parentModeConflict: false },
+    { strategy: 'first_prompt', parentModeConflict: false },
+    { strategy: 'replay', parentModeConflict: true },
+  ])('hydrates a layout-v1 $strategy fork (parent mode conflict: $parentModeConflict)', async ({ strategy, parentModeConflict }) => {
     const childSessionId = 'sess_layout_v1_child';
     const parentSessionId = 'sess_layout_v0_parent';
     const guestReads: string[] = [];
@@ -87,6 +91,17 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     });
     expect(fields.ownerMetadata.t).toBe('encrypted');
     expect(fields.sharedMetadata.ciphertext).not.toContain(parentSessionId);
+    const parentOwnerMetadata = parentModeConflict ? buildSessionMetadataEnvelopeCreateFields({
+      credentials,
+      accountEncryptionMode: 'e2ee',
+      storedContentMode: 'e2ee',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      preparedFinalSessionId: parentSessionId,
+      encryptionKey: new Uint8Array(32).fill(2),
+      encryptionVariant: 'dataKey',
+      metadata: { flavor: 'claude', path: '/tmp' },
+      agentState: null,
+    }).ownerMetadata : undefined;
     const sessions = new Map([
       [childSessionId, {
         id: childSessionId,
@@ -110,6 +125,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
       }],
       [parentSessionId, {
         id: parentSessionId,
+        ...(parentOwnerMetadata ? { metadataLayoutVersion: 1, ownerMetadata: parentOwnerMetadata } : {}),
         seq: 1,
         createdAt: 100,
         updatedAt: 101,
@@ -199,6 +215,10 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
       wantSynopsisText: false,
     });
 
+    if (parentModeConflict) {
+      expect(result?.historyIncomplete).toBe(true);
+      expect(ownerReads).not.toContain(`/v1/sessions/${parentSessionId}/messages`);
+    }
     if (strategy === 'first_prompt') {
       expect(result?.reachedSourceStart).toBe(true);
       expect(ownerReads.filter(path => path.includes('/sessions/'))).toEqual([
@@ -216,7 +236,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
      * parent's numbering and the target skips every row above it, forever.
      */
     expect(result?.dialog.map((item) => ({ text: item.text, seq: item.seq, sessionId: item.sessionId }))).toEqual([
-      ...(strategy === 'replay' ? [{ text: 'parent turn', seq: 1, sessionId: parentSessionId }] : []),
+      ...(strategy === 'replay' && !parentModeConflict ? [{ text: 'parent turn', seq: 1, sessionId: parentSessionId }] : []),
       { text: 'child turn', seq: 1, sessionId: childSessionId },
     ]);
 

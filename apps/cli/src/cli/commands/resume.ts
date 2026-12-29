@@ -271,7 +271,7 @@ export async function handleResumeCommand(
     if (predecessorHistory) views = readSessionMetadataViews({ ...read, predecessorHistory });
     const { ownerMetadata: sessionMetadata, openedSealedOwnerMetadata } = views;
     const rowParams = { ...read, accountSettings, contributionRegistry, ...(predecessorHistory ? { predecessorHistory } : {}) };
-    const prepareWrite = () => resolveSessionStoredContentEncryptionMode(rawSession, false, { openedSealedOwnerMetadata }) === 'plain'
+    const prepareWrite = () => resolveSessionStoredContentEncryptionMode(rawSession, false, { credentials, openedSealedOwnerMetadata }) === 'plain'
       ? Promise.resolve({ rawSession, ctx: null })
       : openEncryptedSessionForWrite({ credentials, rawSession, accountEncryptionCurrentness, history });
     const prepareHandoff = async () => {

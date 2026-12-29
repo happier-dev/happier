@@ -78,15 +78,17 @@ vi.mock('@/api/client/credentialAxios', async importOriginal => {
   return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), mocks.fetchAccountEncryptionCurrentness);
 });
 
-vi.mock('@/session/transport/encryption/sessionEncryptionContext', async importOriginal => ({
-  ...await importOriginal<typeof import('@/session/transport/encryption/sessionEncryptionContext')>(),
-  tryDecryptSessionOwnerMetadataView: (...args: unknown[]) => (
-    mocks.tryDecryptSessionOwnerMetadataView(...args)
-  ),
-  // The handler reads its parent through the served read opener; these cases choose only its owner view.
-  openSessionForRead: async (...args: unknown[]) => ({ crypto: null, metadata: null,
-    ownerMetadata: mocks.tryDecryptSessionOwnerMetadataView(...args) }),
-}));
+vi.mock('@/session/transport/encryption/sessionEncryptionContext', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/session/transport/encryption/sessionEncryptionContext')>();
+  return {
+    ...actual,
+    // These cases supply the owner view. The served read opens the parent content from the Home fixture.
+    openSessionForRead: async (...args: Parameters<typeof actual.openSessionForRead>) => ({
+      ...await actual.openSessionForRead(...args),
+      ownerMetadata: mocks.tryDecryptSessionOwnerMetadataView(...args),
+    }),
+  };
+});
 
 vi.mock('./fork/attemptSurfaceNativeFork', () => ({
   attemptSurfaceNativeFork: (input: { route: 'surface' | 'acp_latest' }) => input.route === 'acp_latest'

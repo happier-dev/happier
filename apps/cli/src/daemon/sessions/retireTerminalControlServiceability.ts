@@ -123,7 +123,7 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
         fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token,
             ...(currentnessHeaders ? { authorizationHeaders: currentnessHeaders } : {}) }),
     ]);
-    if (!rawSession || !params.credentials.encryption && resolveSessionStoredContentEncryptionMode(rawSession, false, null) === 'e2ee') {
+    if (!rawSession || !params.credentials.encryption && resolveSessionStoredContentEncryptionMode(rawSession, false, { credentials: params.credentials }) === 'e2ee') {
         // Callers prove physical retirement before reaching this publication step.
         // A deleted Session has no remaining control projection to clear. An encrypted guest's keys stay on
         // their own devices: this computer can't open the projection, now or later, and the Stop is done.

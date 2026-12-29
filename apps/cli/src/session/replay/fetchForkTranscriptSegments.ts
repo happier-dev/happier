@@ -11,6 +11,7 @@ export type ForkTranscriptSegment = Readonly<{
     sessionId: string;
     rawSession: RawSessionRecord;
     metadata: Readonly<Record<string, unknown>> | null;
+    presentationMetadata: Readonly<Record<string, unknown>> | null;
     /** The key this acquisition opened for the segment's rows (null: it could not); absent when it opened none. */
     crypto?: SessionStoredContentCryptoContext | null;
     upToSeqInclusive?: number;
@@ -67,7 +68,9 @@ export async function fetchForkTranscriptSegments(params: Readonly<{
             : await openSessionForRead({ credentials: params.credentials, rawSession,
                 accountEncryptionMode: params.accountEncryptionMode, ...(params.history ? { history: params.history } : {}) });
         const metadata = opened ? opened.ownerMetadata : params.startingMetadata ?? null;
-        segments.push({ sessionId: currentSessionId, rawSession, metadata, ...(opened ? { crypto: opened.crypto } : {}),
+        segments.push({ sessionId: currentSessionId, rawSession, metadata,
+            presentationMetadata: opened ? opened.presentation.metadata : metadata,
+            ...(opened ? { crypto: opened.crypto } : {}),
             ...(typeof currentCutoff === 'number' && Number.isFinite(currentCutoff)
                 ? { upToSeqInclusive: Math.max(0, Math.floor(currentCutoff)) } : {}) });
         if (params.afterSeqExclusive != null) { chainTerminatedNaturally = true; break; }
