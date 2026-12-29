@@ -22,7 +22,6 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { t } from '@/text';
 
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
-import { WorkflowPluginEventAutomateButton } from './WorkflowPluginEventAutomateButton';
 
 const resource = FOLDER_PENDING_RESOURCE_REF_V1;
 const resourceSections = slicePluginSections(['resourcesById'], resource.pluginId);
@@ -105,7 +104,6 @@ function PendingFolderPublication({ snapshot, children }: Readonly<{
                 title={t('workflows.events.folderArriving', { file: file.relativePath })} titleLines={2} subtitleLines={3}
                 subtitle={joinHappierFacts(file.directoryPath, formatAppDataBytes(file.sizeBytes, { kind: 'storage' }),
                     `${t('workflows.events.folderPendingLastWrite')} ${formatAsOfTime(file.lastWriteAt)}`)}
-                rightElement={<WorkflowPluginEventAutomateButton testID={`${testID}:automate`} size="small" automate={null} />}
             />;
         })}
         {remaining > 0 ? <Item mode="info" title={t('tools.common.more', { count: remaining })} /> : null}
