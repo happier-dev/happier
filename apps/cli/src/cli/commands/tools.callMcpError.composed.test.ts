@@ -35,8 +35,8 @@ const records = {
 const call = ['call', '--source', records.name, '--tool', 'read',
   '--args-json', '{"namespace":"test","key":"closed"}'];
 
-async function withFixtureHome(run: (deps: Partial<ToolsCommandDeps>) => Promise<void>) {
-  const catalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [records], bindings: [{ id: 'records-binding', serverId: records.id,
+async function withFixtureHome(run: (deps: Partial<ToolsCommandDeps>) => Promise<void>, servers: unknown[] = [records]) {
+  const catalog = McpServerCatalogV1Schema.parse({ v: 1, servers, bindings: [{ id: 'records-binding', serverId: records.id,
     enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] });
   // Only the Home API is stubbed. Both routes use the real stdio MCP peer.
   const get = vi.mocked(axios.get).mockImplementation(async url => {
@@ -91,6 +91,32 @@ async function assertToolError(args: string[], deps?: Partial<ToolsCommandDeps>)
 }
 
 describe('tools call MCP errors', () => {
+  it('reports the OAuth recovery action when listing or calling outside a Happier Session', async () => {
+    const output = captureStdoutJsonOutput();
+    const exitCode = process.exitCode;
+    try {
+      await withFixtureHome(async deps => {
+        await handleToolsCommand(['list', '--json'], deps);
+        expect.soft(output.json()).toMatchObject({ ok: true, data: { warnings: [{
+          source: records.name, code: 'mcp_sign_in_required', error: expect.stringContaining('Happier Session'),
+        }] } });
+        expect(process.exitCode).toBe(0);
+        output.chunks.length = 0;
+
+        await handleToolsCommand([...call, '--session-id', 'session-1', '--json'], deps);
+        expect(output.json()).toMatchObject({ ok: false, error: {
+          code: 'mcp_sign_in_required', message: expect.stringContaining('Happier Session'),
+        } });
+        expect(process.exitCode).toBe(1);
+      }, [{ id: records.id, name: records.name, transport: 'http',
+        remote: { url: 'https://oauth-mcp.example.test', headers: {}, auth: { kind: 'oauth' } },
+        env: {}, createdAt: 1, updatedAt: 1 }]);
+    } finally {
+      process.exitCode = exitCode;
+      output.restore();
+    }
+  });
+
   it.runIf(process.platform === 'linux')('reports a tool error through the Account route', async () => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     try { await withFixtureHome(deps => assertToolError([...call, '--session-id', 'session-1'], deps)); }

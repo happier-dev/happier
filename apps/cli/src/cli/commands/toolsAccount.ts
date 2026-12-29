@@ -311,6 +311,13 @@ function presentMaterializationWarning(warning: Awaited<ReturnType<typeof resolv
   if (code === 'missing_value_ref') {
     return { source, code, detail: warning.detail, error: `Missing configured value for ${warning.detail}.` };
   }
+  if (warning.detail === 'mcp_sign_in_required') {
+    return {
+      source,
+      code: warning.detail,
+      error: 'Use this MCP server from within a Happier Session. If prompted, sign in under Settings > MCP servers in Happier.',
+    };
+  }
   return { source, code, error: 'Invalid MCP server configuration.' };
 }
 
