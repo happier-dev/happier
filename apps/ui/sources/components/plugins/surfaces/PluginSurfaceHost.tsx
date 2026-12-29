@@ -57,7 +57,7 @@ import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginR
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePicker, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { MACHINES_ADD_ROUTE, MACHINES_COLLECTION_ROOT } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useMissingMachineRecovery } from '@/components/machines/add/useMissingMachineRecovery';
-import { readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
+import { pluginReadsContributedSources, readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { useWidgetFrameHeaderBinding, WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
 import {
@@ -2274,26 +2274,27 @@ function PluginSurfaceHostMount(props: Readonly<(
     const widgetGlance = insideWidgetFrame || widgetPresentation !== undefined;
     // Inside a page column that already pads its edge (a Details tab's body), the chip band keeps only the rest.
     const executionOriginBandInsetPx = Math.max(0, HEADER_BAND_HORIZONTAL_PADDING_PX - React.useContext(HappierColumnEdgeContext));
-    // A widget is a glance: it offers the plugin-wide Run-on choice only when it reads its own data on a
-    // Machine (Channels' conversations). One bound only by its plugin's daemon Actions or contributed sources
-    // (My tasks: Account tasks) keeps the automatic choice and leaves choosing to the plugin's page, so an
-    // Account-backed glance never says "No machine can run it".
+    // A widget is a glance: it offers the plugin-wide Run-on choice when it reads its own data on a Machine
+    // (Channels' conversations). One whose rows come from contributed sources (PRs & Issues, My tasks) offers it
+    // only when there is more than one Machine to choose, so an Account-backed glance never says "No machine can
+    // run it". One bound only by its plugin's daemon Actions leaves choosing to the plugin's page.
     // An app page draws its Machine chip in its own route controls, an inline placement's host owns its Machine
     // scope, and Details beside its own plugin's side column leaves the chip there; every other placement draws it here.
     const pageOwnsMachineChip = pluginSurfacePageOwnsMachineChip(props.descriptor,
         React.useContext(PluginCompanionOpenedFromContext) !== null, props.inlineMount?.role,
         React.useContext(PluginSideColumnPluginContext));
-    const showsExecutionOriginSelector = needsMachineExecution && props.descriptor?.contributionKind === 'surfacePlacement'
+    const glanceNeedsMachineChoice = widgetGlance && machineDemand !== 'data';
+    const mayShowExecutionOriginSelector = needsMachineExecution && props.descriptor?.contributionKind === 'surfacePlacement'
         && !pageOwnsMachineChip
-        && (!widgetGlance || machineDemand === 'data');
-    const widgetOwnsMachineConnection = insideWidgetFrame && (machineDemand !== 'data' || showsExecutionOriginSelector);
+        && (!glanceNeedsMachineChoice || pluginReadsContributedSources(props.pluginUiProjection, mountedPluginId));
+    const widgetOwnsMachineConnection = insideWidgetFrame && (machineDemand !== 'data' || mayShowExecutionOriginSelector);
     // An input picker opened from an Action form runs on its plugin's Run-on Machine too: when that Machine
     // cannot answer, it offers the same Machine choice as the plugin's pages.
     const ephemeralMachineChoice = ephemeralBinding !== null;
     const pluginExecution = usePluginSurfaceExecutionOrigin({
         pluginId: mountedPluginId, projection: props.pluginUiProjection, entry: descriptor,
         enabled: needsMachineExecution || ephemeralMachineChoice,
-        includeMachineCandidates: showsExecutionOriginSelector || ephemeralMachineChoice,
+        includeMachineCandidates: mayShowExecutionOriginSelector || ephemeralMachineChoice,
         contextualTarget: props.contextualExecutionTarget,
         surfaceTarget: surfaceScope.declared && (surfaceScope.targetKind === 'project' || surfaceScope.targetKind === 'services')
             ? projectContext?.target : undefined,
@@ -2400,6 +2401,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         : activeAccountLifetime;
     // Machines that are all off come back by themselves and Retry starts none: their page starts a stopped one, or adds one.
     const everyMachineOff = homeMachineAvailability.kind === 'unreachable';
+    // With every computer off there is nothing to choose either, and the glance already says so.
+    const showsExecutionOriginSelector = mayShowExecutionOriginSelector
+        && (!glanceNeedsMachineChoice || (pluginExecution.selection.candidates.length > 1 && !everyMachineOff));
     const openMachines = React.useMemo(() => ({
         label: t('connectedServicesSettings.emptyAction'),
         onPress: () => { router.push(MACHINES_COLLECTION_ROOT); },

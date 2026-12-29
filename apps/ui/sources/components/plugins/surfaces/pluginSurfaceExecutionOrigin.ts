@@ -110,6 +110,12 @@ export function isBundledEnvironmentDatabasePlacement(
  */
 export type PluginSurfaceMachineDemand = 'none' | 'data' | 'actions' | 'contributionPoints' | 'renderer';
 
+/** The plugin's surfaces read sources that other plugins contribute, from the selected Machine. */
+export function pluginReadsContributedSources(projection: PluginUiProjectionModel | null | undefined, pluginId: string): boolean {
+    const installed = projection?.installedPackagesById[pluginId];
+    return installed?.declaredExecution?.contributionPoints === true || installed?.declaresContributionPoints === true;
+}
+
 export function isPluginSurfaceMachineBound(params: PluginSurfaceMachineDemandInput): boolean {
     return readPluginSurfaceMachineDemand(params) !== 'none';
 }
@@ -167,8 +173,7 @@ export function readPluginSurfaceMachineDemand(params: PluginSurfaceMachineDeman
         }));
     // Mounted contribution points are read from the selected daemon even when
     // its renderer can also present Account data without required host methods.
-    const readsContributionPoints = installed?.declaredExecution?.contributionPoints === true
-        || installed?.declaresContributionPoints === true;
+    const readsContributionPoints = pluginReadsContributedSources(params.projection, params.pluginId);
     if (!runsDaemonActions && !readsContributionPoints) return rendererDemand;
     // Already Machine-bound: Resources the widget declares say its own data is read there too, before any
     // supplier has granted the mounted transport that capability (no Machine yet).
