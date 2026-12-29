@@ -226,11 +226,11 @@ export function StorySheetFrame(props: StorySheetFrameProps) {
         </Animated.View>
     );
 
-    const sheet = isPhoneSheet ? (
+    const sheet = (
         <GestureDetector gesture={panGesture}>
             {sheetContent}
         </GestureDetector>
-    ) : sheetContent;
+    );
 
     return (
         <View

@@ -1,6 +1,7 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { Pressable, Text } from 'react-native';
 
 const runtime = vi.hoisted(() => ({
     bottomInset: 0,
@@ -115,6 +116,33 @@ describe('StorySheetFrame', () => {
             expect.arrayContaining([expect.objectContaining({ height: 740, width: 390 })]),
         );
         expect(gestureState.enabledCalls).toContain(true);
+    });
+
+    it('retains the active child step across both sides of the phone breakpoint', async () => {
+        runtime.platform = 'web';
+        runtime.width = 480;
+        const { StorySheetFrame } = await import('./StorySheetFrame');
+
+        function Steps() {
+            const [step, setStep] = React.useState(1);
+            return (
+                <Pressable testID="story-next" onPress={() => setStep(step + 1)}>
+                    <Text>{step}</Text>
+                </Pressable>
+            );
+        }
+        const render = () => <StorySheetFrame onDismiss={() => {}}><Steps /></StorySheetFrame>;
+        const screen = await renderScreen(render());
+        await screen.pressByTestIdAsync('story-next');
+        await screen.pressByTestIdAsync('story-next');
+        expect(screen.getTextContent()).toContain('3');
+
+        runtime.width = 481;
+        await screen.update(render());
+        expect(screen.getTextContent()).toContain('3');
+        runtime.width = 480;
+        await screen.update(render());
+        expect(screen.getTextContent()).toContain('3');
     });
 
     it('keeps centered chrome on wide web screens', async () => {
