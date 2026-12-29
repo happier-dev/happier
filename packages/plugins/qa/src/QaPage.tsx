@@ -11,7 +11,8 @@ const TRY_PROMPT = 'Try this in the running app once and tell me what you saw. W
 function QaPage() {
     const hostApi = usePluginHostApi();
     const { active } = usePluginSurfaceActivity();
-    const serverId = useSurfaceContext().accountScope?.serverId;
+    const account = useSurfaceContext().accountScope;
+    const serverId = account?.serverId;
     const [overview, setOverview] = useState<QaOverview>(EMPTY_QA_OVERVIEW);
     const shown = useRef(overview);
     const [reading, setReading] = useState(0);
@@ -40,7 +41,7 @@ function QaPage() {
         overview={overview}
         openFailed={openFailed}
         onOpenTest={target => void open(qaTestHref(target, serverId))}
-        onOpenRun={runId => void open(qaRunHref(runId, serverId))}
+        onOpenRun={run => void open(qaRunHref(run, account))}
         onRetry={() => setReading(count => count + 1)}
         onTry={async (sentence, project) => {
             const place = project?.target?.kind === 'machine' ? project.target.project : undefined;

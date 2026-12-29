@@ -26,11 +26,12 @@ export type QaTest = Readonly<{
     open: QaOpen;
     /** Absent while nothing is known about its Runs. */
     status?: QaStatus;
-    lastRun?: Readonly<{ runId: string; at: string }>;
+    lastRun?: QaVerdictRun & Readonly<{ at: string }>;
     /** The step its last Run stopped at. Absent when that step has no name. */
     failedStepTitle?: string;
     /** Titles of the suites whose last Run had this test. */
     runBy: readonly string[];
+    /** Its Runs that wait for the person. */
     needsYou?: Readonly<{ runId: string; count: number }>;
     /** The tests that didn't pass in this suite's last Run. */
     failedTests?: readonly Readonly<{ key: string; title: string }>[];
@@ -79,38 +80,44 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
     const titles = new Map(library?.definitions.map(({ definitionId, metadata }) => [definitionId, metadata?.title]));
     const saved = (library?.definitions ?? []).map((definition): QaTest => {
         const { definitionId } = definition;
-        const needs = needsYou.get(definitionId);
         const failedTests = (library?.definitions ?? []).flatMap(({ definitionId: id, metadata, inSuites }) =>
             inSuites.some(result => result.suiteId === definitionId && result.outcome === 'failed') ? [{ key: savedTestKey(id), title: metadata?.title ?? '' }] : []);
+        const needs = needsYou.get(definitionId);
         const result = newestResult(definition);
-        // A suite that failed through tests that ask themselves is the same problem, so it doesn't ask again.
-        const askedByItsTests = needs?.count === 1 && needs.runId === result.lastRun?.runId && result.status === 'failed' && failedTests.length > 0
-            && failedTests.every(({ key }) => needsYou.has(key.slice('saved:'.length)));
+        const verdictRun = library?.verdicts.byKey.get(savedTestKey(definitionId))?.run;
         return {
             key: savedTestKey(definitionId), purpose: definition.purpose, project: null,
             title: definition.metadata?.title ?? '',
             open: { kind: 'saved', definitionId },
             runBy: definition.inSuites.map(({ suiteId }) => titles.get(suiteId) ?? '').filter(Boolean),
             ...result,
-            ...(needs && !askedByItsTests ? { needsYou: { runId: needs.runId, count: needs.count } } : {}),
+            ...(result.lastRun && verdictRun?.runId === result.lastRun.runId ? { lastRun: { ...result.lastRun, ...verdictRun } } : {}),
+            ...(needs ? { needsYou: { runId: needs.runId, count: needs.count } } : {}),
             ...(failedTests.length === 0 ? {} : { failedTests }),
         };
     });
     const repository = (overview.projects?.value ?? []).flatMap(project => {
         const definitions = overview.tests.get(project.key)?.value?.definitions ?? [];
         const titleCounts = new Map<string, number>();
+        const titleOf = new Map(definitions.map(({ workflow, title, path }) => [repositoryTestKey(project.key, workflow), title ?? fileTitle(path)]));
         for (const { title } of definitions) {
             if (title !== undefined) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
         }
-        return definitions.map(({ workflow, purpose, title, path, consent }): QaTest => ({
-            key: repositoryTestKey(project.key, workflow), purpose,
-            title: title ?? fileTitle(path), path,
-            ...(title !== undefined && (titleCounts.get(title) ?? 0) > 1
-                ? { duplicateTitleFile: path.slice(path.lastIndexOf('/') + 1) } : {}),
-            project: { key: project.key, label: project.label }, runBy: [],
-            open: { kind: 'repository', workflow, workspaceId: project.workspaceId },
-            ...(consent === 'trusted' ? {} : { consent }),
-        }));
+        return definitions.map(({ workflow, purpose, title, path, consent }): QaTest => {
+            const key = repositoryTestKey(project.key, workflow);
+            const verdict = overview.repositoryVerdicts?.value?.byKey.get(key);
+            return {
+                key, purpose,
+                title: title ?? fileTitle(path), path,
+                ...(title !== undefined && (titleCounts.get(title) ?? 0) > 1
+                    ? { duplicateTitleFile: path.slice(path.lastIndexOf('/') + 1) } : {}),
+                project: { key: project.key, label: project.label }, runBy: [],
+                open: { kind: 'repository', workflow, workspaceId: project.workspaceId },
+                ...(verdict ? { status: verdict.outcome, failedStepTitle: verdict.failedStepTitle, lastRun: { ...verdict.run, at: verdict.at } } : {}),
+                ...(verdict?.redTests.length ? { failedTests: verdict.redTests.map(test => ({ key: test, title: titleOf.get(test) ?? '' })) } : {}),
+                ...(consent === 'trusted' ? {} : { consent }),
+            };
+        });
     });
     return [...saved, ...repository].sort(compareQaTests);
 }
@@ -162,8 +169,16 @@ export function qaTestHref(open: QaOpen, serverId: string | undefined): string {
     return `/workflows/new?${home && `${home}&`}projectSourceId=${encodeURIComponent(open.workspaceId)}&workflow=${encodeURIComponent(open.workflow)}`;
 }
 
-export function qaRunHref(runId: string, serverId: string | undefined): string {
-    return `/workflows/runs/${encodeURIComponent(runId)}${serverId === undefined ? '' : `?serverId=${encodeURIComponent(serverId)}`}`;
+/** The page of a Run, at its first failed step. The person's own Automation keeps its Runs on a page of its own. */
+export function qaRunHref({ runId, failedStepInvocationId, origin, ownerAccountId }: QaVerdictRun,
+    viewer: Readonly<{ serverId: string; accountId?: string | null }> | undefined): string {
+    const query = [
+        ...(origin?.kind === 'automation' && viewer?.accountId && ownerAccountId === viewer.accountId
+            ? ['target=occurrence', `automationId=${encodeURIComponent(origin.automationId)}`] : []),
+        ...(failedStepInvocationId ? [`invocationId=${encodeURIComponent(failedStepInvocationId)}`] : []),
+        ...(viewer ? [`serverId=${encodeURIComponent(viewer.serverId)}`] : []),
+    ].join('&');
+    return `/workflows/runs/${encodeURIComponent(runId)}${query && `?${query}`}`;
 }
 
 type Selection = SetSelectionV1<string>;

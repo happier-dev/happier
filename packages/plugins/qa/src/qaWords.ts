@@ -1,5 +1,6 @@
 import type { usePluginTranslation } from '@happier-dev/plugin-ui';
-import type { QaStatus, QaTest } from './qaTests.js';
+import { describeWorkflowLocator } from '@happier-dev/plugin-ui';
+import type { QaNeedsYouRow, QaStatus, QaTest } from './qaTests.js';
 
 export type QaTranslate = ReturnType<typeof usePluginTranslation>;
 
@@ -29,6 +30,18 @@ export function failureWords(t: QaTranslate, { status, failedTests = [], failedS
 /** What stands behind a row, with what went wrong when that is known. */
 export function resultWords(t: QaTranslate, test: QaTest): string | null {
     return test.status === undefined ? null : failureWords(t, test) ?? statusWord(t, test.status);
+}
+
+/** One problem that asks for the person: what is wrong with which test, or the control several tests stopped at. */
+export function needsYouWords(t: QaTranslate, { tests, outcome, failedStepTitle, missingControl }: QaNeedsYouRow): Readonly<{ title: string; reason: string }> {
+    const [test] = tests;
+    if (!missingControl) return { title: nameOf(t, test!), reason: failureWords(t, { ...test!, status: outcome, failedStepTitle })
+        ?? (outcome === 'not_set_up' ? t('plugins.qa.needs.notStarted', 'Couldn’t start') : statusWord(t, outcome)) };
+    const { name } = describeWorkflowLocator(missingControl.locator);
+    const title = missingControl.ambiguous
+        ? name ? t('plugins.qa.needs.ambiguous', 'There is more than one “{name}”', { name }) : t('plugins.qa.needs.ambiguousUnnamed', 'More than one control fits')
+        : name ? t('plugins.qa.needs.missing', '“{name}” wasn’t found', { name }) : t('plugins.qa.needs.missingUnnamed', 'A control wasn’t found');
+    return { title, reason: tests.length === 1 ? nameOf(t, test!) : t('plugins.qa.needs.stopped', '{count} tests stopped here', { count: tests.length }) };
 }
 
 /** A saved test whose name can't be read here still has a row to open. */

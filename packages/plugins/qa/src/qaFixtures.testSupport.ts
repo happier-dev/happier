@@ -47,7 +47,7 @@ export type QaHostFixture = Readonly<{
     /** The Runs that need the person, by definition. */
     needsYou?: Readonly<Record<string, Readonly<{ runId: string; count: number }>>>;
     /** The verdicts of Runs, by Run. */
-    results?: Readonly<Record<string, Readonly<{ purpose?: string; outcome?: string; memberResults?: readonly object[] }>>>;
+    results?: Readonly<Record<string, Readonly<{ purpose?: string; outcome?: string; at?: string; memberResults?: readonly object[] }>>>;
 }>;
 
 /** Answers the reads of the page. Any other Action is the test's own. */
@@ -111,5 +111,5 @@ export const LEDGER_AND_STORE = {
             member('phone', 'not_set_up', 602), member('import', 'not_run', 600),
         ] },
     },
-    needsYou: { signin: { runId: 'run-signin', count: 1 } },
+    needsYou: { signin: { runId: 'run-earlier', count: 1 } },
 } as const satisfies QaHostFixture;

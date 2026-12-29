@@ -2,25 +2,25 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactEl
 import { useWindowDimensions, View } from 'react-native';
 import {
     applyCollectionConditionEdit, Badge, Button, Card, CheckStatusGlyph, Collection, CollectionToolbar, conditionModelFromFilter,
-    ContentInset, HAPPIER_PAGE_METRICS, Icon, Item, ItemGroup, PageHeader, Row, Select, Stack, SurfaceState, TaskStatusGlyph, Text, TextField,
-    useCollectionConditionEditorLabels, useHappierCollection, usePluginTranslation, useSurfaceContext,
+    ContentInset, HAPPIER_PAGE_METRICS, HappierListOverflowFooter, Icon, Item, ItemGroup, leadHappierListRows, PageHeader, Row, Select, Stack, SurfaceState, TaskStatusGlyph, Text, TextField,
+    useCollectionConditionEditorLabels, useHappierCollection, usePluginTheme, usePluginTranslation, useSurfaceContext,
     type CheckStatusKind, type CollectionAnatomy, type CollectionConditionValueCountRequest, type CollectionFilter,
     type CollectionRowActions,
 } from '@happier-dev/plugin-ui';
 
-import type { QaOverview, QaProject } from './overview.js';
+import type { QaOverview, QaProject, QaVerdictRun } from './overview.js';
 import {
-    compileQaTestMatch, countQaFilterValues, listQaFailures, listQaTests, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
+    compileQaTestMatch, countQaFilterValues, listQaFailures, listQaNeedsYou, listQaTests, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
     type QaFilter, type QaOpen, type QaStatus, type QaTest,
 } from './qaTests.js';
-import { ageWords, consentWords, failureWords, nameOf, savedLabel, resultWords, statusWord, testCount, whereLabel, type QaTranslate } from './qaWords.js';
+import { ageWords, consentWords, failureWords, nameOf, needsYouWords, savedLabel, resultWords, statusWord, testCount, whereLabel, type QaTranslate } from './qaWords.js';
 
 export type QaOverviewPageProps = Readonly<{
     overview: QaOverview;
     /** The last page asked for didn't open. */
     openFailed: boolean;
     onOpenTest: (open: QaOpen) => void;
-    onOpenRun: (runId: string) => void;
+    onOpenRun: (run: QaVerdictRun) => void;
     onRetry: () => void;
     /** Opens a new Session with the person's sentence, in that Project's folder. */
     onTry: (sentence: string, project: QaProject | undefined) => Promise<void>;
@@ -40,15 +40,15 @@ function StatusMark({ status }: Readonly<{ status?: QaStatus }>): ReactElement {
     return <CheckStatusGlyph status={status === undefined ? 'unknown' : GLYPH[status]} />;
 }
 
-const RowActionsContext = createContext<Readonly<{ t: QaTranslate; onOpenRun: (runId: string) => void }> | null>(null);
+const RowActionsContext = createContext<Readonly<{ t: QaTranslate; onOpenRun: QaOverviewPageProps['onOpenRun'] }> | null>(null);
 
 function useQaRowActions(test: QaTest): CollectionRowActions {
     const context = useContext(RowActionsContext);
-    const runId = test.lastRun?.runId;
-    return useMemo(() => runId === undefined || context === null ? {} : {
+    const run = test.lastRun;
+    return useMemo(() => run === undefined || context === null ? {} : {
         secondaryActions: [{ id: 'result', label: context.t('plugins.qa.action.lastResult', 'Open last result') }],
-        onSecondaryAction: () => context.onOpenRun(runId),
-    }, [context, runId]);
+        onSecondaryAction: () => context.onOpenRun(run),
+    }, [context, run]);
 }
 
 /**
@@ -97,35 +97,52 @@ function TrySomething({ projects, onTry, onCancel }: Readonly<{
     );
 }
 
-function needsYouWords(t: QaTranslate, test: QaTest): string {
-    const { needsYou, lastRun, status } = test;
+function waitingWords(t: QaTranslate, { needsYou, lastRun, status }: QaTest): string {
     if (needsYou && needsYou.count > 1) return t('plugins.qa.needs.many', '{count} Runs need you', { count: needsYou.count });
     if (needsYou && needsYou.runId !== lastRun?.runId) return t('plugins.qa.needs.earlier', 'An earlier Run needs you');
-    return status === 'waiting' ? t('plugins.qa.needs.waiting', 'A step waits for your answer')
-        : status === undefined ? t('plugins.qa.needs.run', 'Its Run needs you') : resultWords(t, test)!;
+    return status === 'waiting' ? t('plugins.qa.needs.waiting', 'A step waits for your answer') : t('plugins.qa.needs.run', 'Its Run needs you');
 }
 
-function NeedsYou({ tests, phone, onOpenRun }: Readonly<{
-    tests: readonly QaTest[]; phone: boolean; onOpenRun: (runId: string) => void;
+/** What waits for the person, then what didn't pass, each problem once. */
+function NeedsYou({ waiting, red, readDone, phone, onOpenRun }: Readonly<{
+    waiting: readonly QaTest[]; red: ReturnType<typeof listQaNeedsYou>; readDone: boolean; phone: boolean; onOpenRun: QaOverviewPageProps['onOpenRun'];
 }>): ReactElement {
     const t = usePluginTranslation();
+    const theme = usePluginTheme();
+    const [expanded, setExpanded] = useState(false);
+    const open = t('plugins.qa.needs.open', 'Open result');
+    const all = [
+        ...waiting.map(test => ({ id: `waiting.${test.key}`, status: 'waiting' as QaStatus, title: nameOf(t, test), reason: waitingWords(t, test),
+            where: whereLabel(t, test), action: open, run: test.needsYou! as QaVerdictRun })),
+        ...red.rows.map(row => ({ id: `needsYou.${row.tests[0]!.key}`, status: row.outcome as QaStatus, ...needsYouWords(t, row),
+            where: whereLabel(t, row.tests[0]!), action: row.missingControl ? t('plugins.qa.needs.repair', 'Find a repair') : open, run: row.runs[0]! })),
+    ];
+    const { rows, hidden } = leadHappierListRows(all, expanded);
+    const title = t('plugins.qa.needs.title', 'Needs you');
     return (
-        <ItemGroup title={t('plugins.qa.needs.title', 'Needs you')} count={tests.length} surface="sheet" testID="qa.needsYou">
-            {tests.map(test => {
-                const open = () => onOpenRun(test.needsYou!.runId);
-                return (
-                    <Item key={test.key} testID={`qa.needsYou.${test.key}`} title={nameOf(t, test)}
+        <Stack gap="small">
+            {all.length === 0 ? null : <ItemGroup title={title} {...(red.complete ? { count: all.length } : {})} surface="sheet" testID="qa.needsYou">
+                {rows.map(row => (
+                    <Item key={row.id} testID={`qa.${row.id}`} title={row.title} titleNumberOfLines={1}
                         // One line at every width, so what went wrong comes first and the place is what gets cut.
-                        subtitle={`${needsYouWords(t, test)} · ${whereLabel(t, test)}`} subtitleNumberOfLines={1}
-                        icon={<StatusMark status={test.status} />}
+                        subtitle={`${row.reason} · ${row.where}`} subtitleNumberOfLines={1}
+                        icon={<StatusMark status={row.status} />}
                         // On a phone the whole row opens the result, so its words keep the width a button would take.
-                        {...(phone ? { onPress: open, showChevron: true } : { showChevron: false,
-                            accessory: <Button size="small" variant="secondary" title={t('plugins.qa.needs.open', 'Open result')}
-                                accessibilityLabel={t('plugins.qa.needs.openNamed', 'Open the result of {name}', { name: nameOf(t, test) })} onPress={open} /> })}
+                        {...(phone ? { onPress: () => onOpenRun(row.run), showChevron: true } : { showChevron: false,
+                            accessory: <Button size="small" variant="secondary" title={row.action}
+                                accessibilityLabel={`${row.action}: ${row.title}`} onPress={() => onOpenRun(row.run)} /> })}
                     />
-                );
-            })}
-        </ItemGroup>
+                ))}
+            </ItemGroup>}
+            <ContentInset>
+                <HappierListOverflowFooter theme={theme} label={title} total={all.length} hidden={hidden} expanded={expanded}
+                    onToggle={() => setExpanded(value => !value)} complete={red.complete} testID="qa.needsYou.more"
+                    unlisted={red.complete || !readDone ? null : all.length > 0 ? t('plugins.qa.needs.incomplete', 'More tests may need you.')
+                        : t('plugins.qa.needs.incompleteAlone', 'Not every result was read, so a test may need you.')}
+                    labels={{ showAll: t('plugins.qa.needs.showAll', 'Show all'), showAvailable: t('plugins.qa.needs.showAvailable', 'Show all so far'),
+                        showLess: t('plugins.qa.needs.showLess', 'Show less') }} />
+            </ContentInset>
+        </Stack>
     );
 }
 
@@ -169,6 +186,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const [valuePicker, setValuePicker] = useState<CollectionConditionValueCountRequest | null>(null);
 
     const tests = useMemo(() => listQaTests(overview), [overview]);
+    const red = useMemo(() => listQaNeedsYou(overview), [overview]);
     const projects = overview.projects?.value;
     const settled = overview.library !== undefined && overview.projects !== undefined
         && (projects ?? []).every(project => overview.tests.has(project.key));
@@ -209,6 +227,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const byProject = !flat && grouping === 'project';
     const groups = useMemo(() => {
         if (flat) return undefined;
+        const redKeys = new Set(red.rows.flatMap(row => row.tests.map(test => test.key)));
         const failures = listQaFailures(tests);
         const failedIn = (group: string) => {
             const failed = failures.filter(test => (test.project?.key ?? QA_SAVED_GROUP) === group).length;
@@ -225,9 +244,9 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                 { key: 'needsYou', title: t('plugins.qa.needs.title', 'Needs you') },
                 { key: 'rest', title: t('plugins.qa.group.rest', 'Everything else') },
             ],
-            groupOf: (test: QaTest) => test.needsYou ? 'needsYou' : 'rest',
+            groupOf: (test: QaTest) => test.needsYou || redKeys.has(test.key) ? 'needsYou' : 'rest',
         };
-    }, [flat, grouping, projects, t, tests]);
+    }, [flat, grouping, projects, red, t, tests]);
 
     const byKey = useMemo(() => new Map(tests.map(test => [test.key, test])), [tests]);
     const model = useHappierCollection({
@@ -299,8 +318,10 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const chooseGrouping = (value: string) => setGrouping(value === 'needsYou' ? 'needsYou' : 'project');
     const rowActions = useMemo(() => ({ t, onOpenRun }), [onOpenRun, t]);
     const withTests = new Set(tests.flatMap(test => test.project ? [test.project.key] : [])).size;
+    const waiting = tests.filter(test => test.needsYou);
+    const readDone = overview.library !== undefined && overview.repositoryVerdicts !== undefined;
     // Grouped by it, the list itself starts with them.
-    const needsYou = !flat && grouping === 'needsYou' ? [] : tests.filter(test => test.needsYou);
+    const needsYou = (flat || grouping !== 'needsYou') && !empty && (waiting.length + red.rows.length > 0 || readDone && !red.complete);
     const narrowed = query.trim() !== '' || conditions.model.rows.length > 0;
     const composer = empty || adding
         ? <TrySomething projects={projects ?? []} onTry={props.onTry} {...(empty ? {} : { onCancel: () => setAdding(false) })} /> : null;
@@ -341,8 +362,8 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                             title={t('plugins.qa.failed.open', 'That page didn’t open. Try it again.')} testID="qa.openFailed" /></ContentInset> : null}
                         <ReadNotices overview={overview} onRetry={props.onRetry} />
                         {composer}
-                        {needsYou.length === 0 ? null : <NeedsYou tests={needsYou} phone={phone} onOpenRun={onOpenRun} />}
-                        {empty ? null : <Stack style={{ paddingTop: needsYou.length === 0 && composer === null ? 0 : HAPPIER_PAGE_METRICS.sectionGapPx - HAPPIER_PAGE_METRICS.sectionHeaderGapPx }}><ContentInset>
+                        {needsYou ? <NeedsYou waiting={waiting} red={red} readDone={readDone} phone={phone} onOpenRun={onOpenRun} /> : null}
+                        {empty ? null : <Stack style={{ paddingTop: !needsYou && composer === null ? 0 : HAPPIER_PAGE_METRICS.sectionGapPx - HAPPIER_PAGE_METRICS.sectionHeaderGapPx }}><ContentInset>
                             <CollectionToolbar slots={slots} sectionSwitch={<Row gap="small" align="center" style={{ flexGrow: 1 }}>
                                 {slots.title}{loading ? null : <Text variant="heading" tone="secondary" value={String(shown)} />}
                             </Row>}

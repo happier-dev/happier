@@ -22,7 +22,8 @@ import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { describeKnownWorkflowRunFailure, resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { useWorkflowLocatorRepair, type WorkflowLocatorRepairController } from './useWorkflowLocatorRepair';
-import { describeWorkflowLocator, type WorkflowControlWords, type WorkflowLocatorFindings, type WorkflowMissingControl } from './workflowLocatorRepair';
+import { describeWorkflowLocator, type WorkflowControlWords } from '@happier-dev/plugin-ui/components';
+import type { WorkflowLocatorFindings, WorkflowMissingControl } from './workflowLocatorRepair';
 import { WorkflowRunFailureAgentActions, type WorkflowRunInvestigationSubject } from './WorkflowRunFailureAgentActions';
 import { workflowRunStyles } from './workflowRunStyles';
 

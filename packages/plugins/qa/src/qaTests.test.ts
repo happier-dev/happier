@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { nameOf, resultWords } from './qaWords.js';
-import type { QaOverview } from './overview.js';
+import type { QaOverview, QaVerdictRun } from './overview.js';
 import { readQaOverview, type QaHostApi } from './overview.js';
 import { answerQaRead, fileRow, LEDGER_AND_STORE, member, NOW, projectRow, run, savedRow } from './qaFixtures.testSupport.js';
 import { compileQaTestMatch, listQaNeedsYou, listQaTests, qaRunHref, qaTestHref, type QaFilter } from './qaTests.js';
@@ -48,12 +48,19 @@ describe('QA tests', () => {
         expect(matches('settle-invoice').map(name)).toEqual(['settle-invoice']);
     });
 
-    it('asks for the person once when a suite failed only through a test that asks itself', async () => {
-        const needing = async (needsYou: NonNullable<Parameters<typeof answerQaRead>[0]['needsYou']>) =>
-            listQaTests(await overviewOf({ ...LEDGER_AND_STORE, needsYou })).filter(test => test.needsYou).map(test => test.title);
-        const nightly = { runId: 'run-nightly', count: 1 };
-        expect(await needing({ ...LEDGER_AND_STORE.needsYou, nightly })).toEqual(['Sign in with an expired link']);
-        expect(await needing({ nightly })).toEqual(['Every night']);
+    it('shows the newest result of a repository test like that of a saved one', async () => {
+        const at = new Date(NOW - 60_000).toISOString();
+        const [suite, cart] = ['every-night', 'add-to-cart'].map(name => fileRow(name, name === 'every-night' ? 'suite' : 'test'));
+        const tests = listQaTests(await overviewOf({
+            projects: [projectRow('storefront', '/work/storefront')], branches: { '/work/storefront': 'main' }, files: { '/work/storefront': [suite!, cart!] },
+            fileRuns: { [suite!.workflow]: 'nightly' },
+            results: { nightly: { purpose: 'suite', outcome: 'failed', at, memberResults: [
+                { ...member(cart!.workflow, 'failed', 2), failedStepTitle: 'Put it in the cart', failedStepInvocationId: 'step-1' }] } },
+        }));
+        expect(tests).toMatchObject([
+            { title: 'add-to-cart', status: 'failed', failedStepTitle: 'Put it in the cart', lastRun: { runId: 'nightly', failedStepInvocationId: 'step-1' } },
+            { title: 'every-night', status: 'failed', failedTests: [{ title: 'add-to-cart' }], lastRun: { runId: 'nightly', at } },
+        ]);
     });
 
     it('finds a test by words of its name, its file or its Project', async () => {
@@ -174,6 +181,15 @@ describe('QA tests', () => {
         expect(Object.fromEntries(new URL(hrefOf('add-to-cart')!, 'https://happier.invalid').searchParams)).toEqual({
             serverId: 'home', projectSourceId: 'ref-storefront', workflow: fileRow('add-to-cart').workflow,
         });
-        expect(qaRunHref('run 1', 'home')).toBe('/workflows/runs/run%201?serverId=home');
+    });
+
+    it('opens a Run at its failed step, and the person’s own Automation through its own page', () => {
+        const alice = { serverId: 'home', accountId: 'alice' };
+        const automation = { runId: 'run 1', failedStepInvocationId: 'step 1', ownerAccountId: 'alice', origin: { kind: 'automation', automationId: 'every night' } } as QaVerdictRun;
+        expect(qaRunHref({ runId: 'run 1' }, alice)).toBe('/workflows/runs/run%201?serverId=home');
+        expect(qaRunHref({ runId: 'run 1' }, undefined)).toBe('/workflows/runs/run%201');
+        expect(qaRunHref(automation, alice)).toBe('/workflows/runs/run%201?target=occurrence&automationId=every%20night&invocationId=step%201&serverId=home');
+        // Somebody else's Automation is the plain Run, still at its failed step.
+        expect(qaRunHref(automation, { serverId: 'home', accountId: 'bob' })).toBe('/workflows/runs/run%201?invocationId=step%201&serverId=home');
     });
 });

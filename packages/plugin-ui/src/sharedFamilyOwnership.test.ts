@@ -169,6 +169,8 @@ const APPROVED_PRESENTATION_SUPPORT_EXPORTS = [
   'SHARE_DIRECTORY_KINDS',
   'buildDirectorySelectionSection',
   'buildShareSheetSelectionStep',
+  // The name of the control a test step points at, for the App and the QA page: no UI is mounted.
+  'describeWorkflowLocator',
   'fitWidgetBodyRows',
   'formatHappierReviewFindingLocation',
   'formatHappierReviewRange',

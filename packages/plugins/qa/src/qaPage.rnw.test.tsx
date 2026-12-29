@@ -8,7 +8,7 @@ import type { UiHost } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import german from './i18n/de.json' with { type: 'json' };
-import { answerQaRead, LEDGER_AND_STORE, run, type QaHostFixture } from './qaFixtures.testSupport.js';
+import { answerQaRead, LEDGER_AND_STORE, NOW, run, savedRow, type QaHostFixture } from './qaFixtures.testSupport.js';
 import { renderSurface } from './QaPage.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -79,12 +79,51 @@ describe('QA overview page', () => {
         expect(order).toEqual([...order].sort((left, right) => left - right));
         await press('qa.test.saved:nightly');
         await press('qa.test.project:ledger:repo:.happier/workflows/export-as-csv.yaml');
-        await press('qa.needsYou.saved:signin');
+        await press('qa.waiting.saved:signin');
         expect(opened).toEqual([
             '/workflows/nightly?serverId=home',
             `/workflows/new?serverId=home&projectSourceId=ref-ledger&workflow=${encodeURIComponent('repo:.happier/workflows/export-as-csv.yaml')}`,
-            '/workflows/runs/run-signin?serverId=home',
+            '/workflows/runs/run-earlier?serverId=home',
         ]);
+    });
+
+    describe('what needs you', () => {
+        const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
+        const red = (minutesAgo: number, more: object = {}) => ({ purpose: 'test', outcome: 'failed', failedStepTitle: 'Pay', at: at(minutesAgo), ...more });
+        const saveFilter = { missingControl: { locator: { kind: 'role', role: 'button', name: 'Save filter' }, ambiguous: false } };
+        const row = (id: string) => byId(`qa.needsYou.${id}`)?.textContent ?? '';
+
+        it('puts what waits for the person first, then each red test at its failed step, with one row for one missing control', async () => {
+            const { opened } = await mount({
+                saved: ['rename', 'filter', 'pay', 'setup', 'ask'].map(id => savedRow(id, `Test ${id}`, 'test')),
+                runs: { rename: run('r1', 'failed', 9), filter: run('r2', 'failed', 8), pay: run('r3', 'failed', 7), setup: run('r4', 'failed', 6),
+                    ask: run('r5', 'running', 1, { finishedAt: null, invocationAttentionRequired: true }) },
+                needsYou: { ask: { runId: 'r5', count: 1 } },
+                results: { r1: red(9, saveFilter), r2: red(8, saveFilter), r3: red(7, { failedStepInvocationId: 'step-3' }), r4: red(6, { outcome: 'not_set_up', failedStepTitle: undefined }) },
+            });
+            await vi.waitFor(() => expect(row('saved:pay')).toContain('Didn’t pass at “Pay”'));
+            expect(row('saved:filter')).toContain('“Save filter” wasn’t found');
+            expect(row('saved:filter')).toContain('2 tests stopped here');
+            expect(row('saved:rename')).toBe('');
+            expect(row('saved:setup')).toContain('Couldn’t start');
+            const section = byId('qa.needsYou')!.textContent!;
+            expect(section.indexOf('Test ask')).toBeLessThan(section.indexOf('Save filter'));
+            await press('qa.needsYou.saved:pay');
+            expect(opened).toEqual(['/workflows/runs/r3?invocationId=step-3&serverId=home']);
+        });
+
+        it('says quietly that a red test may be missing, and shows no count then', async () => {
+            const fixture = { ...LEDGER_AND_STORE, needsYou: {}, branches: { '/work/ledger': 'main', '/work/storefront': 'main' },
+                results: { ...LEDGER_AND_STORE.results, 'run-signin': red(12) } };
+            await mount(fixture);
+            await vi.waitFor(() => expect(row('saved:signin')).toContain('Didn’t pass at “Pay”'));
+            await vi.waitFor(() => expect(byId('qa.needsYou')?.textContent).toContain('Needs you2'));
+            expect(byId('qa.needsYou.more')).toBeNull();
+            for (const page of mounted.splice(0)) await page.dispose();
+            await mount({ ...fixture, branches: {} });
+            await vi.waitFor(() => expect(byId('qa.needsYou.more')?.textContent).toContain('More tests may need you'));
+            expect(byId('qa.needsYou')?.textContent).not.toContain('Needs you2');
+        });
     });
 
     it('says what is missing when one Project is out of reach, reads it again, and keeps the rest', async () => {
