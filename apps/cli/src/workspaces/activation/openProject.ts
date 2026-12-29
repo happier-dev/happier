@@ -485,7 +485,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const privateRequest = input.materialization.kind === 'clone' && selector
           ? { ...input, source: { kind: 'repository' as const, selector }, ref, subdir }
           : (input.materialization.kind === 'attach' || input.materialization.kind === 'sync' || input.materialization.kind === 'worktree') && sourceWorkspaceRefId
-            ? { ...input, subdir, source: { kind: 'workspace' as const, workspaceId: sourceWorkspaceRefId } }
+            ? { ...input, ref, subdir, source: { kind: 'workspace' as const, workspaceId: sourceWorkspaceRefId } }
             : input.materialization.kind === 'attach' && selectedFolder !== undefined
               ? { ...input, subdir, source: { kind: 'folder' as const, path: selectedFolder } } : input;
         // The staged device row is provisional until the member approves its own destination.

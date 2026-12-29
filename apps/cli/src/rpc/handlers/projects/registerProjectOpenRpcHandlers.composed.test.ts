@@ -98,6 +98,7 @@ import { deriveAgentIsolationMemberIdentity, buildAgentIsolationProvisioningStep
 import { writeAgentIsolationMemberBinding } from '@/daemon/agentIsolation/memberBindings';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
+import { createBackgroundServiceProcessFrameDecoder, encodeBackgroundServiceProcessFrame, parseBackgroundServiceProcessMessage } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessProtocol';
 import { workspaceCheckoutNativeBoundary as nativeBoundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -1122,6 +1123,7 @@ describe('Project Open RPC', () => {
     { mode: 'plain', action: 'attach', fault: 'clone_source' },
     { mode: 'plain', action: 'attach', fault: 'saved_subdir' },
     { mode: 'plain', action: 'attach', fault: 'overridden_subdir' },
+    { mode: 'plain', action: 'worktree', fault: 'saved_ref' },
     { mode: 'plain', action: 'copy_once', fault: 'none' },
     { mode: 'plain', action: 'copy_once', fault: 'plain_session_copy' },
     { mode: 'plain', action: 'create_relationship', fault: 'none' },
@@ -1138,7 +1140,8 @@ describe('Project Open RPC', () => {
     { mode: 'plain', action: 'create_relationship', fault: 'cold_member' },
     { mode: 'plain', action: 'create_relationship', fault: 'nonempty_target' },
   ] as const)('keeps a scoped Use requester Source on member execution without custodian credentials ($mode/$action/$fault)', async ({ mode, action, fault }) => {
-    const syncing = action !== 'attach';
+    const savedWorktreeRef = action === 'worktree';
+    const syncing = action !== 'attach' && !savedWorktreeRef;
     const cloneSource = fault === 'clone_source';
     if (cloneSource) await import('../../../../../../packages/cli-common/registerSourceRuntime.mjs');
     const remoteNonemptyTarget = fault === 'remote_source_nonempty_target';
@@ -1185,6 +1188,7 @@ describe('Project Open RPC', () => {
     // Test-only sidecar: the member worker's own frames carry the inner refusal that
     // Project Open's settlement diagnostic deliberately withholds.
     const workerFrames: string[] = [];
+    let admittedWorktreeRequest: unknown;
     const gitTrace = join(installed.directory, 'member-git');
     if (cloneSource) {
       await writeFile(gitTrace, '');
@@ -1194,6 +1198,23 @@ describe('Project Open RPC', () => {
       const frame = await readAgentLaunchFrame(input);
       expect(frame.nativeIdentity).toEqual({ username: member.username, agentUid: 2401, agentGid: 2401, home: member.home });
       expect(frame.args).toEqual(['workspace-effect']);
+      if (savedWorktreeRef) {
+        // Observe the admitted request at the member process boundary. Leave Git
+        // to the existing native checkout tests, which use physical repositories.
+        const decoder = createBackgroundServiceProcessFrameDecoder();
+        for await (const chunk of input.iterator({ destroyOnReturn: false })) {
+          for (const raw of decoder.push(chunk)) {
+            const message = parseBackgroundServiceProcessMessage(raw);
+            if (message.kind !== 'run' || !message.context || typeof message.context !== 'object'
+              || !('request' in message.context)) throw new Error('Expected the admitted Workspace effect');
+            admittedWorktreeRequest = OpenProjectInputV1Schema.parse(message.context.request);
+            output.write(encodeBackgroundServiceProcessFrame({ kind: 'failed', id: message.id,
+              error: { code: 'ref_unavailable', message: 'Fixture declined checkout' } }));
+            return;
+          }
+        }
+        return;
+      }
       const write = output.write.bind(output) as (...args: unknown[]) => boolean;
       output.write = ((...args: unknown[]) => {
         const text = String(args[0]);
@@ -1211,6 +1232,7 @@ describe('Project Open RPC', () => {
       machineId: fault === 'remote_source_ack' || fault === 'remote_source_refusal' || remoteNonemptyTarget ? 'remote-source' : 'machine', rootPath: root, createdAtMs: 1 };
     const rows: ProjectAccountRowV1[] = fault === 'folder_attach' ? [] : [{ key, revision: 0, content: cipher.seal({ key, value: workspace }) }];
     const source = { id: 'bob-source', revision: 1, name: 'Bob Source', owner: { kind: 'account' as const, accountId: 'bob' }, createdByAccountId: 'bob', audience: [],
+      ...(savedWorktreeRef ? { defaultRef: 'saved-base' } : {}),
       repository: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://forge.example' },
         repository: { nameWithOwner: 'group/repo' }, protocol: 'https' } } satisfies ProjectSourceV1;
     const capturedSubdir = fault === 'saved_subdir' || fault === 'overridden_subdir' ? 'saved-folder' : undefined;
@@ -1331,7 +1353,8 @@ describe('Project Open RPC', () => {
     let runtime: ProjectOpenRuntime = { serverId: homeId, serverHttpBaseUrl: installed.serverHttpBaseUrl, machineId: 'machine', accountId: 'requester',
       privateCheckout: { prepareNativeOperation: input => installed.machine.prepareNativeOperation(input) },
       readCredentials: async () => { throw new Error('Bob must not use custodian credentials'); } };
-    const targetRoot = syncing ? join(member.workspaceRoot, action === 'copy_once' ? 'app' : 'bob-sync') : root;
+    const targetRoot = savedWorktreeRef ? join(member.workspaceRoot, 'bob-worktree')
+      : syncing ? join(member.workspaceRoot, action === 'copy_once' ? 'app' : 'bob-sync') : root;
     nativeBoundary.privateRoot = syncing || cloneSource ? targetRoot : '';
     nativeBoundary.privateRoots = syncing ? [root] : [];
     nativeSyncFiles.source = syncing ? root : '';
@@ -1359,7 +1382,11 @@ describe('Project Open RPC', () => {
     const input = { serverId: homeId, machineId: 'machine', ...(cloneSource ? { cloneSource: true as const } : {}),
       ...(fault === 'overridden_subdir' ? { subdir: 'explicit-folder' } : {}), source: fault === 'folder_attach' ? { kind: 'folder' as const, path: root } : { kind: 'source' as const, id: source.id, revision: 1, selector: source.repository,
       ...(capturedSubdir === undefined ? {} : { subdir: capturedSubdir }),
-      checkout: { serverId: homeId, workspaceId: key.id, machineId: workspace.machineId, rootPath: root } }, materialization: action === 'attach'
+      ...(savedWorktreeRef ? { defaultRef: 'saved-base' } : {}),
+      checkout: { serverId: homeId, workspaceId: key.id, machineId: workspace.machineId, rootPath: root } }, materialization: savedWorktreeRef
+      ? { kind: 'worktree' as const, targetPath: targetRoot, checkout: {
+        kind: 'git_worktree' as const, displayName: 'bob-worktree', baseRef: 'main', branchMode: 'new' as const,
+      } } : action === 'attach'
       ? { kind: 'attach' as const }
       : { kind: 'sync' as const, targetPath: targetRoot, workspaceAction: action === 'copy_once'
         ? { kind: 'copy_once' as const, contentPolicy }
@@ -1477,7 +1504,7 @@ describe('Project Open RPC', () => {
     const pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: installed.directory,
       controller: pluginReloadController, runtimeOptions: cloneSource
         ? { pluginIds: ['happier.scm.backend.git', 'happier.scm.forge.github'] }
-        : fault === 'plain_session_copy' ? { pluginIds: ['happier.scm.backend.git'] }
+        : fault === 'plain_session_copy' || savedWorktreeRef ? { pluginIds: ['happier.scm.backend.git'] }
           : { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
     onTestFinished(() => pluginRuntime.dispose());
     try {
@@ -1514,6 +1541,15 @@ describe('Project Open RPC', () => {
         .toMatchObject({ kind: 'refused', code: 'requester_authority_unavailable', effectAttempted: false });
       expect(post).not.toHaveBeenCalled();
       expect(nativeBoundary.runAsUsers).toEqual([]);
+      if (savedWorktreeRef) {
+        await register(RPC_METHODS.PROJECTS_OPEN, runtime)(input, context);
+        expect(admittedWorktreeRequest).toMatchObject({
+          source: { kind: 'workspace', workspaceId: key.id },
+          materialization: { kind: 'worktree', targetPath: targetRoot },
+          ref: 'saved-base',
+        });
+        return;
+      }
       if (!syncing && mode === 'plain' && !cloneSource && fault !== 'saved_subdir' && fault !== 'overridden_subdir') {
         const sharedSource = { ...source, owner: { kind: 'account' as const, accountId: 'requester' }, createdByAccountId: 'requester', audience: [{ principal: { kind: 'team' as const, teamId: 'team-source' }, level: 'view' as const }] };
         vi.mocked(axios.request).mockImplementation(async request => {
