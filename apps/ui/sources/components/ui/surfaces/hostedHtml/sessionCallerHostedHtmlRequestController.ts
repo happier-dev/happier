@@ -288,7 +288,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
             const binding = resolveResourceBinding(target, reference);
             // Own-Session callers keep the incumbent missing-declaration result without
             // acquiring Account settings for a Resource that cannot be read.
-            if (!binding && !callerContext().callerSurface) throw new Error('plugin_resource_not_found');
+            if (!binding && !callerContext().callerSurface) return createPluginSurfaceHostApiError('unavailable', ['plugin_resource_not_found']);
             const settings = await readSettings(options?.signal);
             const context = { surface: 'ui' as const, ...callerContext() };
             const policyId = formatQualifiedPluginResourcePolicyId(reference);
@@ -300,7 +300,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
             if (isApprovalRequiredByActionsSettings(policyId, settings, context)) {
                 return createPluginSurfaceHostApiError('approval_required', ['approval_required']);
             }
-            if (!binding) throw new Error('plugin_resource_not_found');
+            if (!binding) return createPluginSurfaceHostApiError('unavailable', ['plugin_resource_not_found']);
             if (request.method === 'readResource') {
                 const handler = createPluginSurfaceResourceReadHandler({
                     pluginId: reference.pluginId,

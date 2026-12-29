@@ -292,7 +292,7 @@ describe('Session caller-hosted HTML request controller', () => {
             payload: { resource: { pluginId: 'acme.preview', localId: 'status' } } })).resolves.toMatchObject({ bytesBase64: 'e30=' });
         expect(reads).toEqual([{ machineId: 'machine-1', options: expect.objectContaining({ context: { kind: 'global' } }) }]);
         for (const localId of ['session-only', 'foreign']) await expect(controller.handleRequest({ requestId: localId, method: 'readResource',
-            payload: { resource: { pluginId: 'acme.preview', localId } } })).rejects.toThrow('plugin_resource_not_found');
+            payload: { resource: { pluginId: 'acme.preview', localId } } })).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         expect(reads).toHaveLength(1);
         current = false;
         await expect(controller.handleRequest({ requestId: 'retired', method: 'readResource',
@@ -610,7 +610,7 @@ describe('Session caller-hosted HTML request controller', () => {
             requestId: 'resource-missing',
             method: 'readResource',
             payload: { resource: { pluginId: 'acme.preview', localId: 'missing' } },
-        })).rejects.toThrow('plugin_resource_not_found');
+        })).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         await expect(controller.handleRequest({
             requestId: 'bare-resource',
             method: 'readResource',
@@ -619,7 +619,7 @@ describe('Session caller-hosted HTML request controller', () => {
         targetCurrent = false;
         await expect(controller.handleRequest({ requestId: 'retired-target', method: 'readResource',
             payload: { resource: { pluginId: 'acme.preview', localId: 'status' } },
-        })).rejects.toThrow('plugin_resource_not_found');
+        })).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         expect(reads).toHaveLength(1);
         controller.dispose();
     });

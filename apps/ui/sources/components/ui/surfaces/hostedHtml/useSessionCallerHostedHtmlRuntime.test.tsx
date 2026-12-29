@@ -210,7 +210,7 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
             payload: { resource: { pluginId: 'acme.preview', localId: 'missing' } } });
         try {
             // The own-Session call reaches the real declaration reader (there is no such Resource).
-            await expect(read()).rejects.toThrow('plugin_resource_not_found');
+            await expect(read()).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
             await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions,
                 'session-a': { ...state.sessions['session-a']!, access: createSessionAccessFixture('edit') },
             } })); });
@@ -221,7 +221,7 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
                     'acme.preview/resources/missing': 'allowed',
                 } } },
             } })); });
-            await expect(read()).rejects.toThrow('plugin_resource_not_found');
+            await expect(read()).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         } finally { controller.dispose(); }
     });
     beforeEach(async () => {
@@ -569,10 +569,10 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
             payload: { resource: { pluginId: 'acme.preview', localId: 'missing' } } });
         // The declaration resolver is real. Its specific refusal proves that
         // the request reached admission rather than an obsolete snapshot fence.
-        await expect(readMissing()).rejects.toThrow('plugin_resource_not_found');
+        await expect(readMissing()).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         await hook.rerender({ runtime: { ...pluginRuntime,
             pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 2 } } });
-        await expect(readMissing()).rejects.toThrow('plugin_resource_not_found');
+        await expect(readMissing()).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         await hook.rerender({ runtime: { ...pluginRuntime, phase: 'unavailable', interactionEnabled: false } });
         await expect(controller.handleRequest({ requestId: 'retired', method: 'executeAction',
             payload: { action: { pluginId: 'acme.preview', localId: 'open' } },
