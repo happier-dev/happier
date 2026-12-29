@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -67,6 +67,38 @@ test('an interruption from a shared terminal reaches the child once', async () =
   assert.deepEqual(await interrupt(false, 'SIGINT'), []);
   assert.deepEqual(await interrupt(true, 'SIGINT'), ['SIGINT']);
   assert.deepEqual(await interrupt(false, 'SIGTERM'), ['SIGTERM']);
+});
+
+test('SIGINT reaches the CLI group only for a detached terminal wrapper that shares it', async () => {
+  const cases = [
+    { terminal: true, forwardToGroup: true, target: 'group' },
+    { terminal: false, forwardToGroup: true, target: 'pid' },
+    { terminal: true, forwardToGroup: false, target: 'pid' },
+  ];
+  for (const { terminal, forwardToGroup, target } of cases) {
+    const deliveries = [];
+    const child = Object.assign(new EventEmitter(), { kill: signal => deliveries.push(['pid', signal]) });
+    let deliverSignal;
+    const running = runForegroundChild({
+      command: process.execPath,
+      args: [],
+      options: { stdio: 'inherit', detached: true },
+      forwardTerminalInterruptToDetachedGroup: forwardToGroup,
+      boundary: {
+        spawn: () => child,
+        sharesTerminal: () => terminal,
+        interruptDetachedGroup: () => deliveries.push(['group', 'SIGINT']),
+        onSignal(handler) {
+          deliverSignal = handler;
+          return () => {};
+        },
+      },
+    });
+    deliverSignal('SIGINT');
+    child.emit('close', 0, null);
+    assert.deepEqual(await running, { exitCode: null, signal: 'SIGINT' });
+    assert.deepEqual(deliveries, [[target, 'SIGINT']], `terminal=${terminal}, forwardToGroup=${forwardToGroup}`);
+  }
 });
 
 test('the public Stack launcher forwards interruption and waits for external-command cleanup', { skip: process.platform === 'win32' ? 'POSIX SIGINT cleanup contract' : false }, async (t) => {

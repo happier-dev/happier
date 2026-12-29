@@ -307,6 +307,8 @@ export function gethstackRegistry() {
       name: 'happier',
       kind: 'node',
       scriptRelPath: 'scripts/happier.mjs',
+      // Its CLI shares the launcher's detached group, so an attached terminal's interrupt is delivered to both.
+      forwardTerminalInterruptToDetachedGroup: true,
       rootUsage: 'hstack happier <happier-cli args...>',
       description: 'Run the Happier CLI against this stack',
     },

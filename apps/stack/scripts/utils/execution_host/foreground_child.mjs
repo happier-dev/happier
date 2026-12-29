@@ -32,6 +32,9 @@ export function releaseChildFromLauncher(child) {
 export function defaultForegroundChildBoundary() {
   return {
     spawn: spawnChildWithLauncherLifeline,
+    interruptDetachedGroup(child) {
+      if (child.pid !== undefined) process.kill(-child.pid, 'SIGINT');
+    },
     sharesTerminal: () => process.platform !== 'win32' && process.stdin.isTTY === true,
     onSignal(handler) {
       const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -43,7 +46,9 @@ export function defaultForegroundChildBoundary() {
   };
 }
 
-export async function runForegroundChild({ command, args, options, boundary = defaultForegroundChildBoundary() }) {
+export async function runForegroundChild({
+  command, args, options, forwardTerminalInterruptToDetachedGroup = false, boundary = defaultForegroundChildBoundary(),
+}) {
   const child = boundary.spawn(command, args, options);
   let interruptionSignal = null;
   const removeSignalHandlers = boundary.onSignal((signal) => {
@@ -51,7 +56,11 @@ export async function runForegroundChild({ command, args, options, boundary = de
     // Ctrl+C in a terminal already reached a child in the same process group; a second one would cut its cleanup short.
     if (signal === 'SIGINT' && !options?.detached && boundary.sharesTerminal?.()) return;
     try {
-      child.kill(signal);
+      if (signal === 'SIGINT' && options?.detached && forwardTerminalInterruptToDetachedGroup && boundary.sharesTerminal?.()) {
+        boundary.interruptDetachedGroup(child);
+      } else {
+        child.kill(signal);
+      }
     } catch {
       // The child may already have reached its terminal state.
     }
